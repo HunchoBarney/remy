@@ -42,7 +42,6 @@ export interface MonthViewDayCellProps {
   currentMonth: Date;
   barSlots: MonthCellSlot[];
   eventSlots: MonthCellSlot[];
-  totalEvents: number;
   onEventClick?: (event: CalendarEvent) => void;
   onContextMenu?: (e: React.MouseEvent, event: CalendarEvent) => void;
   onMoreClick?: (date: Date) => void;
@@ -145,8 +144,8 @@ export function MonthViewDayCell({
   const isFirstOfMonth = dayNumber === 1;
 
   // Find the selected event in this cell's slots (for cell-level popover).
-  // For multi-day bars that span across week rows, only show the popover
-  // on the cell matching the event's true start date to avoid duplicates.
+  // An event may be drawn as several bars: only the cell of the first one
+  // shows the popover, to avoid duplicates.
   const selectedCellEvent =
     selectedEventId &&
     selectedEventId !== createdEvent?.id &&
@@ -154,17 +153,12 @@ export function MonthViewDayCell({
     !dragEventId &&
     !resizeEventId
       ? (() => {
-          for (const slot of barSlots) {
+          for (const slot of [...barSlots, ...eventSlots]) {
             if (
-              slot.type === "event-bar" &&
-              slot.isStart &&
-              slot.event.id === selectedEventId &&
-              isSameDay(startOfDay(slot.event.start), date)
+              (slot.type === "event-item" ||
+                (slot.type === "event-bar" && slot.isFirst)) &&
+              slot.event.id === selectedEventId
             )
-              return slot.event;
-          }
-          for (const slot of eventSlots) {
-            if (slot.type === "event-item" && slot.event.id === selectedEventId)
               return slot.event;
           }
           return null;
@@ -233,6 +227,41 @@ export function MonthViewDayCell({
     onDayDrawPointerDown?.(e, date);
   }
 
+  /** A timed event or "N more" */
+  function renderItem(slot: MonthCellSlot, index: number) {
+    if (slot.type === "event-item") {
+      return (
+        <MonthViewEventItem
+          key={`${slot.event.id}-${index}`}
+          event={slot.event}
+          isSelected={selectedEventId === slot.event.id}
+          isGhost={dragEventId === slot.event.id}
+          detailsTriggerProps={detailsTriggerProps(slot.event.id)}
+          onClick={onEventClick}
+          onContextMenu={onContextMenu}
+          onDragPointerDown={onDragPointerDown}
+        />
+      );
+    }
+
+    if (slot.type === "more") {
+      return (
+        <button
+          key={`more-${index}`}
+          type="button"
+          aria-label={`Show ${slot.count} more ${slot.count === 1 ? "event" : "events"} on ${fullDate}`}
+          onClick={() => onMoreClick?.(date)}
+          className="flex shrink-0 items-center px-1 text-xs font-bold text-foreground rounded-sm cursor-default select-none"
+          style={{ height: MONTH_EVENT_HEIGHT }}
+        >
+          {slot.count} more
+        </button>
+      );
+    }
+
+    return null;
+  }
+
   /** The cell's day in full ("Tuesday, October 31"), its accessible name */
   const fullDate = formatFullDate(date, locale);
 
@@ -293,7 +322,11 @@ export function MonthViewDayCell({
       {(barSlots.length > 0 || (showPlaceholder && isMultiDay)) && (
         <div
           className="relative flex flex-col"
-          style={{ gap: MONTH_EVENT_GAP, paddingBottom: MONTH_EVENT_GAP }}
+          style={{
+            gap: MONTH_EVENT_GAP,
+            paddingBottom:
+              barSlots.length > 0 && eventSlots.length > 0 ? MONTH_EVENT_GAP : 0,
+          }}
         >
           {/* Multi-day drag placeholder — absolute overlay */}
           {showPlaceholder && isMultiDay && (
@@ -313,64 +346,44 @@ export function MonthViewDayCell({
           )}
           {barSlots.map((slot, index) => {
             if (slot.type === "event-bar") {
-              if (slot.isStart) {
-                if (slot.colSpan > 1) {
-                  const barEl = (
-                    <div
-                      key={`${slot.event.id}-${index}`}
-                      className="relative pl-0.5 pr-0.5"
-                      style={{ width: `${slot.colSpan * 100}%`, zIndex: 1 }}
-                    >
-                      <MonthViewEventBar
-                        event={slot.event}
-                        colSpan={slot.colSpan}
-                        roundedLeft={slot.roundedLeft}
-                        roundedRight={slot.roundedRight}
-                        isSelected={
-                          selectedEventId === slot.event.id ||
-                          resizeEventId === slot.event.id
-                        }
-                        isGhost={dragEventId === slot.event.id}
-                        isResizing={resizeEventId === slot.event.id}
-                        detailsTriggerProps={detailsTriggerProps(slot.event.id)}
-                        onClick={onEventClick}
-                        onContextMenu={onContextMenu}
-                        onDragPointerDown={onDragPointerDown}
-                        onResizePointerDown={onResizePointerDown}
-                      />
-                    </div>
-                  );
-                  return barEl;
-                }
-                return (
-                  <div key={`${slot.event.id}-${index}`} className="px-0.5">
-                    <MonthViewEventBar
-                      event={slot.event}
-                      colSpan={slot.colSpan}
-                      roundedLeft={slot.roundedLeft}
-                      roundedRight={slot.roundedRight}
-                      isSelected={selectedEventId === slot.event.id}
-                      isResizing={resizeEventId === slot.event.id}
-                      detailsTriggerProps={detailsTriggerProps(slot.event.id)}
-                      onClick={onEventClick}
-                      onContextMenu={onContextMenu}
-                      onDragPointerDown={onDragPointerDown}
-                      onResizePointerDown={onResizePointerDown}
-                    />
-                  </div>
-                );
-              }
-              // Continuation cell — invisible placeholder (bar rendered from start cell)
               return (
                 <div
-                  key={`bar-placeholder-${index}`}
-                  className="shrink-0"
-                  style={{ height: MONTH_EVENT_HEIGHT }}
-                />
+                  key={`${slot.event.id}-${index}`}
+                  className="relative px-0.5"
+                  style={{ width: `${slot.colSpan * 100}%`, zIndex: 1 }}
+                >
+                  <MonthViewEventBar
+                    event={slot.event}
+                    colSpan={slot.colSpan}
+                    roundedLeft={slot.roundedLeft}
+                    roundedRight={slot.roundedRight}
+                    isSelected={
+                      selectedEventId === slot.event.id ||
+                      resizeEventId === slot.event.id
+                    }
+                    isGhost={dragEventId === slot.event.id}
+                    isResizing={resizeEventId === slot.event.id}
+                    detailsTriggerProps={detailsTriggerProps(slot.event.id)}
+                    onClick={onEventClick}
+                    onContextMenu={onContextMenu}
+                    onDragPointerDown={onDragPointerDown}
+                    onResizePointerDown={onResizePointerDown}
+                  />
+                </div>
               );
             }
 
-            // spacer — maintains vertical alignment with bars on other days
+            // Between two bars, where there is no room left under them
+            if (slot.type !== "spacer") {
+              return (
+                <div key={`item-${index}`} className="flex flex-col px-0.5">
+                  {renderItem(slot, index)}
+                </div>
+              );
+            }
+
+            // spacer — a day of a bar drawn from an earlier cell, or a gap
+            // that keeps bars aligned with those on other days
             return (
               <div
                 key={`spacer-${index}`}
@@ -401,40 +414,7 @@ export function MonthViewDayCell({
             style={{ ...placeholderColorStyle, height: MONTH_EVENT_HEIGHT }}
           />
         )}
-        {eventSlots.map((slot, index) => {
-          if (slot.type === "event-item") {
-            const itemEl = (
-              <MonthViewEventItem
-                key={`${slot.event.id}-${index}`}
-                event={slot.event}
-                isSelected={selectedEventId === slot.event.id}
-                isGhost={dragEventId === slot.event.id}
-                detailsTriggerProps={detailsTriggerProps(slot.event.id)}
-                onClick={onEventClick}
-                onContextMenu={onContextMenu}
-                onDragPointerDown={onDragPointerDown}
-              />
-            );
-            return itemEl;
-          }
-
-          if (slot.type === "more") {
-            return (
-              <button
-                key={`more-${index}`}
-                type="button"
-                aria-label={`Show ${slot.count} more ${slot.count === 1 ? "event" : "events"} on ${fullDate}`}
-                onClick={() => onMoreClick?.(date)}
-                className="flex shrink-0 items-center px-1 text-xs font-bold text-foreground rounded-sm cursor-default select-none"
-                style={{ height: MONTH_EVENT_HEIGHT }}
-              >
-                {slot.count} more
-              </button>
-            );
-          }
-
-          return null;
-        })}
+        {eventSlots.map(renderItem)}
       </div>
     </div>
   );

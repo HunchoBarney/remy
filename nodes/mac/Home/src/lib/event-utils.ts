@@ -953,7 +953,8 @@ export type MonthCellSlot =
       type: "event-bar";
       event: CalendarEvent;
       colSpan: number;
-      isStart: boolean;
+      /** The first bar drawn of an event, where its details open */
+      isFirst: boolean;
       roundedLeft: boolean;
       roundedRight: boolean;
     }
@@ -964,7 +965,8 @@ export type MonthCellSlot =
 /**
  * Fully resolved layout for a single day cell in the month grid.
  *
- * `barSlots` — spanning (multi-day/all-day) event bars and alignment spacers.
+ * `barSlots` — spanning (multi-day/all-day) event bars, alignment spacers, and
+ *              what `eventSlots` has no room for in the gaps between bars.
  *              Rendered in a non-clipping container so bars can overflow
  *              horizontally to span adjacent columns.
  * `eventSlots` — timed single-day events and the "+N more" indicator.
@@ -974,7 +976,6 @@ export interface MonthDayCellLayout {
   date: Date;
   barSlots: MonthCellSlot[];
   eventSlots: MonthCellSlot[];
-  totalEvents: number;
 }
 
 /**
@@ -1077,8 +1078,8 @@ export function getMonthSlotCount(cellHeight: number): number {
  *
  * The algorithm processes one week row at a time so that spanning events keep
  * a stable slot index across columns.  Timed (single-day) events fill the
- * remaining slots.  When the total events exceed `maxSlots`, the last slot is
- * replaced with a "+N more" indicator.
+ * remaining slots.  On a day with more events than `maxSlots`, "N more" takes
+ * a slot and counts the events not drawn; a bar stops there and goes on after.
  *
  * The returned Map is keyed by `startOfDay(date).toISOString()`.
  */
@@ -1088,6 +1089,7 @@ export function calculateMonthCellLayout(
   maxSlots: number,
 ): Map<string, MonthDayCellLayout> {
   const result = new Map<string, MonthDayCellLayout>();
+  const drawn = new Set<string>();
 
   for (const row of weekRows) {
     const rowStart = startOfDay(row.days[0].date);
@@ -1113,60 +1115,7 @@ export function calculateMonthCellLayout(
       return a.title.localeCompare(b.title);
     });
 
-    // ---- 2. Assign stable slot indices for spanning events ----
-    // slotAssignments[slotIndex] = array of { event, startCol, endCol }
-    const slotAssignments: {
-      event: CalendarEvent;
-      startCol: number;
-      endCol: number;
-    }[][] = [];
-
-    for (const ev of spanningEvents) {
-      const evStart = startOfDay(ev.start);
-      const evEnd = ev.isAllDay ? addDays(startOfDay(ev.end), 1) : ev.end;
-
-      // Determine column range within this week row (0-6)
-      let startCol = 0;
-      let endCol = 6;
-
-      for (let i = 0; i < row.days.length; i++) {
-        const dayStart = startOfDay(row.days[i].date);
-        const dayEnd = addDays(dayStart, 1);
-        if (evStart < dayEnd && evEnd > dayStart) {
-          startCol = i;
-          break;
-        }
-      }
-      for (let i = row.days.length - 1; i >= 0; i--) {
-        const dayStart = startOfDay(row.days[i].date);
-        const dayEnd = addDays(dayStart, 1);
-        if (evStart < dayEnd && evEnd > dayStart) {
-          endCol = i;
-          break;
-        }
-      }
-
-      // Find the first slot index where no existing assignment overlaps
-      let targetSlot = 0;
-      let placed = false;
-      while (!placed) {
-        if (targetSlot >= slotAssignments.length) {
-          slotAssignments.push([]);
-        }
-        const occupied = slotAssignments[targetSlot];
-        const hasConflict = occupied.some(
-          (o) => !(endCol < o.startCol || startCol > o.endCol),
-        );
-        if (!hasConflict) {
-          occupied.push({ event: ev, startCol, endCol });
-          placed = true;
-        } else {
-          targetSlot++;
-        }
-      }
-    }
-
-    // ---- 3. Collect timed (single-day) events per column ----
+    // ---- 2. Collect timed (single-day) events per column ----
     const timedByCol: CalendarEvent[][] = row.days.map(() => []);
     for (const ev of events) {
       if (ev.isAllDay || isMultiDayEvent(ev)) {
@@ -1185,111 +1134,78 @@ export function calculateMonthCellLayout(
       colEvents.sort((a, b) => a.start.getTime() - b.start.getTime());
     }
 
+    // ---- 3. Give each spanning event one row for the whole week ----
+    const spans = spanningEvents.map((event) => {
+      const evStart = startOfDay(event.start);
+      const evEnd = event.isAllDay ? addDays(startOfDay(event.end), 1) : event.end;
+      const cols = row.days.flatMap(({ date }, col) =>
+        evStart < addDays(startOfDay(date), 1) && evEnd > startOfDay(date) ? [col] : [],
+      );
+      return { event, evEnd, cols };
+    });
+    const totals = row.days.map(
+      (_, col) => timedByCol[col].length + spans.filter(({ cols }) => cols.includes(col)).length,
+    );
+    // bars[col][slot]: the spanning event drawn there. A day with too many
+    // events keeps its last slot for "more".
+    const bars = totals.map((total) =>
+      new Array<(typeof spans)[number] | undefined>(total > maxSlots ? maxSlots - 1 : maxSlots).fill(undefined),
+    );
+    for (const span of spans) {
+      // The first slot free on all its days, or else on most of them. The
+      // days where that slot is taken count the event in "more".
+      let shownCols: number[] = [];
+      let slot = 0;
+      for (let i = 0; i < maxSlots && shownCols.length < span.cols.length; i++) {
+        const free = span.cols.filter((col) => i < bars[col].length && !bars[col][i]);
+        if (free.length > shownCols.length) {
+          shownCols = free;
+          slot = i;
+        }
+      }
+      for (const col of shownCols) bars[col][slot] = span;
+    }
+
     // ---- 4. Build slots for each day cell ----
     for (let col = 0; col < row.days.length; col++) {
       const day = row.days[col];
-      const key = startOfDay(day.date).toISOString();
-
-      const barSlots: MonthCellSlot[] = [];
-      const eventSlots: MonthCellSlot[] = [];
-
-      // Count total events touching this cell
-      let totalEvents = timedByCol[col].length;
-      for (const slotRow of slotAssignments) {
-        for (const assignment of slotRow) {
-          if (col >= assignment.startCol && col <= assignment.endCol) {
-            totalEvents++;
-          }
-        }
-      }
-
-      // Find the highest slot index that has a spanning event covering this column.
-      // Only iterate up to that index so days without certain spanning events
-      // don't get unnecessary spacer gaps.
-      let maxSpanSlotIdx = -1;
-      for (let slotIdx = 0; slotIdx < slotAssignments.length; slotIdx++) {
-        const hasEvent = slotAssignments[slotIdx].some(
-          (a) => col >= a.startCol && col <= a.endCol,
-        );
-        if (hasEvent) {
-          maxSpanSlotIdx = slotIdx;
-        }
-      }
-
-      // Fill bar slots — start cells get the full colSpan for visual spanning,
-      // continuation cells get placeholders to maintain vertical alignment.
-      for (let slotIdx = 0; slotIdx <= maxSpanSlotIdx; slotIdx++) {
-        const assignment = slotAssignments[slotIdx].find(
-          (a) => col >= a.startCol && col <= a.endCol,
-        );
-
-        if (!assignment) {
-          barSlots.push({ type: "spacer" });
-          continue;
-        }
-
-        const isStart = col === assignment.startCol;
-        const colSpan = assignment.endCol - col + 1;
-
-        const evEnd = assignment.event.isAllDay
-          ? addDays(startOfDay(assignment.event.end), 1)
-          : assignment.event.end;
-
-        const roundedLeft =
-          isStart && (isSameDay(assignment.event.start, day.date) || col === 0);
-
-        // For roundedRight, check the END column of the assignment (not the
-        // current col) so spanning bars rendered from the start cell get the
-        // correct rounding on their trailing edge.
-        const endDay = row.days[assignment.endCol].date;
-        const roundedRight =
-          evEnd <= addDays(startOfDay(endDay), 1) ||
-          assignment.endCol === row.days.length - 1;
-
-        if (isStart) {
-          barSlots.push({
-            type: "event-bar",
-            event: assignment.event,
-            colSpan,
-            isStart: true,
-            roundedLeft,
-            roundedRight,
-          });
-        } else {
-          // Continuation — invisible placeholder (bar rendered from start cell)
-          barSlots.push({ type: "spacer" });
-        }
-      }
-
-      // Fill remaining slots with timed events.
-      const usedSlots = barSlots.length;
-      const remainingSlots = maxSlots - usedSlots;
       const timedEvents = timedByCol[col];
+      const taken = bars[col].flatMap((span, slot) => (span ? [slot] : []));
+      const free = maxSlots - taken.length;
+      // Fewer slots than events, or a bar that found no slot
+      const hides = totals[col] > maxSlots || totals[col] > taken.length + timedEvents.length;
+      const timedToShow = hides ? timedEvents.slice(0, free - 1) : timedEvents;
+      const items: MonthCellSlot[] = timedToShow.map((event) => ({ type: "event-item", event }));
+      if (hides) items.push({ type: "more", count: totals[col] - taken.length - timedToShow.length });
 
-      if (timedEvents.length <= remainingSlots) {
-        for (const ev of timedEvents) {
-          eventSlots.push({ type: "event-item", event: ev });
-        }
-      } else if (timedEvents.length === 0) {
-        // Nothing to render
-      } else {
-        const availableForTimed = Math.max(0, remainingSlots - 1);
-        const timedToShow = timedEvents.slice(0, availableForTimed);
-        for (const ev of timedToShow) {
-          eventSlots.push({ type: "event-item", event: ev });
-        }
-        const hiddenCount = timedEvents.length - timedToShow.length;
-        if (hiddenCount > 0) {
-          eventSlots.push({ type: "more", count: hiddenCount });
-        }
-      }
+      // They go under the bars, and into the gaps between bars only when there
+      // is no room left below
+      const barCount = (taken.at(-1) ?? -1) + 1;
+      const gapItems = items.splice(0, Math.max(0, items.length - (maxSlots - barCount)));
+      const firstGapFilled = barCount - taken.length - gapItems.length;
+      let gap = 0;
 
-      result.set(key, {
-        date: day.date,
-        barSlots,
-        eventSlots,
-        totalEvents,
+      const barSlots = Array.from({ length: barCount }, (_, slot): MonthCellSlot => {
+        const span = bars[col][slot];
+        if (!span) return gapItems[gap++ - firstGapFilled] ?? { type: "spacer" };
+        // The bar is drawn from its first day, over the days after it
+        if (bars[col - 1]?.[slot] === span) return { type: "spacer" };
+        let endCol = col;
+        while (bars[endCol + 1]?.[slot] === span) endCol++;
+        const isFirst = !drawn.has(span.event.id);
+        drawn.add(span.event.id);
+        return {
+          type: "event-bar",
+          event: span.event,
+          colSpan: endCol - col + 1,
+          isFirst,
+          roundedLeft: isSameDay(span.event.start, day.date) || col === 0,
+          roundedRight:
+            span.evEnd <= addDays(startOfDay(row.days[endCol].date), 1) || endCol === row.days.length - 1,
+        };
       });
+
+      result.set(startOfDay(day.date).toISOString(), { date: day.date, barSlots, eventSlots: items });
     }
   }
 
