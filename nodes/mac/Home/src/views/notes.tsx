@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import { ChevronLeft, List, Network, Search, SquarePen, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -53,8 +53,11 @@ function Workspace({ target, openCode }: Props) {
     setTab("memory")
     setGraph(false)
   }
+  const opened = useRef<typeof target>(undefined)
   useEffect(() => {
-    if (!target) return
+    // Coming back to Notes runs this again, for a target he may have moved on from.
+    if (!target || opened.current === target) return
+    opened.current = target
     if (target.tab === "notes") {
       openNote(target.id)
       setQuery(target.query ?? "")

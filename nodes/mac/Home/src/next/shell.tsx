@@ -55,7 +55,7 @@ const Create = retryableLazy<{ route: Route }>(() => import("./code/goal/page").
 const Pulls = retryableLazy<{ route: Route }>(() => import("./code/pulls").then((m) => ({ default: m.Pulls })))
 const CalendarView = retryableLazy<ComponentProps<typeof import("@/views/calendar").CalendarView>>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const People = retryableLazy<{ route: Route; container?: HTMLElement | null }>(() => import("./person").then((m) => ({ default: m.People })))
-const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
+const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes" | "memory"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
 const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
 
@@ -99,8 +99,9 @@ function CalendarArea({ route, container }: { route: Route; container: HTMLEleme
 }
 
 function NotesArea({ route }: { route: Route }) {
-  const { page, id } = useAreaPlace(route, "notes")
-  const target = useMemo(() => (page === "find" ? { id: "", query: id, tab: "notes" as const } : id ? { id, ...(page === "note" && { tab: "notes" as const }) } : undefined), [page, id])
+  const place = useAreaPlace(route, "notes")
+  // Asked for again, it opens again, even from the same place.
+  const target = useMemo(() => { const { page, id } = place; return page === "find" ? { id: "", query: id, tab: "notes" as const } : id ? { id, ...(page === "note" && { tab: "notes" as const }) } : page === "memory" ? { id: "", tab: "memory" as const } : undefined }, [place])
   return <NotesView target={target} openCode={() => route.go({ area: "code", page: "local" })} />
 }
 

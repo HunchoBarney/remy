@@ -40,7 +40,7 @@ async function open({ native = false } = {}) {
     return found
   }
   const press = async (key: string) => { await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true })) }) }
-  return { el, source, route, errors, send, pass, button, press }
+  return { el, client, source, route, errors, send, pass, button, press }
 }
 /** An answered card can't be reached any more from that moment, and is gone once its row has closed. */
 async function leaves(card: () => Element | null, pass: (ms: number) => Promise<void>) {
@@ -499,4 +499,28 @@ it("keeps the bar and areas for the next opening with nothing that counts, names
     await pass(1100)
     expect(saved()).toBeNull()
   } finally { app.remove(); delete window.remyHomeKey; delete window.webkit }
+})
+
+it("opens what Remy remembers from Settings, not his notes, each time he asks", async () => {
+  const { el, client, route, pass, button } = await open()
+  await act(async () => (client as unknown as { set: (state: object) => void }).set({ settings: { hotkey: "", apps: [] } }))
+  const tab = () => [...el.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => t.getAttribute("aria-selected") === "true" && /^(Notes|Memory)/.test(t.textContent!))?.textContent
+  const settle = async () => { await act(async () => { await vi.dynamicImportSettled() }); await pass(500) }
+  for (const time of ["first", "second"]) {
+    await act(async () => route.go({ area: "settings" }))
+    await settle()
+    await act(async () => button("Privacy").click())
+    await settle()
+    await act(async () => button("Open Memory").click())
+    await settle()
+    expect(route.read().area).toBe("notes")
+    expect(tab(), time).toMatch(/^Memory/)
+    await act(async () => { [...el.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => t.textContent!.startsWith("Notes"))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })) })
+    expect(tab(), time).toMatch(/^Notes/)
+    await act(async () => route.go({ area: "home" }))
+    await settle()
+    await act(async () => button("Notes").click())
+    await settle()
+    expect(tab(), time).toMatch(/^Notes/)
+  }
 })
