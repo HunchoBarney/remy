@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 import { coreBrain, hasCore } from "../../../../runner/test/core-brain.ts";
 import { bundle } from "../build.mjs";
 import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
@@ -19,17 +19,18 @@ const PROBE = ".codex-probe-write-action.txt";
 const skip = !hasCore && "the Brain's core isn't here: install brain's and runner's packages";
 
 const cleanup = [];
-let brainCore;
+let brainCore, brainFolder;
 before(async () => {
   if (skip) return;
-  const folder = mkdtempSync(join(tmpdir(), "remy-core-"));
-  cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
-  brainCore = join(folder, "core.mjs");
+  brainFolder = mkdtempSync(join(tmpdir(), "remy-core-"));
+  brainCore = join(brainFolder, "core.mjs");
   await bundle("../../../brain/src/core/core.ts", brainCore);
 });
-after(async () => {
-  for (const run of cleanup.reverse()) await run();
+// Each helper has a T3 of about 350 MB, so none outlives its test.
+afterEach(async () => {
+  for (const run of cleanup.splice(0).reverse()) await run();
 });
+after(() => brainFolder && rmSync(brainFolder, { recursive: true, force: true }));
 
 /** Passes the frames between a helper and the Brain, and saves, answers and repeats nothing. `lose` picks frames that get lost. */
 const link = (helper, url, folders, { publish, merge, access } = {}) => {

@@ -272,4 +272,4 @@ export const assertEngineGit = (scratch, bin) => {
   return threads.map(({ frame }) => frame.method);
 };
 
-export const removeScratch = (scratch) => rmSync(scratch.root, { recursive: true, force: true });
+export const removeScratch = (scratch) => rmSync(scratch.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
