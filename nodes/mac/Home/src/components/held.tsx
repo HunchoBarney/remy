@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { homeKey, ROOM_KEY, SNAPSHOT_MAX_AGE_MS } from "@/bridge/snapshot"
 import { cn } from "@/lib/utils"
 import { Skeleton } from "./ui/skeleton"
@@ -12,7 +12,7 @@ export interface Held { state: "reading" | "late" | "offline"; room: Room | null
 /** A read slower than this says so, and nothing waits for it any more. */
 export const LATE_MS = 4000
 const MOST = 60
-const says = { reading: "", late: "Taking longer than usual", offline: "Not loaded while offline" }
+const says = { late: "Your bots’ work is taking longer than usual to load", offline: "Your bots’ work can’t load while offline" }
 
 function readRoom(): Room | null {
   try {
@@ -52,32 +52,36 @@ export function useHeld({ loading, offline }: { loading?: boolean; offline?: boo
   return loading ? { state: offline ? "offline" : late ? "late" : "reading", room } : null
 }
 
-/** One row's space. It moves only while its row is on its way, and the first says why once it isn't. */
-function Blank({ held, first, className }: { held: Held; first: boolean; className?: string }) {
-  return (
-    <Skeleton className={cn("grid place-items-center overflow-hidden text-small text-muted-foreground", held.state !== "reading" && "motion-safe:animate-none", className)}>
-      {first && (says[held.state] || <span className="sr-only">Loading</span>)}
-    </Skeleton>
-  )
+/** One row's space. It moves only while its row is on its way. */
+function Blank({ held, className, children }: { held: Held; className?: string; children?: ReactNode }) {
+  return <Skeleton className={cn("grid place-items-center overflow-hidden text-small text-muted-foreground", held.state !== "reading" && "motion-safe:animate-none", className)}>{children}</Skeleton>
 }
 
+/** The requests' space. Once the core is slow or can't be read this says so for all of Home, also with no request to keep space for, since unread is not nothing. */
 export function HeldAsks({ held }: { held: Held }) {
-  return <div role="status">{held.room?.asks.map((height, i) => <div key={i} className="pb-2" style={{ height }}><Blank held={held} first={!i} className="h-full rounded-[14px]" /></div>)}</div>
+  const asks = held.room?.asks ?? []
+  const said = held.state === "reading" ? <span className="sr-only">Loading</span> : says[held.state]
+  return (
+    <div role="status">
+      {asks.length ? asks.map((height, i) => <div key={i} className="pb-2" style={{ height }}><Blank held={held} className="h-full rounded-[14px]">{!i && said}</Blank></div>)
+        : <p className="px-3 text-small text-muted-foreground">{said}</p>}
+    </div>
+  )
 }
 
 export function HeldWorking({ held }: { held: Held }) {
   return (
-    <div role="status">
+    <div aria-hidden>
       {Array.from({ length: held.room?.working ?? 0 }, (_, i) => (
         <div key={i} className="relative px-3 py-1.5">
-          <span aria-hidden className="block text-body">&nbsp;</span><span aria-hidden className="block text-small">&nbsp;</span>
-          <Blank held={held} first={!i} className="absolute inset-x-3 inset-y-1 rounded-row" />
+          <span className="block text-body">&nbsp;</span><span className="block text-small">&nbsp;</span>
+          <Blank held={held} className="absolute inset-x-3 inset-y-1 rounded-row" />
         </div>
       ))}
     </div>
   )
 }
 
-export function HeldToDo({ held, first }: { held: Held; first: boolean }) {
-  return <div className="relative px-3 py-1.5"><span aria-hidden className="block text-body">&nbsp;</span><Blank held={held} first={first} className="absolute inset-x-3 inset-y-1 rounded-row" /></div>
+export function HeldToDo({ held }: { held: Held }) {
+  return <div className="relative px-3 py-1.5"><span aria-hidden className="block text-body">&nbsp;</span><Blank held={held} className="absolute inset-x-3 inset-y-1 rounded-row" /></div>
 }

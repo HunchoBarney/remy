@@ -1,4 +1,4 @@
-import { lazy, StrictMode, Suspense, useLayoutEffect } from "react"
+import { lazy, StrictMode, Suspense } from "react"
 import { createRoot } from "react-dom/client"
 import { ThemeProvider } from "next-themes"
 import { MotionConfig } from "motion/react"
@@ -10,15 +10,13 @@ import { isNative, nativeBridge } from "@/bridge/native"
 import type { Bridge } from "@/bridge/types"
 import { RemyProvider } from "@/state"
 import { ChosenShell, loadChosen } from "@/next/chosen"
-import { useClientFor } from "@/lib/use-client-for"
 import "./index.css"
 
 /** Made once, outside React: the Mac's messages reach only the last one made. */
 const bridge = isNative() ? nativeBridge() : null
+const client = bridge && new RemyClient(bridge)
 
-function NativeApp({ bridge }: { bridge: Bridge }) {
-  const client = useClientFor(() => new RemyClient(bridge), [])
-  useLayoutEffect(() => codeClient.bindHome(client), [client])
+function NativeApp({ bridge, client }: { bridge: Bridge; client: RemyClient }) {
   return (
     <RemyProvider client={client}>
       <MotionConfig reducedMotion="user">
@@ -34,11 +32,15 @@ const draw = () => createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider attribute="class" defaultTheme={isNative() ? "system" : "light"} enableSystem disableTransitionOnChange>
       <TooltipProvider delayDuration={500}>
-        {PreviewApp ? <Suspense><PreviewApp /></Suspense> : <NativeApp bridge={bridge!} />}
+        {PreviewApp ? <Suspense><PreviewApp /></Suspense> : <NativeApp bridge={bridge!} client={client!} />}
         <Toaster position="bottom-center" closeButton={false} />
       </TooltipProvider>
     </ThemeProvider>
   </StrictMode>
 )
-if (bridge) void loadChosen().then(draw, draw)
-else draw()
+if (client) {
+  // For as long as the page lives, and before the app's code is here: the brain's answers come while it loads.
+  codeClient.bindHome(client)
+  client.start()
+  void loadChosen().then(draw, draw)
+} else draw()

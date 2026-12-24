@@ -71,7 +71,8 @@ function useSaid(parts: readonly Shown[]) {
   const since = useStaleSince(parts)
   const failed = parts.filter((part) => stale[part] !== undefined && errors[`load-${part}`])
   const [late, setLate] = useState(false)
-  const [pressed, setPressed] = useState(false)
+  const [presses, setPresses] = useState<SnapshotPart[]>([])
+  const pressed = presses.some((part) => stale[part] !== undefined)
   const [retrying, setRetrying] = useState(false)
   const [, tick] = useState(0)
   const watched = parts.join()
@@ -81,10 +82,10 @@ function useSaid(parts: readonly Shown[]) {
     return () => clearTimeout(timer)
   }, [retrying])
   useEffect(() => {
-    if (since === null) { setPressed(false); return setLate(false) }
+    if (since === null) return setLate(false)
     const timer = setTimeout(() => setLate(true), STALE_LINE_DELAY_MS)
     const held = (event: Event) => {
-      if ((event as CustomEvent<SnapshotPart[]>).detail.some((part) => watched.split(",").includes(part))) setPressed(true)
+      setPresses((event as CustomEvent<SnapshotPart[]>).detail.filter((part) => watched.split(",").includes(part)))
     }
     const minute = setInterval(() => tick((n) => n + 1), 30_000)
     window.addEventListener(HELD, held)
@@ -94,6 +95,8 @@ function useSaid(parts: readonly Shown[]) {
       window.removeEventListener(HELD, held)
     }
   }, [since, watched])
+  // A press is answered once its own part is fresh, though others aren't.
+  useEffect(() => { if (presses.length && !pressed) setPresses([]) }, [presses, pressed])
   const offline = connection === "offline"
   if (since === null || (!late && !pressed && !offline && !failed.length)) return null
   return { since, offline, failed, pressed, retrying, setRetrying }
@@ -119,19 +122,27 @@ export function StaleLine({ parts }: { parts: readonly [Shown] }) {
   )
 }
 
-const onHome = ["feed", "apps", "suggestions", "calendar", "tasks"] as const
+/** What Home shows of his. The list of apps is stale after every lost connection, so it gives no age, and by itself says only that he pressed or that it failed. */
+const saved = ["feed", "suggestions", "calendar", "tasks"] as const
+const onHome = [...saved, "apps"] as const
 
-/** The same for all of the new Home at once, in the window's bar, so it takes no space from what it is about. */
+/** The same for all of the new Home at once, in the window's bar, so it takes no space from what it is about. The reason comes first, since a narrow window cuts off the end. */
 export function StaleNote() {
   const client = useClient()
   const { connection } = useRemyState()
   const said = useSaid(onHome)
-  if (!said) return null
-  const { since, offline, failed, pressed, retrying, setRetrying } = said
-  const why = offline ? "Read-only while offline" : failed.length ? "Couldn’t refresh " + failed.map((part) => sections[part]).join(", ") : pressed ? "Read-only until it’s refreshed" : "Refreshing"
+  const since = useStaleSince(saved)
+  if (!said || (since === null && !said.pressed && (said.offline || !said.failed.length))) return null
+  const { offline, failed, pressed, retrying, setRetrying } = said
+  const names = failed.map((part) => sections[part]).join(", ")
+  const why = [
+    offline ? "Read-only while offline" : pressed && "Read-only until refreshed",
+    !offline && failed.length > 0 && (failed.length > 1 ? "Couldn’t refresh" : "Couldn’t refresh " + names),
+  ].filter(Boolean).join(" · ") || "Refreshing"
+  const age = since !== null && `Updated ${ago(since, Date.now())}`
   return (
     <div data-live data-stale-note className="flex min-w-0 items-center gap-1 text-small text-muted-foreground">
-      <span role="status" className="truncate"><span data-stale>Updated {ago(since, Date.now())}</span> · {why}</span>
+      <span role="status" className="pointer-events-auto truncate" title={[why, failed.length > 1 && names, age].filter(Boolean).join(" · ")}>{why}{age && <> · <span data-stale>{age}</span></>}</span>
       {connection === "online" && failed.length > 0 && <Button size="xs" variant="ghost" className="pointer-events-auto" disabled={retrying} onClick={() => { setRetrying(true); failed.forEach((part) => refresh(client, part)) }}><RotateCw /> Retry</Button>}
     </div>
   )

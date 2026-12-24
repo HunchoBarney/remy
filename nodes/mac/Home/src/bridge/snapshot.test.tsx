@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
 import { mockCardOffers } from "./mock-cards"
-import { SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
+import { FRAME_KEY, homeKey, ROOM_KEY, SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
 import { RemyProvider } from "@/state"
 import { CatchUp } from "@/components/catchup"
@@ -314,6 +314,19 @@ describe("the saved Home belongs to the signed-in home on this Mac (KAR-525, Sec
     vi.advanceTimersByTime(1000)
     client.dispose()
     expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  })
+
+  it("forgets the frame and the space kept for the next opening at sign-out, and gives no key to keep more under until the next sign-in", () => {
+    native("home-a")
+    firstOpen()
+    const { push } = open()
+    localStorage.setItem(ROOM_KEY, "{}")
+    localStorage.setItem(FRAME_KEY, "{}")
+    push({ type: "snapshot.clear" })
+    expect([ROOM_KEY, FRAME_KEY].map((key) => localStorage.getItem(key))).toEqual([null, null])
+    expect(homeKey()).toBeNull()
+    push({ type: "home.key", key: "home-b" })
+    expect(homeKey()).toBe("home-b")
   })
 
   it("saves nothing without a key", () => {

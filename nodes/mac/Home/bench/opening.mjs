@@ -73,7 +73,7 @@ function watch() {
     // Everything read here is drawn by this frame.
     const body = document.body && getComputedStyle(document.body).backgroundColor, html = getComputedStyle(document.documentElement).backgroundColor
     const clear = (c) => !c || c === "transparent" || c === "rgba(0, 0, 0, 0)"
-    if (r.bare === null && last && !(clear(body) && clear(html))) r.bare = t
+    if (r.bare === null && !(clear(body) && clear(html))) r.bare = t
     if (r.frame === null && document.querySelector("nav[aria-label], [data-boot]")) r.frame = t
     const home = document.querySelector("[data-home]")
     if (home) {

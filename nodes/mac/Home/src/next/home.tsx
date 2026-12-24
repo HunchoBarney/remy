@@ -140,7 +140,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   return (
     <Home dayRight held={held} todos={todos} reminders={<Reminders due={own.filter(rings)} />} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
       decided={requests.length + waiting}
-      decisions={held?.room?.asks.length ? <HeldAsks held={held} /> : cards}
+      decisions={held && (held.state !== "reading" || held.room?.asks.length) ? <HeldAsks held={held} /> : cards}
       working={held?.room?.working ? <HeldWorking held={held} /> : running.length ? running.map((t) => (
         <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
           <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />

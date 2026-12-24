@@ -204,6 +204,15 @@ it("leaves the kept area alone when an app that has closed is moved by something
   sessionStorage.clear()
 })
 
+it("goes where the Mac asked while the app's code was loading, before anything was drawn", async () => {
+  localStorage.setItem("remy.core", "on")
+  const loading = loadChosen()
+  window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "devices", revision: 3 } }))
+  await loading
+  const { el } = await open()
+  expect(el.querySelector("[data-shell=next]")?.getAttribute("data-area")).toBe("devices")
+})
+
 it("draws the new app at once when it was the last one shown and its code was loaded first", async () => {
   localStorage.setItem("remy.core", "on")
   await loadChosen()

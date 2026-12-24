@@ -9,8 +9,13 @@ const KEY = "remy.core"
 const kept = () => { try { return localStorage.getItem(KEY) === "on" } catch { return false } }
 
 let loaded: ComponentType<{ bridge: Bridge; native: boolean }> | undefined
-/** Has the new app ready before anything is drawn when it was the last one shown, so the kept frame gives way to it and not to an empty page. */
-export const loadChosen = async () => { if (kept()) loaded = (await import("./app")).default }
+let stopKeeping: (() => void) | undefined
+/** Has the new app ready before anything is drawn when it was the last one shown, so the kept frame gives way to it and not to an empty page. Where the Mac asks to go meanwhile is kept for it. */
+export const loadChosen = async () => {
+  if (!kept()) return
+  stopKeeping = keepNavigation()
+  loaded = (await import("./app")).default
+}
 
 /** The new app when the brain has the shared core, and today's otherwise. The last answer is kept, so a launch doesn't show one and then the other. */
 export function ChosenShell({ bridge, native }: { bridge: Bridge; native: boolean }) {
@@ -26,6 +31,8 @@ export function ChosenShell({ bridge, native }: { bridge: Bridge; native: boolea
   }, [said, has])
   const today = said && !has
   useLayoutEffect(() => {
+    stopKeeping?.()
+    stopKeeping = undefined
     if (!native) return
     // Today's app has gone there itself. The new one may still be loading, or not chosen yet.
     if (today) return void takeNavigation()

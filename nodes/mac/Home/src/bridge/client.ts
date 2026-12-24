@@ -512,6 +512,8 @@ export class RemyClient {
     this.cancelReads("load-feed")
     this.set({ bots: undefined, waitingOn: undefined })
     this.key = null
+    // What reads the key by itself keeps nothing more either, until the Mac says whose home it is.
+    window.remyHomeKey = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
@@ -1965,6 +1967,7 @@ export class RemyClient {
       case "snapshot.clear":
         return
       case "home.key":
+        window.remyHomeKey = message.key
         if (message.key === this.words.key) return
         this.words.keep(message.key)
         this.mail.again()

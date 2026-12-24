@@ -4,8 +4,9 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import { mockCardOffers } from "@/bridge/mock-cards"
-import { writeSnapshot } from "@/bridge/snapshot"
+import { ROOM_KEY, writeSnapshot } from "@/bridge/snapshot"
 import type { ConnectedApp, Inbound, Task, TaskList } from "@/bridge/types"
+import { LATE_MS } from "@/components/held"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { dueAt } from "@/lib/format"
@@ -163,6 +164,59 @@ it("says nothing needs him only once everything was read and no card waits", asy
   close()
   const nothingSaved = await open("needs", loading, { type: "paused", paused: true })
   expect(nothingSaved.querySelector('main [data-slot="skeleton"]')).toBeNull()
+})
+
+it("keeps the space its requests, work and to-dos took last time until the core is read, then fills it", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-ask]") ? 84 : 0 })
+  try {
+    const shown = source.read(), feed = { type: "feed", items: [] }
+    const before = await open(undefined, source, gmail, feed)
+    const listed = before.querySelectorAll('[aria-label$="to-dos with a due date"] li').length
+    expect(listed).toBeGreaterThan(0)
+    await vi.waitFor(() => expect(localStorage.getItem(ROOM_KEY)).not.toBeNull())
+    const room = localStorage.getItem(ROOM_KEY)!
+    expect(JSON.parse(room)).toMatchObject({ asks: shown.requests.map(() => 84), working: shown.threads.filter((t) => t.state === "running").length })
+    for (const { title } of [...shown.requests, ...shown.threads, ...shown.issues]) expect(room).not.toContain(title)
+    close()
+
+    localStorage.setItem(ROOM_KEY, room)
+    const work = new MockWork("live"), read = work.read.bind(work), reading = { ...new MockWork("empty").read(), loading: true }
+    let loading = true
+    work.read = () => loading ? reading : read()
+    work.delay = 0
+    const el = await open(undefined, work, gmail, feed)
+    const spaces = (within: string) => el.querySelectorAll(within + ' [data-slot="skeleton"]').length
+    expect([...el.querySelectorAll<HTMLElement>('section[aria-label="Needs you"] [role=status] > div')].map((row) => row.style.height)).toEqual(shown.requests.map(() => "84px"))
+    expect(spaces('section[aria-label="Working on"]')).toBe(JSON.parse(room).working)
+    expect(spaces('[aria-label$="to-dos with a due date"]')).toBe(listed)
+    loading = false
+    await act(async () => { await work.run({ type: "issue.create", title: "Someday" }) })
+    expect(["Needs you", "Working on", "To do"].map((name) => spaces(`section[aria-label="${name}"]`))).toEqual([0, 0, 0])
+    expect(el.querySelectorAll("main [data-ask]")).toHaveLength(shown.requests.length)
+  } finally { height.mockRestore() }
+})
+
+it("puts nothing below what needs him until that is known, and after a moment says his bots' work is late instead of waiting", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const loading = new MockWork("empty")
+    loading.read = ((now) => () => now)({ ...loading.read(), loading: true })
+    const offer = { type: "suggestions", suggestions: [{ id: "gmail.next:f9", kind: "offer", title: "Block Friday afternoon", at: Date.now(), mail_actions: [{ kind: "reminder", label: "Block it" }] }] }
+    const text = (el: HTMLElement) => el.querySelector("main")!.textContent!
+    const el = await open(undefined, loading, gmail, { type: "feed", items: [] }, offer)
+    expect(text(el)).not.toMatch(/Block Friday afternoon|longer than usual/)
+    await act(async () => { await vi.advanceTimersByTimeAsync(LATE_MS) })
+    expect(text(el)).toContain("Block Friday afternoon")
+    expect(text(el)).toContain("Your bots’ work is taking longer than usual to load")
+    close()
+    expect(text(await open(undefined, new MockWork("empty"), gmail, { type: "feed", items: [] }, offer))).toContain("Block Friday afternoon")
+  } finally { vi.useRealTimers() }
+})
+
+it("keeps the line under a saved row's title empty until its words are here again", async () => {
+  const el = await open(undefined, source, gmail, { type: "feed", items: [mail(1, { under: true }), mail(2)] })
+  const lines = (id: string) => el.querySelectorAll(`[data-item="${id}"] p`).length
+  expect(lines("f1")).toBe(lines("f2") + 1)
 })
 
 it("reads in one order with his day beside it, and shows each thing once", async () => {

@@ -104,9 +104,9 @@ function ToDo({ go, own, held, limit = Infinity }: { go: (view: View) => void; o
         {rows.length > 0 && (
           <ul aria-label={`Next ${total - later} of ${total} to-dos with a due date`}>
             <AnimatePresence initial={false}>
-              {rows.map(({ t, live, held, ...row }, i) => (
+              {rows.map(({ t, live, held, ...row }) => (
                 <MovingRow as="li" key={(row.onPress ? "issue:" : "task:") + t.id} data-live={live || undefined}>
-                  {held ? <HeldToDo held={held} first={!rows.slice(0, i).some((r) => r.held)} /> : <TaskRow t={t} {...row} />}
+                  {held ? <HeldToDo held={held} /> : <TaskRow t={t} {...row} />}
                 </MovingRow>
               ))}
             </AnimatePresence>
