@@ -53,7 +53,7 @@ export const ThreadItem = memo(function ThreadItem({ thread, place, route, child
   const rich = Boolean(thread.project)
   const said = loud ? thread.step ?? (active ? undefined : stateWords.failed) : undefined
   return (
-    <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg [contain-intrinsic-size:auto_30px] [content-visibility:auto] py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", child && "pl-7")}>
+    <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg [content-visibility:auto] py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", said || rich ? "[contain-intrinsic-size:auto_35px]" : "[contain-intrinsic-size:auto_20px]", child && "pl-7")}>
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
       <Face agent={agentOf(work, thread.agent)} size={child ? 15 : 18} className="relative mt-px" />
       <span className="relative min-w-0 flex-1">

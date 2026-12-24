@@ -1,6 +1,7 @@
 import { Check, CircleAlert, FileDiff, MessageSquarePlus, Square } from "lucide-react"
 import { memo, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { rest } from "@/lib/rest"
 import { room } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { live, type Spent, type Thread } from "@/work/model"
@@ -60,7 +61,7 @@ const Node = memo(function Node({ thread: t, team, group, controls }: Shown) {
   const stopping = t.stopping && active
   const stopLabel = group ? "Stop group" : "Stop"
   return (
-    <article data-state={t.state} className="agent-node rounded-2xl border bg-card p-3 shadow-xs">
+    <article ref={rest} data-state={t.state} className="agent-node rounded-2xl border bg-card p-3 shadow-xs">
       <div className="flex items-center gap-2">
         <Face agent={agent} size={26} className={t.state === "running" ? "face-work" : ""} />
         <span className="min-w-0 flex-1 truncate text-body font-semibold">{agent?.name}</span>

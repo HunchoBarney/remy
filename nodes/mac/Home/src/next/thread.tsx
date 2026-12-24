@@ -149,13 +149,12 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const said = shown(entries, work)?.filter((e) => e.kind !== "request" || !on || !onCard(phone, id))
   const last = said?.at(-1)
-  const earlier = more ? source.earlier?.(id) : undefined
   /** Keeps what he is reading where it is while older lines arrive above it. */
   const back = async () => {
     const el = log.current!
     const from = el.scrollHeight - el.scrollTop
     following.current = false
-    await earlier!().catch(() => undefined)
+    await source.earlier?.(id)?.().catch(() => undefined)
     requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - from })
   }
   return (
@@ -185,7 +184,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className={cn("mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4", onlyRemy(thread, entries) && "talk-remy")}>
-                {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
+                {more && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!said ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : said.map((entry, i) => {
                   const before = said[i - 1]
                   const mine = "agent" in entry ? entry.agent : undefined

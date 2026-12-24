@@ -24,7 +24,7 @@ import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
 import type { About } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
-import { useAlerts } from "./alerts"
+import { Alerts } from "./alerts"
 import { Bots, BotsSide } from "./bots"
 import { Bar } from "./bar"
 import { Issues } from "./code/issues"
@@ -137,7 +137,6 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     focusAsk(box)
     return true
   }, [client, route, store])
-  useAlerts(route)
   useNativeViews(native, route, place, Boolean(mail))
   const { link, confirms } = useRemyState()
   const [feedback, setFeedback] = useState(false)
@@ -225,6 +224,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const spring = reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.32, bounce: 0 }
   return (
     <FaceOnce value>
+    <Alerts route={route} />
     <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
       {dither && <HomeDither palette={areaInfo(place.area).palette} />}
       {!native && <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>{["#FF5F57", "#FEBC2E", "#28C840"].map((c) => <span key={c} className="size-3 rounded-full shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" style={{ background: c }} />)}</span>}
