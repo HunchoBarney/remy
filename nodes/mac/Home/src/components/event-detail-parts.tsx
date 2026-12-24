@@ -4,6 +4,7 @@ import * as React from "react";
 import * as ReactDOM from "react-dom";
 
 import type { CalEvent } from "@/bridge/types";
+import type { Words } from "@/bridge/words";
 import { cn } from "@/lib/utils";
 
 export const HomeEventDetails = React.createContext<{
@@ -11,7 +12,20 @@ export const HomeEventDetails = React.createContext<{
   /** It can't be saved without a connection: a stored event is then read-only */
   offline: (event: object) => boolean;
   guests: (eventId: string) => CalEvent["attendees"];
+  /** Where what is typed into an event waits until the event has it */
+  words?: Words;
 } | null>(null);
+
+const never = () => () => {};
+
+/** What he typed into a field of a stored event that the event doesn't have yet, there again after the window closes. */
+export function useEventWords(event: { id: string }, field: string) {
+  const words = React.useContext(HomeEventDetails)?.words;
+  const place = `event:${event.id}:${field}`;
+  const get = () => words?.get<string>(place);
+  const keep = (text: string | undefined) => words?.set(place, text);
+  return [React.useSyncExternalStore(words?.subscribe ?? never, get, get), keep] as const;
+}
 
 /** Main text: values, the title, the header's kind */
 export const EVENT_DETAIL_TEXT_CLASS = "text-calendar-detail-foreground";

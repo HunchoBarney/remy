@@ -429,3 +429,36 @@ test("what Home sent is remembered through Undo, and while another mailbox is re
   await removed.box.sendNow(mail);
   assert.deepEqual([removed.sends(), removed.box.items()[0].state], [0, "sent"]);
 });
+
+test("a message he pressed Send on before Home closed says it went for as long as Home keeps his words, and never goes twice", (t) => {
+  const DAY = 24 * 60 * 60_000;
+  const mail = (key: string): MailCompose => ({ key, account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" });
+  let clock = 10_000_000, sends = 0;
+  const sql = memorySql();
+  const box = new MailOutbox(sql, { deliver: async () => { sends++; return "t"; }, sent: async () => undefined, unclear: () => false, gone: async () => {}, reason: () => "", changed: () => {}, wake: () => {} }, () => clock);
+  t.after(() => { for (const timer of (box as any).timers.values()) clearTimeout(timer); });
+  return (async () => {
+    await box.sendNow(mail("went"));
+    box.hold(mail("back"), 30_000);
+    box.undo("back");
+    clock += 90 * DAY;
+    assert.deepEqual(box.items(), []);
+    assert.deepEqual(box.spent(["went", "back", "never", 3]), ["went"]);
+    assert.doesNotMatch(JSON.stringify(sql.exec("SELECT * FROM mail_outbox").toArray()), /Noon|priya/);
+    await box.sendNow(mail("went"));
+    assert.equal(sends, 1);
+    clock += 11 * DAY;
+    box.items();
+    assert.deepEqual(sql.exec("SELECT key FROM mail_outbox").toArray(), []);
+  })();
+});
+
+test("the outbox and a Send say which messages already went", async () => {
+  const { ask, send, rest, sql } = setup();
+  await send();
+  await rest();
+  sql.exec("UPDATE mail_outbox SET at = at - 3600000");
+  assert.deepEqual(await ask({ type: "mail.outbox", keys: ["compose-1", "other"] }), { type: "mail.outbox", id: "1", items: [], spent: ["compose-1"] });
+  assert.deepEqual(await send(), { type: "mail.outbox", id: "1", items: [], spent: ["compose-1"] });
+  assert.equal((await ask({ type: "mail.outbox" })).spent, undefined);
+});

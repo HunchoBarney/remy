@@ -18,6 +18,7 @@ import { useClient, useRemyState } from "@/state"
 import { toDoList } from "./add-todo"
 import { reveal } from "./connection-notice"
 import { InlineError } from "./inline-error"
+import { useWords } from "@/hooks/use-words"
 
 const pill = "rounded-full px-3.5 active:scale-[0.97]"
 
@@ -114,7 +115,7 @@ export function FollowUps({ call }: { call: PhoneCall }) {
 /** What the other side asked, with a box to answer it before the time runs out. */
 function Question({ call, question, now }: { call: PhoneCall; question: PhoneQuestion; now: number }) {
   const { line, busy, errors, ready } = usePhone()
-  const [text, setText] = useState(() => line.typing.get(question.id) ?? "")
+  const [text = "", setText] = useWords<string>("answer:" + question.id)
   const [sent, setSent] = useState("")
   const target = `reply-${question.id}`
   const answer = question.answer ?? sent
@@ -122,7 +123,7 @@ function Question({ call, question, now }: { call: PhoneCall; question: PhoneQue
   const send = async (event: FormEvent) => {
     event.preventDefault()
     const reply = text.trim()
-    if (reply && open && ready && await line.reply(call.id, question.id, reply)) setSent(reply)
+    if (reply && open && ready && await line.reply(call.id, question.id, reply)) (setSent(reply), setText(undefined))
   }
   return (
     <div className="mt-2.5 rounded-[10px] bg-muted/60 px-3 py-2.5">
@@ -134,7 +135,7 @@ function Question({ call, question, now }: { call: PhoneCall; question: PhoneQue
         : !open ? <p className="mt-1 text-small text-muted-foreground">Not answered in time</p>
         : (
           <form onSubmit={send} className="mt-2 flex gap-2">
-            <Input value={text} onChange={(event) => { setText(event.target.value); line.typing.set(question.id, event.target.value) }} maxLength={300} aria-label={`Answer: ${question.text}`} placeholder="Answer" autoComplete="off" className="h-7 bg-background text-[13px]" />
+            <Input value={text} onChange={(event) => setText(event.target.value || undefined)} maxLength={300} aria-label={`Answer: ${question.text}`} placeholder="Answer" autoComplete="off" className="h-[26px] bg-background text-[13px]" />
             <Button type="submit" size="sm" className={pill} disabled={!text.trim() || !ready || busy[target]}>{busy[target] ? "Sending…" : "Send"}</Button>
           </form>
         )}

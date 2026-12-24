@@ -5,6 +5,8 @@ import { MovingRow } from "@/components/moving-row"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
+import { useWords } from "@/hooks/use-words"
+import { useClient } from "@/state"
 import type { Question, Request } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
 import { agentOf, BotFace, useMinute } from "./bits"
@@ -14,9 +16,8 @@ import { type Route } from "./route"
 const field = "h-[26px] min-w-32 flex-1 rounded-full bg-muted/60 px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 
 /** One question with choices is answered by the choice. Anything more is filled in and sent together, since the core takes every answer at once. */
-function Questions({ questions, only, answer, after }: { questions: Question[]; only?: string; answer: (answers: Record<string, string[]>) => void; after?: ReactNode }) {
-  const [chosen, setChosen] = useState<Record<string, string[]>>({})
-  const [typed, setTyped] = useState<Record<string, string>>({})
+function Questions({ place, questions, only, answer, after }: { place: string; questions: Question[]; only?: string; answer: (answers: Record<string, string[]>) => void; after?: ReactNode }) {
+  const [{ chosen, typed } = { chosen: {}, typed: {} }, setFilled] = useWords<{ chosen: Record<string, string[]>; typed: Record<string, string> }>(place)
   const quick = questions.length === 1 && !questions[0].several && questions[0].options
   const own = (q: Question) => !q.options || q.open
   const answers = Object.fromEntries(questions.map((q) => {
@@ -27,8 +28,10 @@ function Questions({ questions, only, answer, after }: { questions: Question[]; 
   const pick = (q: Question, option: string) => {
     if (quick) return answer({ [q.id]: [option] })
     const now = chosen[q.id] ?? []
-    setChosen({ ...chosen, [q.id]: q.several ? (now.includes(option) ? now.filter((o) => o !== option) : [...now, option]) : [option] })
-    if (!q.several) setTyped({ ...typed, [q.id]: "" })
+    setFilled({
+      chosen: { ...chosen, [q.id]: q.several ? (now.includes(option) ? now.filter((o) => o !== option) : [...now, option]) : [option] },
+      typed: q.several ? typed : { ...typed, [q.id]: "" },
+    })
   }
   return (
     <form className="mt-2.5 space-y-2.5" onSubmit={(e) => { e.preventDefault(); if (complete) answer(answers) }}>
@@ -37,7 +40,7 @@ function Questions({ questions, only, answer, after }: { questions: Question[]; 
           {q.text !== only && <legend className="mb-1.5 text-body text-pretty">{q.text}</legend>}
           <div className="flex flex-wrap items-center gap-1.5">
             {q.options?.map((o, i) => <Button key={o} type="button" size="sm" variant={quick ? (i ? "pill" : "default") : answers[q.id].includes(o) ? "default" : "pill"} aria-pressed={quick ? undefined : answers[q.id].includes(o)} className="h-auto min-h-[26px] max-w-full rounded-full px-3 py-1 text-left whitespace-normal" onClick={() => pick(q, o)}>{o}</Button>)}
-            {own(q) && <input aria-label={q.options ? "Something else" : q.text} placeholder={q.options ? "Something else" : "Your answer"} value={typed[q.id] ?? ""} onChange={(e) => setTyped({ ...typed, [q.id]: e.target.value })} className={field} />}
+            {own(q) && <input aria-label={q.options ? "Something else" : q.text} placeholder={q.options ? "Something else" : "Your answer"} value={typed[q.id] ?? ""} onChange={(e) => setFilled({ chosen, typed: { ...typed, [q.id]: e.target.value } })} className={field} />}
             {quick && !Object.values(typed).some((t) => t.trim()) && after}
           </div>
         </fieldset>
@@ -51,12 +54,17 @@ function Questions({ questions, only, answer, after }: { questions: Question[]; 
 export function useRequestCards(requests: Request[], route: Route, className = "pb-2"): ReactNode {
   const { loading } = useWork()
   const [gone, setGone] = useState(!requests.length)
-  // What was there when the page loaded is just there. A later one makes room for itself, the first one too.
+  // What was there when he opened the page or the list is just there. A later one makes room for itself, the first one too.
   const [ready, setReady] = useState(false)
+  const [first, setFirst] = useState(false)
   useEffect(() => { if (!loading) setReady(true) }, [loading])
-  if (gone && requests.length) setGone(false)
+  useEffect(() => setFirst(false), [first])
+  if (gone && requests.length) {
+    setGone(false)
+    setFirst(ready)
+  }
   return gone ? null : (
-    <AnimatePresence initial={ready} onExitComplete={() => setGone(!requests.length)}>
+    <AnimatePresence initial={first} onExitComplete={() => setGone(!requests.length)}>
       {requests.map((r) => <MovingRow key={r.id}><div className={className}><RequestCard request={r} route={route} /></div></MovingRow>)}
     </AnimatePresence>
   )
@@ -66,11 +74,12 @@ export function useRequestCards(requests: Request[], route: Route, className = "
 export function RequestCard({ request, route, inThread }: { request: Request } & ({ route: Route; inThread?: boolean } | { route?: undefined; inThread: true })) {
   const work = useWork()
   const { run, edit } = useStore()
+  const { words } = useClient()
   const now = useMinute()
   const agent = agentOf(work, request.agent)
   const thread = work.threads.find((t) => t.id === request.thread)
   const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
-  const open: ReactNode = !inThread && thread && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.open(thread)}>Open</Button>
+  const open: ReactNode = !inThread && thread && <Button type="button" size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.open(thread)}>Open</Button>
   return (
     <article aria-label={request.title} className="rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
       <div className="flex items-center gap-2 text-small text-muted-foreground">
@@ -82,7 +91,7 @@ export function RequestCard({ request, route, inThread }: { request: Request } &
       <p className="mt-1.5 text-body font-medium text-pretty">{request.title}</p>
       {request.detail && <p className={cn("mt-1 text-body text-pretty text-muted-foreground", request.kind === "send" && "rounded-lg bg-muted/60 px-2.5 py-1.5 text-foreground/85", request.kind === "command" && "font-mono text-small wrap-anywhere")}>{request.detail}</p>}
       {request.mail ? <RequestMail request={request} /> : !!request.facts?.length && <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-2.5 py-2 text-body">{request.facts.map((f, i) => <div key={i} className="contents"><dt className="text-muted-foreground">{f.label}</dt><dd className={cn("max-h-48 overflow-y-auto whitespace-pre-wrap wrap-anywhere", request.kind === "command" && "font-mono text-small")}>{f.value}</dd></div>)}</dl>}
-      {request.questions ? <Questions questions={request.questions} only={request.title} answer={(answers) => void run({ type: "request.answer", request: request.id, answers })} after={open} /> : request.closed ? (
+      {request.questions ? <Questions place={"answer:" + request.id} questions={request.questions} only={request.title} answer={(answers) => void run({ type: "request.answer", request: request.id, answers }).then((taken) => { if (taken) words.set("answer:" + request.id, undefined) })} after={open} /> : request.closed ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {request.edited !== undefined && <Button size="sm" className="rounded-full px-3.5" onClick={() => void navigator.clipboard?.writeText(request.edited ?? "").then(() => toast("Copied"), () => toast.error("Couldn’t copy that"))}>Copy</Button>}
           <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => edit(request)}>Dismiss</Button>

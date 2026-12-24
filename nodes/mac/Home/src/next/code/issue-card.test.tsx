@@ -25,7 +25,7 @@ beforeEach(async () => {
   root = createRoot(el)
   await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source, vi.fn())}><Issues route={route} container={el} /></WorkProvider></RemyProvider></TooltipProvider>))
 })
-afterEach(() => { act(() => root.unmount()); document.body.innerHTML = "" })
+afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; localStorage.clear() })
 
 const open = (id?: string) => act(async () => route.go({ area: "code", page: "issues", id }))
 /** To another issue and shut, so the card he comes back to is a new one. */

@@ -1568,6 +1568,11 @@ interface CalendarProviderBaseProps<
    * calendar; `false` drafts it here
    */
   takeDraft?: (event: CalendarEvent) => boolean;
+  /**
+   * The event being created, each time what was typed into it changes, and
+   * `null` once it is stored or thrown away
+   */
+  onDraftEdit?: (event: CalendarEvent | null) => void;
   children?: React.ReactNode;
 }
 

@@ -22,7 +22,7 @@ const told = vi.hoisted(() => vi.fn())
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: told }), Toaster: () => null }))
 
 let root: Root | undefined
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; told.mockClear(); vi.restoreAllMocks() })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); told.mockClear(); vi.restoreAllMocks() })
 
 /** Work that says where his words would go, and can gain a conversation he started by voice. */
 class Heard extends MockWork {

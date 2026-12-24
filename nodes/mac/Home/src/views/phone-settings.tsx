@@ -14,6 +14,7 @@ import { clock as timeOf } from "@/lib/format"
 import { callTitle, callWhen, outcomeText, over, pinProblem, readNumber, showNumber, US_ONLY } from "@/lib/phone"
 import { cn } from "@/lib/utils"
 import { Group, Row } from "./settings"
+import { useWords } from "@/hooks/use-words"
 
 const small = "shrink-0 rounded-full px-2.5"
 const field = "h-7 rounded-md border bg-background px-2 text-[12.5px] tabular outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
@@ -115,12 +116,13 @@ function TextRow({ label, name, hint, value, suggested = "", note, read, primary
   inputProps?: React.ComponentProps<"input">
 }) {
   const { line, ready } = usePhone()
-  const [open, setOpen] = useState(false)
-  const [text, setText] = useState("")
-  const [checked, setChecked] = useState(false)
-  const id = useId()
   const number = name !== "owner_name"
   const show = (raw: string) => (number ? showNumber(raw) : raw)
+  const [open, setOpen] = useState(false)
+  const [typing, setText] = useWords<string>("phone:" + name)
+  const text = typing ?? (value || suggested ? show(value ?? suggested) : "")
+  const [checked, setChecked] = useState(false)
+  const id = useId()
   const shown = value && show(value)
   const answer = read(text)
   const wrong = checked && "problem" in answer ? answer.problem : undefined
@@ -133,11 +135,13 @@ function TextRow({ label, name, hint, value, suggested = "", note, read, primary
     <>
       <Row label={label} hint={hint}>
         {shown && <span className="max-w-[45%] min-w-0 truncate text-[12.5px] text-muted-foreground tabular" title={shown}>{shown}</span>}
-        <Button size="xs" variant={primary ? "default" : "pill"} className={small} disabled={!ready} aria-label={`${label}: ${value ? "change" : "add"}`} onClick={() => { setText(show(value ?? suggested)); setChecked(false); setOpen(true) }}>{value ? "Change…" : "Add…"}</Button>
+        <Button size="xs" variant={primary ? "default" : "pill"} className={small} disabled={!ready} aria-label={`${label}: ${value ? "change" : "add"}`} onClick={() => { setChecked(false); setOpen(true) }}>{value ? "Change…" : "Add…"}</Button>
       </Row>
       <Form open={open} close={() => setOpen(false)} title={label} note={note} target={`set-${name}`} valid={Boolean(text.trim())} submit={async () => {
         setChecked(true)
-        return "value" in answer && line.save({ [name]: answer.value } as PhoneChanges)
+        const saved = "value" in answer && await line.save({ [name]: answer.value } as PhoneChanges)
+        if (saved) setText(undefined)
+        return saved
       }}>
         <Input autoFocus value={text} onChange={(event) => typed(event.target)} aria-label={label} aria-invalid={Boolean(wrong) || undefined} aria-describedby={wrong ? id : undefined} autoComplete="off" {...inputProps} />
         <Problem id={id}>{wrong}</Problem>
