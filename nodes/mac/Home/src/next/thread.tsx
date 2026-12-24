@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState } from "react"
+import { Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
 import { LiveCalls } from "@/components/live-calls"
 import { Button } from "@/components/ui/button"
@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread, type Work } from "@/work/model"
 import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, useToday } from "./bits"
+import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, statusOf, useToday } from "./bits"
 import { NextStep, useHere } from "./code/here"
 import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
@@ -42,7 +42,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
           <span className="min-w-0 flex-1">
             <span className="block truncate text-body font-medium">{t.title}</span>
             <span className="flex items-center gap-1.5 truncate text-small text-muted-foreground">
-              {t.state && <Dot state={t.state} />}<span className="truncate">{t.step ?? (t.state && stateWords[t.state])}</span>
+              {t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span>
             </span>
           </span>
           {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
@@ -54,7 +54,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   )
 }
 
-export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
+export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
   if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
   if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
@@ -91,7 +91,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
       </div>
     </div>
   )
-}
+})
 
 /** Whether every word in it besides his is Remy's, so nothing has to say whose they are. */
 export const onlyRemy = (thread?: Thread, entries?: readonly Entry[]) => (!thread || thread.agent === "remy") && !entries?.some((e) => "agent" in e && e.agent !== "remy")
@@ -100,15 +100,15 @@ export const onlyRemy = (thread?: Thread, entries?: readonly Entry[]) => (!threa
 export const shown = (entries: Entry[] | undefined, work: Work) => entries?.filter((e) => e.kind !== "request" || work.requests.some((r) => r.id === e.request))
 
 /** When what follows was said, where the conversation starts or picks up again. */
-export function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
+export const Moment = memo(function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
   return before === undefined || apart(before, at) ? <p className="text-center text-meta text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
-}
+})
 
 /** What it is doing now, in its place in the conversation. */
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
   const agent = agentOf(useWork(), thread.agent)
   return (
-    <div aria-label={(agent?.name ?? "Remy") + " is working"} role="status" className="flex items-center gap-2.5">
+    <div aria-label={(agent?.name ?? "Remy") + (helpers || thread.state === "queued" ? " is waiting" : " is working")} role="status" className="flex items-center gap-2.5">
       <span className="talk-lead w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
       <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
       {thread.started_at && <Since from={thread.started_at} />}
@@ -123,7 +123,9 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const work = useWork()
   const stop = useStopThread()
   const entries = useEntries(id)
-  const { source } = useStore()
+  const { source, subscribe } = useStore()
+  const before = () => Boolean(source.earlier?.(id))
+  const more = useSyncExternalStore(subscribe, before, before)
   const thread = work.threads.find((t) => t.id === id)
   const today = useToday()
   const { on, phone } = usePhone()
@@ -147,13 +149,12 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const said = shown(entries, work)?.filter((e) => e.kind !== "request" || !on || !onCard(phone, id))
   const last = said?.at(-1)
-  const earlier = source.earlier?.(id)
   /** Keeps what he is reading where it is while older lines arrive above it. */
   const back = async () => {
     const el = log.current!
     const from = el.scrollHeight - el.scrollTop
     following.current = false
-    await earlier!().catch(() => undefined)
+    await source.earlier?.(id)?.().catch(() => undefined)
     requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - from })
   }
   return (
@@ -183,7 +184,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className={cn("mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4", onlyRemy(thread, entries) && "talk-remy")}>
-                {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
+                {more && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!said ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : said.map((entry, i) => {
                   const before = said[i - 1]
                   const mine = "agent" in entry ? entry.agent : undefined
@@ -196,7 +197,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           </div>
           <div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-1 pb-4">
             {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={pane && names[pane]} show={(next, from) => toggle(paneOf[next], from)} />}
-            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
+            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : thread.state === "needs_you" && !thread.started_at ? "Add something before it starts" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>
         </section>
         {pane && <WorkPane thread={thread} here={here} pane={pane} show={setPane} close={() => { setPane(undefined); requestAnimationFrame(() => opener.current?.focus()) }} />}

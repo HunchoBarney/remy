@@ -103,6 +103,8 @@ import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequ
 import { GitHubApp, type GitHubMessage, type GitHubStatus, type GitHubStep } from "./github.ts";
 import { type GitHubEnv, gitHubRoute, gitHubStep } from "./github-pages.ts";
 import { ACCOUNT as GITHUB_ACCOUNT, type GitHubGuard, withGitHub } from "./github-tools.ts";
+import { Whoop, type WhoopMessage, type WhoopStep } from "./whoop.ts";
+import { type WhoopEnv, whoopRoute, whoopStep } from "./whoop-pages.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { CONTESTED_YES, checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
@@ -122,7 +124,7 @@ import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAIL
 
 setTracingDisabled(true);
 
-interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, PhoneEnv, GitHubEnv {
+interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, PhoneEnv, GitHubEnv, WhoopEnv {
   /** The owner's phone line (src/phone/), one object apart from his home so a call's sound never waits on it. */
   PHONE_LINE?: DurableObjectNamespace<PhoneLine>;
   HOME: DurableObjectNamespace<Home>;
@@ -280,6 +282,7 @@ const RECEIPT_FRAMES = new Set<string>(["request.reserve", "request.status", "re
 type Inbound =
   | ReceiptMessage
   | GitHubMessage
+  | WhoopMessage
   | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; appOnly?: boolean; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "request.resume"; id: string }
   | { type: "resume.run"; id: string; offer: string; source?: unknown }
@@ -695,7 +698,7 @@ const OPEN_WINDOW = new Set<string>([
   "task.errand", "task.help",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
-const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "runners.invite", "runners.remove", "billing.open", "github.status", "github.connect", "github.disconnect", "github.token"]);
+const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "runners.invite", "runners.remove", "billing.open", "github.status", "github.connect", "github.disconnect", "github.token", "whoop.status", "whoop.connect", "whoop.disconnect", "whoop.day"]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 const BACKGROUND_TIER = /\bagents?\b|\bin the background\b/i;
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -891,6 +894,7 @@ export default {
       if (setup) return new Response(setup.script, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
     }
     if (env.GITHUB_APP === "on" && pathname.startsWith("/v1/github/")) return gitHubRoute(request, () => env.HOME.get(env.HOME.idFromName(OWNER)));
+    if (env.WHOOP === "on" && pathname.startsWith("/v1/whoop/")) return whoopRoute(request, () => env.HOME.get(env.HOME.idFromName(OWNER)));
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
       let result: ConnectResult;
@@ -1631,6 +1635,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private removingConnection?: string;
   private connectionRevision = 0;
   private gitHubApp?: GitHubApp;
+  private whoopLink?: Whoop;
   private readonly mailConnectScan = new MailConnectScan(this.ctx.storage);
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
@@ -1816,8 +1821,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Whether `ws` is the owner's Mac, on a proven device key and still signed in here. */
   private gitHubMac(ws: WebSocket): boolean {
-    const { home, kind, keyed, node, appOnly } = attached(ws);
-    return this.gitHub(home) !== undefined && kind === "mac" && keyed === true && !!node && !appOnly && !this.wiped && !(ws.readyState >= 2)
+    return this.gitHub(attached(ws).home) !== undefined && !attached(ws).appOnly && this.provenMac(ws);
+  }
+
+  private provenMac(ws: WebSocket): boolean {
+    const { kind, keyed, node } = attached(ws);
+    return kind === "mac" && keyed === true && !!node && !this.wiped && !(ws.readyState >= 2)
       && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && this.ctx.getWebSockets().includes(ws);
   }
 
@@ -1853,6 +1862,31 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private gitHubMacGone(node: string | undefined, home: string | undefined): void {
     const gone = node && this.gitHubKept(home)?.macGone(node);
     if (gone) this.ctx.waitUntil(gone.catch((error) => console.error(JSON.stringify({ event: "github_mac_gone_failed", error: error instanceof Error ? error.name : "error" }))));
+  }
+
+  /** The owner's WHOOP (src/whoop.ts), or undefined while its switch is off. */
+  private whoop(home: string | undefined): Whoop | undefined {
+    return this.env.WHOOP === "on" ? this.whoopKept(home) : undefined;
+  }
+
+  /** The same with the switch off too, to finish ending a sign-in it made while it was on. */
+  private whoopKept(home: string | undefined): Whoop | undefined {
+    if ((this.env.WHOOP !== "on" && !this.env.WHOOP_CLIENT_SECRET) || home !== OWNER || !this.env.BRAIN_URL) return undefined;
+    return this.whoopLink ??= new Whoop({
+      sql: this.ctx.storage.sql, base: this.env.BRAIN_URL, id: this.env.WHOOP_CLIENT_ID, secret: this.env.WHOOP_CLIENT_SECRET,
+      changed: (status) => { for (const ws of this.ctx.getWebSockets()) if (this.whoopMac(ws)) this.pushToSocket(ws, JSON.stringify({ type: "whoop", ...status })); },
+      schedule: () => this.ctx.waitUntil(this.schedule()),
+    });
+  }
+
+  private whoopMac(ws: WebSocket): boolean {
+    return this.whoop(attached(ws).home) !== undefined && this.provenMac(ws);
+  }
+
+  /** A page of the WHOOP sign-in, from the Worker. */
+  async whoopPage(name: string, query: Record<string, string>, cookie?: string): Promise<WhoopStep> {
+    const whoop = this.wiped ? undefined : this.whoop(OWNER);
+    return whoop ? whoopStep(whoop, name, query, cookie) : { say: "WHOOP isn't ready yet." };
   }
 
   /** Repeat sign-ins are settled one at a time, so two of an address never delete each other and a replay waits its turn. */
@@ -3164,6 +3198,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const github = this.gitHubKept(home);
     await github?.disconnect();
     if (github?.nextSweep() !== undefined) throw new Error("GitHub sign-in not revoked yet");
+    const whoop = this.whoopKept(home);
+    await whoop?.disconnect();
+    if (whoop?.nextSweep() !== undefined) throw new Error("WHOOP sign-in not revoked yet");
     if (this.outlookRevocation || this.outlookLinkRequests.size || this.outlookLinks.list().length
         || await this.ctx.storage.get<string>(OUTLOOK_ENROLLED)) await this.disconnectOutlookMail(home, audit);
     this.memory = undefined;
@@ -3249,6 +3286,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.core().agents!.tick();
     }
     await this.gitHubKept(await this.ctx.storage.get<string>("homeName"))?.sweep();
+    await this.whoopKept(await this.ctx.storage.get<string>("homeName"))?.sweep();
     await this.schedule();
   }
 
@@ -3353,7 +3391,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
       expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity,
-      this.gitHubKept(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
+      this.gitHubKept(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity, this.whoopKept(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
     // What the core needs may have come sooner while this looked at the rest.
     const at = Math.min(next, this.hasCore() ? this.core().agents!.next() : Infinity);
     if (!Number.isFinite(at)) return;
@@ -4029,6 +4067,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
+        if (this.whoopMac(ws)) controls.push("whoop");
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, CORE_CONTACTS, "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
@@ -4421,6 +4460,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "github.connect":
       case "github.disconnect":
       case "github.token":
+      case "whoop.status":
+      case "whoop.connect":
+      case "whoop.disconnect":
+      case "whoop.day":
       case "feed.get":
       case "feed.act":
       case "feed.draft":
@@ -4468,6 +4511,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "runners.remove":
       case "devices.join.answer":
         if (message.type.startsWith("github.") && !this.gitHub(attached(ws).home)) break;
+        if (message.type.startsWith("whoop.") && !this.whoop(attached(ws).home)) break;
         if (!(await this.allow("window"))) {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           break;
@@ -5110,6 +5154,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             .catch((error) => console.error(JSON.stringify({ event: "github_old_connection_kept", error: error instanceof ComposioError ? error.summary : "error" })));
         }
         return send(await github.answer(message, { node, live }));
+      }
+      case "whoop.status":
+      case "whoop.connect":
+      case "whoop.disconnect":
+      case "whoop.day": {
+        const whoop = this.whoop(home);
+        const live = () => attached(ws).node === node && attached(ws).home === home && this.whoopMac(ws);
+        if (!whoop || !live() || (message.type !== "whoop.status" && !(await this.admitted(ws, true))) || !live()) throw new Refusal("Reconnect this Mac to use WHOOP.");
+        const reply = await whoop.answer(message, timeZone);
+        return live() ? send(reply) : undefined;
       }
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });

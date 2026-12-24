@@ -1,5 +1,5 @@
 import { AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
-import { useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -13,12 +13,12 @@ import { Home, type OwnToDo } from "@/views/home"
 import { Inbox } from "@/views/inbox"
 import type { View } from "@/shell"
 import { useRun, useStore, useWork } from "@/work/store"
-import { closed, live, type IssueState } from "@/work/model"
+import { atWork, closed, live, type IssueState } from "@/work/model"
 import { isTask } from "@/work/from-core"
 import { hasTime } from "@/lib/format"
 import { Ask } from "./ask"
 import { Issues, matching } from "./code/issues"
-import { agentOf, Dot, Face, Since, useMinute } from "./bits"
+import { agentOf, Dot, Face, Since, statusOf, useMinute } from "./bits"
 import { useNeeds } from "./calls"
 import { DidView, Done } from "./did"
 import { Reminders, useClockAt } from "./reminders"
@@ -73,9 +73,9 @@ function NewChat({ route }: { route: Route }) {
       <div className="w-full max-w-[640px]">
         <h2 className="mb-4 text-center text-display font-semibold">What needs doing?</h2>
         <Ask place="new" autoFocus onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />
-        {active.length > 0 && <section aria-label="Working now" className="mt-8">
-          <h3 className="mb-1 px-2.5 text-small font-semibold">Working now</h3>
-          {active.map((t) => <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, t.agent)} size={20} /><span className="min-w-0 shrink truncate font-medium">{t.title}</span><span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.step}</span><Dot state={t.state!} /></button>)}
+        {active.length > 0 && <section aria-label="In progress" className="mt-8">
+          <h3 className="mb-1 px-2.5 text-small font-semibold">In progress</h3>
+          {active.map((t) => <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, t.agent)} size={20} /><span className="min-w-0 shrink truncate font-medium">{t.title}</span><span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{statusOf(t)}</span><Dot state={t.state!} /></button>)}
         </section>}
       </div>
     </div>
@@ -99,7 +99,7 @@ function NeedsPage({ route }: { route: Route }) {
     return () => clearTimeout(timer)
   }, [reading, late])
   return (
-    <div className="@container/view h-full overflow-y-auto">
+    <div className="h-full overflow-y-auto">
       <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={phone || cards || reading ? <>{phone && <PhoneCards onGone={() => setPhone(false)} />}{(cards || reading) && <div className="px-3">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="mb-2 h-[62px] rounded-row" />)}{cards}</div>}</> : undefined} />
     </div>
   )
@@ -133,16 +133,16 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const rings = (t: OwnToDo) => !t.done && t.remind_at !== undefined && t.remind_at <= now
   const { requests, waiting } = useNeeds()
   const cards = useRequestCards(requests, route)
-  const running = work.threads.filter((t) => t.state === "running")
+  const running = work.threads.filter((t) => (t.lost && t.state === "running") || atWork(work, t))
   return (
     <Home dayRight todos={own.filter((t) => !rings(t))} reminders={<Reminders due={own.filter(rings)} />} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
       decided={requests.length + waiting}
       decisions={cards}
       working={running.length ? running.map((t) => (
         <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
-          <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />
-          <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><TextShimmer as="span" duration={2} className="block truncate text-small">{t.step ?? "Working"}</TextShimmer></span>
-          {t.started_at && <Since from={t.started_at} />}
+          <Face agent={agentOf(work, t.agent)} size={26} className={t.lost ? undefined : "face-work"} />
+          <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span>{t.lost ? <span className="block truncate text-small text-muted-foreground">{statusOf(t)}</span> : <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(t) ?? "Working"}</TextShimmer>}</span>
+          {t.started_at && !t.lost && <Since from={t.started_at} />}
         </button>
       )) : null} />
   )
@@ -150,9 +150,10 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
 
 export function HomeArea({ route, preview, inbox, container }: { route: Route; preview?: ReactNode; /** Today's Inbox, when the Mail area is his Gmail. */ inbox?: ReactNode; container: HTMLElement | null }) {
   const place = useAreaPlace(route, "home")
+  const openCode = useCallback(() => route.go({ area: "code", page: "local" }), [route])
   if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "new") return <NewChat route={route} />
-  if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code", page: "local" })} /></div>
+  if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={openCode} /></div>
   if (place.page === "inbox" && inbox) return inbox
   if (place.page === "needs") return <NeedsPage route={route} />
   if (place.page === "todos") return <Issues todos route={route} container={container} />

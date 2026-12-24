@@ -34,9 +34,11 @@ const SAID: Record<Answer, string> = { yes: "Accepted", no: "Declined", maybe: "
 
 /** Sends his answer. `leaves`: the invite goes from the list as he presses, so a note says what happened. */
 export async function answerInvite(client: RemyClient, invite: Invite, answer: Answer, scope: "one" | "all", leaves = false) {
-  const now = performance.now()
-  if (now - pressed < DOUBLE_PRESS_MS) return false
-  pressed = now
+  if (leaves) {
+    const now = performance.now()
+    if (now - pressed < DOUBLE_PRESS_MS) return false
+    pressed = now
+  }
   const result = await client.invites.answer(invite, answer, scope)
   if (result && leaves) toast(result.unconfirmed ? `Sent your ${answer} to “${invite.title}”. Google Calendar hasn’t confirmed it.` : `${SAID[answer]} “${invite.title}”${scope === "all" ? ", every date" : ""}`)
   return Boolean(result)

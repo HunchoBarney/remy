@@ -56,7 +56,10 @@ export interface Thread {
   state?: RunState
   /** What it is doing this second, in a few words. */
   step?: string
+  /** Left out until it has started. */
   started_at?: number
+  /** Its computer is offline, so nobody knows how it goes. */
+  lost?: boolean
   /** The work a message to it reaches now. Left out while nothing has started. */
   run?: string
   /** Left out until every one of its runs is here. */
@@ -196,7 +199,7 @@ export interface Connection {
   allowed: Record<string, Access>
 }
 /** One thing an agent did, in one plain line. */
-export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string; state?: "done" | "failed" | "unconfirmed"; /** What it was about, to open it. */ item?: { kind: string; id?: string; url?: string } }
+export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string; /** The title of that conversation. */ task?: string; state?: "done" | "failed" | "unconfirmed"; /** What it was about, to open it. */ item?: { kind: string; id?: string; url?: string } }
 
 /** One message he sent to several tasks at once, and whether each has it. */
 export interface Told { id: string; at: number; /** The start of it. */ text: string; targets: { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }[] }
@@ -335,14 +338,23 @@ export type Command =
   | { type: "contact.update"; contact: string; set: ContactPatch; was: ContactSeen }
   | { type: "contact.delete"; contact: string }
   | { type: "contact.restore"; contact: string; was: ContactDraft }
-/** What a command came back with. `unconfirmed` names what it couldn't confirm. `undo` takes back what it did. */
-export interface Answer { id?: string; unconfirmed?: string[]; undo?: Command }
+/** What a command came back with. `unconfirmed` names what it couldn't confirm. `unreached`: Remy's servers gave a Stop no answer. `undo` takes back what it did. */
+export interface Answer { id?: string; unconfirmed?: string[]; unreached?: true; undo?: Command }
 /** What stays where the work runs and is fetched only when looked at. */
 export interface Workspace { patch?: string; terminal?: string }
 
 /** Whether this project has code to change, which only an agent that can code is ever started on. */
 export const cantCode = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && Boolean(agent?.no_code)
 export const live = (state?: RunState) => state === "running" || state === "queued" || state === "needs_you"
+/**
+ * Working this second: not on a computer that is offline, and not resting for helpers when none of them can go on.
+ * The core calls a run that rests running too, so one that works on while all its helpers wait isn't counted.
+ */
+export const atWork = (work: Work, t: Thread): boolean => {
+  if (t.state !== "running" || t.lost) return false
+  const helpers = childrenOf(work, t.id).filter((c) => !c.detached && live(c.state))
+  return !helpers.length || helpers.some((c) => c.state === "queued" || atWork(work, c))
+}
 /** Nothing left to do on it. */
 export const closed = (issue: Pick<Issue, "state">) => issue.state === "done" || issue.state === "canceled"
 /** Waiting for another issue. One that isn't here has been closed for a while. */

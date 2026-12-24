@@ -117,24 +117,25 @@ export const challenge = async (verifier: string) => base64url(new Uint8Array(aw
 export const hashed = (value: string) => sha256(`remy-github:${value}`);
 
 /**
- * Seals what GitHub gave the brain with AES-256-GCM under GITHUB_APP_KEY, a Worker secret, so a copy of the home's
+ * Seals what GitHub, or another connection, gave the brain with AES-256-GCM under a Worker secret, so a copy of the home's
  * storage alone opens nothing. `name` is bound in, so one sealed value can't stand in for another.
  */
 export class Vault {
   private key?: Promise<CryptoKey>;
   /** The key doesn't open what's stored: it was changed, or this is another Worker's. */
   wrong = false;
-  constructor(private readonly material: string | undefined) {}
+  /** `info` keeps each connection's key its own, even from the same secret; `setting` is that secret's name. */
+  constructor(private readonly material: string | undefined, private readonly info = "remy-github-app-v1", private readonly setting = "GITHUB_APP_KEY") {}
 
   get ready(): boolean {
     return (this.material?.trim().length ?? 0) >= 32;
   }
 
   private derived(): Promise<CryptoKey> {
-    if (!this.ready) return Promise.reject(new Error("GITHUB_APP_KEY isn't set"));
+    if (!this.ready) return Promise.reject(new Error(`${this.setting} isn't set`));
     const bytes = new TextEncoder();
     return this.key ??= crypto.subtle.importKey("raw", bytes.encode(this.material!.trim()), "HKDF", false, ["deriveKey"])
-      .then((raw) => crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: bytes.encode("remy-github-app-v1") }, raw, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
+      .then((raw) => crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: bytes.encode(this.info) }, raw, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
   }
 
   async seal(name: string, value: unknown): Promise<string> {

@@ -13,6 +13,7 @@ import { Mac } from "./lib/mac.mjs"
 import { makeModel } from "./lib/model.mjs"
 import { makeLive, makeTwilio } from "./lib/phone.mjs"
 import { makeServices } from "./lib/services.mjs"
+import { makeWhoop } from "./lib/whoop.mjs"
 
 const freePort = () => new Promise((done) => { const server = createSocket().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)) }) })
 
@@ -54,9 +55,9 @@ async function prepareCode({ folder, harness, ...options }, dir) {
 const NEXT = { CORE: "on", MAIL_VIEW: "on", MAIL_JUDGE: "on" }
 
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, phone: phoneOptions, brainVars, keysVars, owner = Boolean(phoneOptions) } = {}) {
-  // Remy calls stores only while they're open, so with a phone every part starts at the same hour of the same day.
-  if (phoneOptions) setClock()
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, phone: phoneOptions, whoop: whoopOn = false, brainVars, keysVars, owner = Boolean(phoneOptions) || whoopOn } = {}) {
+  // Remy calls stores only while they're open, and last night is over by late morning, so with either every part starts at the same hour of the same day.
+  if (phoneOptions || whoopOn) setClock()
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(cache, "home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(cache, "home") : buildHome())
@@ -64,8 +65,9 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const cloudPort = await freePort()
   const cloudURL = "http://127.0.0.1:" + cloudPort
   const phone = phoneOptions && await startPhone(cloudURL, phoneOptions === true ? {} : phoneOptions, log)
-  const services = await makeServices({ model, phone, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
-  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...phone?.brainVars, ...brainVars }, keysVars: { ...(phone ? { PHONE_LIVE: "on", LIVE_PER_MINUTE: "60" } : {}), ...keysVars }, phone: Boolean(phone) })
+  const whoop = whoopOn ? makeWhoop(cloudURL) : undefined
+  const services = await makeServices({ model, phone, whoop, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
+  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...phone?.brainVars, ...whoop?.brainVars, ...brainVars }, keysVars: { ...(phone ? { PHONE_LIVE: "on", LIVE_PER_MINUTE: "60" } : {}), ...keysVars }, phone: Boolean(phone) })
   const web = createServer(services.browser)
   await new Promise((done) => web.listen(0, "127.0.0.1", done))
   const webURL = "http://127.0.0.1:" + web.address().port
@@ -92,7 +94,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   }
   let mac = makeMac("mac", { port })
   const rig = {
-    dir, cloud, services, model, opened, panel, invite, phone, github: coding?.github, makeMac, get mac() { return mac }, get url() { return mac.url },
+    dir, cloud, services, model, opened, panel, invite, phone, whoop: whoop?.server, github: coding?.github, makeMac, get mac() { return mac }, get url() { return mac.url },
     onOpen: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     fault: (match, options) => { const one = { match, ...options }; services.faults.push(one); return () => services.faults.splice(services.faults.indexOf(one), 1) },
     /** Called before the Mac app quits, which takes its window with it. */

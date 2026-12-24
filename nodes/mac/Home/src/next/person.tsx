@@ -6,9 +6,9 @@ import type { Contact } from "@/lib/contacts"
 import { ago, dayLabel } from "@/lib/format"
 import { useClient } from "@/state"
 import { ContactsView } from "@/views/contacts"
-import { closed } from "@/work/model"
+import { closed, live } from "@/work/model"
 import { useWork } from "@/work/store"
-import { agentOf, Dot, Face, IssueGlyph, useMinute } from "./bits"
+import { agentOf, Dot, Face, IssueGlyph, statusOf, useMinute } from "./bits"
 import { newContact } from "./contact-edit"
 import { ContactForm } from "./contact-form"
 import { DidRow } from "./did"
@@ -57,7 +57,7 @@ function PersonMore({ person, route }: { person: Contact; route: Route }) {
     <div className="px-2.5 [&>section:first-child]:mt-0">
       <Part title="To-dos">{todos.map((i) => <Line key={i.id} lead={i.source ? <CircleDot className="size-4 text-muted-foreground" /> : <IssueGlyph state={i.state} />} title={i.title} end={i.due && dayLabel(i.due, now)} onClick={() => route.go(issuePlace(i))} />)}</Part>
       <Part title="With Remy">{[
-        ...threads.map((t) => <Line key={t.id} lead={<Face agent={agentOf(work, t.agent)} size={20} />} title={t.title} note={t.step} end={t.state && t.state !== "done" ? <Dot state={t.state} /> : ago(t.at, now)} onClick={() => route.go(threadPlace(t))} />),
+        ...threads.map((t) => <Line key={t.id} lead={<Face agent={agentOf(work, t.agent)} size={20} />} title={t.title} note={live(t.state) ? statusOf(t) : t.step} end={t.state && t.state !== "done" ? <Dot state={t.state} /> : ago(t.at, now)} onClick={() => route.go(threadPlace(t))} />),
         ...did.map((d) => <DidRow key={d.id} did={d} route={route} />),
       ]}</Part>
     </div>
