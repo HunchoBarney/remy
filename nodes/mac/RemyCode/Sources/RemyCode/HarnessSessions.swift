@@ -284,7 +284,7 @@ public actor HarnessSessions: CodeServing {
             await lost(helper)
         }
         if let auth = await helper.auth { follow(auth) }
-        guard await revokeSaved(on: helper), await stopSaved(on: helper) else { return }
+        guard await revokeSaved(on: helper), await stopSaved(on: helper) != nil else { return }
         beginUnsent()
         await openProjects(on: helper)
         await loadModels(on: helper)
@@ -685,8 +685,9 @@ public actor HarnessSessions: CodeServing {
         let mine = joined.map { all - $0..<all } ?? live.said.lastIndex { $0.text == text }.map { $0..<$0 + 1 } ?? 0..<0
         let at = mine.first.flatMap { live.said[$0].at } ?? Self.now()
         edit(id) { task in
-            for said in live.said[mine] {
-                if let i = task.steps.lastIndex(where: { $0.id == nil && $0.kind == .user && $0.text == said.text }) { task.steps.remove(at: i) }
+            // The conversation may have been read since, with them in it, and those that joined as one.
+            for said in Array(live.said[mine]) + (mine.count > 1 ? [HarnessStep(kind: .user, text: text, at: at)] : []) {
+                if let i = task.steps.lastIndex(where: { $0.kind == .user && $0.text == said.text && ($0.id == nil || ($0.at ?? "") >= (said.at ?? at)) }) { task.steps.remove(at: i) }
             }
         }
         // What was being started waits now, so the next turn isn't its first.

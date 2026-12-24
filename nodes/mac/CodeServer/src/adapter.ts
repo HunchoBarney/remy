@@ -61,6 +61,9 @@ const BEGIN_WAIT_MS = 60_000;
 const UNREAD_WAIT_MS = 10_000;
 const UNREAD_ANSWER_MS = 30_000;
 const T3_END_MS = 1_000;
+/** How long Stop everything waits for a task: one that only had messages waiting, and one that works, whose own Stop takes this long at most. */
+const HELD_STOP_MS = 10_000;
+const WORK_STOP_MS = 45_000;
 /** How long T3 may take to count what a turn used. */
 const COUNT_WAIT_MS = 3_000;
 const CHILDREN_STOP_CONFIRM_MS = 10_000;
@@ -82,6 +85,9 @@ interface SignInHold {
   readonly cancel: () => Promise<void>;
   readonly timer: NodeJS.Timeout;
 }
+
+/** The message is kept and may still run: it is no refusal, and asking again later says what became of it. */
+const UNSETTLED = "unsettled";
 
 const within = <A>(promise: Promise<A>, ms: number): Promise<A | undefined> =>
   new Promise((resolve) => {
@@ -1209,7 +1215,8 @@ export class Adapter {
       return await this.steerInto(harness, turn, sent, still);
     } catch (error) {
       // An error says that nothing happened. Without an answer, the next helper looks what did.
-      if (!this.shutdownResult) this.note(() => harness.overSent(threadId, sent));
+      const unsettled = error instanceof ProtocolError && error.extra.reason === UNSETTLED;
+      if (!this.shutdownResult && !unsettled) this.note(() => harness.overSent(threadId, sent));
       throw error;
     }
   }
@@ -1358,7 +1365,14 @@ export class Adapter {
   /** The answer to a message that an earlier helper got but couldn't answer. What that helper still owed him begins first. */
   private async alreadyHad(harness: Harness, task: Task, still: () => boolean, commandId: string | undefined): Promise<Handled | undefined> {
     const known = () => (commandId === undefined ? undefined : harness.state.command(commandId));
-    const begin = await this.adopt(harness, task);
+    let begin: Awaited<ReturnType<Adapter["adopt"]>>;
+    try {
+      begin = await this.adopt(harness, task);
+    } catch (error) {
+      // It runs once the engine can be asked, so this is no refusal.
+      if (commandId !== undefined && harness.had(commandId)) fail("unavailable", "It isn't known yet what became of this message.", { reason: UNSETTLED });
+      throw error;
+    }
     const now = harness.task(task.threadId);
     const after = begin === "waits" && now?.queue?.[0] ? (await this.queuedTurn(harness, now, now.queue[0], still))?.after : begin;
     const result = known();
@@ -1402,13 +1416,13 @@ export class Adapter {
     return this.endedBy(threadId, this.stopWhole(harness, threadId));
   }
 
-  /** Ends the Brain's run in a task. Without one, all of them, and what waits in a task where nothing runs: Swift doesn't list each of those. */
+  /** Ends the Brain's run in a task. Without one, all of them, and what works or waits in any other task: Swift doesn't list each of those. */
   private async runnerStop(harness: Harness, threadId?: string): Promise<boolean> {
-    const waiting = threadId === undefined ? harness.state.tasks.filter((task) => (task.queue?.length || task.sent) && !this.activeByThread.has(task.threadId) && !this.core?.drives(task.threadId)) : [];
-    const ended = waiting.map(async ({ threadId, queue = [] }) => {
-      const { stopped } = await this.stopWhole(harness, threadId);
-      if (!harness.task(threadId)?.queue?.length) for (const { turnId } of queue) this.emit("turn.finished", { turnId, outcome: "stopped" });
-      return stopped === true;
+    const works = (id: string) => this.activeByThread.has(id) || (this.children?.active(id).length ?? 0) > 0;
+    const others = threadId === undefined ? harness.state.tasks.filter((task) => (task.queue?.length || task.sent || works(task.threadId)) && !this.core?.drives(task.threadId)) : [];
+    const ended = others.map(async ({ threadId }) => {
+      const limit = works(threadId) ? WORK_STOP_MS : HELD_STOP_MS;
+      return (await within(this.endedBy(threadId, this.stopWhole(harness, threadId)), limit))?.stopped === true;
     });
     return (await Promise.all([this.core?.stopFirst(threadId) ?? true, ...ended])).every(Boolean);
   }
@@ -1416,7 +1430,10 @@ export class Adapter {
   private async stopWhole(harness: Harness, threadId: string): Promise<Record<string, unknown>> {
     this.stopped.set(threadId, (this.stopped.get(threadId) ?? 0) + 1);
     const turn = this.activeByThread.get(threadId);
+    const held = (harness.task(threadId)?.queue ?? []).filter(({ turnId }) => turnId !== turn?.turnId);
     this.note(() => harness.unqueue(threadId));
+    // Swift may have heard only now that one of them waits.
+    if (!harness.task(threadId)?.queue?.length) for (const { turnId } of held) this.emit("turn.finished", { turnId, outcome: "stopped" });
     this.note(() => harness.overSent(threadId));
     const ended = !turn || (await this.stopTurn(turn));
     const over = await this.isOver(harness, threadId);

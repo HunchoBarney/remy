@@ -68,12 +68,12 @@ extension HarnessSessions {
             // The helper may have gone to sleep meanwhile, which is no reason to wake it.
             guard now != told, link == brainLink, helper === current else { return }
             // He may have stopped something while it started.
-            if told == nil { guard await stopSaved(on: helper) else { throw CodeError.unavailable } }
+            if told == nil { guard await stopSaved(on: helper) != nil else { throw CodeError.unavailable } }
             try await helper.joinBrain(link: link, projects: now.projects, terms: terms)
             guard link == brainLink, helper === current else { return }
             told = now
             // Or while this was on its way.
-            guard await stopSaved(on: helper) else { throw CodeError.unavailable }
+            guard await stopSaved(on: helper) != nil else { throw CodeError.unavailable }
             guard link == brainLink, helper === current else { return }
             // Another way led here first, and what the Brain says from now on counts.
             returning?.cancel()

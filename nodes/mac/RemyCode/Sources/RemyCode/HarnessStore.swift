@@ -103,13 +103,15 @@ struct HarnessStore {
     private mutating func commit(_ change: (inout Index) -> Void) throws {
         var next = index
         change(&next)
+        // What is over by now may have been noted before this.
+        let before = (written.starts ?? []) + starts
         do {
             try JSONEncoder().encode(next).write(to: file, options: .atomic)
             // From here on the file has it, whatever follows.
             (written, behind) = (next, true)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch { throw CodeError.storage }
-        for start in starts where start.ended == nil && next.starts?.contains(where: { $0.commandId == start.commandId && $0.ended == nil }) != true { unmark(start) }
+        for start in before where start.ended == nil && next.starts?.contains(where: { $0.commandId == start.commandId && $0.ended == nil }) != true { unmark(start) }
         (index, behind) = (next, false)
     }
 

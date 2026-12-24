@@ -81,20 +81,17 @@ extension HarnessSessions {
         let stopped = await withTaskGroup(of: Bool.self) { group in
             for one in pressed { group.addTask { await self.carryOut(one) } }
             for id in tests { group.addTask { await self.stopTests(id, number) } }
-            group.addTask {
-                await self.handOver()
-                return true
-            }
+            group.addTask { await self.handOver() }
             var all = true
             for await one in group { all = one && all }
             return all
         }
         let over = await revoke(Set(store.revoked.keys))
         for id in back { _ = await takenBack(id) }
-        await handOver()
+        let rest = await handOver()
         publish()
         if store.behind { try? store.keep() }
-        return stopped && over && store.stopped.isEmpty && (!store.stoppedAll || (current == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
+        return stopped && rest && over && store.stopped.isEmpty && (!store.stoppedAll || (current == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
     /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
@@ -204,7 +201,10 @@ extension HarnessSessions {
             await handOver()
             let over = await revoke(pressed.commands)
             return await look(pressed, whole: whole) && over && saved(id)
-        } catch {}
+        } catch {
+            // No helper runs, so nothing of his does, and the next one hears of this Stop first.
+            if pressed.everything, !owed(id), await alone() { reply = .init(stopped: true, unconfirmed: []) }
+        }
         // What was still on its way goes with it.
         if !(await revoke(pressed.commands)), let said = reply { reply = .init(stopped: false, unconfirmed: said.unconfirmed) }
         return answered(pressed, reply, whole: whole)
@@ -298,8 +298,11 @@ extension HarnessSessions {
     private func owed(_ id: String) -> Bool { lives[id]?.thread.map(store.stopped.contains) == true }
 
     /// The list calls it over, but its helper would still go on with it for the Brain.
-    private func handOver() async {
-        if let current { _ = await stopSaved(on: current) }
+    /// False when the helper said that something still runs, which may be in a task no list shows.
+    @discardableResult
+    private func handOver() async -> Bool {
+        guard let current else { return true }
+        return await stopSaved(on: current) ?? true
     }
 
     func heard(_ id: String) { if let thread = lives[id]?.thread { store.heard(thread) } }

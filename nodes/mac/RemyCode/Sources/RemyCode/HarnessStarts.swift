@@ -22,6 +22,7 @@ extension HarnessSessions {
                 _ call: () async throws -> @Sendable (CodeHelper, String) async throws -> CodeHelper.Started) async throws -> CodeHelper.Started {
         var asked = false, wait = 1
         while true {
+            let turn = lives[start.taskId]?.turn
             do {
                 return try await once(try await call(), commandId: start.commandId) {
                     guard wanted() else { return false }
@@ -32,11 +33,17 @@ extension HarnessSessions {
                 var no = error is CodeRefusal || error as? CodeError == .stale
                 if let error = error as? HelperError {
                     let open = await current?.isOpen == true
-                    no = error.code != "unavailable" || open
+                    no = error.reason != "unsettled" && (error.code != "unavailable" || open)
                 }
-                guard asked, !no, !closed, !Task.isCancelled else { throw error }
+                // Nobody waits for what he stopped, so his Stop isn't kept waiting for it either.
+                guard asked, wanted(), !no, !closed, !Task.isCancelled else { throw error }
             }
-            for _ in 0..<wait where wanted() && !closed { try? await Task.sleep(for: .seconds(1)) }
+            let helper = current
+            for _ in 0..<wait {
+                try? await Task.sleep(for: .seconds(1))
+                // Its turn began, or there is a new helper to ask.
+                if !wanted() || closed || lives[start.taskId]?.turn != turn || (current != nil && current !== helper) { break }
+            }
             wait = min(wait * 2, 60)
         }
     }
@@ -157,13 +164,29 @@ extension HarnessSessions {
         let messages = unsent
         unsent = []
         for start in messages where start.ended != nil { tell(start) }
-        guard messages.contains(where: { $0.ended == nil }) else { return }
+        for (id, mine) in Dictionary(grouping: messages.filter { $0.ended == nil }, by: \.taskId) {
+            // He sees each at once, also while one before it has no answer yet.
+            for start in mine where start.request == nil {
+                lives[id]?.messages.append(Message(id: start.commandId, text: start.text, steer: start.steer == true, work: count(), at: start.at, again: true))
+            }
+            showQueue(id)
+            send(mine)
+        }
+    }
+
+    /// One task's, in the order he sent them.
+    private func send(_ messages: [HarnessStore.Start]) {
         Task {
-            for start in messages where start.ended == nil {
+            for start in messages {
+                func unlist() {
+                    lives[start.taskId]?.messages.removeAll { $0.id == start.commandId }
+                    showQueue(start.taskId)
+                }
                 // He may have stopped or forgotten it while the ones before it went.
-                guard let saved = store.start(start.commandId) else { continue }
-                guard saved.ended == nil else {
-                    tell(saved)
+                guard let saved = store.start(start.commandId), saved.ended == nil else {
+                    unlist()
+                    if let ended = store.start(start.commandId) { tell(ended) }
+                    publish()
                     continue
                 }
                 do {
@@ -172,6 +195,7 @@ extension HarnessSessions {
                     if start.request == nil { try await deliver(start, again: true) } else { begin(start, again: true) }
                 } catch {
                     guard !closed else { return }
+                    unlist()
                     let error = (error as? HelperError).map(Self.plain) ?? error
                     if !stopped(start) { end(start, .failed, (error as? CodeRefusal)?.message ?? "Your message wasn’t sent. Send it again.") }
                     if let ended = store.start(start.commandId) { tell(ended) }
@@ -252,7 +276,7 @@ extension HarnessSessions {
     }
 
     /// No helper runs, so nothing of his does.
-    private func alone() async -> Bool {
+    func alone() async -> Bool {
         guard let helper = current ?? loose else { return true }
         if await helper.isOpen { return false }
         return await helper.ended()
@@ -276,14 +300,17 @@ extension HarnessSessions {
     }
 
     /// The Brain's tasks go on by themselves, so a new helper hears that he stopped them before it hears from the Brain.
-    func stopSaved(on helper: CodeHelper) async -> Bool {
+    /// Whether all of it is over, or nil when the helper didn't answer.
+    func stopSaved(on helper: CodeHelper) async -> Bool? {
+        var done = true
         while store.stoppedAll || !store.stopped.isEmpty {
             let all = store.stoppedAll, threads = all ? store.stopped : Array(store.stopped.prefix(1))
             let over: Bool
             do { over = try await helper.stopWork(thread: all ? nil : threads[0]) } catch {
                 _ = await helper.ended()
-                return false
+                return nil
             }
+            done = done && over
             // Also without a yes it is on the helper's disk, and nothing of it goes on.
             if all { store.heardAll() }
             for thread in threads {
@@ -291,7 +318,7 @@ extension HarnessSessions {
                 if over, let id = byThread[thread], self.thread(id)?.status.active == true { settle(id, .stopped) }
             }
         }
-        return true
+        return done
     }
 
     // MARK: his words

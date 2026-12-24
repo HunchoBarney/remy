@@ -184,6 +184,9 @@ extension HarnessSessions {
             guard let folder = store.folder(id), !folder.removed else { throw CodeError.stale }
             guard !snapshot.threads.contains(where: { $0.folderId == folder.id && ($0.working || $0.restored) })
             else { throw CodeRefusal("Stop this project’s tasks and tests first.") }
+            // It would run where he sees nothing of it.
+            guard !snapshot.threads.contains(where: { $0.folderId == folder.id && lives[$0.id]?.messages.contains { $0.turn == nil } == true })
+            else { throw CodeRefusal("A message is still on its way to this project. Take it back, or try again once it has gone.") }
             try store.update(folder.id) { $0.removed = true }
             snapshot.folders.removeAll { $0.id == folder.id }
             snapshot.threads.removeAll { $0.folderId == folder.id }
@@ -545,7 +548,8 @@ extension HarnessSessions {
         let thread = try helperId(id)
         edit(id) { $0.kept = nil }
         // With messages held after a Stop, one more joins them, and they go on.
-        let held = !steer && lives[id]?.messages.isEmpty == false
+        lives[id]?.messages.removeAll { $0.id == start.commandId }
+        let held = !steer && lives[id]?.messages.contains { !$0.again || $0.turn != nil } == true
         guard try task(id).status.active || held else {
             return begin(start, again: again)
         }
@@ -728,7 +732,8 @@ extension HarnessSessions {
     /// watched stream in stays as it is while its turn runs.
     func read(_ id: String, quietly: Bool = false) async throws {
         guard let thread = lives[id]?.thread else { return }
-        func turn() -> (String, Bool)? { position(id).map { (snapshot.threads[$0].turnId, snapshot.threads[$0].status.active) } }
+        // What waits is no part of it, and that may change while it is read.
+        func turn() -> (String, Bool, [String])? { position(id).map { (snapshot.threads[$0].turnId, snapshot.threads[$0].status.active, lives[id]?.messages.compactMap(\.turn) ?? []) } }
         let before = turn()
         let page: CodeHelper.Items
         do { page = try await look(quietly) { try await $0.read(thread: thread, before: nil, limit: 100) } } catch let error as HelperError
