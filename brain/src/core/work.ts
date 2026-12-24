@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreEvent, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
@@ -10,7 +10,7 @@ export const BRAIN_RUNNER = "brain";
 /** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
 export const BRAIN_PARALLEL = 16;
 export const ACTIVE = ["queued", "running", "needs_you"] as const satisfies RunState[];
-const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
+export const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
 /** What an issue with no project's key starts with. */
 const PERSONAL = "TODO";
 const MAX_BLOCKERS = 50;
@@ -85,6 +85,11 @@ const listed = <T extends object>(set: Partial<T>, ...keys: (keyof T)[]) => {
   return set;
 };
 
+/** Refuses a contact with nothing to call it by. */
+const named = ({ name, company, emails, phones }: Pick<Contact, "name" | "company" | "emails" | "phones">) => {
+  if (!name && !company && !emails.length && !phones.length) throw new CoreError("invalid", "A contact needs a name, a company, an email or a phone number.");
+};
+
 /** `text`: what it is asked to do. */
 export interface NewRun { agent?: string; title?: string; text?: string; parent?: string; issue?: string; runner?: string;
   /** The run its runner already began by itself. */
@@ -133,7 +138,7 @@ export class Work {
     return run;
   }
 
-  current<K extends "thread" | "issue" | "agent" | "project" | "plan">(kind: K, name: string, expect?: number): CoreObjects[K] {
+  current<K extends "thread" | "issue" | "agent" | "project" | "plan" | "contact">(kind: K, name: string, expect?: number): CoreObjects[K] {
     const object = this.store.need(kind, name);
     if (expect !== undefined && object.revision > expect) {
       throw new CoreError("conflict", "That changed since you opened it. Check it and try again.", { kind, object } as never);
@@ -849,6 +854,7 @@ export class Work {
       changed.blocked_by = this.blockers(name, changed.blocked_by);
       store.setBlockers(name, changed.blocked_by, issue.blocked_by);
     }
+    if ("due" in changed !== "due_day" in changed) Object.assign(changed, { due: changed.due, due_day: changed.due_day });
     const others = new Set(issue.others);
     /** A part stays someone else's while any of their words may be in it: until he writes it anew over nothing, or empties it. */
     const wrote = (part: "title" | "body", old: string, now: string) => {
@@ -865,12 +871,24 @@ export class Work {
     if (others.size !== (issue.others?.length ?? 0) || issue.others?.some((part) => !others.has(part))) changed.others = others.size ? [...others] : undefined;
     const moved = changed.state !== undefined && changed.state !== issue.state;
     if (moved) {
-      changed.closed_at = isOpen({ state: changed.state } as Issue) ? undefined : issue.closed_at ?? store.now;
+      const open = isOpen({ state: changed.state } as Issue);
+      changed.closed_at = open ? undefined : issue.closed_at ?? store.now;
+      // Only he brings a reminder back with the issue: it would ring at once.
+      if (from === "agent" && open && !isOpen(issue)) changed.remind_at = undefined;
       store.append(name, { type: "changed", what: `${STATE_NAMES[issue.state]} → ${STATE_NAMES[changed.state!]}` });
     }
     const saved = this.ready(store.set("issue", issue, changed));
     if (moved && isOpen(saved) !== isOpen(issue)) for (const held of store.blocks(name)) this.ready(store.need("issue", held));
     return saved;
+  }
+
+  /** Sets when to remind him of an open issue, or clears it. */
+  remind(name: string, at: number | null, was?: number): Issue {
+    const { store } = this;
+    const issue = store.need("issue", name);
+    if (was !== undefined && issue.remind_at !== was) throw new CoreError("conflict", "That reminder has already changed.", { kind: "issue", object: issue });
+    if (at !== null && !isOpen(issue)) throw new CoreError("refused", `${name} is already ${STATE_NAMES[issue.state].toLowerCase()}, so there's nothing to remind him of.`);
+    return store.set("issue", issue, { remind_at: at ?? undefined });
   }
 
   comment(name: string, text: string, from: "me" | "agent" = "me", run?: Run): void {
@@ -1071,6 +1089,43 @@ export class Work {
     for (const told of store.all("instruction", { project: name })) this.dropInstruction(told.id);
     for (const plan of store.all("plan", { project: name })) this.plans.drop(plan);
     store.remove("project", name);
+  }
+
+  createContact(draft: ContactDraft): Contact {
+    return this.saveContact(id("con"), draft);
+  }
+
+  private saveContact(name: string, { photo, emails = [], phones = [], ...draft }: ContactDraft): Contact {
+    const contact = { ...draft, id: name, emails, phones, ...(photo ? { photo: this.store.now } : {}) };
+    named(contact);
+    this.store.setBody(name, photo ?? "");
+    return this.store.add("contact", contact);
+  }
+
+  updateContact(name: string, { photo, ...set }: Cleared<ContactDraft>, expect?: number): Contact {
+    const contact = this.current("contact", name, expect);
+    const changed = listed(cleared<Contact>(set), "emails", "phones");
+    if ("name" in changed) changed.name ??= "";
+    if (photo !== undefined) {
+      this.store.setBody(name, photo ?? "");
+      changed.photo = photo ? Math.max(this.store.now, (contact.photo ?? 0) + 1) : undefined;
+    }
+    named({ ...contact, ...changed });
+    return this.store.set("contact", contact, changed);
+  }
+
+  deleteContact(name: string, expect?: number): void {
+    this.current("contact", name, expect);
+    this.store.setBody(name, "");
+    this.store.remove("contact", name);
+  }
+
+  /** One that is here again already, such as after a second press, stays as it is. */
+  restoreContact(name: string, was: ContactDraft): Contact {
+    const here = this.store.get("contact", name);
+    if (here) return here;
+    if (!this.store.removed("contact", name)) throw new CoreError("not_found", "That contact is gone.");
+    return this.saveContact(name, was);
   }
 
   /** The key prefix he chose, or one made from the name, with a number added while another project has it. */

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { cn } from "@/lib/utils";
+import { Unsaved } from "./unsaved";
 import {
   EVENT_DETAIL_HOVER_BORDER_CLASS,
   EVENT_DETAIL_INPUT_CLASS,
@@ -10,6 +11,7 @@ import {
   EVENT_DETAIL_PLACEHOLDER_CLASS,
   EVENT_DETAIL_TEXT_CLASS,
   EventDetailSection,
+  useEventWords,
 } from "./event-detail-parts";
 import type {
   DetailedCalendarEvent,
@@ -132,7 +134,14 @@ function DescriptionText({ description }: { description: string }) {
  */
 export function EventDetailDescription<
   TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
->({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+>({
+  event,
+  onEventChange,
+  onPreview,
+}: EventDetailSectionProps<TEvent> & {
+  /** Set for a draft, which keeps each keystroke itself */
+  onPreview?: (event: TEvent) => void;
+}) {
   const description = event.description ?? "";
 
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -147,13 +156,16 @@ export function EventDetailDescription<
   const isPressingRef = React.useRef(false);
 
   const [isEditing, setIsEditing] = React.useState(false);
-  const [text, setText] = React.useState(description);
+  /** Typed before and never saved: the window closed on it */
+  const [unsaved, keep] = useEventWords(event, "description");
+  const resting = unsaved ?? description;
+  const [text, setText] = React.useState(resting);
 
   // Follow the event while the description isn't being typed into
   React.useEffect(() => {
     if (isEditing) return;
-    setText(description);
-  }, [description, isEditing]);
+    setText(resting);
+  }, [resting, isEditing]);
 
   // Open the editor with the caret after the text
   React.useLayoutEffect(() => {
@@ -191,33 +203,42 @@ export function EventDetailDescription<
 
   // The event takes the text on blur, so an address being typed doesn't
   // show up in the links list one letter at a time
-  const handleChange = React.useCallback(
-    (e: React.ChangeEvent<HTMLTextAreaElement>) => setText(e.target.value),
-    [],
-  );
+  const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const typed = e.target.value;
+    setText(typed);
+    if (onPreview) onPreview({ ...event, description: typed || undefined });
+    else keep(typed === description ? undefined : typed);
+  };
 
-  const handleBlur = React.useCallback(() => {
+  const save = () => {
+    keep(undefined);
+    onEventChange?.({ ...event, description: text === "" ? undefined : text });
+  };
+
+  const handleBlur = () => {
     setIsEditing(false);
     if (escapePressedRef.current) {
       escapePressedRef.current = false;
       return;
     }
-    if (text === description) return;
-    onEventChange?.({ ...event, description: text === "" ? undefined : text });
-  }, [description, event, onEventChange, text]);
+    if (text === (onPreview ? descriptionOnFocusRef.current : description)) {
+      return;
+    }
+    save();
+  };
 
-  const handleKeyDown = React.useCallback(
-    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (e.key !== "Escape") return;
-      // Keep the calendar's Escape from deselecting the event
-      e.preventDefault();
-      e.stopPropagation();
-      escapePressedRef.current = true;
-      setText(descriptionOnFocusRef.current);
-      textareaRef.current?.blur();
-    },
-    [],
-  );
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Escape") return;
+    // Keep the calendar's Escape from deselecting the event
+    e.preventDefault();
+    e.stopPropagation();
+    escapePressedRef.current = true;
+    const before = descriptionOnFocusRef.current;
+    setText(before);
+    keep(undefined);
+    onPreview?.({ ...event, description: before || undefined });
+    textareaRef.current?.blur();
+  };
 
   const handleBoxPointerDown = React.useCallback(() => {
     isPressingRef.current = true;
@@ -275,7 +296,7 @@ export function EventDetailDescription<
     return (
       <EventDetailSection name="description">
         <div className={cn(DESCRIPTION_BOX_CLASS, "border-transparent")}>
-          <DescriptionText description={description} />
+          <DescriptionText description={resting} />
         </div>
       </EventDetailSection>
     );
@@ -298,8 +319,13 @@ export function EventDetailDescription<
           EVENT_DETAIL_HOVER_BORDER_CLASS,
         )}
       >
-        <DescriptionText description={description} />
+        <DescriptionText description={resting} />
       </div>
+      {unsaved !== undefined && (
+        <div className="px-4 pb-1.5">
+          <Unsaved onSave={save} onDrop={() => keep(undefined)} />
+        </div>
+      )}
     </EventDetailSection>
   );
 }

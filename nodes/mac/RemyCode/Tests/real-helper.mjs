@@ -1,6 +1,6 @@
 // Prepares a throwaway account and repository, and prints how to start the
 // built helper (nodes/mac/CodeServer) on them, for HarnessRealHelperTests:
-//   REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper
+//   REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --no-parallel --filter RealHelper
 // REMY_CODE_SERVER names another checkout's nodes/mac/CodeServer.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";

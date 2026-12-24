@@ -258,6 +258,7 @@ export function StartTask({ client, folderId, pick, started }: {
       actions.move(key, "start")
       return drafts.restore("new", taken)
     }
+    drafts.sent("new", taken)
     const fresh = client.getSnapshot().threads.filter(t => !before.has(t.id) && t.folderId === folder.id && !t.parentId)
     const mine = fresh.length === 1 ? fresh[0] : fresh.find(t => t.steps[0]?.text === taken)
     // He may have moved on, picked another project, or begun writing the next one.

@@ -57,8 +57,6 @@ export class PhoneLine {
   private gone = new Set<string>()
   /** Calls whose last action wasn't confirmed, with the state it was pressed in: the error goes once the call has moved on. */
   private unsure = new Map<string, { call: string; was?: PhoneCall["state"] }>()
-  /** Answers he is still typing, so a card that moves on Home keeps them. */
-  readonly typing = new Map<string, string>()
   private opened?: string
   private sequence = 0
 
@@ -267,7 +265,6 @@ export class PhoneLine {
     this.pending.clear()
     this.gone.clear()
     this.unsure.clear()
-    this.typing.clear()
     this.opened = undefined
     this.set(empty)
   }

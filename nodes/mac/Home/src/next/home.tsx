@@ -21,7 +21,8 @@ import { Issues, matching } from "./code/issues"
 import { agentOf, Dot, Face, Since, useMinute } from "./bits"
 import { useNeeds } from "./calls"
 import { DidView, Done } from "./did"
-import { RequestCard } from "./request"
+import { Reminders, useClockAt } from "./reminders"
+import { useRequestCards } from "./request"
 import { addDevice, issuePlace, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
@@ -84,6 +85,9 @@ function NewChat({ route }: { route: Route }) {
 function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
   const { requests, calls, waiting } = useNeeds()
+  const cards = useRequestCards(requests, route)
+  const [phone, setPhone] = useState(calls)
+  if (calls && !phone) setPhone(true)
   const { paused } = useRemyState()
   const { source } = useStore()
   const reading = Boolean(work.loading && !work.offline && !paused)
@@ -96,7 +100,7 @@ function NeedsPage({ route }: { route: Route }) {
   }, [reading, late])
   return (
     <div className="h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={calls || requests.length || reading ? <>{calls && <PhoneCards />}{(requests.length > 0 || reading) && <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div>}</> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={phone || cards || reading ? <>{phone && <PhoneCards onGone={() => setPhone(false)} />}{(cards || reading) && <div className="px-3">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="mb-2 h-[62px] rounded-row" />)}{cards}</div>}</> : undefined} />
     </div>
   )
 }
@@ -104,15 +108,16 @@ function NeedsPage({ route }: { route: Route }) {
 /** Where a link from one of today's screens leads now. What they ask still goes to today's Chat, so its answer is there. With `mail`, his Gmail has the Mail area and what else waits for him is a page of Home. */
 export const placeFor = (view: View, mail = false): Place => mail && view === "inbox" ? { area: "home", page: "inbox" } : ({ home: { area: "home" }, chat: { area: "home", page: "earlier" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, mail: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
 
-/** His own to-dos due today or overdue. One he ticks off here stays, so he can take it back. */
+/** His own to-dos due today or overdue, and any issue with a reminder by then. One he ticks off here stays, so he can take it back. */
 export function useDueToDos(route: Route): OwnToDo[] {
   const work = useWork()
   const run = useRun()
   const tomorrow = new Date(useMinute()).setHours(24, 0, 0, 0)
   const [ticked, setTicked] = useState<Record<string, IssueState>>({})
-  const mine = [...matching(work.issues, "mine", undefined, true), ...work.issues.filter((i) => i.id in ticked && i.state === "done" && i.assignee === "me")]
-  return mine.filter((i) => !isTask(i) && i.due !== undefined && i.due < tomorrow).map((i) => ({
-    id: i.id, title: i.title, due: i.due, due_all_day: !hasTime(i.due!), done: closed(i),
+  const his = matching(work.issues, "mine", undefined, true)
+  const mine = [...his, ...work.issues.filter((i) => (i.remind_at !== undefined && !closed(i) && !his.includes(i)) || (i.id in ticked && i.state === "done"))]
+  return mine.filter((i) => !isTask(i) && Math.min(i.due ?? Infinity, i.remind_at ?? Infinity) < tomorrow).map((i) => ({
+    id: i.id, title: i.title, due: i.due ?? i.remind_at, due_all_day: i.due !== undefined && !hasTime(i.due), remind_at: i.remind_at, done: closed(i),
     onPress: () => route.go(issuePlace(i)),
     onToggle: () => {
       if (!closed(i)) setTicked((was) => ({ ...was, [i.id]: i.state }))
@@ -123,13 +128,16 @@ export function useDueToDos(route: Route): OwnToDo[] {
 
 function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const work = useWork()
-  const todos = useDueToDos(route)
+  const own = useDueToDos(route)
+  const now = useClockAt(own.map((t) => t.remind_at))
+  const rings = (t: OwnToDo) => !t.done && t.remind_at !== undefined && t.remind_at <= now
   const { requests, waiting } = useNeeds()
+  const cards = useRequestCards(requests, route)
   const running = work.threads.filter((t) => t.state === "running")
   return (
-    <Home dayRight todos={todos} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+    <Home dayRight todos={own.filter((t) => !rings(t))} reminders={<Reminders due={own.filter(rings)} />} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
       decided={requests.length + waiting}
-      decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
+      decisions={cards}
       working={running.length ? running.map((t) => (
         <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
           <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />

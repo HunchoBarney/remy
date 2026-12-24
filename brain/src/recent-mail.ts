@@ -323,7 +323,7 @@ export class RecentMails {
         const judged = first.sure ? undefined : this.judged(row.id);
         if (!first.sure && !judged) open.push({ id: row.id, mail: { from: row.from!, subject: row.title, text: text ?? "", labels, known, at: row.at }, ...(cut ? { cut } : {}) });
         const { matters, reply, act, why, due } = settle(first, judged);
-        rows.push({ ...row, ...(source.multi ? { url: undefined } : {}), matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
+        rows.push({ ...row, ...(ref?.thread && row.app === "gmail" ? { conversation: ref.thread } : {}), ...(source.multi ? { url: undefined } : {}), matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
       }
     }
     const shown = rows.sort((a, b) => Number(b.matters) - Number(a.matters) || Number(b.can_reply ?? false) - Number(a.can_reply ?? false) || b.at - a.at).slice(0, SHOWN).sort((a, b) => b.at - a.at);

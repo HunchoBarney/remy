@@ -5,7 +5,7 @@ export interface FakeMessage {
   text?: string; html?: string; files?: { id: string; name: string; mime: string; size?: number; cid?: string; /** Its bytes, when Gmail puts them in the message itself. */ data?: string }[]; /** The text exactly as sent, in its own charset. */ bytes?: Uint8Array; charset?: string; headers?: Record<string, string>;
 }
 type Args = Record<string, any>;
-type Fault = { status: number } | "hang" | "refused" | "lost";
+export type Fault = { status: number } | "hang" | "refused" | "lost";
 
 const base64url = (value: string) => Buffer.from(value, "utf8").toString("base64url");
 

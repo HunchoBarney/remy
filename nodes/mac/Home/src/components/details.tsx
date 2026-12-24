@@ -15,7 +15,7 @@ import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { answerable, reviewMail } from "@/lib/inbox"
-import { replyOf } from "@/lib/reply"
+import { replyOf, withNewer } from "@/lib/reply"
 import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
@@ -35,6 +35,7 @@ import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
 import { teachable, teachMail } from "./teach-mail"
 import { TVSetup } from "./tv-setup"
+import { useWords } from "@/hooks/use-words"
 
 const CallDetail = later(() => import("./call-detail").then((m) => m.CallDetail))
 
@@ -117,7 +118,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const client = useClient()
   const detail = useDetail()
   const state = useRemyState()
-  const { apps, errors, features, foundMail, writing, replyEdits, unavailableFeedDetails, stale, mail, connection } = state
+  const { apps, errors, features, foundMail, writing, replyEdits, newerMail, unavailableFeedDetails, stale, mail, connection } = state
   const unavailable = unavailableFeedDetails[latest.id]?.reason
   /** A refreshed list brings back only the first lines, so what was read stays on screen while it is read again. */
   const [read, setRead] = useState(latest)
@@ -158,7 +159,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
     const written = await client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
     if (written && foundMail.some((row) => row.id === item.id)) client.loadFeedDetail(item.id, true)
   }
-  const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
+  const messages = withNewer(item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : []), newerMail[item.id])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
   return (
     <DetailCard
@@ -252,7 +253,8 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
   const detail = useDetail()
   const { apps, calendar, errors, writing, stale, homeGeneration } = useRemyState()
   const k = suggestionKinds[s.kind]
-  const [text, setText] = useState(s.draft?.text ?? "")
+  const [typed, setTyped] = useWords<string>("suggestion:" + s.id)
+  const text = typed ?? s.draft?.text ?? ""
   const target = `suggestion-${s.id}`
   const mail = s.mail_actions !== undefined
   const sendOffer = !mail && s.offer?.label === "Send" && Boolean(s.draft)
@@ -260,6 +262,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
     if (!s.offer || client.state.homeGeneration !== homeGeneration || client.state.writing[target]) return
     const reply = await client.write({ type: "suggestion.act", suggestion: s.id, action: "accept", draft: s.draft ? text.trim() : undefined }, target, "suggestions", 120_000)
     if (!reply || client.state.homeGeneration !== homeGeneration) return
+    setTyped(undefined)
     closeDetail(detail)
     toast(sendOffer ? "Send requested" : s.offer.label)
   }
@@ -349,13 +352,13 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
           </Group>
         </div>
       )}
-      {!mail && s.draft && <fieldset disabled={writing[target]} className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></fieldset>}
+      {!mail && s.draft && <fieldset disabled={writing[target]} className="mt-5"><DraftBox draft={s.draft} text={text} onText={(next) => setTyped(next === s.draft?.text ? undefined : next)} /></fieldset>}
       <InlineError message={sendOffer && errors[target] ? `Send not confirmed. ${errors[target]}` : errors[target]} onDismiss={() => client.clearError(target)} />
       {s.items && (
         <ul className="-mx-3 mt-1">
           {s.items.map((i) => (
             <li key={i.title}>
-              <button onClick={() => client.send({ type: "open", target: i.url ?? i.app })} className="flex w-full items-start gap-3 rounded-row px-3 py-2 text-left transition-colors duration-150 hover:bg-muted/70 active:bg-muted">
+              <button onClick={() => client.send({ type: "open", target: i.url ?? i.app })} className="flex w-full items-start gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-muted/70 active:bg-muted">
                 <AppLogo src={logo.get(i.app) ?? logoOf(i.app)} name={i.app} className="mt-0.5 size-4 rounded" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-body">{i.title}</span>

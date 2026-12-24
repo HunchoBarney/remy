@@ -12,6 +12,9 @@ export function dialable(value: string) {
   return /^\+?\d{3,15}$/.test(number) ? number : undefined
 }
 
+/** Whether Remy and the Mac can write to it. */
+export const emailable = (address: string) => EMAIL_PATTERN.test(address.trim())
+
 function open(client: RemyClient, how: ContactLink, to?: string) {
   if (navigator.userActivation && !navigator.userActivation.isActive) return
   client.send({ type: "contacts.open", how, ...(to && { to }) }, "open")
@@ -24,15 +27,18 @@ export function callPerson(client: RemyClient, number: string, how: "call" | "fa
 }
 
 export function messagePerson(client: RemyClient, handle: string) {
-  const to = handle.includes("@") ? EMAIL_PATTERN.test(handle.trim()) && handle.trim() : dialable(handle)
+  const to = handle.includes("@") ? emailable(handle) && handle.trim() : dialable(handle)
   if (to) open(client, "message", to)
 }
 
 export function emailPerson(client: RemyClient, address: string) {
   const to = address.trim()
-  if (!EMAIL_PATTERN.test(to)) return
+  if (!emailable(to)) return
   if (hasMail(client.state)) openCompose({ to: [to] })
   else client.send({ type: "open", target: `mailto:${encodeURIComponent(to)}` }, "open")
 }
+
+/** Opens someone's own card in the Mac's Contacts app, ready to edit. */
+export const openCard = (client: RemyClient, card: string) => open(client, "card", card)
 
 export const openContactsSettings = (client: RemyClient) => open(client, "settings")

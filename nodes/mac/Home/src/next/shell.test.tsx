@@ -20,7 +20,7 @@ vi.mock("@/views/home", () => ({ Home: ({ ask, decisions, working }: Record<stri
 vi.mock("@/views/inbox", () => ({ Inbox: () => null }))
 
 let root: Root | undefined
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; vi.useRealTimers() })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); vi.useRealTimers() })
 
 async function open({ native = false } = {}) {
   vi.useFakeTimers()
@@ -40,6 +40,12 @@ async function open({ native = false } = {}) {
   }
   const press = async (key: string) => { await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true })) }) }
   return { el, source, route, errors, send, pass, button, press }
+}
+/** An answered card can't be reached any more from that moment, and is gone once its row has closed. */
+async function leaves(card: () => Element | null, pass: (ms: number) => Promise<void>) {
+  expect(card()?.closest("[inert]")).toBeTruthy()
+  await pass(600)
+  expect(card()).toBeNull()
 }
 async function type(box: HTMLTextAreaElement, text: string) {
   await act(async () => {
@@ -271,6 +277,29 @@ it("leaves the search box open on words he typed while a question was still goin
   expect(route.read()).toMatchObject({ page: "chat", id: "second" })
 })
 
+it("asks once when he presses again while the search box is on its way out", async () => {
+  const { source, press } = await open()
+  const styles = window.getComputedStyle.bind(window)
+  // The box fades out, so it is still there for a moment after it closes.
+  const fading = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const style = styles(el, pseudo)
+    return el.hasAttribute("data-state") ? new Proxy(style, { get: (of, key) => key === "animationName" ? el.getAttribute("data-state") : Reflect.get(of, key, of) }) : style
+  })
+  const run = vi.spyOn(source, "run").mockResolvedValue({ id: "first" } as never)
+  const row = () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith("Ask Remy “"))!
+  await press("k")
+  await act(async () => {
+    const box = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "plan my week")
+    box.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => row().click())
+  expect(row().textContent).toContain("plan my week")
+  await act(async () => row().click())
+  expect(run).toHaveBeenCalledOnce()
+  fading.mockRestore()
+})
+
 it("shows who an email goes to and what it answers, and sends the words on the card once", async () => {
   const { el, source, pass, button } = await open()
   const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')
@@ -292,8 +321,7 @@ it("shows who an email goes to and what it answers, and sends the words on the c
   expect(run).not.toHaveBeenCalled()
   await act(async () => send.click())
   await act(async () => send.click())
-  expect(card()).toBeNull()
-  await pass(300)
+  await leaves(card, pass)
   expect(run.mock.calls).toEqual([[{ type: "request.answer", request: "r-mike", yes: true, text: "Yes, January 5.\n" }]])
 })
 
@@ -310,15 +338,14 @@ it("keeps the words he changed when the email was answered elsewhere, with no wa
   expect(count()).toBe(before - 1)
   expect(() => button("Send", card()!)).toThrow()
   await act(async () => button("Dismiss", card()!).click())
-  expect(card()).toBeNull()
+  await leaves(card, pass)
 })
 
 it("answers a request from Home and stops everything with one key", async () => {
   const { el, source, pass, button, press } = await open()
-  const card = el.querySelector('main article[aria-label="Send to Mike Alvarez"]')!
-  await act(async () => button("Send", card).click())
-  expect(el.querySelector('main article[aria-label="Send to Mike Alvarez"]')).toBeNull()
-  await pass(300)
+  const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')
+  await act(async () => button("Send", card()!).click())
+  await leaves(card, pass)
   expect(source.read().requests.some((r) => r.id === "r-mike")).toBe(false)
   await press(".")
   await pass(300)

@@ -1,6 +1,7 @@
 import type { MailRow } from "@/lib/mail"
 import { clock } from "@/lib/clock"
 import { addressNames, directory, mailWork, meetingWork, namedPeople, type Contact } from "@/lib/contacts"
+import type { SavedContact } from "@/work/model"
 import type { ContactSources } from "./contact-sources"
 import { homeKey } from "./snapshot"
 import type { CalEvent, CalendarSource, ChatMessage, ConnectedApp, ContactWork, Inbound, KnownName, MacContact, NodeIn, NodeOut } from "./types"
@@ -12,6 +13,8 @@ export interface Directory {
   work?: ContactWork[] | null
   names?: KnownName[]
   mac: MacContact[]
+  /** Everyone he saved in Remy. Unset where Remy can't keep them. */
+  saved?: SavedContact[]
   status: "off" | "reading" | "ready" | "denied" | "unavailable"
   pinned: string[]
   focus?: { id: string; revision: number }
@@ -22,7 +25,7 @@ export interface Directory {
   mail: Record<string, Read<MailRow>>
   /** Each opened person's texts, by card id or handle. */
   chats: Record<string, ChatMessage[]>
-  /** Each opened card's photo, "" when it has none. */
+  /** Each opened card's photo, "" when it has none, and those of the ones he saved by `photoKey`. */
   photos: Record<string, string>
 }
 
@@ -36,6 +39,9 @@ export interface Everyone { all: Contact[]; named: Contact[]; names: Map<string,
 const empty: Directory = { mac: [], status: "off", pinned: [], calendars: [], mail: {}, chats: {}, photos: {} }
 
 export const FRESH_MS = 5 * 60_000
+
+/** Where someone's photo is kept. A new picture of someone he saved has a new key. */
+export const photoKey = (person: Contact) => person.mac ? person.ids[0].slice(4) : person.saved?.photo ? person.ids[0] + ":" + person.saved.photo : undefined
 
 /** A pin is saved as a mark of the person's id, so no address is written to disk. */
 export function mark(id: string) {
@@ -72,6 +78,8 @@ export class ContactDirectory {
   /** What the open Contacts area asks for, made by that area so Home starts without it. */
   sources?: ContactSources
   private known?: { from: unknown[]; people: Everyone }
+  private picture?: (contact: string) => Promise<string>
+  private reading = new Set<string>()
   readonly send: Send
 
   constructor(send: Send) {
@@ -137,6 +145,22 @@ export class ContactDirectory {
     this.set({ work: work?.filter(row => this.visible(row.id, row.app)) ?? null, names: names?.filter(row => this.visible(row.id, row.app)) })
   }
 
+  /** What the home keeps now, and how to read one of their pictures. */
+  keep(saved: SavedContact[] | undefined, picture?: (contact: string) => Promise<string>) {
+    this.picture = picture
+    if (saved !== this.state.saved) this.set({ saved })
+  }
+
+  /** Reads the picture of someone he saved, once for each picture. */
+  loadPicture(person: Contact) {
+    const key = person.saved && photoKey(person)
+    if (!key || !this.picture || key in this.state.photos || this.reading.has(key)) return
+    this.reading.add(key)
+    this.picture(person.saved!.id).then(photo => {
+      if (this.state.saved?.some(card => card.id === person.saved!.id)) this.set({ photos: { ...this.state.photos, [key]: photo } })
+    }, () => {}).finally(() => this.reading.delete(key))
+  }
+
   select(id: string) {
     this.set({ focus: { id, revision: (this.state.focus?.revision ?? 0) + 1 } })
   }
@@ -152,16 +176,17 @@ export class ContactDirectory {
 
   /** Everyone from every source, worked out once for as long as those sources stay as they are. */
   people(apps: ConnectedApp[]): Everyone {
-    const { mac, work, names: called, meetings, calendars, sent } = this.state
+    const { mac, saved, work, names: called, meetings, calendars, sent } = this.state
     const live = apps.filter(app => app.status === "connected")
     const keys = live.map(app => [app.slug, app.name, ...app.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key) ?? ["any"]].join(" "))
     const today = new Date(clock()).setHours(0, 0, 0, 0)
-    const from = [mac, work, called, meetings?.rows, calendars, sent?.rows, keys.join("\n"), today]
+    const from = [mac, saved, work, called, meetings?.rows, calendars, sent?.rows, keys.join("\n"), today]
     if (this.known?.from.every((part, i) => part === from[i])) return this.known.people
     const events = this.liveEvents(live)
     const rows = [...work ?? [], ...mailWork(this.liveMail(sent?.rows ?? [], live)), ...meetingWork(events, calendars)]
-    const all = directory(mac, rows, apps, clock())
-    const names = addressNames(mac, [...rows, ...called ?? []])
+    const all = directory(mac, rows, apps, clock(), saved)
+    const cards = saved?.map(card => ({ name: card.name, organization: card.company ?? "", emails: card.emails.map(email => email.value) })) ?? []
+    const names = addressNames([...mac, ...cards], [...rows, ...called ?? []])
     const people = { all, named: namedPeople(all, names), names, events }
     this.known = { from, people }
     return people

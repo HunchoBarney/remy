@@ -60,7 +60,7 @@ it.each(["card", "opened", "drafts"] as const)("offers and sends what he saved i
     expect(says()).not.toContain("Both changes are fine")
   } else expect(box()).toBe("Please hold off")
   press(/^Send/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5 }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, seen: [] }])
 })
 
 it.each(["card", "opened", "drafts"] as const)("won't send what he began here once he has saved another in Mail (%s)", (at) => {
@@ -76,14 +76,14 @@ it.each(["card", "opened", "drafts"] as const)("won't send what he began here on
   press(/^Use Mail’s$/)
   expect(box()).toBe("Please hold off")
   press(/^Send/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5 }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, seen: [] }])
 })
 
 it("says so when he changed his reply from Mail here", () => {
   const { client, press, replies } = mount(his(5, "Please hold off"), "opened")
   act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", saved: 5, edited: true }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", saved: 5, edited: true, seen: [] }])
 })
 
 it("never takes the words of one read of an email with the version of another", () => {
@@ -95,7 +95,7 @@ it("never takes the words of one read of an email with the version of another", 
   expect(client.state.feed[0].saved_reply).toBeUndefined()
   expect(box()).toBe("Both changes are fine")
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Both changes are fine" }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Both changes are fine", seen: [] }])
 })
 
 it("sends the one he keeps, and asks again if he saves yet another", () => {
@@ -109,7 +109,7 @@ it("sends the one he keeps, and asks again if he saves yet another", () => {
   expect(button(/^Send$/)!.disabled).toBe(true)
   press(/^Keep this one$/)
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", over: 7 }])
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", over: 7, seen: [] }])
 })
 
 it("points to a reply only Mail can show, and never asks Remy for another", () => {

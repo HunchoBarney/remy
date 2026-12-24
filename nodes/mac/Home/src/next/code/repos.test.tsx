@@ -2,6 +2,8 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { useWork, WorkProvider, WorkStore } from "@/work/store"
 import { repoName, Repositories } from "./repos"
@@ -10,7 +12,7 @@ import { repoName, Repositories } from "./repos"
 let root: Root | undefined
 let source: MockWork
 beforeEach(() => { source = new MockWork("live") })
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose() })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); source.dispose() })
 
 const Shown = () => <Repositories project={useWork().projects.find((p) => p.id === "remy")!} />
 
@@ -18,7 +20,7 @@ async function open() {
   const run = vi.spyOn(source, "run")
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
-  await act(async () => root!.render(<WorkProvider store={new WorkStore(source, () => {})}><Shown /></WorkProvider>))
+  await act(async () => root!.render(<RemyProvider client={new RemyClient({ send: vi.fn(), subscribe: () => () => {} })}><WorkProvider store={new WorkStore(source, () => {})}><Shown /></WorkProvider></RemyProvider>))
   const button = (name: string) => [...el.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
   const press = (name: string) => act(async () => button(name)!.click())
   const fill = (text: string) => act(async () => {

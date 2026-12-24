@@ -85,8 +85,8 @@ function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
   )
 }
 
-/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `done` is what the caller says was finished. */
-export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, done: finished, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
+/** `reminders` is what he asked to be told now, above everything else. `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `done` is what the caller says was finished. */
+export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, decisions, decided, working, done: finished, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const client = useClient()
   const state = useRemyState()
   const { runs, features, writing, errors } = state
@@ -103,6 +103,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
   return (
     <>
       <div ref={workRoom} className="group/home day-decisions">
+        {reminders}
         <Checks />
         <ScanStatus />
         <StaleLine parts={["apps"]} />

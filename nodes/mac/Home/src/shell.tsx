@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
-import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { motion, useReducedMotionConfig } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
 import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, Mail, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
@@ -190,7 +191,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
               aria-description={count ? `${count} decisions` : undefined}
               title={collapsed ? undefined : shortcut ? `${name} (${shortcut})` : name}
               className={cn(
-                "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-[13px] text-sidebar-foreground/80 transition-colors duration-150 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-[13px] text-sidebar-foreground/80 transition-colors outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
                 "shrink-0",
                 (v === "activity" || v === "tasks") && "mt-2",
                 view === v && "text-sidebar-foreground"

@@ -18,6 +18,7 @@ import { Agents, family, Results, Usage, type Controls, type Inspect } from "./a
 import { useHere } from "./here"
 import { PlanBoard, PlanDraft, PlanGoal, useGoal, usePlans } from "./plan"
 import { canTellSeveral, TellSeveral, ToldSeveral, useSeveral } from "./several"
+import { useWords } from "@/hooks/use-words"
 
 const wide = room(916)
 
@@ -31,26 +32,29 @@ export function Panel({ title, action, children, className }: { title: string; a
 }
 export const Sheet = ({ children }: { children: ReactNode }) => <div className="overflow-hidden rounded-card border bg-card/90 [&>*+*]:border-t">{children}</div>
 
-function NewProject({ cancel }: { cancel?: () => void }) {
+function NewProject({ cancel: close }: { cancel?: () => void }) {
   const work = useWork()
   const run = useRun()
-  const [name, setName] = useState("")
+  const [{ name, key } = { name: "" }, setTyped] = useWords<{ name: string; key?: string }>("new project")
   const [saving, setSaving] = useState(false)
-  const key = useRef<string>(undefined)
+  const cancel = close && (() => { setTyped(undefined); close() })
   const create = async () => {
     if (!name.trim() || saving || work.offline) return
     setSaving(true)
-    const answer = await run({ type: "project.create", name: name.trim(), key: key.current ??= crypto.randomUUID() })
+    const press = key ?? crypto.randomUUID()
+    setTyped({ name, key: press })
+    const answer = await run({ type: "project.create", name: name.trim(), key: press })
     setSaving(false)
     if (answer?.id) {
+      setTyped(undefined)
       projectChoice.set(answer.id)
-      cancel?.()
+      close?.()
     }
   }
   return (
     <form className="flex flex-wrap items-center gap-2 rounded-2xl border bg-card p-2 pl-4 shadow-sm" onSubmit={(e) => { e.preventDefault(); void create() }}>
       <FolderPlus className="size-4 text-muted-foreground" />
-      <input autoFocus aria-label="Project name" placeholder="Project name" maxLength={80} disabled={saving} value={name} onChange={(e) => { setName(e.target.value); key.current = undefined }} onKeyDown={(e) => { if (e.key === "Escape" && !saving) cancel?.() }} className="min-w-24 flex-1 bg-transparent py-1 text-body outline-none" />
+      <input autoFocus aria-label="Project name" placeholder="Project name" maxLength={80} disabled={saving} value={name} onChange={(e) => setTyped(e.target.value ? { name: e.target.value } : undefined)} onKeyDown={(e) => { if (e.key === "Escape" && !saving) cancel?.() }} className="min-w-24 flex-1 bg-transparent py-1 text-body outline-none" />
       {cancel && <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={cancel}>Cancel</Button>}
       <Button size="sm" disabled={saving || work.offline || !name.trim()}>{saving ? "Creating…" : "Create project"}</Button>
     </form>
@@ -73,7 +77,7 @@ function Projects() {
           const selected = (project?.id ?? "") === p.id
           const busy = p.id && work.threads.some((t) => t.project === p.id && live(t.state))
           return (
-            <button key={p.id} ref={selected ? selectedTab : undefined} aria-current={selected || undefined} className={cn("flex h-9 max-w-[min(100%,224px)] shrink-0 items-center gap-2 rounded-xl border px-3 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", selected ? "bg-card shadow-xs" : "border-transparent text-muted-foreground hover:bg-card/60")} onClick={() => projectChoice.set(p.id)}>
+            <button key={p.id} ref={selected ? selectedTab : undefined} aria-current={selected || undefined} className={cn("flex h-9 max-w-[min(100%,224px)] shrink-0 items-center gap-2 rounded-xl border px-3 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", selected ? "bg-card shadow-xs" : "border-transparent text-muted-foreground hover:bg-muted/70")} onClick={() => projectChoice.set(p.id)}>
               {p.id ? <Folder className="size-4 shrink-0 fill-current/15" /> : <Layers className="size-4" />}
               <span className="truncate">{p.name}</span>
               {busy && <span className="size-1.5 shrink-0 rounded-full bg-blue-500" />}
@@ -217,7 +221,7 @@ function Next({ route }: { route: Route }) {
         const bot = agentOf(work, i.assignee) ?? taker(work, i.project)
         const held = blocked(work, i)
         return (
-          <div key={i.id} className="flex h-10 items-center gap-2.5 px-3 transition-colors duration-100 hover:bg-muted/60">
+          <div key={i.id} className="flex h-10 items-center gap-2.5 px-3 transition-colors hover:bg-muted/60">
             <Priority level={i.priority} /><IssueGlyph state={i.state} />
             <button className="min-w-0 flex-1 truncate rounded text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => route.go({ area: "code", page: "issues", id: i.id })}>{i.title}</button>
             {held ? <span className="text-small text-muted-foreground">Blocked</span> : bot && <Button size="xs" variant="pill" className="rounded-full pl-1" onClick={() => void run({ type: "issue.update", issue: i.id, patch: { assignee: bot.id, state: "doing" } })}><Face agent={bot} size={15} /> Start</Button>}

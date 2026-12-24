@@ -49,7 +49,13 @@
   --radius-3xl: calc(var(--radius) * 2.2);
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --default-transition-duration: 120ms;
+  --default-transition-timing-function: var(--ease-out-strong);
   --text-xxs: 0.625rem;
+  --text-xs: 11px;
+  --text-xs--line-height: 14px;
+  --text-sm: 12px;
+  --text-sm--line-height: 16px;
   --text-meta: 11px;
   --text-meta--line-height: 14px;
   --text-small: 12px;
@@ -400,6 +406,15 @@
   [data-event-id], [data-event-id] * {
     cursor: var(--cursor, default);
   }
+}
+
+/* WebKit draws its own bevelled button behind a select and cuts the text; every select gets the app's look instead. */
+select {
+  appearance: none;
+  padding-right: 20px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' fill='none' stroke='%238a8a8e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 3.5 3 3 3-3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
 }
 
 @utility tabular {

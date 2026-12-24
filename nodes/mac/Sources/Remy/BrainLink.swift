@@ -37,6 +37,7 @@ final class BrainLink {
     static let coreCapability = "core.v1"
     /// This Mac tells him when a bot needs him (NeedsAlerts).
     static let coreAlertsCapability = "core.alerts.v1"
+    static let coreRemindersCapability = "core.reminders.v1"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -76,6 +77,10 @@ final class BrainLink {
     var onFeatures: (([String]) -> Void)?
     /// GitHub for Code, once the coding harness wants it. Its frames stop here: one can hold a token.
     private(set) var github: GitHubRelay?
+    /// The Brain's coding work for this Mac, once the coding harness wants it. Its frames stop here too.
+    private(set) var runner: BrainRunner?
+    /// The Brain sends all the work that waits for this Mac in one message. Cloudflare carries none longer.
+    private static let workLimit = 32 << 20
     /// The brain's progress on a request, for Home's Working on.
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
@@ -368,6 +373,7 @@ final class BrainLink {
         unanswered = false
         connected = false
         github?.disconnected()
+        runner?.disconnected()
         readsUnsure = false
         negotiated = false
         acknowledgedAppOnly = false
@@ -883,15 +889,16 @@ final class BrainLink {
             frame["tv_paired"] = tv.host != nil || tv.service != nil
             frame["capabilities"] = Self.capabilities(requiresReceipts: requiresReceipts)
                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                + ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
+                + ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.coreRemindersCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
         } else {
-            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
+            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.coreRemindersCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
                 + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
                 + (chatTools == nil ? [] : [ChatTools.capability])
             if chatTools != nil { frame["tools"] = ChatTools.offer }
         }
         if github != nil { frame["capabilities"] = (frame["capabilities"] as? [String] ?? []) + [GitHubRelay.capability] }
+        if runner != nil { frame["capabilities"] = (frame["capabilities"] as? [String] ?? []) + [BrainRunner.capability] }
         return frame
     }
 
@@ -899,6 +906,13 @@ final class BrainLink {
     func offerGitHub() -> GitHubRelay {
         let relay = github ?? GitHubRelay { [weak self] in self?.send($0) }
         github = relay
+        return relay
+    }
+
+    /// Offers this Mac for the Brain's coding work, from its next connection on.
+    func offerWork(terms: @escaping @MainActor () -> BrainRunner.Terms) -> BrainRunner {
+        let relay = runner ?? BrainRunner(terms: terms) { [weak self] in self?.send($0) }
+        runner = relay
         return relay
     }
 
@@ -927,6 +941,7 @@ final class BrainLink {
                 }
                 guard isCurrent(generation) else { return }
                 let socket = Services.session.webSocketTask(with: request)
+                if runner != nil { socket.maximumMessageSize = Self.workLimit }
                 self.socket = socket
                 socket.resume()
                 let hello = await hello()
@@ -1002,6 +1017,7 @@ final class BrainLink {
 
     func handle(_ message: JSONValue) {
         if let github, message["type"]?.string.map({ $0 == "error" || $0.hasPrefix("github") }) == true, let frame = try? JSONEncoder().encode(message), github.receive(frame) { return }
+        if let runner, let type = message["type"]?.string, type.hasPrefix("runner."), let frame = try? JSONEncoder().encode(message), runner.receive(type, frame) { return }
         var message = message
         if case .object(var fields) = message, !localOf.isEmpty || !reviewable.isEmpty, fields["type"]?.string != "request.receipt" {
             for key in ["id", "run"] {
@@ -1126,6 +1142,7 @@ final class BrainLink {
             clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
             if !clarificationReplies { onClarificationRetired?(nil) }
             github?.connected(features: types)
+            runner?.connected(features: types)
             onFeatures?(types)
             onHome?(message)
             resume(asking: types.contains(Self.resumeCapability))

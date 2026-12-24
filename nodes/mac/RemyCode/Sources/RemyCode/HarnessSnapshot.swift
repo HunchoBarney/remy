@@ -89,6 +89,8 @@ struct HarnessThread: Sendable {
     var tests: HarnessTests?
     var terminals: [HarnessTerminal]?
     var workspaceMissing: Bool?
+    /// The new app's conversation it is in, when the Brain began it.
+    var core: String?
     var kept: HarnessKept?
     var busy: String?
     /// The number of what it does now, or did last.
@@ -353,6 +355,7 @@ struct HarnessUpdate: Encodable {
             try out.put("tests", \.tests)
             try out.put("terminals", \.terminals)
             try out.put("workspaceMissing", \.workspaceMissing)
+            try out.put("core", \.core)
             try out.put("kept", \.kept)
             try out.put("busy", \.busy)
             guard let old = out.old else { return try out.always("steps", out.new.steps) }

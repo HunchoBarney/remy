@@ -56,7 +56,7 @@ const seedSignIn = (base, email) => {
 const quote = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
 export async function startCode({
-  dir, account, signedIn = false, onSnapshot = () => {}, onUpdate = () => {}, onTerminal = () => {}, harness = false, githubToken, pickFolder = () => null, confirm = () => false, onOpen = () => {}, log = () => {},
+  dir, account, signedIn = false, onSnapshot = () => {}, onUpdate = () => {}, onTerminal = () => {}, harness = false, githubToken, pickFolder = () => null, confirm = () => false, onOpen = () => {}, onBrain = () => {}, log = () => {},
   email = "person@example.invalid", editing = false, idleExitSeconds, slowSeconds, maxRunning,
 }) {
   const at = built();
@@ -137,6 +137,7 @@ export async function startCode({
     log({ from: "bridge", message });
     if (message.ready) ready.done();
     else if (message.ask !== undefined) void ask(message);
+    else if (message.brain) onBrain(message.brain);
     else if (message.open) onOpen((link = message.open));
     else if (message.closed !== undefined) closed = message.closed;
     else if (message.id !== undefined) {
@@ -196,6 +197,14 @@ export async function startCode({
     close,
     /** A page that has seen nothing yet is open now, so the next state goes out whole. */
     documentChanged: () => { if (!ended) send({ op: "document" }); },
+    /** The Brain's coding work, as BrainLink hands it to the app's BrainRunner. Only with the harness. */
+    brain: harness ? {
+      features: (features) => { if (!ended) send({ op: "brain", features }); },
+      hear: (frame) => { if (!ended) send({ op: "brain", frame }); },
+      gone: () => { if (!ended) send({ op: "brain", down: true }); },
+      /** What he calls this Mac, and its hidden defaults: { name, publish, merge }. */
+      terms: (terms) => send({ op: "brain", ...terms }),
+    } : undefined,
     /** One page request, {command, revision, turnId?}: the snapshot, with a rejection when Code refused it. */
     perform: (request) =>
       new Promise((done, fail) => {
