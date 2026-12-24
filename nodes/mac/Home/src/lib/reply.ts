@@ -12,9 +12,10 @@ export interface HomeReply {
   other?: string
 }
 
-export function replyOf(item: FeedItem, { replyEdits, replyBases }: Pick<RemyState, "replyEdits" | "replyBases">): HomeReply {
+/** `held` is what the box said when he put the cursor in it: a draft of Remy's that comes after that leaves it alone. */
+export function replyOf(item: FeedItem, { replyEdits, replyBases }: Pick<RemyState, "replyEdits" | "replyBases">, held?: string): HomeReply {
   const edit = replyEdits[item.id]
-  const text = edit ?? item.draft ?? ""
+  const text = edit ?? (item.saved_reply ? undefined : held) ?? item.draft ?? ""
   const { key, other, ...kept } = replyBases[item.id] ?? {}
   if (edit !== undefined && key) return { text, base: { key, ...(kept.over !== undefined && { over: kept.over }) }, behind: other !== undefined, other: other?.text }
   if (!item.saved_reply) return { text, base: {}, behind: false }

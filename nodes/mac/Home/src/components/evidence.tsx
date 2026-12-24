@@ -75,7 +75,7 @@ export function FileTile({ file, large }: { file: FileRef; large?: boolean }) {
 }
 
 /** The message Remy wrote, editable where it sits, with who it goes to. */
-export function DraftBox({ draft, text, onText, maybeSent, placeholder, caret }: { draft: Draft; text: string; onText: (text: string) => void; maybeSent?: boolean; placeholder?: string; caret?: number }) {
+export function DraftBox({ draft, text, onText, onFocus, maybeSent, placeholder, caret }: { draft: Draft; text: string; onText: (text: string) => void; onFocus?: () => void; maybeSent?: boolean; placeholder?: string; caret?: number }) {
   const field = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     if (caret === undefined) return
@@ -99,7 +99,7 @@ export function DraftBox({ draft, text, onText, maybeSent, placeholder, caret }:
         {maybeSent && <span className="ml-auto text-coral">May have sent</span>}
       </div>
       {draft.subject && <p className="border-b px-3 py-2 text-body">{draft.subject}</p>}
-      <Textarea ref={field} aria-label="Message" placeholder={placeholder} value={text} onChange={(e) => onText(e.target.value)} className="min-h-24 resize-none rounded-none border-0 px-3 py-2.5 text-body shadow-none [field-sizing:content] focus-visible:ring-0" />
+      <Textarea ref={field} aria-label="Message" placeholder={placeholder} value={text} onChange={(e) => onText(e.target.value)} onFocus={onFocus} className="min-h-24 resize-none rounded-none border-0 px-3 py-2.5 text-body shadow-none [field-sizing:content] focus-visible:ring-0" />
     </div>
   )
 }

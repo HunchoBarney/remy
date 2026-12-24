@@ -137,3 +137,52 @@ it("shows his newer reply after the brain turns one down, with nothing sent", as
   expect(says()).toContain("Your reply changed in Mail")
   expect(client.state.feed).toHaveLength(1)
 })
+
+const undrafted: FeedItem = { ...remys, draft: undefined }
+const focus = () => act(() => document.body.querySelector("textarea")!.focus())
+
+it.each(["opened", "drafts"] as const)("leaves the box alone when Remy's draft comes after he put the cursor in it (%s)", (at) => {
+  const { client, show, box, press, replies } = mount(undrafted, at)
+  focus()
+  show(remys)
+  expect(box()).toBe("")
+  act(() => client.setReplyDraft("gmail:a", "Not yet"))
+  expect(box()).toBe("Not yet")
+  press(/^Send/)
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Not yet", seen: [] }])
+})
+
+it.each(["opened", "drafts"] as const)("shows Remy's draft in a box he hasn't touched (%s)", (at) => {
+  const { show, box } = mount(undrafted, at)
+  show(remys)
+  expect(box()).toBe("Both changes are fine")
+})
+
+it("keeps a draft that came late one press away, also after he clears his own words", () => {
+  const { client, sent, show, box, press, button } = mount(undrafted, "opened")
+  focus()
+  show(remys)
+  press(/ Draft$/)
+  expect(box()).toBe("Both changes are fine")
+  expect(button(/ Draft$/)).toBeUndefined()
+  act(() => client.setReplyDraft("gmail:a", ""))
+  press(/ Draft$/)
+  expect(box()).toBe("Both changes are fine")
+  expect(sent.filter((m) => m.type === "feed.draft")).toEqual([])
+})
+
+it("lets him send once every draft is in, while Remy's answer is still on its way", () => {
+  const { client, show, button } = mount(undrafted, "drafts")
+  act(() => { void client.write({ type: "feed.draft", items: ["gmail:a"], explicit: true }, "bulk-draft", "feed") })
+  expect(button(/^Send 1 reply$/)!.disabled).toBe(true)
+  show(remys)
+  expect(button(/^Send 1 reply$/)!.disabled).toBe(false)
+})
+
+it("waits in Review drafts for the drafts Home had already asked for", () => {
+  const { client, show, box } = mount(undrafted, "drafts")
+  act(() => { void client.write({ type: "feed.draft", items: ["gmail:a"] }, "auto-drafts", "feed") })
+  expect(box()).toBeUndefined()
+  show(remys)
+  expect(box()).toBe("Both changes are fine")
+})
