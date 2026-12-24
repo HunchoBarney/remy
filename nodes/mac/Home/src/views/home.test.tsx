@@ -106,15 +106,19 @@ describe("Home's day timeline (KAR-502)", () => {
   })
 
   it("puts short events at the end of the hours side by side when one would cover the other", () => {
-    for (const hour of [22, 23]) {
-      const el = mountDay([
-        { id: "one", calendar: "cal", title: "Standup", start: at(hour, 30), end: at(hour, 45) },
-        { id: "two", calendar: "cal", title: "Handover", start: at(hour, 45), end: at(hour + 1) },
-      ])
-      const [one, two] = ["Standup", "Handover"].map((title) => el.querySelector<HTMLElement>(`[aria-label^="${title}"]`)!.style)
-      expect(one.left).not.toBe(two.left)
-      expect(parseFloat(two.top) + parseFloat(two.height)).toBeLessThanOrEqual((hour - 6) * 44)
-    }
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      vi.setSystemTime(at(12))
+      for (const hour of [22, 23]) {
+        const el = mountDay([
+          { id: "one", calendar: "cal", title: "Standup", start: at(hour, 30), end: at(hour, 45) },
+          { id: "two", calendar: "cal", title: "Handover", start: at(hour, 45), end: at(hour + 1) },
+        ])
+        const [one, two] = ["Standup", "Handover"].map((title) => el.querySelector<HTMLElement>(`[aria-label^="${title}"]`)!.style)
+        expect(one.left).not.toBe(two.left)
+        expect(parseFloat(two.top) + parseFloat(two.height)).toBeLessThanOrEqual((hour - 6) * 44)
+      }
+    } finally { vi.useRealTimers() }
   })
 
   it("says both times of an event that crosses midnight, on either side of it", () => {
