@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { X } from "lucide-react"
 import { toast } from "sonner"
+import { deleteTarget } from "@/bridge/held-deletes"
 import type { CalEvent } from "@/bridge/types"
 import { useNamedGuests } from "@/components/contact-search"
 import { InlineError } from "@/components/inline-error"
@@ -285,7 +286,7 @@ export function EventDeleter({ event, close }: { event: CalEvent; close: () => v
   const [wanted, setScope] = useState<Scope>()
   const [tell, setTell] = useState(true)
   const here = useOpen()
-  const target = `event-delete-${event.id}`
+  const target = deleteTarget(event)
   const deleting = Boolean(writing[target])
   const scopes = details?.scopes?.delete ?? []
   const scope = wanted && scopes.includes(wanted) ? wanted : scopes[0] ?? "one"
@@ -314,6 +315,43 @@ export function EventDeleter({ event, close }: { event: CalEvent; close: () => v
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost">{deleting ? "Close" : "Cancel"}</Button></DialogClose>
         <Button size="sm" variant="destructive" className="rounded-full" disabled={!details || deleting || connection !== "online"} onClick={() => void remove()}>{deleting ? "Deleting…" : "Delete"}</Button>
+      </DialogFooter>
+    </DialogContent>
+  )
+}
+
+/** Deleting an event Google isn't asked about first, when others are on it or it repeats: an Outlook one, or the Mac's own. */
+export function SharedDeleter({ event, close }: { event: CalEvent; close: () => void }) {
+  const client = useClient()
+  const { writing, connection } = useRemyState()
+  const [wrong, setWrong] = useState<string>()
+  const here = useOpen()
+  const mac = event.id.startsWith("mac:")
+  const people = event.guest_list ?? event.attendees ?? []
+  const others = useNamedGuests(people.filter((one) => !one.you))
+  const theirs = people.some((one) => one.organizer && !one.you)
+  const deleting = Boolean(writing[deleteTarget(event)])
+  const remove = async () => {
+    setWrong(undefined)
+    const wrong = await client.deletes.send(event, false)
+    if (!here.current) return void (wrong && toast.error(`“${event.title}”: ${wrong}`))
+    if (wrong) setWrong(wrong)
+    else close()
+  }
+  return (
+    <DialogContent className="grid-cols-1 sm:max-w-lg">
+      <DialogTitle className="pr-8 wrap-anywhere">Delete “{event.title}”?</DialogTitle>
+      <DialogDescription className="wrap-anywhere">
+        {!mac && connection !== "online" ? "Offline. Changes need a connection." : [
+          event.repeats && "This only deletes this date.",
+          others.length > 0 && !theirs && `${mac ? "Calendar" : "Outlook"} may tell ${namesOf(others)} it’s cancelled.`,
+          "Remy can’t undo this.",
+        ].filter(Boolean).join(" ")}
+      </DialogDescription>
+      <InlineError message={wrong} />
+      <DialogFooter>
+        <DialogClose asChild><Button size="sm" variant="ghost">{deleting ? "Close" : "Cancel"}</Button></DialogClose>
+        <Button size="sm" variant="destructive" className="rounded-full" disabled={deleting || (!mac && connection !== "online")} onClick={() => void remove()}>{deleting ? "Deleting…" : "Delete"}</Button>
       </DialogFooter>
     </DialogContent>
   )

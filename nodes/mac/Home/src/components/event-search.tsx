@@ -8,6 +8,7 @@ import { openDetail } from "@/lib/detail"
 import { clock } from "@/lib/clock"
 import { dayLabel } from "@/lib/format"
 import { askDay } from "@/lib/show-day"
+import { daysLabel } from "@/lib/whole-days"
 import { useClient, useRemyState } from "@/state"
 
 const TYPING_MS = 250
@@ -83,7 +84,7 @@ export function EventSearch({ query, run, openCalendar }: { query: string; run: 
           openDetail({ kind: "event", id: row.id, searched: { account: row.account, found: Boolean(row.found) } })
         })}>
           <CalendarDays /><span className="truncate">{row.title}</span>
-          <CommandShortcut className="shrink-0 pl-3 tracking-normal">{when(row.at)}</CommandShortcut>
+          <CommandShortcut className="shrink-0 pl-3 tracking-normal">{row.all_day ? daysLabel(row.at, row.end, clock(), when) : when(row.at)}</CommandShortcut>
         </CommandItem>
       )}
     </PaletteGroup>

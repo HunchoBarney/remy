@@ -19,6 +19,7 @@ import type { MailEventDraft } from "@/lib/mail"
 import { useWords } from "@/hooks/use-words"
 import { dialogFields, GuestRow, RepeatRow, selectStyle, tallDialog, TellRow } from "@/components/event-edit"
 import type { Settles } from "@/components/mail/recipients"
+import { daysLabel } from "@/lib/whole-days"
 import { dayOf, type EventWords, follow, isDay, SAVE_WAIT_MS, startsOn, takesGuests } from "@/lib/event-edit"
 import type { EventChange } from "../../../../../brain/src/event-contract"
 
@@ -95,7 +96,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const hour = time ?? (base ? format(base.start, "HH:mm") : "")
   const start = new Date(`${day}T${hour}`).getTime()
   const minutes = duration ?? (base ? (base.end - base.start) / 60_000 : 30)
-  // A whole day ends on its last day's midnight, the same one for a single day
+  // It covers as many days as he drew, ending at the midnight after the last
   const end = allDay && Number.isFinite(start) ? addDays(start, differenceInCalendarDays(drawn.end, drawn.start)).getTime() : start + minutes * 60_000
   // A time he drew himself may be in the past, as on the grid
   const notPast = (at: number) => at === drawn?.start || (allDay ? at >= startOfDay(clock()).getTime() : at > clock())
@@ -120,7 +121,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const endsEarly = repeat?.until !== undefined && repeat.until < day
   const canSave = !(shared && !guests) && !endsEarly && ready && parsed && calendar && name && supported && validTime && !ambiguous && !longTitle && !saving
   const more = drawn ?? draft
-  const when = () => !allDay ? format(start, "EEE, MMM d · h:mm a") : [...new Set([start, end].map(at => format(at, "EEE, MMM d")))].join(" – ")
+  const when = () => !allDay ? format(start, "EEE, MMM d · h:mm a") : daysLabel(start, end, start, at => format(at, "EEE, MMM d"))
   /** What ends either kind of add: the words are done with, and the window closes on the day it is on. */
   const done = () => {
     keep(undefined)

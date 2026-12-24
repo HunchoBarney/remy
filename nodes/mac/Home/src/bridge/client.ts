@@ -6,8 +6,10 @@ import { addNewer, keepAnswering, replyOf } from "@/lib/reply"
 import { stepWords } from "@/lib/tool-words"
 import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
+import { HeldDeletes } from "./held-deletes"
 import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
 import { MailLoader } from "./mail-loader"
+import { calendarConflict, TodayRead } from "./today-read"
 import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { WHOOP_FEATURE, WhoopLink } from "./whoop"
@@ -283,12 +285,9 @@ export class RemyClient {
     settle: (write, message) => this.writes.get(write)?.(message),
     refreshCalendar: () => this.refreshCalendar(),
     searchEvents: (query) => this.searchEvents(query),
-    keep: (said, again) => {
-      for (const parts of [this.calParts, this.gridParts]) if (parts.brain) parts.brain = { ...parts.brain, events: said(parts.brain.events) }
-      this.seenDays = { ...this.seenDays, events: said(this.seenDays.events) }
-      this.contacts.answered(said, again)
-    },
+    keep: (said, again) => this.keepEvents(said, again),
   })
+  readonly deletes = new HeldDeletes(this, (patch) => this.set(patch), (left) => this.keepEvents(left, false))
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -346,7 +345,7 @@ export class RemyClient {
   private gridArrived = new Set<Part>()
   /** The days he has seen, kept while the app runs so they stay readable offline. */
   private seenDays = { spans: [] as [number, number][], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
-  private todayRead?: { id: string; mac: boolean; brain: boolean; incomplete?: string[]; observed: CalEvent[] }
+  private todayRead?: TodayRead
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
   /** When the brain last sent each part, so the next open knows how old what it shows is. */
@@ -1050,6 +1049,16 @@ export class RemyClient {
     return () => this.listeners.delete(listener)
   }
 
+  /** The state as the screens show it, without the events he is deleting. */
+  get shown() { return this.deletes.shown(this.state) }
+
+  /** Changes the events kept outside the state. */
+  private keepEvents(said: <E extends CalEvent>(events: E[]) => E[], again: boolean) {
+    for (const parts of [this.calParts, this.gridParts]) for (const part of ["mac", "brain"] as const) if (parts[part]) parts[part] = { ...parts[part], events: said(parts[part].events) }
+    this.seenDays = { ...this.seenDays, events: said(this.seenDays.events) }
+    this.contacts.answered(said, again)
+  }
+
   private set(patch: Partial<RemyState>) {
     const was = this.state
     this.state = { ...was, ...patch }
@@ -1361,6 +1370,7 @@ export class RemyClient {
       return this.invites.readAgain()
     }
     if (target === "event-again") return this.invites.clear()
+    if (target === "load-calendar" && this.todayRead?.quiet) return
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -1555,19 +1565,20 @@ export class RemyClient {
     this.send({ type: "tasks.complete", task, done }, target)
   }
 
-  /** Loads the merged calendars (connected apps, the Mac's own, and Remy's) for a range. */
-  loadCalendar(from: number, to: number, refresh = false, retry = false) {
+  /** Loads the merged calendars (connected apps, the Mac's own, and Remy's) for a range. `quiet` checks again only once the last check is old, and keeps what he sees until the answer comes. */
+  loadCalendar(from: number, to: number, refresh = false, retry = false, quiet = false) {
     const c = this.state.calendar
+    if (quiet && !this.todayRead?.old(c?.checkedAt)) return
     if (!refresh && c && c.from <= from && c.to >= to && !this.state.errors["load-calendar"]) return
     const changed = !c || c.from !== from || c.to !== to
     if (changed) {
       this.calParts = {}
       this.waitingForMac.delete("calendar")
     }
-    this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
+    if (!quiet) this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
     this.cancelReads("load-calendar")
     const id = "calendar-load-" + nextId()
-    this.todayRead = { id, mac: false, brain: false, observed: [] }
+    this.todayRead = new TodayRead(id, quiet)
     this.send({ type: "calendar.get", id, from, to, check_today: true, ...(retry ? { retry: true as const } : {}) }, "load-calendar")
   }
 
@@ -1632,14 +1643,11 @@ export class RemyClient {
     if (!today || grid.to <= today.from || grid.from >= new Date(today.from).setHours(24)) return
     const shown = new Set(message.calendars.filter(c => c.shown).map(c => c.id))
     const observed = message.events.filter(e => shown.has(e.calendar) && !e.all_day && e.end > clock() && e.start < new Date(today.from).setHours(24))
-    if (today.checkedAt && this.calendarConflict(observed, today)) this.loadCalendar(today.from, today.to, true)
+    if (today.checkedAt && calendarConflict(observed, today)) {
+      this.loadCalendar(today.from, today.to, true)
+      if (this.todayRead) this.todayRead.byGrid = true
+    }
     if (!this.state.calendar?.checkedAt) this.todayRead?.observed.push(...observed)
-  }
-
-  private calendarConflict(observed: CalEvent[], today: Pick<NonNullable<RemyState["calendar"]>, "calendars" | "events">) {
-    const shown = new Set(today.calendars.filter(c => c.shown).map(c => c.id))
-    return observed.some(e => !shown.has(e.calendar) || !today.events.some(existing =>
-      !existing.all_day && existing.calendar === e.calendar && existing.start === e.start && existing.end === e.end))
   }
 
   /** Pages through the whole app catalog; the brain searches and filters it. */
@@ -2101,22 +2109,16 @@ export class RemyClient {
         const valid = Array.isArray(message.events) && Array.isArray(message.calendars)
         const confirmed = message.part !== "mac" && valid
         const read = this.todayRead
-        if (valid && read && message.id === read.id) {
-          if (message.part !== "brain") read.mac = true
-          if (message.part !== "mac") {
-            read.brain = true
-            read.incomplete = message.incomplete
-          }
-        }
-        const checked = valid && read?.id === message.id && read?.mac && read.brain
+        const checked = valid && read?.take(message) === true
         if (message.id && (target !== "load-calendar" || checked)) this.pending.delete(message.id)
         const was = this.calParts[message.part ?? "brain"]
         this.calParts[message.part ?? "brain"] = { calendars: list(message.calendars, was?.calendars ?? []), events: list(message.events, was?.events ?? []) }
         const parts = [this.calParts.mac, this.calParts.brain].filter((p) => p !== undefined)
         const merged = { calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events) }
-        return this.set({ calendar: { from: message.from, to: message.to, ...merged,
-          ...(checked && { checkedAt: clock(), incomplete: read.incomplete, conflicting: this.calendarConflict(read.observed, merged) }),
-          loading: !confirmed && (s.calendar?.loading ?? true) } })
+        const reload = checked && read?.outdatesGrid ? s.calendarGrid : null
+        this.set({ calendar: { from: message.from, to: message.to, ...merged, ...read?.says(s.calendar, merged, checked, !!reload), loading: !confirmed && (s.calendar?.loading ?? true) } })
+        if (reload) this.browseCalendar(reload.from, reload.to, true)
+        return
       }
       case "suggestion":
         if (!message.suggestion || !this.contacts.mailVisible(message.suggestion.id)) return

@@ -539,11 +539,11 @@ export class MockBrain implements Bridge {
     this.emit({ type: "tasks", lists: d.lists, tasks: d.tasks }, 0)
   }
 
-  private emitCalendar(id?: string, delay = 260, checkToday = false) {
+  private emitCalendar(id?: string, delay = 260, checkToday = false, deleted?: true) {
     const { from, to } = this.calRange
     const calendars = checkToday ? this.data.calendars.map(c => ({ ...c, manual: true })) : this.data.calendars
     const checks = this.data.calendars.filter(c => c.connection_key).map(c => ({ slug: c.source, key: c.connection_key, status: "ok" as const, checked_at: clock() }))
-    this.emit({ type: "calendar", id, from, to, checks, calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to), ...(checkToday && { incomplete: [] }) }, delay)
+    this.emit({ type: "calendar", id, from, to, checks, calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to), ...(checkToday && { incomplete: [] }), deleted }, delay)
   }
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
@@ -1141,6 +1141,11 @@ export class MockBrain implements Bridge {
         }
         if (typeof target === "string") {
           d.events = d.events.filter((e) => e.id !== target || e.calendar !== event.calendar)
+          this.emit({ type: "ok", id: message.id }, 120)
+          return this.emitCalendar()
+        } else if (message.seen) {
+          d.events = d.events.filter((e) => e !== event)
+          return this.emitCalendar(message.id, 260, false, true)
         } else {
           if (this.calendarDelete) this.clearConfirm(this.calendarDelete.confirm, "expired")
           const app = calendar.source === "googlecalendar" ? "Google Calendar" : calendar.source === "outlook" ? "Outlook" : "Remy"

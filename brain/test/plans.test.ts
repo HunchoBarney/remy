@@ -218,12 +218,16 @@ test("calendar.get checks today's calendar list and events afresh only on explic
     assert.deepEqual(fresh.events.map((event: { title: string }) => event.title), ["Thanksgiving", "Standup"]);
     assert.deepEqual(fresh.incomplete, []);
     assert.equal(fake.executed.length, 5);
+    assert.equal(fresh.behind, true);
     await say({ ...request, id: "cached" });
-    assert.deepEqual(sent.pop(), { ...first, id: "cached" });
+    const caughtUp = sent.pop();
+    assert.deepEqual(caughtUp.events, fresh.events);
+    assert.ok(!("behind" in caughtUp));
+    assert.equal(fake.executed.length, 8);
     changed = false;
     await say({ ...request, id: "again", check_today: true });
-    assert.deepEqual(sent.pop(), { ...first, id: "again", incomplete: [], calendars: first.calendars.map((c: object) => ({ ...c, manual: true })) });
-    assert.equal(fake.executed.length, 7);
+    assert.deepEqual(sent.pop(), { ...first, id: "again", incomplete: [], behind: true, calendars: first.calendars.map((c: object) => ({ ...c, manual: true })) });
+    assert.equal(fake.executed.length, 10);
   });
 });
 

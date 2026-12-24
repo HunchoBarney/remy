@@ -89,6 +89,7 @@ import { draftTool, planGuide } from "./tools/plan.ts";
 import { copied, copyBots, ranHere } from "./core/old-bots.ts";
 import { REMY_AGENT, type Work } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
+import { deletePressed, type PressedDelete } from "./calendar-delete.ts";
 import { type EventEdit, REMY_EVENT } from "./tools/events.ts";
 import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
@@ -334,7 +335,7 @@ type Inbound =
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; retry?: true }
-  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string }
+  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string; seen?: string[] }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "did.get"; id: string; before?: number; agent?: string }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
@@ -6064,14 +6065,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       case "calendar.delete": {
         const googleTarget = String(message.event?.calendar ?? "").startsWith("googlecalendar:");
-        const google = googleTarget ? (await this.cloudReads(home)).google : undefined;
+        const { google, run } = googleTarget || message.seen ? await this.cloudReads(home) : {};
         if (ws.readyState >= 2) return;
         if (admission?.live() === false) throw new Refusal("Stopped before deleting the event.");
         if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
-        const done = this.calendar.remove(message.event, timeZone, google);
+        const asked = this.calendar.remove(message.event, timeZone, google);
+        const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(this.calendar, asked, message as unknown as PressedDelete, run, timeZone, () => ws.readyState >= 2 || admission?.live() === false) : asked;
         if ("prompt" in done) this.ask(ws, done);
         else this.didWrite(message, done);
-        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...("prompt" in done ? {} : { deleted: true }) });
         if (!("prompt" in done)) send({ type: "activity", item: done });
         return;
       }
