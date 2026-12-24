@@ -158,7 +158,6 @@ test("⌘Z twice takes back both moves", async () => {
     await page.keyboard.press("Meta+z")
     await until(`Google has it ${back} hours later`, () => stored() === was + back * HOUR)
   }
-  await me.page.getByRole("alert").filter({ hasText: "didn't answer in time" }).waitFor()
   await until("it is drawn where it was", async () => (await swim().getAttribute("aria-label")).includes(`, ${says(was)} to`))
 })
 
@@ -178,6 +177,8 @@ test("a move Google takes too long to answer goes back, and shows once it lands"
   rig.fault(SAVE, { delay: 22_000, times: 1 })
   await drag(was + HOUR)
   await until("it is back", async () => (await swim().getAttribute("aria-label")).includes(`, ${says(was)} to`))
+  await me.page.getByRole("alert").filter({ hasText: "didn't answer in time" }).waitFor()
+  await until("Google has it", () => stored() === was + HOUR)
   await until("it is drawn where Google has it", async () => (await swim().getAttribute("aria-label")).includes(`, ${says(was + HOUR)} to`))
 })
 
