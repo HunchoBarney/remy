@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 import { chromium, webkit } from "playwright"
 import { build } from "vite"
 
-/** What is being done now, to name if the run has to be stopped: when nothing has finished for 2 minutes, or after 12. It takes 5 to 7 on GitHub. */
+/** What is being done now, to name if the run has to be stopped: when nothing has finished for 2 minutes, or after 12. It takes 5 or 6 on GitHub. */
 const doing = new Set(["building the page and starting the browsers"])
 const stop = (why) => {
   console.error(`Stopped: ${why}. Still on: ${[...doing].join("; ")}`)
@@ -50,7 +50,7 @@ const kinds = ["menu", "picker", "dialog", "sheet", "confirm", "card"]
 const order = ["Note", ...["a", "b"].flatMap((row) => kinds.map((kind) => kind + "-" + row)), "Box"]
 
 /** `slow` keeps what is closing in view for this long (ms). `held` keeps what it does once it has left the page back for this long. `limit` is how long to wait for each thing, well past the seconds WebKit can go without drawing on a busy Linux machine (see `drawOnce`). */
-async function person(engine, { reduced = false, slow = 0, held = 0, limit = 15_000 } = {}) {
+async function person(engine, { reduced = false, slow = 0, held = 0, limit = engine === "webkit" ? 15_000 : 5000 } = {}) {
   const context = await browsers[engine].newContext({ reducedMotion: reduced ? "reduce" : "no-preference", viewport: { width: 1263, height: 686 } })
   const page = await context.newPage()
   page.setDefaultTimeout(limit)
@@ -314,6 +314,6 @@ async function drawOnce(engine) {
 }
 
 describe("the cursor and what opens over the page", { concurrency: Number(process.env.JOBS ?? 6) }, () => {
-  before(() => Promise.all(Object.keys(browsers).map(drawOnce)))
+  before(() => Promise.all(Object.keys(browsers).map((engine) => during(`${engine}: the page drawn on before the tests`, () => drawOnce(engine)))))
   for (const [name, run] of cases) it(name, { timeout: 40_000 }, run)
 })
