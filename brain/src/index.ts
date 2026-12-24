@@ -1910,10 +1910,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.repeats = settled.catch(() => {});
       const repeat = await settled;
       if (repeat) return "repeat";
-      if (callback.status === "failed" && this.coreOn) {
-        const key = callback.account ? await connectionKey(app, callback.account) : undefined;
-        await this.pushApps(await this.ctx.storage.get<string>("homeName"), { slug: app, result: "failed", key }).catch(() => {});
-      }
+    }
+    if (app && callback?.status === "failed" && this.coreOn && !(app === "outlook" && callback.attempt)) {
+      const key = callback.account ? await connectionKey(app, callback.account) : undefined;
+      await this.pushApps(await this.ctx.storage.get<string>("homeName"), { slug: app, result: "failed", key }).catch(() => {});
     }
     if (callback?.attempt) {
       if (app === "outlook" && this.outlookMailEnabled()) return this.outlookConnected(callback);
