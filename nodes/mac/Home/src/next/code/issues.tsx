@@ -3,6 +3,7 @@ import { Bell, Calendar, Columns3, List, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { dayLabel, whenOf } from "@/lib/format"
+import { quickTodo } from "@/lib/quick-todo"
 import { isTask } from "@/work/from-core"
 import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
@@ -147,7 +148,8 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   const own = current && !isTask(current)
   const open = (id: string) => { setCursor(id); route.go({ area, page, id }) }
   const create = () => sendTitle(async (text, key) => {
-    const answer = await run({ type: "issue.create", key, title: text, patch: todos ? { assignee: "me" } : { ...(show === "mine" && { assignee: "me" }), project: into } })
+    const { title, due } = todos ? quickTodo(text, Date.now()) : { title: text }
+    const answer = await run({ type: "issue.create", key, title, patch: todos ? { assignee: "me", ...(due && { due }) } : { ...(show === "mine" && { assignee: "me" }), project: into } })
     if (answer?.id) setCursor(answer.id)
     return answer
   })
