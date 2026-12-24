@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { after, before, test } from "node:test"
+import { after, before, beforeEach, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -15,6 +16,8 @@ const tuesday = () => 2 - new Date(today() + "T12:00:00Z").getUTCDay()
 const long = (n) => new Date(day(n) + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" })
 
 before(async () => {
+  // Always late morning: the left column names only some of what is ahead, and which depends on the hour
+  setClock()
   rig = await startRig({ next: true, connected: ["gmail", "googlecalendar"], keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
   rig.services.calendarRole = "owner"
   google = rig.services.google
@@ -25,6 +28,7 @@ before(async () => {
   await me.sees("Design review", 30_000)
   await me.go("Calendar")
 })
+beforeEach(() => rig.cloud.rested(rig.account))
 after(async () => { await me?.close(); await rig?.stop() })
 
 const inGrid = (title) => me.page.locator("[data-remy-calendar]").getByRole("button", { name: new RegExp(title) }).last()
@@ -59,6 +63,34 @@ test("a meeting someone else added shows in the week as soon as the left column 
   await me.go("Calendar")
   await me.page.getByRole("complementary", { name: "Today" }).getByText("Budget call").first().waitFor()
   await me.page.locator("[data-remy-calendar] > :not(aside)").getByRole("button", { name: /Budget call/ }).first().waitFor()
+})
+
+test("a meeting someone adds to next week shows when he comes back to it, in the time one read takes", async () => {
+  const next = () => me.page.getByRole("button", { name: /^Next week$/i }).first().click()
+  const closed = () => me.page.locator("[data-remy-calendar]").getByRole("button", { name: /School closed/ })
+  add("offsite", "Offsite planning", Date.parse(day(tuesday() + 7) + "T18:00:00Z"))
+  await rig.cloud.aged(rig.account, 2 * HOUR)
+  await me.reopen()
+  await me.go("Calendar")
+  await next()
+  await inGrid("Offsite planning").waitFor()
+  add("school", "School closed", Date.parse(day(tuesday() + 7) + "T20:00:00Z"))
+  await me.reopen()
+  await me.go("Calendar")
+  await next()
+  await inGrid("Offsite planning").waitFor()
+  await me.page.waitForTimeout(2_000)
+  assert.equal(await closed().count(), 0, "a week read a moment ago isn't read again")
+  await rig.cloud.rested(rig.account)
+  await rig.cloud.aged(rig.account, 16 * 60_000)
+  await me.reopen()
+  await me.go("Calendar")
+  await next()
+  await inGrid("Offsite planning").waitFor()
+  await closed().first().waitFor()
+  assert.equal(await inGrid("Offsite planning").count(), 1)
+  await me.reopen()
+  await me.go("Calendar")
 })
 
 test("deleting his own event takes it away at once, and Google hears of it only once Undo is over", async () => {

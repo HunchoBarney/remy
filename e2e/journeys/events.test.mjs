@@ -26,7 +26,8 @@ before(async () => {
 after(async () => { await me?.close(); await rig?.stop() })
 
 const box = (title) => me.page.getByRole("dialog").filter({ hasText: title })
-const inGrid = (title) => me.page.locator("[data-remy-calendar]").getByRole("button", { name: new RegExp(title) }).last()
+/** The left column names an event "Standup at 2:00 PM", the days "Standup, 2:00 PM to 2:30 PM". */
+const inGrid = (title) => me.page.locator("[data-remy-calendar]").getByRole("button", { name: new RegExp(title + ",") }).last()
 /** Every change Google was sent since the last look, and who it emailed. */
 const sent = () => ({ writes: google.writes.splice(0), emails: google.emails.splice(0).map(({ to, kind }) => kind + " " + to).sort() })
 const until = async (what, check) => {
@@ -90,6 +91,8 @@ test("a half-hour event dragged by its top edge moves, keeps its length, and ⌘
   await me.page.keyboard.press("Control+z")
   await until("the undo", () => times()[0] === 0)
   assert.deepEqual(times(), [0, 0.5])
+  // Its card is still open, over the events below it
+  await me.page.getByRole("dialog", { name: "Event details" }).getByRole("button", { name: "Close" }).click()
   sent()
 })
 

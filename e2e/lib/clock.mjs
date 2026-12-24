@@ -28,7 +28,7 @@ export function setClockAt(ms) {
   offset = next
 }
 
-/** The same clock for a Worker started with `RIG_CLOCK`, whose alarms the runtime keeps by the real one; without it, time is left alone. `rested` gives a home its full allowance of messages back. */
+/** The same clock for a Worker started with `RIG_CLOCK`, whose alarms the runtime keeps by the real one; without it, time is left alone. `rested` gives a home its full allowance of messages back, and `aged` makes what it saved of his calendars and to-dos that much older. */
 export const WORKER_CLOCK = `import { env } from "cloudflare:workers";
 const by = Number((env as any).RIG_CLOCK ?? 0);
 if (by) (${shiftDate})(by);
@@ -42,5 +42,8 @@ export const clocked = (Class: any) => class extends Class {
     super(ctx, env);
   }
   async rested() { await this.ctx.storage.delete("rateBuckets"); }
+  async aged(ms: number) {
+    this.ctx.storage.sql.exec("UPDATE plan_cache SET at = at - ?1, value = CASE WHEN json_type(value, '$.checked_at') IS NULL THEN value ELSE json_set(value, '$.checked_at', json_extract(value, '$.checked_at') - ?1) END", ms);
+  }
 };
 `
