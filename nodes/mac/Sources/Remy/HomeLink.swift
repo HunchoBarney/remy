@@ -611,7 +611,7 @@ final class HomeLink {
                 return
             case "eyes.settings", "eyes.calibrate": allowed = false
             case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
-            case "permission.request": allowed = ["Calendar", "Reminders"].contains(message["app"] as? String ?? "")
+            case "permission.request": allowed = ["Calendar", "Reminders", "Notifications"].contains(message["app"] as? String ?? "")
             default: allowed = true
             }
             guard allowed else { return window.send(["type": "error", "id": id, "error": "That setting isn't available in this version of Remy."]) }
@@ -852,6 +852,7 @@ final class HomeLink {
             }
             Task {
                 if let permission = Permission.allCases.first(where: { $0.title == app }) { await permission.ask() }
+                else if app == "Notifications" { await OfferAlerts.ask() }
                 else if app == "Calendar" || app == "Reminders" { _ = await AppIntegrations.store(for: app == "Calendar" ? .event : .reminder) }
                 refreshPermissions()
                 ok(id)
@@ -1014,7 +1015,7 @@ final class HomeLink {
         return !web.isEmpty && URL(string: web).map { workspace.open($0) } == true
     }
 
-    private func settings() -> [String: Any] {
+    func settings() -> [String: Any] {
         var apps = brain.appOnly ? [] : Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
         apps.append(["app": "Calendar", "granted": eventKit.calendarAllowed])
         apps.append(["app": "Reminders", "granted": eventKit.remindersAllowed])
@@ -1037,7 +1038,9 @@ final class HomeLink {
             native.account = signedIn
             settings.merge(native.fields) { $1 }
         }
-        if brain.appOnly { settings["alerts"] = nil }
+        if brain.appOnly {
+            if (settings.removeValue(forKey: "alerts") as? [String: Any])?["permission"] as? String == "off" { settings["notifications_off"] = true }
+        }
         if talk?.available() == true { settings["talk"] = true }
         return settings
     }

@@ -136,7 +136,7 @@ export function fromReceipt(item: Omit<ActivityItem, "at">, kind: "event" | "tas
   };
 }
 
-export interface Write { type: string; id: string; event?: unknown; task?: unknown; done?: boolean; answer?: string }
+export interface Write { type: string; id: string; event?: unknown; task?: unknown; done?: boolean; answer?: string; /** An answer to every event of a series. */ scope?: "all" }
 const given = ({ type, event, task }: Write) => type.startsWith("tasks.") ? task : event;
 const field = (value: unknown, key: string) => value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
 /** Where a change goes: its calendar or list, or else the item itself, whose id starts with the app and may name the account. */
@@ -144,10 +144,10 @@ const scopeOf = (what: unknown) => String((typeof what === "string" ? what : fie
 const writeKey = ({ id: _, ...asked }: Write) => keyOf(asked);
 
 /** What a change to his calendar or to-dos did, by the request that made it. `own` is the undo kept for it, which names the new item. */
-export function written(message: Write, item: ActivityItem, own?: AppAction): Row {
+export function written(message: Write, item: ActivityItem, own?: AppAction, state?: DidState): Row {
   const what = given(message);
   const id = typeof what === "string" ? what : field(what, "id") ?? (/^REMY_DELETE_(?:EVENT|TASK)$/.test(own?.tool ?? "") ? own!.arguments.id : undefined);
-  return fromReceipt(item, message.type.startsWith("tasks.") ? "task" : "event", { about: id, from: item.app === "remy" ? null : fromIn(id, scopeOf(what)), key: writeKey(message), why: "You did this in Remy." });
+  return fromReceipt(item, message.type.startsWith("tasks.") ? "task" : "event", { state, about: id, from: item.app === "remy" ? null : fromIn(id, scopeOf(what)), key: writeKey(message), why: "You did this in Remy." });
 }
 
 const NOUNS = /^(?:emails?|events?|issues?|messages?|notifications?|pages?|pull requests?|tasks?|to-dos?)$/;

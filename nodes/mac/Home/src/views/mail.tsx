@@ -11,6 +11,7 @@ import type { MailDesk } from "@/bridge/mail"
 import { type MailHandOff, type MailRow, takeMailIntent, useMailIntent } from "@/lib/mail"
 import { setMailRoom, useMailFolders } from "@/lib/mail-folders"
 import { mailKey } from "@/lib/mail-rows"
+import { onResize } from "@/lib/on-resize"
 import { useClient, useRemyState } from "@/state"
 
 import { MailSide } from "@/components/mail/side"
@@ -112,11 +113,7 @@ function Desk({ folders, ...handOff }: MailHandOff & { folders?: boolean }) {
 
   useLayoutEffect(() => {
     if (!box) return
-    const measure = () => setWide(box.clientWidth >= TWO_PANES)
-    const size = new ResizeObserver(measure)
-    size.observe(box)
-    measure()
-    return () => size.disconnect()
+    return onResize(box, () => setWide(box.clientWidth >= TWO_PANES))
   }, [box])
 
   useEffect(() => {
@@ -148,11 +145,7 @@ export function MailPage() {
   const folders = shown && !none
   useLayoutEffect(() => {
     const el = page.current!
-    const measure = () => setMailRoom(el.clientWidth >= FOLDERS_WIDTH + TWO_PANES)
-    const size = new ResizeObserver(measure)
-    size.observe(el)
-    measure()
-    return () => size.disconnect()
+    return onResize(el, () => setMailRoom(el.clientWidth >= FOLDERS_WIDTH + TWO_PANES))
   }, [])
   return (
     <div ref={page} className="flex h-full min-h-0">

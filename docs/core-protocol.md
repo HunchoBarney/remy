@@ -48,6 +48,13 @@ The brain also sends, with no `id`:
 - `text` names the bot, such as "Morning list needs your OK", and never what the request is about.
 - Pressing it opens `thread`, or Needs you without one. There is no yes on it: he must see what he agrees to.
 
+**Reminders.** A brain that keeps them says `core.reminders.v1` in `features.types`. A device that lists it beside `core.alerts.v1` also gets `reminders: [{id, issue, text, at}]` in `core.alerts`: every reminder of an open issue, past and to come, soonest first, each time one changes.
+
+- The brain has no alarm. The device rings each at `at`, a fixed moment in any time zone, and keeps those to come itself, so they reach him with the app closed or offline.
+- An `id` changes with its time, so tell him once for each, and take away those that leave the list. One that is past and wasn't told is told at once.
+- Done is `issue.update` with `state: "done"`. Snooze is `issue.remind` with a new `at`, and `was` the time he answered.
+- `text` is the issue's title, which he will see on a locked screen.
+
 ## Keeping a copy
 
 1. On connect, send `core.get {op: "open"}`. It returns the agents, projects, runners, open requests, active runs, the 60 latest threads and those of started plans, up to 200 open issues the last 10 instructions, and every plan that isn't done with the last 10 that are. `more: true` means `list` has older ones.
@@ -85,6 +92,8 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
   A piece is over when nothing is going in its thread any more, and is `done`, `failed` or `stopped` like its last run. `done` doesn't mean merged: a later piece hears what earlier ones said, their pull requests and branches, and starts from the project's usual branch. Once all of its `after` are done it starts by itself. If one failed, was stopped (also when it finished after he pressed Stop) or is itself blocked, or if its agent or runner can't take it any more or the project is archived, it is `blocked` with a `reason`. Only `plan.go {plan, piece}` starts it then; going on in the failed piece's thread doesn't.
 - `pull.merge {thread, url}` asks him whether to merge a pull request of the thread's, and merges nothing. A client offers it on a pull request in `result` when the thread's `workspace` is on a runner with `merges`. `made` is a run with `merge: <url>`, which is no part of the thread's own work: no message reaches it, and the thread's state is that of its own work again afterwards, unless the merge failed. Its computer looks the pull request up and opens a request with the repository, branches, commit, changes, checks and review. Only `request.answer` with a yes to that one merges it, at that commit.
   The same `url` while one is going is that one. It is refused while other work is going there, while the computer is offline and where it may not merge. New work in the thread takes back a merge he hasn't said yes to. If anything he was shown changed or got worse, the run fails with the reason and he isn't asked again until he presses again. Agents don't have this command, and publishing never leads to it.
+- `issue.remind {issue, at, was?}` reminds him of an open issue at `at`, or not at all with null. With `was`, it is refused with `conflict` when the reminder has another time by now. An issue has one reminder, in `remind_at`. Agents don't have this command; Remy has the tool `remind`. An agent that opens a closed issue again takes its reminder away.
+- An issue due on a day with no time has `due_day` (`YYYY-MM-DD`), which stays that day wherever he is, with `due` as its end where it was set. A client sends both. A bot may give `due_day` alone, and a client that doesn't know it then shows no date. An update with only one of them clears the other.
 - `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
   `parent` and `blocked_by` are the other app's ids: send those issues first, or earlier in the same batch. Issues keep their `key` unless something else here has it, their times and up to 200 comments. Importing starts no work. Keep each message under 1 MB.
 - `thread.import` brings in up to 100 threads from another app, with up to 200 messages each and 1,000 in all, in one change, all or none. It answers `imported_threads: [{thread, new}]` in the order sent. They arrive archived, with their old times, and nothing starts. Agents don't have this command.
@@ -208,7 +217,8 @@ The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, c
 | `look` | any of the below | Lists or reads threads, issues, bots, projects, devices and requests |
 | `start_work` | `agents` or `code` | Starts up to 20 pieces at once, each in its own thread, with a bot, for an issue, or as coding on his computer (`code`) |
 | `tell_work`, `stop_work` | `agents` or `code` | Steers or stops a thread and everything it started. What one agent tells another answers nothing that agent asked him, so its request stays open. Only a request to publish from a computer is taken back, as its work is about to change |
-| `issues` | `issues` | The `issue.*` commands |
+| `issues` | `issues` | The `issue.*` commands, except `issue.remind` |
+| `remind` | being Remy | Reminds him of a to-do at a time, or no more |
 | `manage` | `app` | The `agent.*`, `project.*`, `thread.update` and `thread.delete` commands |
 
 - **Results come back by themselves.** When a helper ends, its last message and results reach the agent that started it, also after a restart. The agent isn't finished while a helper works. Chat doesn't wait: it says what it started.

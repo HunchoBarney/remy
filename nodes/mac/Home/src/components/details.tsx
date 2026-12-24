@@ -15,8 +15,8 @@ import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { answerable, reviewMail } from "@/lib/inbox"
-import { replyOf } from "@/lib/reply"
-import { acceptInvite, inviteWhen } from "@/lib/invite"
+import { replyOf, withNewer } from "@/lib/reply"
+import { acceptInvite, eventInvite, feedInvite, inviteWhen, oldRsvp } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -27,6 +27,7 @@ import { DetailCard, Fact, Group } from "./detail-card"
 import { appName, Attendees, Conversation, DraftBox, FileTile, guestSummary, MapTile, PinMap, RelatedList } from "./evidence"
 import { CatchUp } from "./catchup"
 import { InlineError } from "./inline-error"
+import { InviteAnswer } from "./invite-answer"
 import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { later } from "./later"
@@ -119,7 +120,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const client = useClient()
   const detail = useDetail()
   const state = useRemyState()
-  const { apps, errors, features, foundMail, writing, replyEdits, unavailableFeedDetails, stale, mail, connection } = state
+  const { apps, errors, features, foundMail, writing, replyEdits, newerMail, unavailableFeedDetails, stale, mail, connection } = state
   const unavailable = unavailableFeedDetails[latest.id]?.reason
   /** A refreshed list brings back only the first lines, so what was read stays on screen while it is read again. */
   const [read, setRead] = useState(latest)
@@ -133,6 +134,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const replyExpected = item.reply_expected !== false
   const { text, base, behind } = replyOf(replyExpected || item.saved_reply ? item : { ...item, draft: undefined }, state)
   const target = `feed-${item.id}`
+  const invite = feedInvite(item, features)
   const draftTarget = `draft-${item.id}`
   const detailError = errors[feedDetailTarget(item.id)]
   const canLoadDetail = stale.feed === undefined && features.includes("feed.detail")
@@ -160,7 +162,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
     const written = await client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
     if (written && foundMail.some((row) => row.id === item.id)) client.loadFeedDetail(item.id, true)
   }
-  const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
+  const messages = withNewer(item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : []), newerMail[item.id])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
   return (
     <DetailCard
@@ -180,7 +182,8 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
             </>
           ) : replyable ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || behind || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
-          ) : item.kind === "invite" ? (
+          ) : invite ? <InviteAnswer invite={invite} leaves onSent={() => closeDetail(detail)} />
+          : item.kind === "invite" ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
           ) : null}
           {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
@@ -359,7 +362,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
         <ul className="-mx-3 mt-1">
           {s.items.map((i) => (
             <li key={i.title}>
-              <button onClick={() => client.send({ type: "open", target: i.url ?? i.app })} className="flex w-full items-start gap-3 rounded-row px-3 py-2 text-left transition-colors duration-150 hover:bg-muted/70 active:bg-muted">
+              <button onClick={() => client.send({ type: "open", target: i.url ?? i.app })} className="flex w-full items-start gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-muted/70 active:bg-muted">
                 <AppLogo src={logo.get(i.app) ?? logoOf(i.app)} name={i.app} className="mt-0.5 size-4 rounded" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-body">{i.title}</span>
@@ -521,7 +524,8 @@ function EventDetail({ id, searched, container, go, open, uber, prep }: { id: st
     ?? (e === hit ? { name: hit.calendar_name, color: hit.color } : undefined)
   const virtual = Boolean(e.link)
   const guests = (searched ? e.guest_list ?? e.attendees : e.attendees) ?? []
-  const pending = !searched && e !== hit && e.attendees?.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
+  const pending = !searched && e !== hit && oldRsvp(e, features)
+  const invite = eventInvite(e, features)
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   const dropOff = uber && !virtual && e.place && e.end > clock() ? e.pin : undefined
   const to = JSON.stringify([e.id, e.calendar, e.place, dropOff?.lat, dropOff?.lon])
@@ -595,6 +599,7 @@ function EventDetail({ id, searched, container, go, open, uber, prep }: { id: st
       }
     >
       <EventFacts e={e} />
+      {invite && <InviteAnswer invite={invite} status={e.answer?.status} className="mt-3" />}
       {e.notes && <p className="mt-4 text-body whitespace-pre-wrap text-pretty">{e.notes}</p>}
       {prep && e.prep?.length ? <Group title="Related"><RelatedList items={e.prep} /></Group> : null}
     </DetailCard>

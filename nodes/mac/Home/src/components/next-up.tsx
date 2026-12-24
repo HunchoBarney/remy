@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { Car, MapPin, Video } from "lucide-react"
 import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
@@ -15,6 +16,8 @@ import { useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
 import { useNamedGuests } from "./contact-search"
 import { Attendees } from "./evidence"
+import { eventInvite, oldRsvp } from "@/lib/invite"
+import { InviteAnswer } from "./invite-answer"
 import { logoOf, People } from "./person"
 import { PressRow, RowActions } from "./press-row"
 
@@ -100,7 +103,7 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
   const { event: e, now, color, ready } = next
   const travel = useLeave(e, now)
   const leave = ready ? travel : undefined
-  const you = e?.attendees?.find((p) => p.you)
+  const invite = e && eventInvite(e, features)
   const others = useNamedGuests(e?.attendees?.filter((p) => !p.you) ?? [])
   const soon = ready && e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
   const place = e && drivable(e.place) ? e.place!.trim() : undefined
@@ -109,7 +112,7 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
   return (
     <AnimatePresence initial={false} mode="popLayout">
       {e && !soon && !below && (
-        <motion.div key={`next-${e.id}`} layout initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-1">
+        <motion.div key={`next-${e.id}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-1">
           <PressRow label={leaveLine ? `${leaveLine}, ${atTime(e.start, now)}` : `Next: ${e.title} ${atTime(e.start, now)}${place ? `, ${place}` : ""}`} detail={{ kind: "event", id: e.id }} className="flex-col items-stretch gap-0 px-2 py-1 text-small">
             <span className="flex w-full items-center gap-2">
               <span className="shrink-0 text-muted-foreground">Next</span>
@@ -126,7 +129,7 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
         </motion.div>
       )}
       {e && soon && (
-        <motion.div key={e.id} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-3">
+        <motion.div key={e.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-3">
           <PressRow label={leaveLine ? `${leaveLine}, ${atTime(e.start, now)}` : `${e.title} ${atTime(e.start, now)}`} detail={{ kind: "event", id: e.id }} className="flex-col gap-0 border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
             <p className="flex w-full items-center gap-1.5 text-small font-medium tabular">
               <Starts e={e} now={now} leave={leave?.at} />
@@ -145,7 +148,7 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
                 {e.prep.slice(0, 2).map((r) => (
                   <li key={r.title}>
                     <RowActions>
-                      <button onClick={() => client.send({ type: "open", target: r.url ?? r.app })} className="-mx-1 flex w-[calc(100%+8px)] min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left text-small text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground">
+                      <button onClick={() => client.send({ type: "open", target: r.url ?? r.app })} className="-mx-1 flex w-[calc(100%+8px)] min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left text-small text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
                         <AppLogo src={logoOf(r.app)} name={r.app} className="size-3.5 rounded-[3px]" />
                         <span className="min-w-0 truncate">{r.title}</span>
                         {r.at ? <span className="ml-auto shrink-0 text-meta text-faint tabular">{ago(r.at, now)}</span> : null}
@@ -155,6 +158,7 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
                 ))}
               </ul>
             ) : null}
+            {invite && <RowActions className="mt-2.5 w-full"><InviteAnswer invite={invite} status={e.answer?.status} /></RowActions>}
             <div className="mt-2.5 flex w-full min-w-0 items-center gap-2">
               {others.length > 0 && (
                 <RowActions className="min-w-0 shrink">
@@ -170,14 +174,14 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
                 </RowActions>
               )}
               <RowActions className="ml-auto shrink-0">
-                {you?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:") ? (
+                {oldRsvp(e, features) ? (
                   <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value="" onValueChange={(v) => v && client.send({ type: "event.rsvp", event: e.id, answer: v as "yes" | "no" | "maybe" }, `rsvp-${e.id}`)} aria-label="Going?">
-                    {(["yes", "maybe", "no"] as const).map((a) => <ToggleGroupItem key={a} value={a} className="h-7 px-2.5 text-[12px] capitalize">{a}</ToggleGroupItem>)}
+                    {(["yes", "maybe", "no"] as const).map((a) => <ToggleGroupItem key={a} value={a} className="px-2.5 capitalize">{a}</ToggleGroupItem>)}
                   </ToggleGroup>
                 ) : e.link ? (
-                  <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: href(e.link!) })}><Video /> Join</Button>
+                  <Button size="xs" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: href(e.link!) })}><Video /> Join</Button>
                 ) : place ? (
-                  <Button size="xs" variant="secondary" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(place)}` })}><Car /> Directions</Button>
+                  <Button size="xs" variant="secondary" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(place)}` })}><Car /> Directions</Button>
                 ) : null}
               </RowActions>
             </div>
