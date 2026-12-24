@@ -38,6 +38,8 @@ const NO_LONGER = "changed";
 const nextOf = (run: string) => `${run}:next`;
 /** What he told `run` with others, sent to its device and not answered when he stopped it. */
 const askOf = (run: string) => `${run}:ask`;
+/** What `run` was writing when its device went offline, in case that never comes back. */
+export const wordsOf = (run: string) => `${run}:words`;
 const AGAIN = "Remy checks this again before it runs, so it was queued again.";
 type TellOrder = Extract<RunnerCommand, { op: "message" }> & { instruction: string };
 const isTell = (command: RunnerCommand): command is TellOrder => command.op === "message" && command.instruction !== undefined;
@@ -549,6 +551,7 @@ export class Work {
       this.closeRequests(name);
       store.setBody(yesTo(name), "");
       store.setBody(nextOf(name), "");
+      store.setBody(wordsOf(name), "");
       const late = store.ordersFor(name).flatMap((command) => (command.op === "message" && !command.instruction ? [command] : []));
       this.hold(name);
       const asked: TellOrder[] = JSON.parse(store.body(askOf(name)) || "[]");

@@ -2,8 +2,16 @@ import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSyn
 import { join } from "node:path";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer } from "../harness/publish.ts";
-import type { Pull } from "./runs.ts";
+import type { Unfinished } from "./writing.ts";
 import { ENDED, checkRunId, type EventKind, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
+
+/** A pull request as GitHub has it. */
+export interface Pull {
+  readonly url: string;
+  readonly title: string;
+  readonly state: "draft" | "open" | "merged" | "closed";
+  readonly head: string;
+}
 
 /** What he wrote to a run that was going, by the Brain's name for it. */
 export interface Said {
@@ -82,6 +90,8 @@ export interface Saved {
   readonly left?: readonly string[] | undefined;
   /** The turns those waited for in the task, which may still have them. */
   readonly taken?: readonly string[];
+  /** What the agent was writing when this was last saved. */
+  readonly writing?: readonly Unfinished[] | undefined;
   /** How often it went on after it was cut off. */
   readonly attempts: number;
   /** What it was told ahead of his words. */

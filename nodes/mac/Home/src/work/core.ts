@@ -259,6 +259,8 @@ export class CoreSource implements WorkSource {
       this.copy.leave(log)
       this.talks.delete(log)
       this.said.delete(log)
+      // Nothing says any more when that message is finished.
+      for (const [run, live] of this.lives) if (live.log === log && live.text) this.lives.set(run, { ...live, text: undefined })
       if (this.loaded) void this.watch()
     }
   }
@@ -876,7 +878,7 @@ export class CoreSource implements WorkSource {
       const read = this.bodies.get(id)
       if (read && read.at < body_at && this.shown.has(id)) void this.load(id)
     }
-    for (const { run, body } of events) if (run && body.type === "message") { const now = this.lives.get(run); if (now?.text) this.lives.set(run, { ...now, text: undefined }) }
+    for (const { run, body } of events) if (run && body.type === "message" && body.from !== "me") { const now = this.lives.get(run); if (now?.text) this.lives.set(run, { ...now, text: undefined }) }
     for (const log of this.copy.append(events)) void this.catchUp(log).catch(() => undefined)
     for (const log of new Set(events.map((e) => e.log))) if (this.shown.has(log)) this.look(log)
     this.changed()
@@ -896,7 +898,9 @@ export class CoreSource implements WorkSource {
         return this.take(message)
       case "core.live": {
         const now = this.lives.get(message.run)
-        this.lives.set(message.run, { log: message.log, at: now?.at ?? Date.now(), step: message.step ?? now?.step, text: message.text === undefined ? now?.text : (now?.text ?? "") + message.text })
+        const had = now?.text ?? "", { text, from: at = had.length } = message
+        // Words that begin after what is here belong to a message whose start this window hasn't got. The brain sends all of it once this watches.
+        this.lives.set(message.run, { log: message.log, at: now?.at ?? Date.now(), step: message.step ?? now?.step, text: text === undefined || at > had.length ? now?.text : had.slice(0, at) + text })
         if (!this.timers.has("live")) this.timers.set("live", setTimeout(() => { this.timers.delete("live"); this.changed() }, LIVE_MS))
         return
       }

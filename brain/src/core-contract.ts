@@ -508,8 +508,8 @@ export type CoreOutbound =
       /** Runs a Stop asked for that their runner hasn't confirmed. */
       unconfirmed?: string[] }
   | { type: "core.changed"; revision: number; changes: CoreChange[]; events: CoreEvent[] }
-  /** What a run is doing this moment, never stored. `step` is one short line, for every window; `text` adds words to the message being written, for windows watching `log`, and its `message` event then replaces them. */
-  | { type: "core.live"; log: string; run: string; step?: string; text?: string }
+  /** What a run is doing this moment, never stored. `step` is one short line, for every window; `text` adds words to the message being written, for windows watching `log`, and its `message` event then replaces them. `from` is where in that message they begin: whatever a window had from there on goes. */
+  | { type: "core.live"; log: string; run: string; step?: string; text?: string; from?: number }
   /**
    * For a device that lists `core.alerts.v1`: everything that waits for him, oldest first, when it connects and each time
    * that changes. It notifies him once for each new `id` and takes away the notifications of those that are gone.
@@ -594,13 +594,13 @@ export type RunnerInbound =
       by?: "me" | "agent"; text?: string; folder?: string; access?: "read" | "write"; model?: string; effort?: Effort }
   /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
   | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
-  | { type: "runner.live"; run: string; step?: string; text?: string }
+  | { type: "runner.live"; run: string; step?: string; text?: string; from?: number }
   | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string };
 
 /** Brain → runner. */
 export type RunnerOutbound =
-  /** Answers `runner.hello`: its id, the commands it hasn't accepted, and the last report the brain has of each run it named. */
-  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; acked: Record<string, number> }
+  /** Answers `runner.hello`: its id, the commands it hasn't accepted, and the last report the brain has of each run it named. `live`: it reads `from` in `runner.live`. */
+  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; acked: Record<string, number>; live: true }
   | { type: "runner.command"; command: RunnerCommand }
   | { type: "runner.ack"; run: string; seq: number }
   /** Say `runner.hello` again: the brain isn't sure what is still going. */

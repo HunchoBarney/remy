@@ -5,7 +5,8 @@ import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer, Question } from "../harness/publish.ts";
 import type { Used } from "../t3results.ts";
 import { ProtocolError, type ApprovalKind, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
+import { Journal, type Asking, type Came, type Merging, type Pull, type Said, type Saved } from "./journal.ts";
+import { Writing } from "./writing.ts";
 import { CLOSED, CUT, HELPED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, WANTS, failedOf, waitsFor } from "./words.ts";
 
 /** What a task has changed by now. */
@@ -24,14 +25,6 @@ interface Found {
   readonly used: Used | undefined;
   /** The changes couldn't be read. */
   readonly unread: boolean;
-}
-
-/** A pull request as GitHub has it. */
-export interface Pull {
-  readonly url: string;
-  readonly title: string;
-  readonly state: "draft" | "open" | "merged" | "closed";
-  readonly head: string;
 }
 
 /** Where a run's task stands. */
@@ -138,6 +131,7 @@ interface Run {
   why?: string;
   /** What the agent is being told ahead of his words. */
   telling?: string;
+  readonly writing: Writing;
   /** Its open requests, by their event's number. */
   readonly asked: Map<number, Asked>;
 }
@@ -211,6 +205,8 @@ export class CoreRuns {
   private linked = false;
   /** The Brain has answered hello, so reports may go. */
   private welcomed = false;
+  /** The Brain puts live words where they belong. An older one would add all of a message each time it is sent again. */
+  private places = false;
   /** The Brain has said once which runs he stopped. */
   private ready = false;
   private closing = false;
@@ -327,11 +323,15 @@ export class CoreRuns {
         const stops = commands.filter(({ method }) => method === "run.stop");
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
         this.welcomed = true;
+        this.places = message.live === true;
         // An earlier helper may have gone right after their end.
         if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) void (run.journal.saved.stale ? this.recount(run) : this.settle(run));
         this.ready = true;
         this.patience = ANSWER_MS;
-        for (const run of this.runs.values()) this.report(run);
+        for (const run of this.runs.values()) {
+          this.report(run);
+          run.writing.again();
+        }
         this.host.idle();
       }
     }
@@ -483,7 +483,8 @@ export class CoreRuns {
 
   private add(journal: Journal): Run {
     const { runId, saved } = journal;
-    const run: Run = { journal, work: saved.merge?.work ?? saved.spec?.workspace ?? runId, fresh: false, asked: new Map() };
+    const writing = new Writing(journal, (part) => this.welcomed && this.places && this.send({ type: "runner.live", run: runId, ...part }), (work) => this.guard(work));
+    const run: Run = { journal, work: saved.merge?.work ?? saved.spec?.workspace ?? runId, fresh: false, writing, asked: new Map() };
     this.runs.set(runId, run);
     this.sent.set(runId, saved.seen);
     if (!journal.ended) this.look(run);
@@ -1108,6 +1109,7 @@ export class CoreRuns {
 
   /** `cut` tells the Brain that he can go on with it. */
   private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false) {
+    run.writing.keep();
     this.withdraw(run);
     const { merge } = run.journal.saved;
     if (merge?.state === "asked") run.journal.save({ merge: { ...merge, state: "over" } });
@@ -1184,14 +1186,15 @@ export class CoreRuns {
     }
   }
 
-  /** The engine has its message, so the place it works in is settled. */
-  launched(threadId: string) {
+  /** The engine has its message, so the place it works in is settled. `same` when that is the message of a turn that lost the engine. */
+  launched(threadId: string, same = false) {
     const run = this.at(threadId);
     const at = run && this.look(run);
     if (!run || !at) return;
     this.guard(() => {
       if (this.app !== undefined && run.journal.saved.app !== this.app) run.journal.save({ app: this.app });
-      if (run.journal.saved.state !== "queued") return;
+      if (!same) run.writing.keep();
+      if (run.journal.saved.state !== "queued") return this.report(run);
       run.journal.save({ spec: { ...run.journal.saved.spec!, branch: at.branch, base: at.base } });
       run.journal.add("state", { state: "queued" });
       run.journal.add("state", { state: "running" });
@@ -1242,11 +1245,14 @@ export class CoreRuns {
   /** A whole message of the agent's. */
   spoke(threadId: string, id: string, text: string) {
     const run = this.at(threadId);
-    if (!run || text.trim() === "" || run.journal.told.has(id)) return;
+    if (!run || run.journal.told.has(id)) return;
     this.guard(() => {
-      this.told(run);
-      run.journal.add("text", { id, text });
-      this.report(run);
+      if (text.trim() !== "") {
+        this.told(run);
+        run.journal.add("text", { id, text });
+        this.report(run);
+      }
+      run.writing.finish(id, text);
     });
   }
 
@@ -1265,6 +1271,8 @@ export class CoreRuns {
           if (run.journal.saved.state !== "queued") return;
           run.journal.add("waiting", waitsFor(Number(params.position), params.why));
           return this.report(run);
+        case "turn.delta":
+          return run.writing.add(String(params.id), String(params.text), String(params.turnId));
         case "turn.step":
           this.told(run);
           if (run.journal.told.has(params.id)) return;
@@ -1279,6 +1287,8 @@ export class CoreRuns {
         }
         case "turn.finished": {
           const { outcome } = params;
+          // The engine may still be at work on it, and then the task takes that up again.
+          if (outcome !== "crashed") run.writing.keep();
           if (outcome === "completed") this.told(run, true);
           else if (run.journal.saved.cut && outcome !== "crashed" && !this.closing) run.journal.save({ cut: false });
           return this.close(run);

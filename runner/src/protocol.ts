@@ -118,8 +118,9 @@ export type Down =
   /**
    * Answers hello with the last event the Brain has stored for each run, so the runner sends only what is missing. The
    * answers to `commands` go before any of it: a run's end mustn't arrive before the news that it took his message.
+   * `live`: it takes the words of a message that is being written.
    */
-  | { type: "welcome"; protocol: number; seen: Record<string, number>; commands?: Command[] }
+  | { type: "welcome"; protocol: number; seen: Record<string, number>; commands?: Command[]; live?: true }
   /** Also answers `begin`, with 0 or more. Nothing else does: a welcome's `seen` has a 0 for a run the Brain doesn't know. */
   | { type: "seen"; runId: string; seq: number }
   /** Say hello again. */
