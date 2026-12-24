@@ -89,6 +89,7 @@ interface SignInHold {
 
 /** The message is kept and may still run: it is no refusal, and asking again later says what became of it. */
 const UNSETTLED = "unsettled";
+const isUnsettled = (error: unknown) => error instanceof ProtocolError && error.extra.reason === UNSETTLED;
 
 const within = <A>(promise: Promise<A>, ms: number): Promise<A | undefined> =>
   new Promise((resolve) => {
@@ -464,7 +465,12 @@ export class Adapter {
         this.ask(threadId, async (_, still) => {
           const turn = this.activeByThread.get(threadId);
           if (!turn?.running || turn.stopRequested) return fail("stale", "This turn is over.");
-          (await this.steer(harness, turn, text, still, commandId)).after?.();
+          try {
+            (await this.steer(harness, turn, text, still, commandId)).after?.();
+          } catch (error) {
+            // The task has it and settles it, so the run must not say it again.
+            if (!isUnsettled(error)) throw error;
+          }
         }),
       advance: async (threadId) => {
         await harness.recover();
@@ -1236,8 +1242,7 @@ export class Adapter {
       return await this.steerInto(harness, turn, sent, still);
     } catch (error) {
       // An error says that nothing happened. Without an answer, the next helper looks what did.
-      const unsettled = error instanceof ProtocolError && error.extra.reason === UNSETTLED;
-      if (!this.shutdownResult && !unsettled) this.note(() => harness.overSent(threadId, sent));
+      if (!this.shutdownResult && !isUnsettled(error)) this.note(() => harness.overSent(threadId, sent));
       throw error;
     }
   }

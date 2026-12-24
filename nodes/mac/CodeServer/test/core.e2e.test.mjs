@@ -540,6 +540,86 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.equal(mac.times("Do it another way."), 1);
   });
 
+  /** A run that works, his words to it, which Codex won't read, and whether the helper has them on disk. */
+  const unreadIn = async (mac) => {
+    const thread = mac.thread(LONG);
+    await mac.working(thread);
+    await sleep(500);
+    return { thread, say: () => mac.send(thread, "One more thing."), had: () => readFileSync(join(mac.base, "harness", "state.json"), "utf8").includes("One more thing.") };
+  };
+
+  test("words that Codex hadn't read when the helper died run once", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const { thread, say, had } = await unreadIn(mac);
+    say();
+    await core.wait("the helper has it", had);
+    await mac.kill();
+    await mac.start();
+    await later("Codex gets it", () => mac.times("One more thing.") > 0);
+    await core.ended(mac.first(thread));
+    await mac.tasks();
+    await steady(() => mac.given().length, 3_000);
+    assert.equal(mac.times("One more thing."), 1);
+    assert.equal(mac.times(LONG), 1);
+    assert.equal(core.runs(thread).length, 1);
+  });
+
+  for (const cut of [false, true]) {
+    test(`words that Codex hadn't read when Remy ${cut ? "lost its power" : "closed"} wait for him, and run once when he goes on`, async () => {
+      const mac = await setUp();
+      const { core } = mac;
+      const { thread, say, had } = await unreadIn(mac);
+      say();
+      await core.wait("the helper has it", had);
+      await mac.quit(cut);
+      await mac.start();
+      const { state, reason } = await core.ended(mac.first(thread));
+      assert.deepEqual({ state, reason }, { state: "stopped", reason: CLOSED });
+      await mac.tasks();
+      await steady(() => mac.given().length, 3_000);
+      const before = mac.begun().length;
+      mac.send(thread, "[replay:simple] Go on.");
+      assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+      await mac.tasks();
+      await steady(() => mac.given().length, 3_000);
+      assert.equal(mac.begun().length, before + 1);
+      assert.match(mac.begun().at(-1), /One more thing\.[\s\S]*Go on\.$/);
+      assert.equal(mac.begun().filter((text) => text.includes("One more thing.")).length, 1);
+      assert.equal(mac.times(LONG), 1);
+      assert.equal(core.runs(thread).length, 2);
+    });
+  }
+
+  for (const [what, comes, picks] of [
+    ["before the helper has them", 1, ({ type, command }) => type === "runner.command" && command.op === "message"],
+    ["before the Brain hears that they were taken", 2, ({ type }) => type === "runner.accept"],
+  ]) {
+    test(`words run once when the link drops ${what}, also when the helper then dies`, async () => {
+      const mac = await setUp();
+      const { core } = mac;
+      const { thread, say } = await unreadIn(mac);
+      const lost = loseOne(mac, picks);
+      say();
+      await core.wait("it was on its way", lost);
+      await core.down();
+      await core.listen();
+      await later("the words at Codex", () => mac.times("One more thing.") > 0);
+      await steady(() => mac.given().length);
+      assert.equal(mac.times("One more thing."), 1);
+      assert.equal(mac.swift.down.filter((frame) => JSON.stringify(frame).includes("One more thing.")).length, comes, "how often the helper got it");
+      await mac.kill();
+      await mac.start();
+      await later("the words at the next Codex", () => mac.begun().some((text) => text.includes("One more thing.")));
+      await core.ended(mac.first(thread));
+      await mac.tasks();
+      await steady(() => mac.given().length, 3_000);
+      assert.equal(mac.begun().filter((text) => text.includes("One more thing.")).length, 1);
+      assert.equal(mac.times(LONG), 1);
+      assert.equal(core.runs(thread).length, 1);
+    });
+  }
+
   test("a run that waits says why and its place in line, and one that never began starts by itself once Remy is open again", async () => {
     const mac = await setUp({ args: ["--max-running", "1"] });
     const { core } = mac;
@@ -966,11 +1046,10 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
   });
 
   test("neither his Stop nor his words wait until a run's changes are counted, and a helper that goes meanwhile counts them later", async () => {
-    const slow = makeScratch();
-    const flag = join(slow.root, "slow");
+    const mac = await setUp();
+    const flag = join(mac.root, "slow");
     const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
-    writeFileSync(join(slow.root, "git"), `#!/bin/sh\ncase "$*" in *--intent-to-add*) [ -e "${flag}" ] && touch "${flag}.now" && sleep 15;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
-    const mac = await setUp({ env: { PATH: `${slow.root}:${process.env.PATH}` } });
+    writeFileSync(join(mac.home, ".local", "bin", "git"), `#!/bin/sh\ncase "$*" in *--intent-to-add*) [ -e "${flag}" ] && touch "${flag}.now" && sleep 15;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
     const { core } = mac;
     const thread = mac.thread(APPROVAL);
     const request = await core.wait("its request", () => core.requests().find(({ run }) => run === mac.first(thread)));

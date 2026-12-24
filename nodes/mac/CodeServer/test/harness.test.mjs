@@ -337,6 +337,43 @@ describe("on a full disk", () => {
       await assert.rejects(say(adapter, "Another.", "steer"), (error) => !unsettled({ extra: {}, ...error }));
     }));
 
+  test("what he says to a run of the Brain's while its engine dies runs once, also when nobody can say yet what became of it", () =>
+    full({ commandId: "core:run_x", turnId: "one", outcome: undefined }, async ({ adapter, state, root, sent }) => {
+      const journal = Journal.create(join(root, "base", "harness", "runs"), "run_x", { runId: "run_x", engine: "codex", title: "A", prompt: "A", access: "read", repo: "a/b" });
+      journal.add("state", { state: "running" });
+      journal.save({ started: true, said: [{ key: "k", text: "And this." }] });
+      const begin = (turn) => {
+        adapter.activeByThread.set("task", turn);
+        adapter.turns.set(turn.turnId, turn);
+        Object.assign(turn, { runId: `run-${turn.turnId}`, begun: Promise.resolve() });
+      };
+      const turn = adapter.newTurn("task", root, "readOnly", "one", "first");
+      begin(turn);
+      // The engine goes over that message, and the next one takes a moment to be there.
+      let asked = 0;
+      adapter.call = async (go) => {
+        if (turn.running) turn.finish("crashed");
+        else if (asked > 1) return go({});
+        throw new Error("no engine");
+      };
+      adapter.conversation = async () => {
+        if (++asked === 1) throw new Error("no engine");
+        return { runs: [], messages: [], turnItems: [], providerTurns: [] };
+      };
+      adapter.follow = (one) => setTimeout(() => one.finish("completed"), 20);
+      const { core } = adapter;
+      adapter.offered = new Set(["p"]);
+      try {
+        core.ready = true;
+        core.add(journal);
+        core.kickAll();
+        for (const end = Date.now() + 5_000; !journal.ended && Date.now() < end; ) await new Promise((done) => setTimeout(done, 5));
+        assert.deepEqual([sent.filter((text) => text.endsWith("And this.")).length, state.task("task").sent, journal.saved.state], [1, undefined, "done"]);
+      } finally {
+        core.shut();
+      }
+    }));
+
   test("a message put back that can't begin yet is answered as waiting, so he doesn't send it again", () =>
     full({ sent: [{ messageId: "m", turnId: "done", text: "Go on.", commandId: "Go on." }] }, async ({ adapter, state, sent, saved }) => {
       // The helper before this one had it and gave no answer, and he signed out since.
