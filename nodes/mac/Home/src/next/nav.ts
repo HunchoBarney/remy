@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react"
 import { BookUser, Bot, CalendarDays, Shapes, House, Mail, MonitorSmartphone, NotebookText, Settings2, type LucideIcon } from "lucide-react"
 import { homeKey } from "@/bridge/snapshot"
+import { useWork } from "@/work/store"
 import { Route, type Area } from "./route"
 
 export interface AreaInfo { area: Area; label: string; icon: LucideIcon; keep?: true; /** Its colours in the dither: one petal of the mark each, all four on Home. */ palette?: string[] }
@@ -84,3 +85,7 @@ export function useWindowRoute(homeGeneration: number) {
 }
 /** The project Code shows; "" is all of them. */
 export const projectChoice = keptChoice<string>("remy.code.project", "", (v): v is string => typeof v === "string")
+export function useProject() {
+  const id = projectChoice.use()
+  return useWork().projects.find((p) => p.id === id)
+}

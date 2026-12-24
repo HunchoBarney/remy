@@ -1,0 +1,154 @@
+import { live, type Entry, type Plan, type Request, type Thread, type Told, type Work } from "@/work/model"
+import { agentOf, stateWords } from "../../bits"
+import type { Pane } from "../../pane"
+import type { Place } from "../../route"
+
+export type Look = "asks" | "works" | "failed" | "rests"
+/** One line in the sidebar: a goal with its plan and team, or a single task. */
+export interface Goal {
+  id: string
+  title: string
+  project: string
+  plan?: Plan
+  /** The conversation he has about it, or the one its plan was written in. */
+  lead?: Thread
+  /** Everything working for it, the lead with them unless it only wrote the plan. */
+  team: Thread[]
+  /** What waits for him, longest first, then drafts that no longer do but still hold his words. */
+  asks: Request[]
+  state: Look
+  at: number
+  since?: number
+  unread: boolean
+}
+/** `thread` is left out for an agent whose work hasn't started, or can't until he says so. */
+export interface AgentRow { id: string; thread?: Thread; name: string; says: string; since?: number; group: "asks" | "works" | "rests"; look: Look }
+
+const rank = { asks: 0, works: 1, failed: 2, rests: 2 }
+const going = (t: Thread) => t.state === "running" || t.state === "queued"
+const read = new WeakMap<Work, Goal[]>()
+
+/** Everything in his projects, each piece of work in one goal. */
+export function goalsOf(work: Work): Goal[] {
+  const known = read.get(work)
+  if (known) return known
+  const byId = new Map(work.threads.map((t) => [t.id, t]))
+  const above = (t: Thread) => { const parent = t.parent && !t.detached ? byId.get(t.parent) : undefined; return parent?.project ? parent : undefined }
+  const below = new Map<string, Thread[]>()
+  for (const t of work.threads) { const parent = above(t); if (parent) below.set(parent.id, [...(below.get(parent.id) ?? []), t]) }
+  const under = (t: Thread): Thread[] => (below.get(t.id) ?? []).flatMap((child) => [child, ...under(child)])
+  const plans = work.plans ?? []
+  const planned = new Set(plans.flatMap((p) => [p.thread, ...p.pieces.map((piece) => piece.thread)]))
+  const goal = (id: string, title: string, project: string, first: Thread[], lead?: Thread, plan?: Plan): Goal => {
+    const team = [...new Set(first.flatMap((t) => [t, ...under(t)]))]
+    const requests = work.requests.filter((r) => team.some((t) => t.id === r.thread)), open = requests.filter((r) => !r.closed)
+    const starts = team.flatMap((t) => (live(t.state) && t.started_at) || [])
+    const works = team.some(going) || plan?.state === "drafting" || plan?.pieces.some((p) => p.state === "going")
+    const failed = plan ? plan.state === "failed" || plan.pieces.some((p) => p.state === "failed" || p.state === "blocked") : lead?.state === "failed"
+    return {
+      id, title, project, plan, lead, team, asks: [...open.sort((a, b) => a.at - b.at), ...requests.filter((r) => r.closed)],
+      state: open.length || team.some((t) => t.state === "needs_you") ? "asks" : works ? "works" : failed ? "failed" : "rests",
+      at: Math.max(plan?.at ?? 0, ...team.map((t) => t.at)), since: starts.length ? Math.min(...starts) : undefined, unread: Boolean(lead?.unread),
+    }
+  }
+  const all = [
+    ...plans.map((p) => goal(p.id, p.title, p.project, p.pieces.flatMap((piece) => byId.get(piece.thread ?? "") ?? []), byId.get(p.thread ?? ""), p)),
+    ...work.threads.filter((t) => t.project && !planned.has(t.id) && !above(t)).map((t) => goal(t.id, t.title, t.project!, [t], t)),
+  ].sort((a, b) => rank[a.state] - rank[b.state] || b.at - a.at)
+  read.set(work, all)
+  return all
+}
+
+/** One agent with one task, whose work is the goal. */
+export const alone = ({ plan, team }: Goal) => !plan && team.length === 1
+export const goalPlace = (goal: Goal): Place => ({ area: "code", page: goal.plan ? "goal" : "chat", id: goal.id })
+export type Tab = "live" | Pane
+const tabs: string[] = ["live", "changes", "tests", "terminal", "pull"] satisfies Tab[]
+/** One agent beside its goal. The lead's own conversation is the goal's, so its work has an address of its own. */
+export const agentPlace = (goal: Goal, thread: Thread, tab: Tab = "live"): Place => ({ area: "code", page: tab === "live" && (thread !== goal.lead || alone(goal)) ? "chat" : tab, id: thread.id })
+/** What an address opens: a goal, and one of its agents beside it. */
+export function openAt(goals: Goal[], { page = "", id }: Place): { goal?: Goal; agent?: Thread; tab?: Tab } {
+  if (!id) return {}
+  if (page === "goal") return { goal: goals.find((g) => g.id === id) }
+  if (page !== "chat" && !tabs.includes(page)) return {}
+  const goal = goals.find((g) => g.lead?.id === id) ?? goals.find((g) => g.team.some((t) => t.id === id))
+  if (!goal || (page === "chat" && goal.lead?.id === id && !alone(goal))) return { goal }
+  return { goal, agent: goal.team.find((t) => t.id === id), tab: page === "chat" ? "live" : page as Tab }
+}
+/** The box that ⌘J goes to there, by the name its words are kept under. */
+export function boxAt(work: Work, place: Place) {
+  if (!place.page) return work.projects.length ? "code" : undefined
+  const { goal, agent } = openAt(goalsOf(work), place)
+  return agent ? "thread:" + agent.id : goal && boxOf(goal)
+}
+/** The conversation that speech goes to there: the agent he has open, or the one a goal is talked about in. */
+export function heardAt(work: Work, place: Place) {
+  const { goal, agent } = openAt(goalsOf(work), place)
+  return agent?.id ?? (goal && !goal.plan ? goal.lead?.id : undefined)
+}
+/** Whether its plan is still being made, so what he types is for Remy and not for a team. */
+export const drafted = ({ plan }: Goal) => plan?.state === "drafting" || plan?.state === "ready" || plan?.state === "failed"
+export const planBox = (goal: Goal) => "plan:" + goal.id
+export const boxOf = (goal: Goal) => (drafted(goal) ? planBox(goal) : goal.plan ? "goal:" + goal.id : "thread:" + goal.lead!.id)
+
+/** Who does the work. A lead that only talks is the conversation, so it isn't in the list beside it as well. */
+export const workers = (goal: Goal) => (goal.plan || alone(goal) ? goal.team : goal.team.filter((t) => t !== goal.lead || t.runner_id || t.branch))
+/** Everything one of them started, which stops with it. */
+export const started = (goal: Goal, id: string): Thread[] => goal.team.filter((t) => t.parent === id && !t.detached).flatMap((t) => [t, ...started(goal, t.id)])
+/** Whether each bot does one thing at a time here, so its name says which work is meant. */
+export const oneEach = (goal: Goal) => {
+  const busy = workers(goal).filter((t) => live(t.state))
+  return alone(goal) || (Boolean(goal.plan) && new Set(busy.map((t) => t.agent)).size === busy.length)
+}
+/** What one of them is called there: the bot, where that says which work is meant, or its task. The lead's task is the goal itself, so it goes by its bot. */
+export const agentName = (work: Work, goal: Goal, thread: Thread) => (thread === goal.lead || oneEach(goal) ? agentOf(work, thread.agent)?.name ?? "Someone" : thread.title)
+/** One line each. In a plan where every bot has its own work the line is the bot; where one bot does several things at once it is the task. */
+export function agentRows(work: Work, goal: Goal): AgentRow[] {
+  const { plan, asks } = goal, team = workers(goal)
+  const byBot = oneEach(goal)
+  const latest = (bot: string) => team.filter((t) => t.agent === bot).sort((a, b) => Number(live(b.state)) - Number(live(a.state)) || b.at - a.at)[0]
+  const bot = (id: string) => agentOf(work, id)?.name ?? "Someone"
+  const rows = (byBot ? [...new Set(team.map((t) => t.agent))].map(latest) : team).map((thread): AgentRow => {
+    const helpers = going(thread) ? 0 : team.filter((t) => t.parent === thread.id && live(t.state)).length
+    const look: Look = thread.state === "needs_you" || asks.some((r) => r.thread === thread.id && !r.closed) ? "asks" : going(thread) || helpers ? "works" : thread.state === "failed" ? "failed" : "rests"
+    const says = thread.stopping ? "Stopping" : helpers ? `Waiting for ${helpers} ${helpers === 1 ? "helper" : "helpers"}`
+      : thread.step ?? (thread.state === "queued" ? "Waiting to start" : thread.state === "running" ? "Thinking" : thread.result ?? (thread.state && thread.state !== "done" ? stateWords[thread.state] : ""))
+    return { id: byBot ? thread.agent : thread.id, thread, name: agentName(work, goal, thread), look, group: look === "failed" ? "rests" : look, says, since: live(thread.state) ? thread.started_at : helpers ? undefined : thread.at }
+  }).sort((a, b) => (a.group !== b.group ? rank[a.group] - rank[b.group] : a.group === "rests" ? (b.since ?? 0) - (a.since ?? 0) : (a.since ?? 9e15) - (b.since ?? 9e15)))
+  const next = (plan?.pieces ?? []).filter((p, i, all) => (p.state === "waiting" || p.state === "blocked") && byBot && !rows.some((r) => r.id === p.agent) && all.findIndex((q) => q.agent === p.agent) === i)
+  return [...rows, ...next.map((p): AgentRow => ({ id: p.agent, name: bot(p.agent), says: p.state === "blocked" ? "Can’t start: " + (p.reason ?? p.title) : "Next: " + p.title, group: "rests", look: p.state === "blocked" ? "failed" : "rests" }))]
+}
+
+export type Said = { at: number; id: string } & ({ kind: "entry"; entry: Entry } | { kind: "told"; told: Told } | { kind: "event"; what: "Started" | "Finished" | "Couldn’t finish" | "Stopped"; threads: Thread[] })
+const ends = { done: "Finished", failed: "Couldn’t finish", stopped: "Stopped" } as const
+/** What the brain puts before a goal it has Remy plan, which he didn't write. */
+const DRAFT = "Plan this goal:\n"
+/** The conversation about a goal, with what its team did in between. Things that happen together are one line. */
+export function conversation(entries: Entry[], goal: Goal, told: Told[] = []): Said[] {
+  const ours = told.filter((one) => one.targets.some((t) => goal.team.some(({ id }) => id === t.thread)))
+  /** What he told several is one line here, not a second one in the lead's own words. */
+  const line = (text: string) => text.replace(/\s+/g, " ").trim()
+  const same = (text: string, told: string) => (told.endsWith("…") ? line(text).startsWith(line(told.slice(0, -1))) : line(text) === line(told))
+  const again = (e: Entry) => e.kind === "you" && ours.some((one) => one.targets.some((t) => t.thread === goal.lead?.id) && Math.abs(one.at - e.at) < 60_000 && same(e.text, one.text))
+  const all: Said[] = [
+    ...entries.filter((e) => e.kind !== "request" && e.kind !== "team" && !(e.kind === "steps" && alone(goal)) && !again(e)).map((entry): Said => ({ at: entry.at, id: entry.id, kind: "entry", entry: entry.kind === "you" && goal.plan && entry.text.startsWith(DRAFT) ? { ...entry, text: entry.text.slice(DRAFT.length) } : entry })),
+    ...ours.map((one): Said => ({ at: one.at, id: "t" + one.id, kind: "told", told: one })),
+    ...goal.team.filter((t) => t !== goal.lead).flatMap((t): Said[] => [
+      ...(t.started_at ? [{ at: t.started_at, id: "s" + t.id, kind: "event" as const, what: "Started" as const, threads: [t] }] : []),
+      ...(t.state && t.state in ends ? [{ at: t.at, id: "e" + t.id, kind: "event" as const, what: ends[t.state as keyof typeof ends], threads: [t] }] : []),
+    ]),
+  ].sort((a, b) => a.at - b.at)
+  return all.reduce<Said[]>((lines, line) => {
+    const last = lines.at(-1)
+    if (last?.kind === "event" && line.kind === "event" && last.what === line.what && line.at - last.at < 90_000) return [...lines.slice(0, -1), { ...last, threads: [...last.threads, ...line.threads] }]
+    return [...lines, line]
+  }, [])
+}
+
+/** What its runs reported so far. `more` when some haven't yet, so the figure never passes for the whole. */
+export function spentOn(threads: Thread[]) {
+  return { tokens: threads.reduce((sum, t) => sum + (t.spent?.tokens ?? 0), 0), more: threads.some((t) => !t.spent || t.spent.reported < t.spent.runs) }
+}
+export const short = (n: number) => (n < 1000 ? String(n) : n < 999_500 ? Math.round(n / 1000) + "k" : (n / 1_000_000).toFixed(1) + "M")
+/** Said beside a figure of tokens, for whoever asks what is in it. */
+export const NOTE = "Input and output tokens its runs reported so far, cached input included. + means some haven’t reported yet."

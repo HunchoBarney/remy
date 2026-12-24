@@ -1,18 +1,20 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
-import { ArrowUp, CircleDot, Cloud, Folder, GitBranch, Monitor, Square, X } from "lucide-react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
+import { ArrowUp, CircleDot, Cloud, Folder, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
 import { useClient } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
-import { closed, type About, type Agent, type Command, type Thread, type Work } from "@/work/model"
+import { closed, type About, type Agent, type Command, type Project, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 import { TalkButton } from "./talk"
 
-type Sent = Extract<Command, { type: "thread.start" | "thread.say" }>
+type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.create" }>
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
 type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** The words of a press on its way. */ going?: Kept }
+/** Not a project: the choice that makes one. */
+const NEW = "new"
 const EMPTY: Kept = { text: "" }
 const said = (kept: Kept) => Boolean(kept.text || kept.agent || kept.project !== undefined || kept.issue || kept.runner)
 /** What the box opens with next time: words still on their way are back in it, ahead of any he has typed since, and none are sent until he presses. */
@@ -39,6 +41,17 @@ export function carry(client: RemyClient, from: string, to: string) {
   all.set(from, { ...here, text: "", pressed: undefined })
 }
 
+/** The words kept for the box at `place`, for one with a send of its own. */
+export function useBoxWords(place: string) {
+  const kept = drafts(useClient())
+  const text = useSyncExternalStore(kept.subscribe, () => kept.get(place).text, () => kept.get(place).text)
+  const write = (next: string | ((now: string) => string)) => {
+    const now = kept.get(place)
+    kept.set(place, { ...now, text: typeof next === "function" ? next(now.text) : next, sent: undefined, pressed: undefined })
+  }
+  return [text, write] as const
+}
+
 /** The boxes on screen, by place. */
 const boxes = new Map<string, HTMLTextAreaElement>()
 let wanted: string | undefined
@@ -48,6 +61,20 @@ export function focusAsk(place: string) {
   const box = boxes.get(place)
   wanted = box ? undefined : place
   if (box) atEnd(box)
+}
+
+/** Whether he is typing in the box at `place`. */
+export const inBox = (place: string) => boxes.has(place) && boxes.get(place) === document.activeElement
+
+/** Makes the box at `place` one that `focusAsk` finds. */
+export function useBox(place: string, area: RefObject<HTMLTextAreaElement | null>) {
+  useEffect(() => {
+    const box = area.current
+    if (!box) return
+    boxes.set(place, box)
+    if (wanted === place) { wanted = undefined; atEnd(box) }
+    return () => { if (boxes.get(place) === box) boxes.delete(place) }
+  }, [place, area])
 }
 
 const codeWords = /\b(fix|bug|refactor|implement|build|code|branch|pull request|pr|tests?|repo|merge|ship|component|endpoint|crash)\b/i
@@ -62,9 +89,17 @@ export const taker = (work: Work, project?: string): Agent | undefined =>
   (project && work.agents.find((a) => a.kind === "code" && a.project === project && !a.paused)) || work.agents.find((a) => a.id === "remy")
 
 /** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
-export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, onStop, onStarted, onAddDevice }: {
+export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, onStop, onStarted, onAddDevice, silent, team, extra, onPlanned, onProject, onNewProject }: {
   place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean; quiet?: boolean; placeholder?: string
   running?: boolean; onStop?: () => void; onStarted?: (thread: Pick<Thread, "id" | "project">) => void; onAddDevice?: () => void
+  /** Speech goes to another box on screen. */
+  silent?: boolean
+  /** Unless he picks one agent, his words are a goal that Remy splits between several. */
+  team?: boolean; onPlanned?: (plan: string) => void
+  /** Beside the project, or beside Send in a conversation. */
+  extra?: (project?: Project) => ReactNode
+  /** Keeps the project he picks, where the page has one of its own. */
+  onProject?: (project: string) => void; onNewProject?: () => void
 }) {
   const work = useWork()
   const run = useRun()
@@ -77,13 +112,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const [mention, setMention] = useState<{ query: string; from: number } | null>(null)
   const [at, setAt] = useState(0)
   const area = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => {
-    const box = area.current
-    if (!box) return
-    boxes.set(place, box)
-    if (wanted === place) { wanted = undefined; atEnd(box) }
-    return () => { if (boxes.get(place) === box) boxes.delete(place) }
-  }, [place])
+  useBox(place, area)
   // An early press lasts only while its box stays on screen. After that it is words for him to send.
   useEffect(() => () => {
     const now = kept.get(place)
@@ -98,12 +127,13 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
 
   const text = draft.text
   const sent = draft.sent?.type === "thread.start" ? draft.sent : undefined
-  const shown: Kept = sent ? { text, agent: sent.agent, project: sent.project ?? null, issue: sent.issue, runner: sent.runner ? { id: sent.runner, project: sent.project, agent: sent.agent } : undefined } : draft
+  const shown: Kept = draft.sent?.type === "plan.create" ? { text, project: draft.sent.project } : sent ? { text, agent: sent.agent, project: sent.project ?? null, issue: sent.issue, runner: sent.runner ? { id: sent.runner, project: sent.project, agent: sent.agent } : undefined } : draft
   const guess = !thread && !about && shown.project === undefined && !given && !home ? guessProject(text, work) : undefined
   const project = work.projects.find((p) => p.id === shown.project) ?? (shown.project === undefined ? work.projects.find((p) => p.id === (work.agents.find((a) => a.id === (shown.agent ?? given))?.project ?? home)) : undefined)
   const agent = work.agents.find((a) => a.id === (shown.agent ?? given)) ?? taker(work, project?.id)
   const issue = work.issues.find((i) => i.id === shown.issue)
-  const codes = sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
+  const splits = Boolean(team && work.plans && project && !issue && !shown.agent)
+  const codes = splits ? false : sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
   const on = (id: string) => ({ id, project: project?.id, agent: agent?.id })
   const picked = codes && (sent || shown.runner?.project === project?.id && shown.runner?.agent === agent?.id) ? shown.runner : undefined
   // One he picked that is gone since is his to replace.
@@ -113,15 +143,16 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   /** Picking what is already there leaves the press as it was. */
   const pick = (patch: Partial<Kept>, same: boolean) => (same ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
   /** An issue brings its own project, so it doesn't stay in another. */
-  const into = (id: string | null): Partial<Kept> => ({ project: id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
+  const into = (id: string | null): Partial<Kept> => ({ project: id && onProject ? undefined : id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
 
   const matches = mention && !thread ? [
     ...work.agents.map((a) => ({ key: "a" + a.id, label: a.name, hint: a.role, icon: <Face agent={a} size={18} />, pick: { agent: a.id } as Partial<Kept> })),
-    ...work.projects.map((p) => ({ key: "p" + p.id, label: p.name, hint: p.repo, icon: <Folder className="size-4" />, pick: into(p.id) })),
+    ...work.projects.map((p) => ({ key: "p" + p.id, label: p.name, hint: p.repo, icon: <Folder className="size-4" />, pick: into(p.id), project: p.id })),
     ...work.issues.filter((i) => !closed(i)).map((i) => ({ key: "i" + i.id, label: i.title, hint: i.key, icon: <IssueGlyph state={i.state} />, pick: { issue: i.id, ...(i.project && { project: i.project }) } as Partial<Kept> })),
   ].filter((m) => (m.label + " " + m.hint).toLowerCase().includes(mention.query.toLowerCase())).slice(0, 7) : []
-  const choose = (pick: Partial<Kept>) => {
+  const choose = ({ pick, project }: { pick: Partial<Kept>; project?: string }) => {
     if (!mention) return
+    if (project) onProject?.(project)
     edit({ ...pick, text: (text.slice(0, mention.from) + text.slice(mention.from + mention.query.length + 1)).replace(/ {2,}/g, " ") })
     setMention(null)
     area.current?.focus()
@@ -134,7 +165,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     if (work.loading) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID()
-    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
+    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, key } : splits ? { type: "plan.create", project: project!.id, goal: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
     setSending(true)
     setDraft({ text: "", going: { ...draft, pressed: undefined, going: undefined, sent: command } })
     const answer = await run(command)
@@ -146,6 +177,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
       const back: Kept = { ...draft, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }
       return setDraft((now) => (now.text ? { ...back, sent: undefined, text: back.text + "\n" + now.text } : back))
     }
+    if (command.type === "plan.create") return answer.id && onPlanned?.(answer.id)
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
   }
 
@@ -159,12 +191,20 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const gone = thread ? agentOf(work, work.threads.find((t) => t.id === thread)?.agent) : undefined
   if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>
 
+  const buttons = <>
+    {thread && extra?.()}
+    {!silent && <TalkButton />}
+    {running && !text.trim() && onStop
+      ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
+      : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
+  </>
+
   return (
     <div className="relative">
       {matches.length > 0 && (
         <ul role="listbox" aria-label="Mention" className={cn("absolute right-0 left-0 z-30 overflow-hidden rounded-xl bg-popover p-1 text-body shadow-lg ring-1 ring-foreground/10", quiet ? "top-full mt-1.5" : "bottom-full mb-1.5")}>
           {matches.map((m, i) => (
-            <li key={m.key} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)} onMouseDown={(e) => { e.preventDefault(); choose(m.pick) }} className={cn("flex h-8 items-center gap-2.5 rounded-lg px-2", i === at && "bg-muted")}>
+            <li key={m.key} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)} onMouseDown={(e) => { e.preventDefault(); choose(m) }} className={cn("flex h-8 items-center gap-2.5 rounded-lg px-2", i === at && "bg-muted")}>
               {m.icon}<span className="truncate font-medium">{m.label}</span><span className="ml-auto truncate pl-4 text-small text-muted-foreground">{m.hint}</span>
             </li>
           ))}
@@ -174,7 +214,8 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
         <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
           <textarea
             ref={area} rows={1} autoFocus={autoFocus} value={text}
-            aria-label={thread ? "Reply" : "Ask " + (agent?.name ?? "Remy")}
+            maxLength={splits ? 4000 : undefined}
+            aria-label={thread ? "Reply" : splits ? "Goal" : "Ask " + (agent?.name ?? "Remy")}
             placeholder={placeholder ?? (thread ? "Reply" : "Ask, email, or build something")}
             onChange={(e) => {
               edit({ text: e.target.value })
@@ -187,7 +228,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (matches.length) {
                 if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); return setAt((at + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length) }
-                if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); return choose(matches[at].pick) }
+                if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); return choose(matches[at]) }
                 if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); return setMention(null) }
               }
               if (e.key === "Tab" && guess && !e.shiftKey) { e.preventDefault(); return edit({ project: guess.id }) }
@@ -195,23 +236,21 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               e.preventDefault()
               if (!e.repeat) void send()
             }}
-            className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
+            className={cn("block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint", team && "min-h-[72px]")}
           />
-          <TalkButton />
-          {running && !text.trim() && onStop
-            ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-            : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
+          {!team && buttons}
         </div>
         {!thread && !about && (
           <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
             {!given && (
-              <Pick label="Who takes it" value={agent?.id} choices={agentChoices(work)} onPick={(id) => pick({ agent: id }, id === agent?.id)}>
-                <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal"><Face agent={agent} size={16} /> {agent?.name}</Button>
+              <Pick label="Who takes it" value={splits ? "" : agent?.id} choices={[...(team && work.plans ? [{ value: "", label: "A team", icon: <Users className="size-4" />, hint: "Splits it into tasks" }] : []), ...agentChoices(work, false, project?.id)]} onPick={(id) => pick(id ? { agent: id } : { agent: undefined, issue: undefined }, id === (splits ? "" : agent?.id))}>
+                <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal">{splits ? <><Users className="ml-1" /> A team</> : <><Face agent={agent} size={16} /> {agent?.name}</>}</Button>
               </Pick>
             )}
-            <Pick label="Project" value={project?.id ?? ""} onPick={(id) => pick(into(id || null), id === (project?.id ?? ""))} choices={[{ value: "", label: "No project" }, ...work.projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder className="size-3.5" />, hint: p.repo?.split("/")[0] }))]}>
+            <Pick label="Project" value={project?.id ?? ""} onPick={(id) => { if (id === NEW) return onNewProject?.(); if (id) onProject?.(id); pick(into(id || null), id === (project?.id ?? "")) }} choices={[...(onNewProject ? [{ value: NEW, label: "New project", icon: <Plus className="size-3.5" /> }] : []), { value: "", label: "No project" }, ...work.projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder className="size-3.5" />, hint: p.repo?.split("/")[0] }))]}>
               <Button variant="ghost" size="xs" className={cn("rounded-full font-normal", !project && "text-muted-foreground")}><Folder /> {project?.name ?? "Project"}</Button>
             </Pick>
+            {extra?.(project)}
             {codes && work.coders.length > 0 && (
               <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
                 <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
@@ -232,6 +271,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
                 Work in {guess.name} <kbd className="font-sans text-meta text-faint">Tab</kbd>
               </Button>
             )}
+            {team && <span className="-mr-0.5 ml-auto flex items-center gap-1.5">{buttons}</span>}
           </div>
         )}
       </div>
