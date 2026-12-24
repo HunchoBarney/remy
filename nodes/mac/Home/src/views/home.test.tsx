@@ -62,6 +62,7 @@ describe("Home's day timeline (KAR-502)", () => {
         }
       }
       expect(timelineHours([], new Date(2026, 11, 23).getTime(), new Date(2026, 11, 23, 3, 10).getTime())).toEqual({ first: 3, last: 23 })
+      expect(timelineHours([], new Date(2026, 10, 1).getTime(), new Date(2026, 10, 1, 23, 30).getTime())).toEqual({ first: 7, last: 25 })
     } finally {
       vi.useRealTimers()
       if (zone === undefined) delete process.env.TZ

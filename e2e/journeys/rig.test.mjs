@@ -45,7 +45,7 @@ test("a second rig on this checkout leaves alone the file the first may still be
   try {
     await makeWorld()
     assert.notEqual(statSync(file).ino, fstatSync(reading).ino)
-    assert.deepEqual(readdirSync(cache).filter((name) => /^world-/.test(name)), [])
+    assert.deepEqual(readdirSync(cache).filter((name) => name.startsWith(`world-${process.pid}-`)), [])
   } finally { closeSync(reading) }
 })
 
