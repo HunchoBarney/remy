@@ -19,21 +19,22 @@ const PROBE = ".codex-probe-write-action.txt";
 const skip = !hasCore && "the Brain's core isn't here: install brain's and runner's packages";
 
 const cleanup = [];
-let brainCore, brainFolder;
+let brainCore;
+let folder;
 before(async () => {
   if (skip) return;
-  brainFolder = mkdtempSync(join(tmpdir(), "remy-core-"));
-  brainCore = join(brainFolder, "core.mjs");
+  folder = mkdtempSync(join(tmpdir(), "remy-core-"));
+  brainCore = join(folder, "core.mjs");
   await bundle("../../../brain/src/core/core.ts", brainCore);
 });
-// Each helper has a T3 of about 350 MB, so none outlives its test.
+after(() => folder && rmSync(folder, { recursive: true, force: true }));
+// After each test, because every helper has a T3 of its own, and all of them together fill a computer's memory.
 afterEach(async () => {
   for (const run of cleanup.splice(0).reverse()) await run();
 });
-after(() => brainFolder && rmSync(brainFolder, { recursive: true, force: true }));
 
 /** Passes the frames between a helper and the Brain, and saves, answers and repeats nothing. `lose` picks frames that get lost. */
-const link = (helper, url, folders, { publish, merge, access } = {}) => {
+const link = (helper, url, folders, { publish, merge, access, app } = {}) => {
   const swift = { lose: () => false, up: [], down: [], open: true };
   let socket;
   let read = 0;
@@ -41,7 +42,7 @@ const link = (helper, url, folders, { publish, merge, access } = {}) => {
     if (!swift.open) return;
     const mine = new WebSocket(url);
     socket = mine;
-    mine.onopen = () => helper.send({ id: helper.nextId++, method: "runner.connect", params: { name: "Studio Mac", folders, ...(publish && { publish }), ...(merge && { merge }) } });
+    mine.onopen = () => helper.send({ id: helper.nextId++, method: "runner.connect", params: { name: "Studio Mac", folders, ...(publish && { publish }), ...(merge && { merge }), ...(app && { app }) } });
     mine.onmessage = ({ data }) => {
       const frame = JSON.parse(data);
       if (swift.lose(frame)) return;
@@ -76,7 +77,7 @@ const link = (helper, url, folders, { publish, merge, access } = {}) => {
 };
 
 /** A Mac with one open project, on the Brain's list. A `local` one has no GitHub repository, and `hub` is a stand-in for GitHub that has it. */
-const setUp = async ({ env = {}, hub = false, local = hub, tools, publish = hub, merge = false } = {}) => {
+const setUp = async ({ env = {}, args = [], hub = false, local = hub, tools, publish = hub, merge = false } = {}) => {
   const run = makeScratch();
   const server = tools && serverAllowing(run, tools);
   const core = await coreBrain(brainCore, "mac");
@@ -94,21 +95,29 @@ const setUp = async ({ env = {}, hub = false, local = hub, tools, publish = hub,
     writeFileSync(join(run.home, ".gitconfig"), "[user]\n\tname = Test Person\n\temail = person@example.invalid\n");
   }
   if (!local) git(run.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
-  const mac = { ...run, core, publish, merge, access: () => ({ token: "stand-in-token" }) };
-  mac.start = async (more = {}) => {
-    const helper = startHelper(run, { ...(server && { server }), env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home] });
+  const mac = { ...run, core, publish, merge, app: "opening-1", access: () => ({ token: "stand-in-token" }) };
+  mac.start = async (more = {}, limits = args) => {
+    const helper = startHelper(run, { ...(server && { server }), env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home, ...limits] });
     await helper.ok("hello", { protocol: 1 }, 60_000);
     const { projectId } = await helper.ok("project.open", { path: run.repo });
     mac.opened = projectId;
     mac.helper = helper;
     await mac.unlinked?.(helper);
-    mac.swift = link(helper, core.url, [projectId], { publish: mac.publish, merge: mac.merge, access: () => mac.access() });
+    mac.swift = link(helper, core.url, [projectId], { publish: mac.publish, merge: mac.merge, access: () => mac.access(), app: mac.app });
     return helper;
   };
   mac.kill = async () => {
     mac.swift.close();
     mac.helper.child.kill("SIGKILL");
     await mac.helper.exited;
+  };
+  /** He quits Remy, or with `cut` the Mac loses its power. What starts next is another opening of it. */
+  mac.quit = async (cut = false) => {
+    if (cut) mac.helper.child.kill("SIGKILL");
+    else mac.helper.child.stdin.end();
+    await mac.helper.exited;
+    mac.swift.close();
+    mac.app = "opening-2";
   };
   cleanup.push(async () => {
     await mac.kill();
@@ -420,6 +429,145 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.equal(mac.times("That's all."), 2);
     assert.equal(mac.times("Not this one."), 1);
     assert.equal(goingOn(), 2);
+  });
+
+  const CLOSED = "Remy closed while this was running.";
+  const SAID = "fixture simple ok";
+  /** Codex has written some of its message, and that was a moment ago. */
+  const writes = async (mac) => {
+    await mac.helper.event("turn.delta");
+    await sleep(400);
+  };
+  /** He has what there was of it, once. */
+  const kept = (mac, thread) => {
+    const [text, ...more] = mac.said(thread);
+    assert.deepEqual(more, []);
+    assert.ok(text && text !== SAID && SAID.startsWith(text), `${text}`);
+  };
+  const WHILE = {
+    "a command runs": { text: LONG },
+    "Codex writes": { text: SIMPLE, env: { FAKE_CODEX_DELTA_MS: "700" }, until: writes },
+    "Codex writes, by a power cut": { text: SIMPLE, env: { FAKE_CODEX_DELTA_MS: "700" }, until: writes, cut: true },
+  };
+  for (const [what, { text, env, until, cut }] of Object.entries(WHILE)) {
+    test(`a run stays stopped when Remy closes while ${what}, says so, and goes on only once he says so`, async () => {
+      const mac = await setUp({ env });
+      const { core } = mac;
+      const thread = mac.thread(text);
+      await mac.working(thread);
+      await until?.(mac);
+      await mac.quit(cut);
+      await mac.start();
+      const { state, reason, cut: resumes } = await core.ended(mac.first(thread));
+      assert.deepEqual({ state, reason, resumes }, { state: "stopped", reason: CLOSED, resumes: true });
+      if (until) kept(mac, thread);
+      await steady(() => mac.given().length);
+      assert.equal(mac.given().length, 1);
+      mac.send(thread, "[replay:simple] Go on.");
+      assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+      assert.match(mac.begun()[1], /^<remy_note>[\s\S]*Remy closed or lost its connection[\s\S]*Go on\.$/);
+      assert.equal(mac.times(text), 1, "his first message isn't sent again");
+      assert.equal(mac.given().length, 2);
+      assert.equal((await mac.tasks()).length, 1);
+    });
+  }
+
+  test("the Brain gets a reply while Codex writes it, and he keeps what there was after his Stop or when the helper dies", async () => {
+    const mac = await setUp({ env: { FAKE_CODEX_DELTA_MS: "700" } });
+    const { core } = mac;
+    const whole = mac.thread(SIMPLE);
+    await core.ended(mac.first(whole));
+    const parts = core.heard.filter(({ type, run }) => type === "runner.live" && run === mac.first(whole));
+    assert.ok(parts.length > 1, "it came in parts");
+    assert.ok(SAID.startsWith(parts.reduce((had, { from, text }) => had.slice(0, from) + text, "")));
+    assert.deepEqual(mac.said(whole), [SAID]);
+
+    const stops = mac.thread(`${SIMPLE} Again.`);
+    const begun = (thread) => core.wait("it is being written", () => core.heard.some(({ type, run }) => type === "runner.live" && run === mac.first(thread)));
+    await begun(stops);
+    core.change({ op: "run.stop", run: mac.first(stops) });
+    assert.equal((await core.ended(mac.first(stops))).state, "stopped");
+    kept(mac, stops);
+
+    const dies = mac.thread(`${SIMPLE} More.`);
+    await begun(dies);
+    await sleep(400);
+    await mac.kill();
+    await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` });
+    await later("Codex goes on with it", () => mac.begun().some((text) => text.endsWith("Go on.")));
+    kept(mac, dies);
+  });
+
+  test("a run that waits to go on after its helper died stays stopped once Remy closes too", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const threads = [mac.thread(LONG), mac.thread(`${LONG} Too.`)];
+    await core.wait("Codex works on both", () => mac.begun().length === 2);
+    await mac.kill();
+    await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` }, ["--max-running", "1"]);
+    await core.wait("one goes on", () => mac.begun().length === 3);
+    await later("the other waits", () => mac.helper.events("turn.queued").some(({ params }) => params.position > 0));
+    await mac.quit();
+    await mac.start();
+    for (const thread of threads) {
+      const { state, cut } = await core.ended(mac.first(thread));
+      assert.deepEqual({ state, cut }, { state: "stopped", cut: true });
+    }
+    await mac.tasks();
+    await steady(() => mac.given().length, 4_000);
+    assert.equal(mac.begun().length, 3);
+    for (const thread of threads) {
+      mac.send(thread, SIMPLE);
+      assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    }
+    assert.equal(mac.begun().length, 5);
+  });
+
+  test("what he writes to a run while Remy is closed carries it on", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = mac.thread(LONG);
+    await mac.working(thread);
+    await mac.quit();
+    mac.send(thread, "[replay:simple] Do it another way.");
+    await mac.start();
+    const { state, reason } = await core.ended(mac.first(thread));
+    assert.deepEqual({ state, reason }, { state: "stopped", reason: CLOSED });
+    const next = await later("the run that goes on", () => core.runs(thread)[1]);
+    assert.equal((await core.ended(next.id)).state, "done");
+    assert.match(mac.begun()[1], /Remy closed or lost its connection[\s\S]*Do it another way\.$/);
+    assert.equal(mac.times(LONG), 1);
+    assert.equal(mac.times("Do it another way."), 1);
+  });
+
+  test("a run that waits says why and its place in line, and one that never began starts by itself once Remy is open again", async () => {
+    const mac = await setUp({ args: ["--max-running", "1"] });
+    const { core } = mac;
+    // A task of his own on the Mac, which the Brain doesn't know of.
+    await mac.helper.ok("turn.start", { prompt: LONG, mode: "workspaceWrite", workspace: { projectId: mac.opened } }, 60_000);
+    await core.wait("Codex works on it", () => mac.given().length === 1);
+    const waits = mac.thread(SIMPLE);
+    const why = () => core.runs(waits)[0];
+    await core.wait("its reason", () => why().reason);
+    assert.deepEqual([why().state, why().reason], ["queued", "Other tasks are running · 1st in line"]);
+    await mac.quit();
+    await mac.start();
+    const { state, reason } = await core.ended(mac.first(waits));
+    assert.deepEqual([state, reason], ["done", undefined]);
+    assert.equal(mac.times(SIMPLE), 1);
+  });
+
+  test("a run whose Codex dies says so in plain words, and goes on when he replies", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = mac.thread(LONG);
+    await mac.working(thread);
+    process.kill(codexFrames(mac).findLast(({ frame }) => frame.method === "turn/start").pid, "SIGKILL");
+    const { state, reason } = await core.ended(mac.first(thread));
+    assert.deepEqual([state, reason], ["failed", "Codex stopped unexpectedly. Reply here to go on from where it was."]);
+    mac.send(thread, SIMPLE);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    assert.equal(mac.times(LONG), 1);
   });
 
   test("a Stop pressed here while the helper is down ends the run before the next one hears from the Brain", async () => {

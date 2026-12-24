@@ -316,6 +316,16 @@ describe("⌘K search", () => {
     expect(el.querySelector("main")?.textContent).toContain("Checkout #0")
   })
 
+  it("puts the cursor on the page it opens, so what he presses next works there", async () => {
+    const { el } = mount(<Shell native={false} />)
+    const item = palette("settings").find((row) => row.dataset.value === "Settings")!
+    await act(async () => item.click())
+    await act(async () => { await vi.dynamicImportSettled() })
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(document.querySelector("[cmdk-input]")).toBeNull()
+    expect(document.activeElement).toBe(el.querySelector("[data-page]"))
+  })
+
   it("gives keyboard focus to the fact it opens, and keeps it once the palette has closed", async () => {
     const { el, push } = mount(<Shell native={false} />)
     const facts = Array.from({ length: 3 }, (_, i) => ({ ...note, id: String(i), text: `Checkout #${i}` }))

@@ -161,6 +161,29 @@ test("failures say what happened and keep the work", async (t) => {
   assert.equal((await brain.command("run.close", { runId: "push" })).closed, true);
 });
 
+test("deleting a thread keeps a copy whose work is nowhere else", async (t) => {
+  const { remote, brain, start } = await setUp(t);
+  let path = remote;
+  const { pathToFileURL } = await import("node:url");
+  start({ remote: () => pathToFileURL(path).href });
+  const close = (runId: string) => brain.command("run.close", { runId, place: true });
+  await brain.command("run.start", spec("edited", [fix, { fail: "The model is unavailable." }]));
+  await brain.ended("edited");
+  await brain.command("run.start", spec("unpushed", [fix, { hear: "go.txt" }]));
+  await brain.event("unpushed", (event) => event.kind === "step");
+  assert.deepEqual(await close("unpushed"), { closed: false, reason: "Work is still going there." });
+  path = `${remote}.gone`;
+  await brain.command("run.say", { runId: "unpushed", text: "go" });
+  await brain.ended("unpushed");
+  for (const runId of ["edited", "unpushed"]) {
+    assert.deepEqual(await close(runId), { closed: false, reason: "Some of its work isn't pushed, so this computer kept its copy." });
+    assert.match((await brain.command("run.read", { runId, what: "diff" })).text, /a \+ b/);
+  }
+  path = remote;
+  await brain.command("run.push", { runId: "unpushed" });
+  assert.deepEqual(await close("unpushed"), { closed: true });
+});
+
 test("a long diff is given from its start, and says when it was cut", async (t) => {
   const { brain, start } = await setUp(t);
   start();

@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState } from "react"
+import { Fragment, useLayoutEffect, useRef, useState, type Ref } from "react"
 import { ArrowUpRight, CircleDot, Mail, MessageCircle, SquarePen, X, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -50,7 +50,7 @@ function Talk({ thread, route }: { thread: string; route: Route }) {
 }
 
 /** Remy, beside whatever he is looking at, able to act on it. */
-export function Dock({ route, about, close }: { route: Route; about?: About; close: () => void }) {
+export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; route: Route; about?: About; close: () => void }) {
   const work = useWork()
   const run = useRun()
   const client = useClient()
@@ -71,7 +71,7 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
   useBeside(thread, about, take)
   const box = thread ? "thread:" + thread : "dock:" + key
   return (
-    <aside aria-label="Remy" className="mr-3 mb-3 flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
+    <aside ref={ref} aria-label="Remy" className="mr-3 mb-3 flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
       <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">
         <span className="flex-1 text-body font-semibold">Remy</span>
         {shown && <Button size="icon-xs" variant="ghost" aria-label="Open the conversation" title="Open the conversation" onClick={() => route.go(threadPlace(shown))}><ArrowUpRight /></Button>}

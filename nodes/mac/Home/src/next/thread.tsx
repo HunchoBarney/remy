@@ -9,10 +9,11 @@ import { onCard } from "@/lib/phone"
 import { apart, whenOf } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread, type Work } from "@/work/model"
-import { useEntries, useStore, useWork } from "@/work/store"
+import { useEntries, useRun, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, useToday } from "./bits"
+import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, statusOf, useToday } from "./bits"
 import { NextStep, useHere } from "./code/here"
+import { ThreadMenu } from "./manage"
 import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
 import { RequestCard } from "./request"
@@ -42,7 +43,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
           <span className="min-w-0 flex-1">
             <span className="block truncate text-body font-medium">{t.title}</span>
             <span className="flex items-center gap-1.5 truncate text-small text-muted-foreground">
-              {t.state && <Dot state={t.state} />}<span className="truncate">{t.step ?? (t.state && stateWords[t.state])}</span>
+              {t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span>
             </span>
           </span>
           {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
@@ -108,12 +109,22 @@ export const Moment = memo(function Moment({ before, at, today }: { before?: num
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
   const agent = agentOf(useWork(), thread.agent)
   return (
-    <div aria-label={(agent?.name ?? "Remy") + " is working"} role="status" className="flex items-center gap-2.5">
+    <div aria-label={(agent?.name ?? "Remy") + (helpers || thread.state === "queued" ? " is waiting" : " is working")} role="status" className="flex items-center gap-2.5">
       <span className="talk-lead w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
       <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
       {thread.started_at && <Since from={thread.started_at} />}
     </div>
   )
+}
+
+/** Goes on with what was cut off when its computer closed, in the same conversation. Pressed again, or in two places, it is the same press. */
+export function GoOn({ thread, className }: { thread: Thread; className?: string }) {
+  const { offline } = useWork()
+  const run = useRun()
+  const [going, setGoing] = useState(false)
+  if (!thread.cut) return null
+  const go = async () => { setGoing(true); await run({ type: "thread.say", thread: thread.id, text: "Go on.", key: "go-on:" + thread.cut }); setGoing(false) }
+  return <Button size="sm" variant="pill" className={cn("flex rounded-full px-3.5 text-small", className)} disabled={offline || going} onClick={() => void go()}>Continue</Button>
 }
 
 export const names = { changes: "Changes", tests: "Tests", terminal: "Terminal", pull: "Pull request" } as const
@@ -165,7 +176,10 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
         <section aria-label={thread.title} className="talk-main flex min-w-0 flex-col">
           <header className="mx-auto w-full max-w-[720px] shrink-0 px-6 pb-2">
             {parent && <button onClick={() => route.open(parent)} className="mb-0.5 flex max-w-full items-center gap-1 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><BotFace agent={agentOf(work, parent.agent)} size={14} /><span className="truncate">{parent.title}</span><ChevronRight className="size-3" /></button>}
-            <h2 className="truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]" title={thread.title}>{thread.title}</h2>
+            <div className="flex items-center gap-1">
+              <h2 className="truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]" title={thread.title}>{thread.title}</h2>
+              <ThreadMenu thread={thread} route={route} />
+            </div>
             <div className="mt-0.5 -ml-2 flex flex-wrap items-center gap-0.5">
               {agent?.deleted
                 ? <span className={chip}><BotFace agent={agent} size={15} /> {agent.name}</span>
@@ -191,13 +205,14 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
                   return <Fragment key={entry.id}><Moment before={before?.at} at={entry.at} today={today} /><Line entry={entry} route={route} lead={!before || !("agent" in before) || before.agent !== mine} /></Fragment>
                 })}
                 {said && (busy || children.length > 0) && <Working thread={thread} helpers={busy ? 0 : children.length} lead={!last || !("agent" in last) || last.agent !== thread.agent} />}
+                {said && <GoOn thread={thread} className="mx-auto" />}
               </div>
             </div>
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}
           </div>
           <div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-1 pb-4">
             {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={pane && names[pane]} show={(next, from) => toggle(paneOf[next], from)} />}
-            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
+            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : thread.state === "needs_you" && !thread.started_at ? "Add something before it starts" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>
         </section>
         {pane && <WorkPane thread={thread} here={here} pane={pane} show={setPane} close={() => { setPane(undefined); requestAnimationFrame(() => opener.current?.focus()) }} />}

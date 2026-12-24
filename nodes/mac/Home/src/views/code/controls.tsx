@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Check, ChevronDown, CircleAlert, Eye, Folder, FolderOpen, FolderPlus, PanelLeft, RefreshCw, Shield, SquarePen, Terminal, Trash2 } from "lucide-react"
+import { Check, ChevronDown, CircleAlert, CircleStop, Eye, Folder, FolderOpen, FolderPlus, PanelLeft, RefreshCw, Shield, SquarePen, Terminal, Trash2 } from "lucide-react"
 import { onlyRead, type CodeFolder, type CodeSnapshot, type CodeThread, type EngineState, type Permission } from "@/bridge/code"
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils"
 
 const statuses = {
   starting: "Starting", running: "Running", waiting: "Needs you", stopping: "Stopping",
-  completed: "Completed", failed: "Failed", interrupted: "Interrupted",
+  completed: "Completed", failed: "Failed", interrupted: "Stopped",
 }
 const engines: Record<EngineState, string> = {
   missing: "Not installed", signedOut: "Signed out", ready: "Ready", limit: "Limit reached", unavailable: "Unavailable", starting: "Starting…",
@@ -24,10 +24,10 @@ const permissions: Record<Permission, [string, string]> = {
 }
 
 export function Status({ status, compact, onlyRead }: { status: CodeThread["status"]; compact?: boolean; onlyRead?: boolean }) {
-  const error = status === "failed" || status === "interrupted"
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-small text-muted-foreground" title={statuses[status]}>
-      {error ? <CircleAlert className="size-3.5 text-destructive" /> :
+      {status === "failed" ? <CircleAlert className="size-3.5 text-destructive" /> :
+        status === "interrupted" ? <CircleStop className="size-3.5" /> :
         onlyRead ? <Eye className="size-3.5" /> :
         <StatusDot color={status === "waiting" ? "yellow" : status === "completed" ? "green" : "indigo"} />}
       <span className={compact ? "sr-only" : undefined}>{statuses[status]}</span>

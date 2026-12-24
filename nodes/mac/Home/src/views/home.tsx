@@ -21,6 +21,7 @@ import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { Fresh, StaleLine } from "@/components/stale"
+import { HeldToDo, type Held } from "@/components/held"
 import { PressRow, RowActions } from "@/components/press-row"
 import { Prose } from "@/components/prose"
 import type { RemyState } from "@/bridge/client"
@@ -71,7 +72,7 @@ function TaskRow({ t, source, onToggle, onPress }: { t: Omit<OwnToDo, "onPress" 
 }
 
 /** The next three to-dos with a due date, overdue first, whether or not any is due today. With `own`, those are listed too, and so is every other one due today, up to `limit` rows. One checked off here stays, struck through, so it can be unchecked. */
-function ToDo({ go, own, limit = Infinity }: { go: (view: View) => void; own?: OwnToDo[]; limit?: number }) {
+function ToDo({ go, own, held, limit = Infinity }: { go: (view: View) => void; own?: OwnToDo[]; held?: Held | null; limit?: number }) {
   const client = useClient()
   const { tasks, connection, macFresh, errors } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
@@ -82,13 +83,14 @@ function ToDo({ go, own, limit = Infinity }: { go: (view: View) => void; own?: O
     client.completeTask(t.id, !t.done)
   }
   const all = [
-    ...theirs.map((t) => ({ t, source: lists.get(t.list)?.source ?? "remy", live: macFresh.tasks && lists.get(t.list)?.source === "mac", onToggle: () => toggle(t), onPress: undefined })),
-    ...(own ?? []).map((t) => ({ t, source: "remy", live: true, onToggle: t.onToggle, onPress: t.onPress })),
+    ...theirs.map((t) => ({ t, source: lists.get(t.list)?.source ?? "remy", live: macFresh.tasks && lists.get(t.list)?.source === "mac", onToggle: () => toggle(t), onPress: undefined, held: undefined })),
+    ...(own ?? []).map((t) => ({ t, source: "remy", live: true, onToggle: t.onToggle, onPress: t.onPress, held: undefined })),
+    ...(held?.room?.todos ?? []).map(([id, due]) => ({ t: { id, due, title: "", due_all_day: true, done: false }, source: "remy", live: false, onToggle: () => {}, onPress: () => {}, held: held! })),
   ].sort((a, b) => a.t.due! - b.t.due!)
   let room = limit
   const rows = all.filter(({ t }) => t.done || room-- > 0)
   const total = open + (own?.filter((t) => !t.done).length ?? 0)
-  const later = total - rows.filter(({ t }) => !t.done).length
+  const later = total - rows.filter(({ t, held }) => !t.done && !held).length
   const undated = undatedCount(tasks?.tasks ?? [])
   const more = (
     <div data-live className="flex items-center text-muted-foreground">
@@ -97,7 +99,8 @@ function ToDo({ go, own, limit = Infinity }: { go: (view: View) => void; own?: O
     </div>
   )
   const wrap = "day-todos -mx-3 mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2"
-  if (!tasks && !own?.length) return connection === "offline" || errors["load-tasks"] ? null : <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  const unknown = held?.state === "reading" && !held.room
+  if (unknown || (!tasks && !own?.length && !rows.length)) return !unknown && (connection === "offline" || errors["load-tasks"]) ? null : <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
   if (!rows.length && !undated) return null
   return (
     <div className={wrap}>
@@ -105,9 +108,9 @@ function ToDo({ go, own, limit = Infinity }: { go: (view: View) => void; own?: O
         {rows.length > 0 && (
           <ul aria-label={`Next ${total - later} of ${total} to-dos with a due date`}>
             <AnimatePresence initial={false}>
-              {rows.map(({ t, live, ...row }) => (
+              {rows.map(({ t, live, held, ...row }) => (
                 <MovingRow as="li" key={(row.onPress ? "issue:" : "task:") + t.id} data-live={live || undefined}>
-                  <TaskRow t={t} {...row} />
+                  {held ? <HeldToDo held={held} /> : <TaskRow t={t} {...row} />}
                 </MovingRow>
               ))}
             </AnimatePresence>
@@ -289,7 +292,7 @@ export function DayTimeline() {
 }
 
 /** `dayRight` puts his day in a column on the right, under its date and weather, with what needs him first. */
-export function Home({ go, preview, ask, reminders, decisions, decided, working, done, todos, judged, dayRight }: { go: (view: View) => void; dayRight?: boolean; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
+export function Home({ go, preview, ask, reminders, decisions, decided, working, done, todos, held, judged, dayRight }: { go: (view: View) => void; dayRight?: boolean; /** The space the core's rows keep until it is read. */ held?: Held | null; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
   const state = useRemyState()
   const compact = useMediaQuery("(max-height: 600px)")
@@ -311,7 +314,7 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
     <aside aria-label="Your day" className="day-column">
       {dayRight && date}
       <WhoopDay />
-      <StaleLine parts={["calendar"]} />
+      {!dayRight && <StaleLine parts={["calendar"]} />}
       <Fresh parts={["calendar"]}>
         <div className="day-next">
           <NextEvent next={next} hours={dayRight && inHours(next.event, state, next.now)} />
@@ -332,8 +335,8 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
         </div>
         <DayTimeline />
       </Fresh>
-      <StaleLine parts={["tasks"]} />
-      <Fresh parts={["tasks"]}><ToDo go={go} own={todos} limit={dayRight ? (compact ? 3 : 5) : undefined} /></Fresh>
+      {!dayRight && <StaleLine parts={["tasks"]} />}
+      <Fresh parts={["tasks"]}><ToDo go={go} own={todos} held={held} limit={dayRight ? (compact ? 3 : 5) : undefined} /></Fresh>
     </aside>
   )
   const work = (
@@ -343,7 +346,7 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
         <AnswerPeek go={go} />
         <Starters go={go} /></>}
       </div>
-      <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} reminders={reminders} decisions={decisions} decided={decided} working={working} done={done} judged={judged} />
+      <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} reminders={reminders} decisions={decisions} decided={decided} working={working} done={done} held={held} judged={judged} />
     </div>
   )
   return <div ref={homeRoom} data-home data-day={dayRight ? "right" : undefined}>{dayRight ? <>{work}{day}</> : <>{date}{day}{work}</>}</div>

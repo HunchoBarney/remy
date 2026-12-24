@@ -5,6 +5,7 @@ import { AnimatePresence } from "@/components/in-place"
 import { Info, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { useCursorBack } from "@/lib/cursor"
 import { morphRow, morphSource } from "@/lib/detail"
 import { appear, quick } from "@/lib/motion"
 import { cn } from "@/lib/utils"
@@ -26,7 +27,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
 }) {
   const reduce = useReducedMotionConfig()
   const card = useRef<HTMLDivElement>(null)
-  const opener = useRef<HTMLElement | null>(null)
+  const cursorBack = useCursorBack(open, () => morphRow(layoutId))
   // It grows evenly, a little, out from the row: matching the row's own shape would squash the words on the way.
   useLayoutEffect(() => {
     const el = card.current
@@ -54,16 +55,9 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                 onEscapeKeyDown={(e) => { if ((e.target as Element | null)?.closest?.("[data-keeps-escape]")) e.preventDefault() }}
                 onOpenAutoFocus={(e) => {
                   e.preventDefault()
-                  const active = document.activeElement
-                  opener.current = active instanceof HTMLElement && active !== document.body ? active : null
                   ;(e.currentTarget as HTMLElement).focus()
                 }}
-                onCloseAutoFocus={(e) => {
-                  e.preventDefault()
-                  if (document.activeElement !== document.body) return
-                  const next = opener.current?.isConnected ? opener.current : morphRow(layoutId)
-                  next?.focus({ preventScroll: true })
-                }}
+                onCloseAutoFocus={cursorBack}
               >
                 <motion.div
                   ref={card}

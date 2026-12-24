@@ -3,6 +3,7 @@ import { CircleDot, GitPullRequest, Laptop, Plus, type LucideIcon } from "lucide
 import { closed } from "@/work/model"
 import { useWork } from "@/work/store"
 import { Since } from "../../bits"
+import { ProjectMenu } from "../../manage"
 import { useProject } from "../../nav"
 import { useAreaPlace, type Route } from "../../route"
 import { Older, Side, SideGroup, SideItem } from "../../side"
@@ -31,7 +32,7 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
       {page(undefined, "New goal", Plus)}
       {work.projects.map((p) => {
         const own = goals.filter((g) => g.project === p.id)
-        return own.length > 0 && <SideGroup key={p.id} title={p.name}>
+        return <SideGroup key={p.id} title={p.name} action={<ProjectMenu project={p} route={route} />}>
           {own.map((g) => <GoalItem key={g.id} goal={g} current={g === open} route={route} />)}
         </SideGroup>
       })}

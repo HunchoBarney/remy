@@ -510,7 +510,7 @@ export function useCalendarShortcuts({
       if (viewOnly) {
         if (!e.defaultPrevented && !isComposingKey(e) &&
             !document.querySelector(ESCAPE_LAYER_SELECTOR) &&
-            (e.target === document.body || (e.target instanceof Element && e.target.closest("[data-remy-calendar]")))) {
+            (e.target === document.body || (e.target instanceof Element && (e.target.matches("[data-page]") || e.target.closest("[data-remy-calendar]"))))) {
           handleViewShortcut(e, actionsRef.current);
         }
         return;

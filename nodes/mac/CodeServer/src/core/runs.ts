@@ -5,7 +5,9 @@ import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer, Question } from "../harness/publish.ts";
 import type { Used } from "../t3results.ts";
 import { ProtocolError, type ApprovalKind, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
+import { Journal, type Asking, type Came, type Merging, type Pull, type Said, type Saved } from "./journal.ts";
+import { Writing } from "./writing.ts";
+import { CLOSED, CUT, HELPED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, WANTS, failedOf, waitsFor } from "./words.ts";
 
 /** What a task has changed by now. */
 export interface Changes {
@@ -25,14 +27,6 @@ interface Found {
   readonly unread: boolean;
 }
 
-/** A pull request as GitHub has it. */
-export interface Pull {
-  readonly url: string;
-  readonly title: string;
-  readonly state: "draft" | "open" | "merged" | "closed";
-  readonly head: string;
-}
-
 /** Where a run's task stands. */
 export interface Standing {
   readonly threadId: string;
@@ -46,6 +40,8 @@ export interface Standing {
   readonly sent: boolean;
   /** Agents it started still work. */
   readonly agents: boolean;
+  /** Agents it started worked when an earlier helper ended. */
+  readonly lost: boolean;
   readonly outcome: TurnOutcome | undefined;
   /** What the engine said about its failure. */
   readonly why: string | undefined;
@@ -82,6 +78,9 @@ export interface Host {
   steer(threadId: string, commandId: string, text: string): Promise<void>;
   /** Settles what the engine was given and goes on with what waits. */
   advance(threadId: string): Promise<void>;
+  /** Settles that without going on. What it never read stays with the task until `take`. Throws while the engine can't say. */
+  unread(threadId: string): Promise<ReadonlyArray<{ readonly turnId: string; readonly text: string }>>;
+  take(threadId: string, turnIds: readonly string[]): void;
   /** False when nobody waits for that answer any more, or it didn't arrive. */
   answer(params: { readonly turnId: string; readonly approvalId: string; readonly allow?: boolean; readonly answers?: Record<string, string[]> }): Promise<boolean>;
   /** Ends everything the task does. True once nothing of it runs. */
@@ -132,6 +131,7 @@ interface Run {
   why?: string;
   /** What the agent is being told ahead of his words. */
   telling?: string;
+  readonly writing: Writing;
   /** Its open requests, by their event's number. */
   readonly asked: Map<number, Asked>;
 }
@@ -167,19 +167,6 @@ const RETRY_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
 /** How long a new helper takes at most to answer the Stop that it hears before anything else. */
 const STOP_FIRST_MS = 10_000;
-const NOT_ALLOWED = "Remy may not publish from this computer any more, so nothing was published.";
-const NO_MERGES = "Remy may not merge from this computer any more, so nothing was merged.";
-const MERGE_UNSURE = "GitHub's answer didn't arrive, so this may be merged already. Look at it on GitHub.";
-const MERGE_CUT = "Remy was cut off too often before it could merge this, so nothing was merged.";
-const MOVED_ON = "Something newer began in this task, so the question to merge was taken back.";
-const UNREAD = "Remy couldn't check whether the changes and tests are still what you said yes to, so nothing was published. Write here to be asked again.";
-const UNSURE = "Remy was cut off while it published this, so some of it may be on GitHub already.";
-/** What a yes can be about. Whatever else Codex asks, such as a form with values filled in, can't be shown whole. */
-const WANTS: Partial<Record<ApprovalKind, string>> = {
-  command: "Codex wants to run a command",
-  fileChange: "Codex wants to change files",
-  fileRead: "Codex wants to read files",
-};
 /** More than this the Brain would cut, and he would say yes to something he can't see. */
 const SHOWN_CHARS = 8_000;
 /** T3 takes 120,000 characters in one message. */
@@ -190,22 +177,9 @@ const DIFF_CHARS = 200_000;
 const READING = 2 ** 32;
 /** How long the rest of one is kept for who reads it. */
 const DIFF_KEPT_MS = 60_000;
+const GO_ON = "Go on.";
 /** Each would take seven bytes on its way, and a part has to fit one line. */
 const CONTROL = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
-const CUT = "Remy closed or lost its connection while you worked on this. Look at where the work stands before you go on.";
-
-const FAILED: Partial<Record<TurnOutcome, string>> = {
-  authenticationRequired: "Remy isn't signed in to ChatGPT on this computer.",
-  limitReached: "ChatGPT's usage limit is reached.",
-};
-
-const HELPED: Partial<Record<string, string>> = {
-  queued: "Started a helper",
-  running: "Started a helper",
-  completed: "A helper finished",
-  failed: "A helper failed",
-  stopped: "A helper stopped",
-};
 
 const nameOf = (id: string) => `core:${id}`;
 /** The name of the task that `work` has. */
@@ -231,9 +205,13 @@ export class CoreRuns {
   private linked = false;
   /** The Brain has answered hello, so reports may go. */
   private welcomed = false;
+  /** The Brain puts live words where they belong. An older one would add all of a message each time it is sent again. */
+  private places = false;
   /** The Brain has said once which runs he stopped. */
   private ready = false;
   private closing = false;
+  /** Names this opening of Remy, which can have several helpers one after another. */
+  private app: string | undefined;
   private readonly sent = new Map<string, number>();
   private timer: NodeJS.Timeout | undefined;
   private patience = ANSWER_MS;
@@ -262,8 +240,9 @@ export class CoreRuns {
   // ---- the link
 
   /** The Brain can be reached, or his folders changed. */
-  connect(name: string, folders: Folder[], publishes = false, merges = false) {
+  connect(name: string, folders: Folder[], publishes = false, merges = false, app?: string) {
     this.info = { name, folders };
+    this.app = app;
     this.merges = merges;
     if (!merges) for (const run of this.runs.values()) if (run.journal.saved.merge) run.hold?.();
     const before = this.publishes;
@@ -294,14 +273,14 @@ export class CoreRuns {
     return this.info !== undefined && (this.reading > 0 || this.shown.size > 0 || [...this.runs.values()].some(({ journal, counting }) => journal.live || counting));
   }
 
-  /** The app closes. What works now is cut off, and the next helper goes on with it. */
+  /** This helper closes. What works now is cut off. The next one goes on with it, unless Remy itself closed. */
   shut() {
     this.closing = true;
     this.disconnect();
     for (const run of this.runs.values()) {
       if (run.journal.ended || !run.journal.saved.started) continue;
       const at = this.look(run);
-      if (at?.active && at.sent) run.journal.save({ cut: true });
+      if ((at?.active && at.sent) || at?.agents) run.journal.save({ cut: true });
     }
   }
 
@@ -344,11 +323,15 @@ export class CoreRuns {
         const stops = commands.filter(({ method }) => method === "run.stop");
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
         this.welcomed = true;
+        this.places = message.live === true;
         // An earlier helper may have gone right after their end.
         if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) void (run.journal.saved.stale ? this.recount(run) : this.settle(run));
         this.ready = true;
         this.patience = ANSWER_MS;
-        for (const run of this.runs.values()) this.report(run);
+        for (const run of this.runs.values()) {
+          this.report(run);
+          run.writing.again();
+        }
         this.host.idle();
       }
     }
@@ -382,9 +365,9 @@ export class CoreRuns {
     this.timer.unref();
   }
 
-  /** The Brain gives words that it thinks nobody took to a new run when this one ends. So it has to know first that they were. */
+  /** The Brain gives words that it thinks nobody took to a new run when this one ends, unless he stopped it. So it has to know first that they were. */
   private holds({ journal }: Run) {
-    return this.unsure.has(journal.runId) && journal.ended && journal.saved.state !== "stopped" && journal.owed.length > 0;
+    return this.unsure.has(journal.runId) && journal.ended && (journal.saved.state !== "stopped" || journal.saved.left !== undefined) && journal.owed.length > 0;
   }
 
   private acked(runId: string, seq: number) {
@@ -470,7 +453,8 @@ export class CoreRuns {
         const { said, stopping, merge } = run.journal.saved;
         if (merge) return { accepted: false };
         if (!said.some(({ key }) => key === command.key)) {
-          if (run.journal.ended || run.ending || stopping) return { accepted: false };
+          // Remy closed while it worked, so it is over, and what he writes since then goes on as a run of its own.
+          if (run.journal.ended || run.ending || stopping || this.closedOn(run, this.look(run))) return { accepted: false };
           // At once, because an older yes can be right behind, also for a helper that starts after a crash right here.
           this.withdraw(run, { said: [...said, { key: command.key, text: command.params.text }] });
           run.letGo?.();
@@ -499,7 +483,8 @@ export class CoreRuns {
 
   private add(journal: Journal): Run {
     const { runId, saved } = journal;
-    const run: Run = { journal, work: saved.merge?.work ?? saved.spec?.workspace ?? runId, fresh: false, asked: new Map() };
+    const writing = new Writing(journal, (part) => this.welcomed && this.places && this.send({ type: "runner.live", run: runId, ...part }), (work) => this.guard(work));
+    const run: Run = { journal, work: saved.merge?.work ?? saved.spec?.workspace ?? runId, fresh: false, writing, asked: new Map() };
     this.runs.set(runId, run);
     this.sent.set(runId, saved.seen);
     if (!journal.ended) this.look(run);
@@ -573,6 +558,34 @@ export class CoreRuns {
     return at;
   }
 
+  /** Whether Remy closed while the agent worked on this, and he hasn't gone on with it since. */
+  private closedOn({ journal, fresh }: Run, at: Standing | undefined) {
+    const { started, state, app, cut } = journal.saved;
+    if (!at || at.active || !started || state === "queued" || app === this.app) return false;
+    return cut === true || (fresh && (cutOff(at) || at.lost));
+  }
+
+  /** Ends such a run. Nothing goes on until he says so, and the next run there takes along what the agent never read. */
+  private async leave(run: Run, threadId: string) {
+    const { journal } = run;
+    run.ending = true;
+    if (!journal.saved.left) {
+      journal.save({ cut: true });
+      let unread: Awaited<ReturnType<Host["unread"]>>;
+      try {
+        unread = await this.host.unread(threadId);
+      } catch (error) {
+        // The engine may still have some, which would run by themselves once this has ended. The Brain's next word tries again.
+        return this.host.log(`core: ${messageOf(error)}`);
+      }
+      if (!this.mayGo(run)) return;
+      const more = journal.saved.said.filter(({ key, given }) => !given && !this.host.had(nameOf(key)) && !this.host.had(nameOf(`${key}:own`)));
+      journal.save({ left: [...unread.filter(({ text }) => text !== GO_ON), ...more].map(({ text }) => text), taken: unread.map(({ turnId }) => turnId) });
+    }
+    this.host.take(threadId, journal.saved.taken ?? []);
+    this.end(run, "stopped", CLOSED, false, true);
+  }
+
   /** Something changed that a run may have waited for. */
   kickAll() {
     for (const run of this.runs.values()) if (!run.journal.ended) this.kick(run);
@@ -608,6 +621,7 @@ export class CoreRuns {
       run.threadId = threadId;
       // Before the turn begins, so nothing it reports is missed.
       try {
+        journal.save({ app: this.app });
         change();
       } finally {
         go();
@@ -619,12 +633,17 @@ export class CoreRuns {
       if (!saved.started) {
         if (this.before(run)) return;
         const commandId = nameOf(journal.runId);
-        const started = () => journal.save({ started: true });
+        const last = this.newest(run)?.journal;
+        const started = () => {
+          journal.save({ started: true, ...(last?.saved.left && { cut: true }) });
+          if (last?.saved.left) last.save({ left: undefined });
+        };
+        const text = [...(last?.saved.left ?? []), spec.prompt].join("\n\n");
         if (this.host.had(commandId)) started();
         else if (at?.active) return;
         else if (at && (at.queued || at.sent)) stuck = await this.advance(run, at.threadId, stuck);
         else if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: spec.prompt, ...choice }, spec, this.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
-        else if (at) begin(started, await this.host.next(at.threadId, { commandId, text: spec.prompt, ...choice }));
+        else if (at) begin(started, await this.host.next(at.threadId, { commandId, text, ...choice }));
         else return this.fail(run, "This work's folder isn't on this computer any more.");
         continue;
       }
@@ -642,10 +661,11 @@ export class CoreRuns {
         this.report(run);
         continue;
       }
+      if (this.closedOn(run, at)) return this.leave(run, at.threadId);
       if (!at.active) {
         if (run.fresh) {
           run.fresh = false;
-          if ((at.outcome === undefined || at.outcome === "crashed") && (at.sent || !at.queued)) {
+          if (cutOff(at) || at.lost) {
             if (saved.attempts >= ATTEMPTS) return this.fail(run, "This was cut off too often.");
             journal.save({ cut: true, attempts: saved.attempts + 1 });
           }
@@ -655,7 +675,7 @@ export class CoreRuns {
           continue;
         }
         if (journal.saved.cut) {
-          begin(() => {}, await this.host.next(at.threadId, { text: "Go on.", ...choice }));
+          begin(() => {}, await this.host.next(at.threadId, { text: GO_ON, ...choice }));
           continue;
         }
         if (at.outcome === "stopped") return this.end(run, "stopped");
@@ -710,7 +730,7 @@ export class CoreRuns {
       }
       this.tell(run, found, true);
       if (at.outcome === "completed") return this.end(run, "done", undefined, true);
-      return this.end(run, "failed", FAILED[at.outcome!] ?? at.why ?? run.why ?? "Codex stopped with an error.", true);
+      return this.end(run, "failed", failedOf(at.outcome, at.why, run.why), true);
     }
   }
 
@@ -1087,7 +1107,9 @@ export class CoreRuns {
     })().finally(() => (run.halting = undefined)));
   }
 
-  private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false) {
+  /** `cut` tells the Brain that he can go on with it. */
+  private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false) {
+    run.writing.keep();
     this.withdraw(run);
     const { merge } = run.journal.saved;
     if (merge?.state === "asked") run.journal.save({ merge: { ...merge, state: "over" } });
@@ -1096,7 +1118,7 @@ export class CoreRuns {
     if (publish?.state === "came") this.came(run, publish, reason);
     else if (publish?.state === "yes" && publish.sent) this.came(run, { state: "came", seq: publish.seq, why: UNSURE });
     if (counted) run.journal.save({ counted: true });
-    run.journal.add("state", { state, ...(reason !== undefined && { reason }) });
+    run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }) });
     this.report(run);
     this.settle(run);
     // One that waited for its place.
@@ -1164,12 +1186,15 @@ export class CoreRuns {
     }
   }
 
-  /** The engine has its message, so the place it works in is settled. */
-  launched(threadId: string) {
+  /** The engine has its message, so the place it works in is settled. `same` when that is the message of a turn that lost the engine. */
+  launched(threadId: string, same = false) {
     const run = this.at(threadId);
     const at = run && this.look(run);
-    if (!run || !at || run.journal.saved.state !== "queued") return;
+    if (!run || !at) return;
     this.guard(() => {
+      if (this.app !== undefined && run.journal.saved.app !== this.app) run.journal.save({ app: this.app });
+      if (!same) run.writing.keep();
+      if (run.journal.saved.state !== "queued") return this.report(run);
       run.journal.save({ spec: { ...run.journal.saved.spec!, branch: at.branch, base: at.base } });
       run.journal.add("state", { state: "queued" });
       run.journal.add("state", { state: "running" });
@@ -1190,10 +1215,11 @@ export class CoreRuns {
     return [ahead !== "" && ahead !== before ? fits : "", cut ? CUT : ""].filter(Boolean).join("\n\n") || undefined;
   }
 
-  /** The agent has read what it was told. */
-  private told({ journal, telling }: Run) {
+  /** The agent has read what it was told. What it still says while this helper closes doesn't mean that it got to its end, unless its turn is `over`. */
+  private told({ journal, telling }: Run, over = false) {
     const { cut, gave } = journal.saved;
-    if (cut || (telling !== undefined && telling !== gave)) journal.save({ cut: false, ...(telling !== undefined && { gave: telling }) });
+    const news = { ...(cut && (over || !this.closing) && { cut: false }), ...(telling !== undefined && telling !== gave && { gave: telling }) };
+    if (Object.keys(news).length > 0) journal.save(news);
   }
 
   /** How an agent is doing that the task's agent started. */
@@ -1219,11 +1245,14 @@ export class CoreRuns {
   /** A whole message of the agent's. */
   spoke(threadId: string, id: string, text: string) {
     const run = this.at(threadId);
-    if (!run || text.trim() === "" || run.journal.told.has(id)) return;
+    if (!run || run.journal.told.has(id)) return;
     this.guard(() => {
-      this.told(run);
-      run.journal.add("text", { id, text });
-      this.report(run);
+      if (text.trim() !== "") {
+        this.told(run);
+        run.journal.add("text", { id, text });
+        this.report(run);
+      }
+      run.writing.finish(id, text);
     });
   }
 
@@ -1237,6 +1266,13 @@ export class CoreRuns {
           // Packages that couldn't be installed don't end it.
           if (params.status === "failed" && params.stage !== "install" && typeof params.detail === "string") run.why = params.detail;
           return;
+        case "turn.queued":
+          // A run that works already has more to show than its next turn's place in line.
+          if (run.journal.saved.state !== "queued") return;
+          run.journal.add("waiting", waitsFor(Number(params.position), params.why));
+          return this.report(run);
+        case "turn.delta":
+          return run.writing.add(String(params.id), String(params.text), String(params.turnId));
         case "turn.step":
           this.told(run);
           if (run.journal.told.has(params.id)) return;
@@ -1251,7 +1287,9 @@ export class CoreRuns {
         }
         case "turn.finished": {
           const { outcome } = params;
-          if (outcome === "completed") this.told(run);
+          // The engine may still be at work on it, and then the task takes that up again.
+          if (outcome !== "crashed") run.writing.keep();
+          if (outcome === "completed") this.told(run, true);
           else if (run.journal.saved.cut && outcome !== "crashed" && !this.closing) run.journal.save({ cut: false });
           return this.close(run);
         }
@@ -1344,6 +1382,9 @@ const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stri
 
 /** What he was told about the changes and their tests is still so. */
 const holdsFor = ({ mark, tests }: Asking, { changes }: Found) => changes?.mark === mark && changes.tests === tests;
+
+/** Its last turn ended without the agent's doing, or its helper did while the agent had something. */
+const cutOff = ({ outcome, sent, queued }: Standing) => (outcome === undefined || outcome === "crashed") && (sent || !queued);
 
 /** Words of his haven't been given to its task yet. */
 const waiting = ({ journal }: Run) => journal.saved.said.some(({ given }) => !given);

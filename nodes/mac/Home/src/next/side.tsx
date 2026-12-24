@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils"
 import type { Thread } from "@/work/model"
 import { childrenOf, live } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
-import { agentOf, Dot, Face, stateWords } from "./bits"
+import { agentOf, Dot, Face, statusOf } from "./bits"
 import { PullIcon } from "./pane"
 import { threadPlace, type Place, type Route } from "./route"
 
@@ -22,7 +22,7 @@ export function SideItem({ icon: Icon, lead, label, count, current, onClick, str
 export function SideGroup({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section aria-label={title} className="mt-4">
-      <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5"><h3 className="text-meta font-medium text-sidebar-foreground/55">{title}</h3>{action}</div>
+      <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5"><h3 title={title} className="min-w-0 truncate text-meta font-medium text-sidebar-foreground/55">{title}</h3>{action}</div>
       {children}
     </section>
   )
@@ -51,7 +51,7 @@ export const ThreadItem = memo(function ThreadItem({ thread, place, route, child
   const active = live(thread.state)
   const loud = active || thread.state === "failed"
   const rich = Boolean(thread.project)
-  const said = loud ? thread.step ?? (active ? undefined : stateWords.failed) : undefined
+  const said = loud ? statusOf(thread) : undefined
   return (
     <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg [content-visibility:auto] py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", said || rich ? "[contain-intrinsic-size:auto_35px]" : "[contain-intrinsic-size:auto_20px]", child && "pl-7")}>
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}

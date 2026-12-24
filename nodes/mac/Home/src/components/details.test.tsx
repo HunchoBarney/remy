@@ -69,6 +69,36 @@ it("keeps an opened email in full when the list behind it is refreshed, and read
   expect(reads()).toHaveLength(2)
 })
 
+it("gives the cursor back when a card closes, takes it when opened again mid-fade, and leaves it on the page when where it was has gone", async () => {
+  let push: (m: Inbound) => void = () => {}
+  const client = new RemyClient({ send: () => {}, subscribe: (l) => { push = l; return () => {} } })
+  client.start()
+  const el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
+  const show = (box: boolean) => act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><main data-page>{box && <textarea />}</main><DetailHost container={document.body} go={() => {}} /></RemyProvider></MotionConfig>))
+  show(true)
+  unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+  act(() => push({ type: "suggestions", suggestions: [{ id: "s-deck", kind: "follow_up", title: "Send Sam the Q4 deck", at: 1, source: [] }] }))
+  const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 50)) })
+  const open = async () => {
+    act(() => openDetail({ kind: "suggestion", id: "s-deck" }))
+    await settle()
+    expect(document.querySelector("[role=dialog]")!.contains(document.activeElement)).toBe(true)
+  }
+  const box = el.querySelector("textarea")!
+  box.focus()
+  await open()
+  act(() => openDetail(null))
+  expect(document.activeElement).toBe(box)
+  await settle()
+  expect(document.activeElement).toBe(box)
+  expect(document.querySelector("[role=dialog]")).not.toBeNull()
+  await open()
+  show(false)
+  act(() => openDetail(null))
+  await settle()
+  expect(document.activeElement).toBe(el.querySelector("main"))
+})
+
 it.each([true, false])("lists what to look at before an event when it is asked to (%s)", (prep) => {
   let push: (m: Inbound) => void = () => {}
   const client = new RemyClient({ send: () => {}, subscribe: (l) => { push = l; return () => {} } })

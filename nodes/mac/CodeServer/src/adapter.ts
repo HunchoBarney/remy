@@ -11,7 +11,8 @@ import {
 } from "@t3tools/contracts";
 import { join } from "node:path";
 import type { Options } from "./args.ts";
-import { CoreRuns, taskName, type Host, type Pull } from "./core/runs.ts";
+import type { Pull } from "./core/journal.ts";
+import { CoreRuns, taskName, type Host } from "./core/runs.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";
@@ -402,6 +403,7 @@ export class Adapter {
     const name = optionalString(params.name, "name") ?? fail("invalid", "name is required.");
     if (!Array.isArray(params.folders)) return fail("invalid", "folders must be a list of open projects.");
     const named = optionalString(params.link, "link");
+    const app = optionalString(params.app, "app");
     const link = ++this.links;
     const open = new Set(params.folders);
     const folders = await harness.offered(params.folders);
@@ -411,7 +413,7 @@ export class Adapter {
         if (link !== this.links) return;
         this.link = named;
         this.offered = open;
-        this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true);
+        this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true, app);
       },
     };
   }
@@ -431,6 +433,7 @@ export class Adapter {
           queued: queue?.[0] !== undefined && (outcome === "completed" || queue[0].turnId === turnId),
           sent: sent !== undefined,
           agents: (this.children?.active(threadId).length ?? 0) > 0,
+          lost: this.children?.lost(threadId) === true,
           why: [...this.turns.values()].findLast((turn) => turn.threadId === threadId)?.why,
         };
       },
@@ -467,6 +470,24 @@ export class Adapter {
         await harness.recover();
         await this.advanceOrFail(harness, threadId);
       },
+      unread: async (threadId) => {
+        await harness.recover();
+        return this.ask(threadId, async (task) => {
+          // The task's own turn would begin by itself. What he queued behind it waits until he goes on.
+          const waited = new Set(task.queue?.flatMap(({ turnId }) => (turnId === task.turnId ? [] : [turnId])));
+          // T3 may work on one by itself, which ends here too.
+          const begin = await this.adopt(harness, task, true);
+          if (typeof begin === "function") {
+            begin();
+            const turn = this.activeByThread.get(threadId);
+            if (turn) await this.stopTurn(turn);
+          }
+          const now = harness.task(threadId);
+          if (now?.sent) return fail("unavailable", "Codex hasn't said yet what became of a message.");
+          return (now?.queue ?? []).filter(({ turnId }) => !waited.has(turnId));
+        });
+      },
+      take: (threadId, turnIds) => turnIds.forEach((turnId) => harness.unqueue(threadId, turnId)),
       answer: async (params) => (await this.turnAnswer(params)).result.accepted === true,
       stop: async (threadId) => {
         const [{ stopped }] = await Promise.all([this.endedBy(threadId, this.stopWhole(harness, threadId)), harness.checks.stopOn(threadId)]);
@@ -1396,6 +1417,8 @@ export class Adapter {
   /** Makes a run T3 began by itself for a message the task's turn. The message stays noted until that turn ends. */
   private takeOver(harness: Harness, threadId: string, { messageId, commandId }: Sent): () => void {
     const task = harness.task(threadId)!;
+    // Otherwise T3 went on to another message of his, and what the lost turn was writing ends there.
+    const same = [...this.turns.values()].some((one) => one.messageId === messageId);
     const turn = this.newTurn(threadId, task.path, task.mode, undefined, messageId);
     this.given.delete(messageId);
     harness.resumed(threadId, { turnId: turn.turnId, messageId, mode: task.mode, model: task.model, effort: task.effort }, commandId);
@@ -1404,7 +1427,7 @@ export class Adapter {
     this.slots.hold(turn);
     return () => {
       this.emit("turn.thread", { turnId: turn.turnId, threadId });
-      this.follow(turn);
+      this.follow(turn, same);
     };
   }
 
@@ -1562,7 +1585,7 @@ export class Adapter {
   }
 
   /** Streams the thread into the turn until the turn finishes. */
-  private follow(turn: Turn) {
+  private follow(turn: Turn, same = false) {
     const connection = this.connection;
     if (!connection) return turn.finish("crashed");
     const { client } = connection;
@@ -1581,7 +1604,7 @@ export class Adapter {
       },
     );
     this.unsubscribe.set(turn.turnId, cancel);
-    this.core?.launched(turn.threadId);
+    this.core?.launched(turn.threadId, same);
     void turn.finished.then(async () => {
       // Agents it started can go on after it.
       await this.children?.settled(turn.threadId);

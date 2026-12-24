@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
 import { mockCardOffers } from "./mock-cards"
-import { SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
+import { FRAME_KEY, homeKey, ROOM_KEY, SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
 import { RemyProvider } from "@/state"
 import { CatchUp } from "@/components/catchup"
@@ -88,6 +88,21 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(raw).toContain("Invoice")
     expect(raw).toContain("Standup")
     for (const secret of ["The whole thread", "4242", "Paid, thanks", "afternoon is free", "Block 2 to 4", "layoffs", "sam@example.com", "jo@example.com"]) expect(raw).not.toContain(secret)
+  })
+
+  it("keeps that a row had words under its title, through a second reopen too, until the brain sends the row again", () => {
+    firstOpen()
+    const under = (client: RemyClient) => client.state.feed.map((f) => Boolean(f.under))
+    const second = open()
+    expect(under(second.client)).toEqual([false, true])
+    second.push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+    vi.advanceTimersByTime(1000)
+    second.client.dispose()
+    const third = open()
+    expect(under(third.client)).toEqual([false, true])
+    third.push({ type: "connection", state: "online" })
+    third.push({ type: "feed", items: [item("b", "Invoice")] })
+    expect(under(third.client)).toEqual([false])
   })
 
   it("keeps a sourced offer's one drawn line, so its card still shows on reopen, but not the older messages behind it", () => {
@@ -299,6 +314,19 @@ describe("the saved Home belongs to the signed-in home on this Mac (KAR-525, Sec
     vi.advanceTimersByTime(1000)
     client.dispose()
     expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  })
+
+  it("forgets the frame and the space kept for the next opening at sign-out, and gives no key to keep more under until the next sign-in", () => {
+    native("home-a")
+    firstOpen()
+    const { push } = open()
+    localStorage.setItem(ROOM_KEY, "{}")
+    localStorage.setItem(FRAME_KEY, "{}")
+    push({ type: "snapshot.clear" })
+    expect([ROOM_KEY, FRAME_KEY].map((key) => localStorage.getItem(key))).toEqual([null, null])
+    expect(homeKey()).toBeNull()
+    push({ type: "home.key", key: "home-b" })
+    expect(homeKey()).toBe("home-b")
   })
 
   it("saves nothing without a key", () => {

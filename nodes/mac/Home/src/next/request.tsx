@@ -72,7 +72,7 @@ export function useRequestCards(requests: Request[], route: Route, className = "
   }
   return gone ? null : (
     <AnimatePresence initial={first} onExitComplete={() => setGone(!requests.length)}>
-      {requests.map((r) => <MovingRow key={placeOf(r)}><div className={className}><RequestCard key={r.id} request={r} route={route} /></div></MovingRow>)}
+      {requests.map((r) => <MovingRow key={placeOf(r)}><div data-ask className={className}><RequestCard key={r.id} request={r} route={route} /></div></MovingRow>)}
     </AnimatePresence>
   )
 }

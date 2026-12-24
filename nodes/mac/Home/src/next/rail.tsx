@@ -2,7 +2,7 @@ import { memo, type ReactNode } from "react"
 import { ContextMenu } from "radix-ui"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { live } from "@/work/model"
+import { atWork } from "@/work/model"
 import { useWork } from "@/work/store"
 import { arrange, layoutChoice, move, settingsArea, type AreaInfo } from "./nav"
 import { usePlace, type Area, type Route } from "./route"
@@ -37,8 +37,8 @@ const AreaButton = memo(function AreaButton({ info: { area, label, icon: Icon },
       {current && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
       <span className="relative transition-transform group-active/area:scale-90">
         <Icon className="size-[18px]" strokeWidth={current ? 2.1 : 1.75} />
-        {count ? <span className="absolute -top-1.5 left-3 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-coral px-[3.5px] text-[9.5px] leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
-          : running && <span role="img" aria-label="Working" className="work-pulse absolute -top-0.5 -right-1 size-[7px] rounded-full bg-blue shadow-[0_0_0_1.5px_var(--background)]" />}
+        {count ? <span data-passing className="absolute -top-1.5 left-3 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-coral px-[3.5px] text-[9.5px] leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
+          : running && <span data-passing role="img" aria-label="Working" className="work-pulse absolute -top-0.5 -right-1 size-[7px] rounded-full bg-blue shadow-[0_0_0_1.5px_var(--background)]" />}
       </span>
       <span className={cn("relative text-[10.5px] leading-3 [@media(max-height:600px)]:hidden", current ? "font-semibold" : "font-medium")}>{label}</span>
     </button>
@@ -52,9 +52,9 @@ export function Rail({ route, unread }: { route: Route; unread: Partial<Record<A
   const place = usePlace(route)
   const { shown } = arrange(layoutChoice.use())
   const running: Partial<Record<Area, boolean>> = {
-    home: work.threads.some((t) => !t.project && t.state === "running"),
-    code: work.threads.some((t) => t.project && t.state === "running"),
-    bots: work.threads.some((t) => t.agent !== "remy" && live(t.state)),
+    home: work.threads.some((t) => !t.project && atWork(work, t)),
+    code: work.threads.some((t) => t.project && atWork(work, t)),
+    bots: work.threads.some((t) => t.agent !== "remy" && atWork(work, t)),
   }
   const button = (info: AreaInfo, at?: number) => <AreaButton key={info.area} {...{ info, at, route }} current={place.area === info.area} count={unread[info.area]} running={running[info.area]} />
   return (

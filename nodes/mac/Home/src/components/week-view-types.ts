@@ -584,7 +584,7 @@ export interface WeekViewTimeIndicatorProps {
   /**
    * Width in px of the whole time axis, two columns with a second time
    * zone. The badge stays in the last column, next to the days. Defaults to
-   * one column (4rem)
+   * one column (`TIME_AXIS_WIDTH`)
    */
   timeAxisWidth?: number;
   /** Optional className */
@@ -644,7 +644,7 @@ export interface WeekViewAllDayRowProps extends EventItemPopoverProps {
   highlightedDate?: Date | null;
   /**
    * Width in px of the "All-day" corner: the width of the time axis below
-   * it, two columns with a second time zone. Defaults to one column (4rem)
+   * it, two columns with a second time zone. Defaults to one column (`TIME_AXIS_WIDTH`)
    */
   timeAxisWidth?: number;
   /** Optional className */

@@ -14,7 +14,7 @@ import { WHOOP_FEATURE, WhoopLink } from "./whoop"
 import { toast } from "sonner"
 import type { NewerMail, ReplyBase, SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
-import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
+import { clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
@@ -233,7 +233,7 @@ const FIRST_CONNECT_MS = 20_000
 /** How often, at most, the Home on screen is saved for the next open. */
 const SAVE_MS = 500
 /** Requests that may change something in an app, where asking again after a timeout could do it twice. */
-const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
+const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "event.save", "event.delete", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
 /** How long a snoozed row can be brought back before the brain is told. */
@@ -485,6 +485,8 @@ export class RemyClient {
         case "calendar.delete": return stale.calendar !== undefined && !mac("calendar", typeof message.event === "string" ? message.event : message.event.id)
         // The brain compares `shown` with Google before it sends, so a saved row can only be refused
         case "event.rsvp": return message.shown ? this.state.connection !== "online" : stale.calendar !== undefined && !mac("calendar", message.event)
+        // The brain compares the event with Google before it sends
+        case "event.open": case "event.save": case "event.delete": return this.state.connection !== "online"
         default: return false
       }
     })()
@@ -515,6 +517,8 @@ export class RemyClient {
     this.cancelReads("load-feed")
     this.set({ bots: undefined, waitingOn: undefined })
     this.key = null
+    // What reads the key by itself keeps nothing more either, until the Mac says whose home it is.
+    setHomeKey(null)
     clearSnapshot()
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
@@ -1572,7 +1576,8 @@ export class RemyClient {
     const same = grid?.from === from && grid.to === to
     if (same && !refresh) return
     this.cancelReads("load-grid")
-    this.gridParts = {}
+    // Each half he has on screen stays until its new one comes, so a read that fails doesn't empty his days
+    if (!same) this.gridParts = {}
     this.gridArrived.clear()
     let shown = { calendars: grid?.calendars ?? this.state.calendar?.calendars ?? [], events: same ? grid.events : [], unseen: false }
     if (this.state.connection !== "online") {
@@ -1975,6 +1980,7 @@ export class RemyClient {
       case "snapshot.clear":
         return
       case "home.key":
+        setHomeKey(message.key)
         if (message.key === this.words.key) return
         this.words.keep(message.key)
         this.mail.again()

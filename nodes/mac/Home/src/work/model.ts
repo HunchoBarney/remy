@@ -56,13 +56,18 @@ export interface Thread {
   state?: RunState
   /** What it is doing this second, in a few words. */
   step?: string
+  /** Left out until it has started. */
   started_at?: number
+  /** Its computer is offline, so nobody knows how it goes. */
+  lost?: boolean
   /** The work a message to it reaches now. Left out while nothing has started. */
   run?: string
   /** Left out until every one of its runs is here. */
   spent?: Spent
   detached?: boolean
   stopping?: boolean
+  /** The work that was cut off when its computer closed, and goes on only when he says so. */
+  cut?: string
   diff?: { revision: number; full: boolean; /** How many files, and from a Mac how they were tested or that they weren't. */ title: string; workspace?: string }
   result?: string
   parent?: string
@@ -196,7 +201,7 @@ export interface Connection {
   allowed: Record<string, Access>
 }
 /** One thing an agent did, in one plain line. */
-export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string; state?: "done" | "failed" | "unconfirmed"; /** What it was about, to open it. */ item?: { kind: string; id?: string; url?: string } }
+export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string; /** The title of that conversation. */ task?: string; state?: "done" | "failed" | "unconfirmed"; /** What it was about, to open it. */ item?: { kind: string; id?: string; url?: string } }
 
 /** One message he sent to several tasks at once, and whether each has it. */
 export interface Told { id: string; at: number; /** The start of it. */ text: string; targets: { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }[] }
@@ -252,6 +257,8 @@ export interface Work {
   reminds?: boolean
   /** The last of those, newest first. */
   told?: Told[]
+  /** He can delete chats and projects. Left out where the brain doesn't offer it. */
+  deletes?: boolean
   /** Everyone he saved in Remy. Left out where the brain can't keep them. */
   contacts?: SavedContact[]
   /** Goals split into work for several agents, the newest first. Left out where the brain doesn't offer it. */
@@ -290,6 +297,10 @@ export type Command =
   | { type: "project.create"; name: string; key: string }
   /** The same `key` again is the same press, so trying again never does it twice. */
   | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
+  /** `was` is the name he saw: one given somewhere else since is never written over. */
+  | { type: "thread.rename"; thread: string; title: string; was: string }
+  /** The chats it started go too. `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
+  | { type: "thread.delete"; thread: string; undone?: Promise<boolean> }
   | { type: "thread.say"; thread: string; text: string; key?: string }
   /** The same words to each of these runs of one project, and to nothing that starts after them. */
   | { type: "tell"; project: string; runs: string[]; text: string; key: string }
@@ -303,8 +314,9 @@ export type Command =
   | { type: "plan.start"; plan: string; pieces: PlanDraftPiece[] }
   /** Starts a blocked piece without what it waits for. */
   | { type: "plan.go"; plan: string; piece: string }
-  /** What its pieces did stays. */
-  | { type: "plan.delete"; plan: string }
+  | { type: "plan.rename"; plan: string; title: string; was: string }
+  /** What its pieces did stays, unless `everything` takes their chats and its own along. `undone` as for a chat. */
+  | { type: "plan.delete"; plan: string; everything?: true; undone?: Promise<boolean> }
   /** Asks him about a pull request of this thread's, and merges nothing: only his yes to that does. */
   | { type: "pull.merge"; thread: string; url: string }
   | { type: "stop"; thread?: string }
@@ -328,6 +340,9 @@ export type Command =
   | { type: "connection.allow"; connection: string; agent: string; access?: Access }
   /** Adds a repository to a project as owner/name, or removes it. */
   | { type: "project.repo"; project: string; repo: string; remove?: boolean }
+  | { type: "project.rename"; project: string; name: string; was: string }
+  /** Its chats, issues and plans go too. Its bots stay, paused. */
+  | { type: "project.delete"; project: string }
   | { type: "did.undo"; did: string }
   | { type: "computer.remove"; computer: string }
   | { type: "contact.create"; contact: ContactDraft; key: string }
@@ -335,14 +350,23 @@ export type Command =
   | { type: "contact.update"; contact: string; set: ContactPatch; was: ContactSeen }
   | { type: "contact.delete"; contact: string }
   | { type: "contact.restore"; contact: string; was: ContactDraft }
-/** What a command came back with. `unconfirmed` names what it couldn't confirm. `undo` takes back what it did. */
-export interface Answer { id?: string; unconfirmed?: string[]; undo?: Command }
+/** What a command came back with. `unconfirmed` names what it couldn't confirm. `unreached`: Remy's servers gave a Stop no answer. `undo` takes back what it did. */
+export interface Answer { id?: string; unconfirmed?: string[]; unreached?: true; undo?: Command }
 /** What stays where the work runs and is fetched only when looked at. */
 export interface Workspace { patch?: string; terminal?: string }
 
 /** Whether this project has code to change, which only an agent that can code is ever started on. */
 export const cantCode = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && Boolean(agent?.no_code)
 export const live = (state?: RunState) => state === "running" || state === "queued" || state === "needs_you"
+/**
+ * Working this second: not on a computer that is offline, and not resting for helpers when none of them can go on.
+ * The core calls a run that rests running too, so one that works on while all its helpers wait isn't counted.
+ */
+export const atWork = (work: Work, t: Thread): boolean => {
+  if (t.state !== "running" || t.lost) return false
+  const helpers = childrenOf(work, t.id).filter((c) => !c.detached && live(c.state))
+  return !helpers.length || helpers.some((c) => c.state === "queued" || atWork(work, c))
+}
 /** Nothing left to do on it. */
 export const closed = (issue: Pick<Issue, "state">) => issue.state === "done" || issue.state === "canceled"
 /** Waiting for another issue. One that isn't here has been closed for a while. */
@@ -364,6 +388,15 @@ export function stepsOf<P extends PlanDraftPiece>(pieces: P[]): P[][] {
   return steps
 }
 export const childrenOf = (work: Work, thread: string) => work.threads.filter((t) => t.parent === thread)
+/** A thread and every one that was started under it. */
+export function withHelpers(threads: Thread[], thread: string): Thread[] {
+  const all = threads.filter((t) => t.id === thread)
+  // The list grows as it is read, so it reaches the helpers of helpers.
+  for (const { id } of all) all.push(...threads.filter((t) => t.parent === id && !all.includes(t)))
+  return all
+}
+/** Every chat of a plan: the one it was written in and those of its pieces, with the chats their agents started. */
+export const withPlan = (threads: Thread[], plan: Plan) => [...new Set([plan, ...plan.pieces].flatMap(({ thread }) => (thread ? withHelpers(threads, thread) : [])))]
 /** The thread that says most about an issue now: one that is live, or the latest. */
 export const issueThread = (work: Work, issue: Issue) => {
   const threads = work.threads.filter((t) => t.issue === issue.id || issue.threads.includes(t.id))

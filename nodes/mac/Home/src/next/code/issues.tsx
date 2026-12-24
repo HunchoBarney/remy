@@ -7,7 +7,7 @@ import { isTask } from "@/work/from-core"
 import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { taker } from "../ask"
-import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, movesOf, Pick, priorities, Priority, useLine, useMinute } from "../bits"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, movesOf, Pick, priorities, Priority, statusOf, useLine, useMinute } from "../bits"
 import { keptChoice, projectChoice, useProject } from "../nav"
 import { PullIcon } from "../pane"
 import { useAreaPlace, type Route } from "../route"
@@ -40,7 +40,7 @@ function Live({ issue }: { issue: Issue }) {
   if (!thread) return null
   const active = live(thread.state)
   return <>
-    {active && thread.state && <span className="flex min-w-0 max-w-52 items-center gap-1.5 text-small text-muted-foreground"><Dot state={thread.state} /><span className="truncate">{thread.step}</span></span>}
+    {active && thread.state && <span className="flex min-w-0 max-w-52 items-center gap-1.5 text-small text-muted-foreground"><Dot state={thread.state} /><span className="truncate">{statusOf(thread)}</span></span>}
     {thread.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={thread.pull} />{thread.pull.number}</span>}
   </>
 }

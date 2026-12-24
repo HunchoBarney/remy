@@ -38,6 +38,8 @@ const NO_LONGER = "changed";
 const nextOf = (run: string) => `${run}:next`;
 /** What he told `run` with others, sent to its device and not answered when he stopped it. */
 const askOf = (run: string) => `${run}:ask`;
+/** What `run` was writing when its device went offline, in case that never comes back. */
+export const wordsOf = (run: string) => `${run}:words`;
 const AGAIN = "Remy checks this again before it runs, so it was queued again.";
 type TellOrder = Extract<RunnerCommand, { op: "message" }> & { instruction: string };
 const isTell = (command: RunnerCommand): command is TellOrder => command.op === "message" && command.instruction !== undefined;
@@ -184,10 +186,18 @@ export class Work {
     return this.store.set("thread", thread, changed);
   }
 
-  deleteThread(name: string): void {
+  /** `helpers`: the threads its agents started go too. */
+  deleteThread(name: string, helpers?: true): void {
+    const going = [name];
+    // The list grows as it is read, so it reaches the helpers of helpers.
+    if (helpers) for (const above of going) going.push(...this.store.all("thread", { parent: above }).map(({ id }) => id).filter((id) => !going.includes(id)));
+    if (going.some((id) => this.store.need("thread", id).active)) throw new CoreError("refused", "Stop its work before deleting this thread.");
+    for (const id of going) this.dropThread(id);
+  }
+
+  private dropThread(name: string): void {
     const { store } = this;
-    const { active, workspace } = store.need("thread", name);
-    if (active) throw new CoreError("refused", "Stop its work before deleting this thread.");
+    const { workspace } = store.need("thread", name);
     const last = workspace && store.all("run", { thread: name }).find((run) => run.sent && run.runner === workspace.runner);
     if (last && store.get("runner", last.runner!)) this.order(last, { op: "close", thread: name, workspace });
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
@@ -252,6 +262,7 @@ export class Work {
     if (on && !owed) this.expectCoder(on, who.id);
     // What it would merge may change now, so a merge he hasn't said yes to is taken back.
     this.stopRuns(this.activeRuns(name).flatMap((run) => (run.merge && !this.approved(run) ? [run.id] : [])));
+    const last = store.all("run", { thread: name }).find((run) => !run.merge);
     const run = begun ?? id("run");
     const repo = !begun && where !== BRAIN_RUNNER && thread.workspace?.runner !== where && thread.project ? store.get("project", thread.project)?.repos[0]?.repo : undefined;
     const may = access ?? (above?.access === "read" || !this.mayWrite(thread, who) ? "read" : "write");
@@ -270,6 +281,7 @@ export class Work {
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
     this.refresh(name);
+    if (last?.cut) this.plans.resumed(name);
     return started;
   }
 
@@ -495,7 +507,7 @@ export class Work {
     if (asked.length) this.store.setBody(askOf(run), JSON.stringify(asked));
   }
 
-  private dropInstruction(name: string): void {
+  dropInstruction(name: string): void {
     this.store.setBody(name, "");
     this.store.remove("instruction", name);
   }
@@ -522,7 +534,7 @@ export class Work {
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
-  moveRun(name: string, state: RunState, { reason, runner, usage }: { reason?: string; runner?: string; usage?: Usage } = {}): Run | undefined {
+  moveRun(name: string, state: RunState, { reason, runner, usage, cut }: { reason?: string; runner?: string; usage?: Usage; cut?: true } = {}): Run | undefined {
     const { store } = this;
     const run = store.get("run", name);
     if (!run || !NEXT[run.state].includes(state)) return undefined;
@@ -531,7 +543,7 @@ export class Work {
     if (next) reason = AGAIN;
     if (state === "done" && run.issue) reason = this.outcome(run, reason);
     const moved = store.set("run", run, {
-      state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), lost: undefined,
+      state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), ...(cut && !next ? { cut } : {}), lost: undefined,
       ...(state === "running" && !run.started_at ? { started_at: store.now } : {}), ...(ended ? { ended_at: store.now, stopping: undefined } : {}),
     });
     store.append(run.thread, { type: "run", state, ...(reason ? { reason } : {}) }, name);
@@ -539,6 +551,7 @@ export class Work {
       this.closeRequests(name);
       store.setBody(yesTo(name), "");
       store.setBody(nextOf(name), "");
+      store.setBody(wordsOf(name), "");
       const late = store.ordersFor(name).flatMap((command) => (command.op === "message" && !command.instruction ? [command] : []));
       this.hold(name);
       const asked: TellOrder[] = JSON.parse(store.body(askOf(name)) || "[]");
@@ -546,7 +559,7 @@ export class Work {
       store.dropOrders(name);
       for (const command of asked) if (run.runner === BRAIN_RUNNER) this.missed(moved, command.instruction, ""); else store.order(run.runner!, command);
       if (next) this.queueAgain(run, next, yes);
-      else if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
+      else if (late.length && (state !== "stopped" || cut)) this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);
@@ -1078,17 +1091,6 @@ export class Work {
     this.moveFolders(name, changed.folders ?? []);
     if (changed.folders) for (const { runner, folder } of project.folders) this.store.firstSeen(runner, folder);
     return this.store.set("project", project, changed);
-  }
-
-  deleteProject(name: string): void {
-    const { store } = this;
-    store.need("project", name);
-    if ((["thread", "issue", "agent"] as const).some((kind) => store.list(kind, { project: name, limit: 1 }).objects.length)) {
-      throw new CoreError("refused", "This project still has work in it. Archive it instead.");
-    }
-    for (const told of store.all("instruction", { project: name })) this.dropInstruction(told.id);
-    for (const plan of store.all("plan", { project: name })) this.plans.drop(plan);
-    store.remove("project", name);
   }
 
   createContact(draft: ContactDraft): Contact {

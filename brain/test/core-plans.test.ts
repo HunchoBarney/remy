@@ -159,6 +159,21 @@ test("what waits for a piece that failed or was stopped stays blocked and says w
   assert.equal(plan(made).state, "started");
 });
 
+test("going on with a piece that the Mac's closing cut off gets the rest of the plan moving again", async (t) => {
+  const { it, mac, device, plan, states, begin, runOf } = await office(t);
+  const made = await begin(piece("a", device), piece("b", device, ["a"]), piece("c", device, ["b"]));
+  await it.until(() => mac.started.length === 1);
+  mac.report(runOf("a"), { type: "state", state: "stopped", reason: "Remy closed while this was running.", cut: true });
+  await it.until(() => states(made)[0] === "stopped");
+  assert.deepEqual(states(made), ["stopped", "blocked", "blocked"]);
+  await it.change({ op: "thread.send", thread: plan(made).pieces[0].thread!, text: "Go on." });
+  assert.deepEqual(plan(made).pieces.map(({ state, reason }) => [state, reason]), [["going", undefined], ["waiting", undefined], ["waiting", undefined]]);
+  await it.until(() => mac.started.length === 2);
+  mac.report(mac.started[1].run, { type: "state", state: "done" });
+  await it.until(() => mac.started.length === 3);
+  assert.deepEqual([states(made), mac.started[2].title], [["done", "going", "waiting"], "b"]);
+});
+
 test("a piece whose agent was paused while it waited is blocked, and the work before it still counts", async (t) => {
   const { it, mac, device, plan, states, begin, end, press } = await office(t);
   const agent = (await it.change({ op: "agent.create", agent: { name: "Coder", instructions: "Code.", tools: ["code"] } })).made;
@@ -227,6 +242,24 @@ test("a draft that didn't come says so and can be asked for again, and a plan wi
   await it.ended(thread!);
   await it.change({ op: "plan.delete", plan: made });
   assert.equal(it.object("thread", thread!).plan, undefined);
+});
+
+test("a plan takes a new name only over the one he saw, and goes with every chat of it only once all of them rest", async (t) => {
+  const { it, device, plan, begin, press, end } = await office(t);
+  const made = await begin(piece("a", device));
+  const { thread, revision, pieces } = plan(made);
+  await it.change({ op: "plan.rename", plan: made, expect: revision, title: "Party day" });
+  assert.deepEqual([plan(made).title, it.object("thread", thread!).title], ["Party day", "Plan: Party day"]);
+  assert.equal((await press({ op: "plan.rename", plan: made, expect: revision, title: "Mine" })).code, "conflict");
+  const [{ thread: own }] = pieces;
+  const under = it.core.change((work: any) => work.createThread({ title: "Under", parent: own })).value.id;
+  const apart = it.core.change((work: any) => work.createThread({ title: "Apart" })).value.id;
+  assert.match((await press({ op: "plan.delete", plan: made, everything: true })).error, /Stop its work/);
+  assert.ok(it.object("thread", own!) && it.object("plan", made));
+  end("a");
+  await it.ended(own!);
+  await it.change({ op: "plan.delete", plan: made, everything: true });
+  assert.deepEqual([it.list("plan"), it.list("thread").map(({ id }) => id).filter((id) => [thread, own, under, apart].includes(id))], [[], [apart]]);
 });
 
 /** A plan whose drafting run is held at its second turn, after its first draft arrived. */

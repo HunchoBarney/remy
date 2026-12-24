@@ -8,10 +8,11 @@ import { checksState, live, type IssueState, type PlanPiece, type Thread } from 
 import { useEntries, useRun, useStore, useWork } from "@/work/store"
 import { Ask } from "../../ask"
 import { agentOf, Since } from "../../bits"
+import { ThreadMenu } from "../../manage"
 import { CheckMark, hasPane, PaneBody, panes, PullIcon, pullState } from "../../pane"
 import { issuePlace, type Route } from "../../route"
 import { useStopThread } from "../../stop"
-import { names, paneOf } from "../../thread"
+import { GoOn, names, paneOf } from "../../thread"
 import { NextStep, useHere } from "../here"
 import { PlanDraft } from "../plan"
 import { Follow, Heading, Mark, plain, quiet, Row, Stop, Tabs, TaskMark, Words } from "./bits"
@@ -61,7 +62,7 @@ function Tasks({ goal, route }: { goal: Goal; route: Route }) {
   const column = (thread?: Thread): IssueState => (thread && live(thread.state) ? (thread.pull ? "review" : "doing") : "todo")
   const tasks: Task[] = plan ? plan.pieces.map((piece) => {
     const thread = goal.team.find((t) => t.id === piece.thread)
-    return { piece, thread, asks: waits(thread), state: piece.state === "done" && !live(thread?.state) ? "done" : piece.state === "going" && !thread ? "doing" : column(thread) }
+    return { piece: thread ? { ...piece, title: thread.title } : piece, thread, asks: waits(thread), state: piece.state === "done" && !live(thread?.state) ? "done" : piece.state === "going" && !thread ? "doing" : column(thread) }
   }) : workers(goal).map((thread) => ({ thread, piece: { id: thread.id, title: thread.title, text: "", agent: thread.agent, runner: "", after: [] }, asks: waits(thread), state: thread.state === "done" || !thread.state ? "done" : column(thread) }))
   const failed = ({ piece, thread, state }: Task) => state === "todo" && (piece.state === "failed" || thread?.state === "failed")
   const held = ({ piece, thread, state }: Task) => piece.state === "waiting" ? "After " + [...new Set(plan!.pieces.filter((p) => piece.after.includes(p.id) && p.state !== "done").map((p) => agentOf(work, p.agent)?.name ?? "Someone"))].join(" and ")
@@ -140,7 +141,8 @@ function Agent({ goal, thread, name, tab: asked, route }: { goal: Goal; thread: 
   const said = entries?.filter((e) => e.kind !== "request" && e.kind !== "team" && (!leads || e.kind === "steps"))
   const helpers = busy ? 0 : goal.team.filter((t) => t.parent === thread.id && live(t.state)).length
   const under = started(goal, thread.id).filter((t) => live(t.state)).length
-  const now = thread.stopping ? "Stopping" : asks ? "Waiting for your answer" : thread.step ?? (thread.state === "queued" ? "Waiting to start" : busy ? "Thinking" : helpers ? `Waiting for ${helpers} ${helpers === 1 ? "helper" : "helpers"}` : undefined)
+  // Why it failed or stopped is said once, in the conversation.
+  const now = thread.stopping ? "Stopping" : asks ? "Waiting for your answer" : thread.state === "failed" || (thread.state === "stopped" && !helpers) ? undefined : thread.step ?? (thread.state === "queued" ? "Waiting to start" : busy ? "Thinking" : helpers ? `Waiting for ${helpers} ${helpers === 1 ? "helper" : "helpers"}` : undefined)
   return (
     <>
       <header className={cn("flex h-9 shrink-0 items-center gap-2 pr-3", solo ? "pl-4" : "pl-2")}>
@@ -149,7 +151,8 @@ function Agent({ goal, thread, name, tab: asked, route }: { goal: Goal; thread: 
         <h2 className="max-w-1/2 shrink-0 truncate text-body font-semibold" title={name}>{name}</h2>
         <span className="min-w-0 flex-1 truncate text-body text-foreground/70" title={thread.title}>{name !== thread.title && !solo && thread.title}</span>
         <span className="goal-time"><Since from={(on && thread.started_at) || thread.at} /></span>
-        {(on || under > 0) && !solo && <Stop count={under + Number(on)} all={false} ask={under ? `Stop ${on ? "it and " : ""}its ${under === 1 ? "helper" : under + " helpers"}?` : undefined} disabled={work.offline} stopping={thread.stopping} stop={() => stop(thread.id)} />}
+        {(on || under > 0) && !solo && <Stop count={under + Number(on)} all={false} ask={under ? `Stop ${on ? "it and " : ""}its ${under === 1 ? "helper" : under + " helpers"}?` : undefined} stopping={!work.offline && thread.stopping} stop={() => stop(thread.id)} />}
+        {!leads && <ThreadMenu thread={thread} up={goalPlace(goal)} route={route} />}
       </header>
       <div className="shrink-0 px-2"><Tabs label={name} on={tab} pick={show} tabs={[{ tab: "live" as Tab, label: "Work" }, ...panes.filter((p) => hasPane(thread, here, p.pane)).map((p) => ({ tab: p.pane as Tab, label: p.label }))]} /></div>
       {tab === "live" ? (
@@ -157,7 +160,8 @@ function Agent({ goal, thread, name, tab: asked, route }: { goal: Goal; thread: 
           <div className="space-y-2">
             {facts.length > 0 && <p className="flex min-w-0 gap-1.5 pb-1 text-small text-foreground/60 tabular">{facts.map((fact, i) => <span key={i} className="contents">{i > 0 && <span>·</span>}{fact}</span>)}</p>}
             {!said ? <Skeleton className="h-14" /> : said.map((e) => <Words key={e.id} entry={e} open />)}
-            {now ? <p role="status" className="flex items-center gap-2 text-body"><Mark state={asks ? "asks" : "works"} /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
+            {now ? <p role="status" className="flex items-center gap-2 text-body"><Mark state={asks ? "asks" : on || helpers ? "works" : "rests"} /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
+            {said && !leads && <GoOn thread={thread} />}
           </div>
         </Follow>
       ) : <div role="tabpanel" className="min-h-0 flex-1 overflow-auto px-4 py-3 text-body"><PaneBody thread={thread} here={here} pane={tab} asked /></div>}
