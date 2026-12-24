@@ -7,7 +7,7 @@ import { startRig } from "../rig.mjs"
 const DAY = 86_400_000
 const DANA = "dana@acme.co"
 let rig, me, other
-before(async () => {
+const start = async () => {
   rig = await startRig({ connected: ["gmail", "googlecalendar"], next: true })
   const { world, calendars } = rig.services
   const noon = new Date(new Date().toLocaleDateString("en-US", { timeZone: "America/Los_Angeles" }) + " 11:00:00 GMT-0800").getTime()
@@ -23,13 +23,19 @@ before(async () => {
   me = await person(rig, { width: 1263, height: 686, dark: true })
   me.page.setDefaultTimeout(15_000)
   await me.sees("Design review", 30_000)
-})
-after(async () => { await me?.close(); await rig?.stop() })
+}
+const stop = async () => { await me?.close(); await rig?.stop() }
+before(start)
+after(stop)
 
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 const patches = () => rig.services.calls.filter(({ tool }) => tool === "GOOGLECALENDAR_PATCH_EVENT").map(({ args }) => args)
 const going = (within) => within.getByRole("radiogroup", { name: "Going?" })
-const says = async (within, answer) => { await going(within).getByRole("radio", { name: answer, exact: true, checked: true }).waitFor() }
+/** Waits until his answer shows and Google has it: it shows as chosen while it is still on its way. */
+const says = async (within, answer) => {
+  await going(within).getByRole("radio", { name: answer, exact: true, checked: true }).waitFor()
+  await within.locator('[aria-label="Going?"]:not([aria-busy])').waitFor()
+}
 const row = (title) => me.page.locator("[data-item]").filter({ hasText: title }).first()
 const needsYou = async () => {
   await me.go("Home")
@@ -138,6 +144,9 @@ test("an answer Google refuses leaves the old one and says so, and one it never 
 })
 
 test("an answer for every date that lands while he searches leaves his search working", async () => {
+  // A window may send 60 messages a minute, and the journeys above have used most of them.
+  await stop()
+  await start()
   const { faults } = rig.services
   const status = me.page.getByRole("dialog").getByRole("status")
   await me.page.keyboard.press("Meta+k")
