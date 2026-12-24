@@ -47,7 +47,7 @@ const placing = (change: Change, at: CalEvent): Said => (events, days) => {
   if (i < 0 && !days) i = events.findIndex((one) => !one.title && one.calendar === change.calendar && sameTimes(one, change.kept))
   if (i >= 0) {
     const next = events[i].title ? put(events[i], at) : { ...events[i], start, end, all_day }
-    return next === events[i] ? events : events.with(i, next)
+    return next === events[i] ? events : events.map((one, n) => n === i ? next : one)
   }
   const here = days && start < days.to && end > days.from && days.calendars.some(({ id }) => id === change.calendar)
   return here ? [...events, { ...at, id: change.id } as (typeof events)[number]] : events
