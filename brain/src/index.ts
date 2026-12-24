@@ -5666,8 +5666,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }) : undefined;
             const saved = this.feed.savedFor(item);
             const shown = saved && this.feed.reply(item).draft;
-            const over = reply.key && item.gmailAccount ? this.feed.saved.overAs(await sha256(item.gmailAccount), { key: reply.key, text: reply.text, thread }) : undefined;
-            const stale = over ? OVER_ERROR[over] : mailbox && staleReply(reply, saved, shown, this.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
+            const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
+            const outdated = () => {
+              const over = mine && this.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = this.feed.savedFor(item);
+              return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && this.feed.reply(item).draft, this.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
+            };
+            const stale = outdated();
             if (stale) {
               refused = true;
               failed.push({ item: item.id, error: stale });
@@ -5696,6 +5700,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
                 answered(found.proof, doubt.text, used && unchanged(used.copies[0], doubt.text) ? used : undefined, false, false);
                 refused = true;
                 failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
+                continue;
+              }
+              // He may have sent or changed it in Mail while Sent was read.
+              const since = outdated();
+              if (since) {
+                refused = true;
+                failed.push({ item: item.id, error: since });
                 continue;
               }
             }

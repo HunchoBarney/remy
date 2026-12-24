@@ -957,6 +957,24 @@ test("a reply that may have gone but isn't in Sent goes from her next email", as
   }
 });
 
+test("a reply he sends in Mail while Remy checks whether the last one went is the only one that goes", async (t) => {
+  const { say, compose, composio, asksAgain, item, replies } = await both(t);
+  composio.fault = unclear({ status: 500 });
+  assert.ok((await say(fromHome(item, NEW))).failed[0].maybe_sent);
+  composio.fault = undefined;
+  const next = await asksAgain(Date.now()), before = composio.calls.length;
+  let mail: Promise<any> | undefined;
+  composio.delay = (tool) => {
+    // The first read is for what came since, the second for whether it went.
+    if (mail || composio.calls.length - before < 2 || tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return undefined;
+    mail = say({ type: "mail.send", compose: compose("Written in Mail", { key: "compose-2" }), hold: 10_000 });
+    return mail.then(() => undefined);
+  };
+  const { sent, failed } = await say(fromHome(next.id, NEW));
+  assert.equal((await mail).type, "mail.outbox");
+  assert.deepEqual([sent, failed[0].error, replies()], [[], "Your reply from Mail is already on its way.", [NEW]]);
+});
+
 test("a reply he begins while the last one is on its way is saved beside it, and stays when that one has gone", async (t) => {
   const { save, say, compose, inside, mailed, settle, mine, out } = await both(t);
   const draft = await save(NEW);
