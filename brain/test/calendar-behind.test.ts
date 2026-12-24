@@ -227,3 +227,13 @@ test("a read that a change to his events cuts across is made again, and one that
   await assert.rejects(calendar.cache.settled(async (current) => { reads++; calendar.invalidate("googlecalendar"); current(); }), /apps changed/);
   assert.equal(reads, 4);
 });
+
+test("an event found deleted doesn't come back when a later check is cut short", async () => {
+  const { google, get, week, titles } = open([event("a", NOW + 2 * HOUR), event("b", NOW + 4 * HOUR)]);
+  await week();
+  google.rows = [event("a", NOW + 2 * HOUR)];
+  assert.equal((await get(...WEEK, true)).behind, true);
+  google.cut = "events";
+  await get(...WEEK, true);
+  assert.deepEqual(await titles(), ["a"]);
+});

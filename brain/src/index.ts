@@ -6592,8 +6592,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** The brain's half of the calendar, for the range the window last asked for. */
-  private async calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
-    const current = this.calendar.cache.guard();
+  private calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> { return this.calendar.cache.settled(async (current) => {
     const today = startOfDay(localDay(Date.now(), timeZone), timeZone);
     const { from, to } = (await this.ctx.storage.get<{ from: number; to: number }>("calendarRange")) ?? { from: today, to: today + CALENDAR_DAYS * 24 * 60 * 60 * 1000 };
     const { apps, run, google } = await this.cloudReads(home);
@@ -6604,7 +6603,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         this.pushToSocket(ws, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(ws) }));
       }
     })) };
-  }
+  }); }
 
   private async inviteRoute(home: string | undefined, id: string, timeZone: string) {
     const { apps, run, google } = await this.cloudReads(home);

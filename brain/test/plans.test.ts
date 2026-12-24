@@ -133,6 +133,22 @@ test("Remy's own calendar adds, lists, moves and deletes an event Remy made; one
   await assert.rejects(calendar.create([], undefined, { title: "Trip", start: FRIDAY, end: FRIDAY - 1 }, PACIFIC), /end after it/);
 });
 
+test("two events added at once are both said to be added", async () => {
+  let made = 0;
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS,
+    GOOGLECALENDAR_CREATE_EVENT: () => ({ response_data: { id: "new" + ++made, htmlLink: "https://calendar.google.com/event?eid=new" + made } }),
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "calendar.get", id: "c1", from: NOW, to: NOW + 7 * DAY });
+    sent.length = 0;
+    await Promise.all(["Dentist", "Lunch", "Run"].map((title, i) => say({ type: "calendar.create", id: title, event: { calendar: googleId("me@example.com"), title, start: FRIDAY + i * HOUR, end: FRIDAY + (i + 1) * HOUR } })));
+    assert.deepEqual([made, sent.filter((m) => m.type === "error")], [3, []]);
+    assert.deepEqual(sent.filter((m) => m.type === "calendar" && m.id).map((m) => m.id).sort(), ["Dentist", "Lunch", "Run"]);
+  });
+});
+
 test("a Google calendar is listed and cached, an event is added with its link as proof, and a delete waits for the person's yes", async () => {
   const fake = composio({
     GOOGLECALENDAR_LIST_CALENDARS: CALENDARS, GOOGLECALENDAR_EVENTS_LIST: EVENTS,

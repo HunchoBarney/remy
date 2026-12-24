@@ -71,20 +71,23 @@ function differ(saved: Page, fresh: Page): boolean {
 
 /**
  * Finds the saved ranges that a fresh read of `days` shows are out of date, so no two views of a day keep disagreeing. The next
- * read of those asks the app again; until then what was saved still says what the window shows. The answer says whether there
- * were any, and the window then loads its days again.
+ * read of those asks the app again; until then what was saved still says what the window shows, except that events a whole read
+ * no longer has are gone from it. The answer says whether there were any, and the window then loads its days again.
  */
 function dropBehind(cache: PlanCache, prefix: string, days: { suffix: string; from: number; to: number }, fresh: Kept): boolean {
   let dropped = false;
   for (const [name, saved] of cache.entries<Kept>(prefix)) {
     const kept = daysOf(name);
-    if (!kept || (!Array.isArray(saved) && saved.outdated)) continue;
+    if (!kept) continue;
     const [start, end] = [Math.max(days.from, kept.from), Math.min(days.to, kept.to)];
     if (start >= end) continue;
     const shared = (read: Kept): Page => ({ ...whole(read), rows: within(whole(read).rows, start, end) });
-    if (!differ(shared(saved), shared(fresh))) continue;
-    cache.rewrite(prefix + kept.suffix, { ...whole(saved), outdated: true });
-    dropped = true;
+    const here = new Set(shared(fresh).rows.map((row) => row.id));
+    const gone = new Set(whole(fresh).incomplete ? [] : shared(saved).rows.filter((row) => !here.has(row.id)));
+    const old = !Array.isArray(saved) && saved.outdated === true;
+    if (old ? !gone.size : !differ(shared(saved), shared(fresh))) continue;
+    cache.rewrite(prefix + kept.suffix, { ...whole(saved), rows: whole(saved).rows.filter((row) => !gone.has(row)), outdated: true });
+    dropped ||= !old;
   }
   return dropped;
 }

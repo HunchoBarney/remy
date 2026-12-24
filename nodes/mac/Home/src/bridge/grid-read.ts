@@ -57,6 +57,8 @@ export class GridRead {
   /** How often he, Remy or another window changed an event since Home opened. */
   private changes = 0
   private readAt?: number
+  /** The changes before the read on its way was asked for: it may miss a later one. */
+  private changesAsked = 0
   /** The read on its way asks the app itself. */
   private asksApp = false
   private staying?: ReturnType<typeof setTimeout>
@@ -110,6 +112,7 @@ export class GridRead {
   private ask(from: number, to: number, app: boolean) {
     this.arrived.clear()
     this.asksApp = app
+    this.changesAsked = this.changes
     this.home.send({ type: "calendar.get", from, to, ...(app && { check_today: true as const, open: true as const }) })
   }
 
@@ -151,7 +154,7 @@ export class GridRead {
       // A moved event keeps its id, so its old time goes even from days not read now
       const moved = new Set(now.events.map(e => e.calendar + "\n" + e.id)), { from } = grid, to = Math.min(grid.to, from + MOST_DAYS)
       this.seen = {
-        spans: [...this.seen.spans.filter(span => span.from < from || span.to > to), { from, to, at: this.readAt, changes: this.changes }],
+        spans: [...this.seen.spans.filter(span => span.from < from || span.to > to), { from, to, at: this.readAt, changes: this.changesAsked }],
         calendars: now.calendars,
         events: [...this.seen.events.filter(e => (e.end <= from || e.start >= to) && !moved.has(e.calendar + "\n" + e.id)), ...now.events],
       }

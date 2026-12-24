@@ -988,12 +988,12 @@ export class RemyClient {
     this.send({ type: "tasks.get", id: "tasks-load-" + nextId() }, "load-tasks")
   }
 
-  refreshCalendar(retry = false) {
+  refreshCalendar(retry = false, changed = true) {
     const disagree = this.state.calendar?.conflicting === true
     const today = new Date(clock()).setHours(0, 0, 0, 0)
     this.loadCalendar(today, new Date(today).setHours(72), true, retry)
     const grid = this.state.calendarGrid
-    this.grid.changed()
+    if (changed) this.grid.changed()
     if (grid) this.browseCalendar(grid.from, grid.to, true, disagree)
   }
 
@@ -1828,7 +1828,8 @@ export class RemyClient {
     this.apply(message)
     if (message.type === "error" && id) this.retireAttempt(id)
     this.markFresh(message)
-    if (refresh) this.refreshCalendar()
+    // The Mac answers for its own calendars each time, so its changes leave the days read of the others as they are
+    if (refresh) this.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
     if (this.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
       this.refreshOnSignIn = false
       this.refreshFeed()

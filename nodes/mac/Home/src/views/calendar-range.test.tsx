@@ -257,3 +257,28 @@ it("keeps the weeks he has seen past what Year brought", () => {
   go(later)
   expect(titles()).toEqual(["Trip"])
 })
+
+it("shows a week he has seen at once after the Mac's own calendars change", () => {
+  const { client, go, answer, push, titles } = home()
+  go(NEXT)
+  answer([kickoff])
+  go(THIS)
+  answer([standup])
+  push({ type: "calendar", part: "mac", from: THIS[0], to: THIS[1], calendars: [], events: [] })
+  answer([standup])
+  go(NEXT)
+  expect(titles()).toEqual(["Kickoff"])
+  expect(client.state.calendarGrid!.unseen).toBe(false)
+})
+
+it("doesn't show his own change undone when the week was being read as he made it", () => {
+  const { client, go, answer, asked, push, titles } = home()
+  go(NEXT)
+  const [read] = asked()
+  act(() => { void client.edits.save({ ...kickoff, start: kickoff.start + 180 * MIN, end: kickoff.end + 180 * MIN }) })
+  push({ type: "calendar", id: read.id, from: read.from, to: read.to, calendars: [work], events: [kickoff], age: 0 })
+  go(THIS)
+  answer([standup])
+  go(NEXT)
+  expect(titles()).toEqual([])
+})
