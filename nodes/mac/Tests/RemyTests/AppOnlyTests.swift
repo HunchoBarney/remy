@@ -37,6 +37,16 @@ final class AppOnlyTests: XCTestCase {
         XCTAssertFalse(checked)
     }
 
+    func testHomeOpensBeforeTheSignInCheckOnlyOnceSetUpAndSignedIn() {
+        let name = "AppOnlyTests-\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertFalse(Onboarding.opensHome(signIn: "token", defaults: defaults))
+        defaults.set(true, forKey: Onboarding.doneKey)
+        XCTAssertTrue(Onboarding.opensHome(signIn: "token", defaults: defaults))
+        XCTAssertFalse(Onboarding.opensHome(signIn: nil, defaults: defaults))
+    }
+
     /// The app-only and legacy launches share first run's link lifecycle (JARA-383 383-A): each launch's brain hooks call it.
     func testBothLaunchesRouteFirstRunThroughTheSharedLinkLifecycle() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()

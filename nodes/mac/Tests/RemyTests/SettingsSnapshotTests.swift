@@ -24,6 +24,10 @@ struct SettingsSnapshotTests {
         #expect(snapshot.fields["login"] as? String == "unavailable")
     }
 
+    @Test func openAtLoginIsLeftOutUntilMacOSHasSaid() {
+        #expect(SettingsSnapshot(mac: "Mac", crashReports: false, floating: false, menuEvents: false).fields["login"] == nil)
+    }
+
     @Test func theAccountIsNamedForHome() {
         #expect(SettingsSnapshot.signedIn(["id": "acct_1", "name": "Sam Lee"], fallback: "Karanvir Kang") == .init(name: "Sam Lee", home: "Sam's home"))
         #expect(SettingsSnapshot.signedIn(["id": "owner"], fallback: "Karanvir Kang") == .init(name: "Karanvir Kang", home: "Karanvir's home"))

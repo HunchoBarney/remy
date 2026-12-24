@@ -1,5 +1,6 @@
 // What a run says to him, and the few things its agent is told, apart from when it says them.
 import type { ApprovalKind, TurnOutcome } from "../protocol.ts";
+import { waitsBecause } from "../waits.ts";
 
 export const NOT_ALLOWED = "Remy may not publish from this computer any more, so nothing was published.";
 export const NO_MERGES = "Remy may not merge from this computer any more, so nothing was merged.";
@@ -27,9 +28,8 @@ export const HELPED: Partial<Record<string, string>> = {
   stopped: "A helper stopped",
 };
 
-const ordinal = (n: number) => `${n}${["th", "st", "nd", "rd"][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] ?? "th"}`;
-/** Why it hasn't begun, in the words that Code uses here. Nothing once it has its place. */
-export const waitsFor = (position: number, why: unknown) => (position > 0 ? { reason: `${why === "memory" ? "This Mac is low on memory" : "Other tasks are running"} · ${ordinal(position)} in line` } : {});
+/** Why it hasn't begun. Nothing once it has its place. */
+export const waitsFor = (position: number, why: unknown) => (position > 0 ? { reason: waitsBecause(position, why) } : {});
 
 const STOPPED = "Codex stopped unexpectedly. Reply here to go on from where it was.";
 /** Words of T3's own, about things he never sees. What Codex itself says is for him. */

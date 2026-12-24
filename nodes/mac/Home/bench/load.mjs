@@ -134,7 +134,15 @@ const scenarios = {
     await page.waitForTimeout(Math.max(1000, 16_000 - settleMs))
     return { idle: await measure("idle") }
   },
-  "idle-reduce-motion": async (_page, measure) => ({ idle: await measure("idle") }),
+  // His running work takes a step every second: with Reduce Motion a card shows the new step at once, without a frame.
+  "idle-reduce-motion": async (page, measure) => ({ idle: await measure("idle", () => page.evaluate((ms) => new Promise((done) => {
+    const run = window.__bench.brain.data.runs.find((r) => r.id === "run-desk")
+    let n = 0
+    __load.quietly(() => { const timer = setInterval(() => {
+      if (++n * 1000 >= ms) { clearInterval(timer); return done() }
+      window.__bench.push({ type: "run", ...run, step: "Reading page " + n, progress: Math.min(0.95, n / 10) })
+    }, 1000) })
+  }), windowMs)) }),
   // Focused and visible with nothing on Home that moves: no running work, no countdown, the dither off. Only the
   // blinks and the idle glance are left, and they run as Web Animations, so the page itself should ask for no frames.
   "idle-still": async (_page, measure) => ({ idle: await measure("idle") }),

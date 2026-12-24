@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { Car, MapPin, Video } from "lucide-react"
@@ -45,6 +45,8 @@ export function useNextEvent() {
 const MIN = 60_000
 /** How long before an event (or before leaving for it) Next up opens into its card. */
 const SOON = 15 * MIN
+/** How long after its last check an event still counts as checked with the link lost. */
+const CHECKED_FOR = 5 * MIN
 /** Travel is asked for an event starting within this long, then again every 5 minutes for traffic. */
 const TRAVEL_AHEAD = NEXT_LOOKAHEAD
 const TRAVEL_EVERY = 5 * MIN
@@ -99,20 +101,32 @@ export function NextUp() {
 /** With `hours`, the hours right below already say what and when, so it is named here only when there is a time to leave. */
 export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEvent>; hours?: boolean }) {
   const client = useClient()
-  const { features } = useRemyState()
-  const { event: e, now, color, ready } = next
+  const { calendar, connection, features, paused, stale, errors, travel: drives } = useRemyState()
+  const { event: e, now, color } = next
+  // What was checked since Remy opened stands while a refresh runs, and for five minutes after the link is lost, so its card doesn't fold away and back.
+  const key = e && `${e.id} ${e.start} ${e.place ?? ""}`
+  const checked = useRef<string>(undefined)
+  const lapsed = connection !== "online" && now - (calendar?.checkedAt ?? 0) >= CHECKED_FOR
+  useEffect(() => { if (next.ready) checked.current = key; else if (lapsed) checked.current = undefined }, [next.ready, key, lapsed])
+  const ready = next.ready || (key !== undefined && checked.current === key && stale.calendar === undefined && !errors["load-calendar"] && !lapsed)
   const travel = useLeave(e, now)
   const leave = ready ? travel : undefined
   const invite = e && eventInvite(e, features)
   const others = useNamedGuests(e?.attendees?.filter((p) => !p.you) ?? [])
-  const soon = ready && e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
+  // The card has its full height before the check, with what isn't sure yet left out or resting, so the hours below never move for it.
+  const soon = e && (e.start - now <= SOON || (travel !== undefined && travel.at - now <= SOON))
   const place = e && drivable(e.place) ? e.place!.trim() : undefined
-  const below = hours && !leave
+  const below = hours && !travel
+  const answer = e && drives[e.id], answered = answer && answer.place === e.place && answer.start === e.start
+  const drive = place && e && e.start > now && !leave
+    ? paused ? "Drive time can't load while Remy is paused" : connection === "offline" ? "Drive time can't load while offline"
+    : errors["load-calendar"] || (ready && answered) ? "Couldn't work out the drive" : "Checking the drive" : undefined
+  const unchecked = ready ? "" : ", not checked yet"
   const leaveLine = e && leave ? `Leave by ${leaveTime(leave.at, now)} for ${e.title}${leave.minutes ? ` (${leave.minutes} min)` : ""}` : undefined
   return (
     <AnimatePresence initial={false} mode="popLayout">
       {e && !soon && !below && (
-        <motion.div key={`next-${e.id}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-1">
+        <motion.div key={`next-${e.id}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-1">
           <PressRow label={leaveLine ? `${leaveLine}, ${atTime(e.start, now)}` : `Next: ${e.title} ${atTime(e.start, now)}${place ? `, ${place}` : ""}`} detail={{ kind: "event", id: e.id }} className="flex-col items-stretch gap-0 px-2 py-1 text-small">
             <span className="flex w-full items-center gap-2">
               <span className="shrink-0 text-muted-foreground">Next</span>
@@ -129,19 +143,20 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
         </motion.div>
       )}
       {e && soon && (
-        <motion.div key={e.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-3">
-          <PressRow label={leaveLine ? `${leaveLine}, ${atTime(e.start, now)}` : `${e.title} ${atTime(e.start, now)}`} detail={{ kind: "event", id: e.id }} className="flex-col gap-0 border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
-            <p className="flex w-full items-center gap-1.5 text-small font-medium tabular">
-              <Starts e={e} now={now} leave={leave?.at} />
-              <span className="font-normal text-faint">·</span>
+        <motion.div key={e.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-3">
+          <PressRow label={leaveLine ? `${leaveLine}, ${atTime(e.start, now)}` : `${e.title} ${atTime(e.start, now)}${unchecked}`} detail={{ kind: "event", id: e.id }} className="flex-col gap-0 border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+            <p className="flex h-lh w-full items-center gap-1.5 text-small font-medium tabular">
+              {ready ? <Starts e={e} now={now} leave={leave?.at} /> : e.start > now && <span className="font-normal text-muted-foreground">Next</span>}
+              {(ready || e.start > now) && <span className="font-normal text-faint">·</span>}
               <span className="font-normal text-muted-foreground">{whenRange(e.start, e.end, now)}</span>
             </p>
             <p className="mt-1 flex w-full items-center gap-2 text-body font-medium"><span className="h-3.5 w-[3px] shrink-0 rounded-full" style={{ background: color }} aria-hidden /><span className="truncate">{e.title}</span></p>
             {leave && (
               <p className="mt-1.5 flex w-full items-center gap-1.5 text-small text-event-blue-strong"><Car className="size-3.5 shrink-0" aria-hidden /><span className="truncate">Leave by <span className="font-medium tabular">{whenOf(leave.at, now)}</span>{leave.travel && <span className="text-muted-foreground"> · {leave.travel}</span>}</span></p>
             )}
+            {drive && <p className="mt-1.5 flex w-full items-center gap-1.5 text-small text-muted-foreground"><Car className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{drive}</span></p>}
             {place && (
-              <p className={cn("flex w-full min-w-0 items-center gap-1.5 text-small text-muted-foreground", leave ? "mt-0.5" : "mt-1.5")}><MapPin className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{place}</span></p>
+              <p className={cn("flex w-full min-w-0 items-center gap-1.5 text-small text-muted-foreground", leave || drive ? "mt-0.5" : "mt-1.5")}><MapPin className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{place}</span></p>
             )}
             {e.prep?.length ? (
               <ul className="mt-2 w-full space-y-0.5" aria-label="Last threads with them">
@@ -158,8 +173,8 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
                 ))}
               </ul>
             ) : null}
-            {invite && <RowActions className="mt-2.5 w-full"><InviteAnswer invite={invite} status={e.answer?.status} /></RowActions>}
-            <div className="mt-2.5 flex w-full min-w-0 items-center gap-2">
+            {invite && <div inert={!ready} className={cn("w-full transition-opacity", !ready && "opacity-50")}><RowActions className="mt-2.5 w-full"><InviteAnswer invite={invite} status={e.answer?.status} /></RowActions></div>}
+            <div inert={!ready} className={cn("mt-2.5 flex w-full min-w-0 items-center gap-2 transition-opacity", !ready && "opacity-50")}>
               {others.length > 0 && (
                 <RowActions className="min-w-0 shrink">
                   <HoverCard openDelay={250} closeDelay={80}>

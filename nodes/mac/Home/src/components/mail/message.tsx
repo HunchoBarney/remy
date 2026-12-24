@@ -96,7 +96,7 @@ export function Message({ thread, message, open, onToggle, mine, many }: { threa
         <button type="button" disabled={!many} onClick={onToggle} title={exactly(message.at)} className="shrink-0 rounded pt-0.5 text-small text-muted-foreground tabular outline-none focus-visible:ring-2 focus-visible:ring-ring/60">{dayAndTime(message.at, now)}</button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" aria-label="More" className="-mt-0.5 -mr-1 rounded-full text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-40" onCloseAutoFocus={(e) => e.preventDefault()}>
+          <DropdownMenuContent align="end" className="w-40">
             <DropdownMenuItem onSelect={() => desk.answer(thread, "reply", message)}><CornerUpLeft /> Reply</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => desk.answer(thread, "all", message)}><ReplyAll /> Reply all</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => desk.forward(thread, message)}><Forward /> Forward</DropdownMenuItem>

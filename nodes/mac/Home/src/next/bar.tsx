@@ -1,8 +1,8 @@
-import { BellDot, Search, Square } from "lucide-react"
+import { BellDot, Search, Square, WifiOff } from "lucide-react"
 import { AppLogo } from "@/components/app-logo"
 import { ConfirmCard } from "@/components/cards"
-import { StoppedRows, useStopped } from "@/components/connection-notice"
-import { useRemyState } from "@/state"
+import { Retrying, StoppedRows, useOffline, useStopped } from "@/components/connection-notice"
+import { useClient, useRemyState } from "@/state"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -61,6 +61,27 @@ function Needs({ route }: { route: Route }) {
   )
 }
 
+/** The lost link, in the bar so it never pushes down what he is reading. */
+function Offline() {
+  const client = useClient()
+  const offline = useOffline()
+  return (
+    <>
+      {/* Here before it says anything, or VoiceOver wouldn't read it out. */}
+      <span role="status" className="sr-only">{offline && "Can't reach Remy's servers"}</span>
+      {offline && (
+        <Popover>
+          <PopoverTrigger asChild><button className={pill}><WifiOff className="size-3.5 text-muted-foreground" /> Offline</button></PopoverTrigger>
+          <PopoverContent align="end" className="w-[280px] flex-row items-center gap-3 py-3 pr-3 pl-3.5">
+            <p className="min-w-0 flex-1 text-body font-medium">Can't reach Remy's servers<span className="tabular block text-small font-normal text-muted-foreground"><Retrying /></span></p>
+            <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.reconnect()}>Try again</Button>
+          </PopoverContent>
+        </Popover>
+      )}
+    </>
+  )
+}
+
 /** An app that stopped, small enough to leave the page alone. */
 function Broken() {
   const rows = useStopped()
@@ -88,6 +109,7 @@ export function Bar({ route, search, stop, dock, setDock }: { route: Route; sear
   return (
     <div className="flex items-center gap-1.5">
       <div data-passing className="contents">
+        <Offline />
         <OpenMicrophone route={route} />
         <Broken />
         {create ? <StopAll stop={stop} /> : <><Working route={route} stop={stop} /><Needs route={route} /></>}

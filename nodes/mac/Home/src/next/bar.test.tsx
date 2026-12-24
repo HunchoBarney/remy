@@ -93,3 +93,26 @@ it("moves a bot's face only while it is at work", () => {
     expect(moves(id, { lost: true, step: "MacBook is offline" })).toBe(0)
   }
 })
+
+it("says in the bar that the link is lost, when Remy tries again, and lets him try now", () => {
+  let receive: (message: Inbound) => void = () => {}
+  const sent: string[] = [], push = (message: object) => act(() => receive(message as Inbound))
+  const client = new RemyClient({ send: (m) => { sent.push(m.type) }, subscribe: (l) => { receive = l; return () => {} } })
+  client.start()
+  root = createRoot(document.body.appendChild(document.createElement("div")))
+  act(() => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(new MockWork("live"))}><Bar route={new Route()} search={() => {}} stop={() => {}} dock={false} setDock={() => {}} /></WorkProvider></RemyProvider></TooltipProvider>))
+  const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)
+  push({ type: "agenda", items: [] })
+  push({ type: "connection", state: "online" })
+  expect(button("Offline")).toBeUndefined()
+  const status = document.querySelector("[role=status]")
+  push({ type: "connection", state: "offline", retry_at: Date.now() + 9_500 })
+  expect(document.querySelector("[role=status]")).toBe(status)
+  expect(status?.textContent).toBe("Can't reach Remy's servers")
+  act(() => button("Offline")!.click())
+  expect(document.body.textContent).toMatch(/Retrying in (9|10) s/)
+  act(() => button("Try again")!.click())
+  expect(sent).toContain("reconnect")
+  push({ type: "connection", state: "online" })
+  expect(button("Offline")).toBeUndefined()
+})

@@ -218,6 +218,200 @@ it("shows a reply while it is written: whole when he opens it halfway, once, and
   leave()
 })
 
+it("keeps a reply he is reading while the link is down, also when he leaves it and comes back, and goes on from there", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login")
+  const run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const write = (from: number, text: string) => h.core.live({ log: id, run: run.id, from, text })
+  const shows = (...texts: string[]) => vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(texts))
+  /** Every state of the conversation he is shown, so nothing can go and come back between two looks. */
+  const seen: ReturnType<typeof said>[] = []
+  let last = ""
+  h.source.subscribe(() => { const now = said(h.source.entries(id)) ?? []; if (JSON.stringify(now) !== last) (last = JSON.stringify(now), seen.push(now)) })
+  const since = () => seen.splice(0)
+  let leave = h.source.open(id)
+  write(0, "It’s in ")
+  await shows("Fix the login", "It’s in ")
+
+  since()
+  h.drop()
+  await settle()
+  expect(said(h.source.entries(id))).toEqual(["Fix the login", "It’s in "])
+  leave()
+  leave = h.source.open(id)
+  expect(said(h.source.entries(id))).toEqual(["Fix the login", "It’s in "])
+  write(8, "the form")
+  await h.connect()
+  await shows("Fix the login", "It’s in the form")
+  write(16, ".")
+  await shows("Fix the login", "It’s in the form.")
+  expect(since()).toEqual([["Fix the login", "It’s in the form"], ["Fix the login", "It’s in the form."]])
+
+  // It ended this message and began the next while the link was down.
+  h.drop()
+  h.core.change((work) => work.say(id, "It’s in the form.", "agent", run))
+  write(0, "Now ")
+  await h.connect()
+  await shows("Fix the login", "It’s in the form.", "Now ")
+  expect(since()).toEqual([["Fix the login", "It’s in the form.", "Now "]])
+
+  // And here all of it.
+  h.drop()
+  h.core.change((work) => { work.say(id, "Now it works.", "agent", run); work.moveRun(run.id, "done") })
+  await h.connect()
+  await shows("Fix the login", "It’s in the form.", "Now it works.")
+  await settle()
+  expect(since()).toEqual([["Fix the login", "It’s in the form.", "Now it works."]])
+  leave()
+})
+
+it("keeps the words when the servers restarted while the link is down, until the computer that writes them tells them again", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login")
+  const run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const write = (from: number, text: string) => h.core.live({ log: id, run: run.id, from, text })
+  const shows = (...texts: string[]) => vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(texts))
+  const seen: ReturnType<typeof said>[] = []
+  let last = ""
+  h.source.subscribe(() => { const now = said(h.source.entries(id)) ?? []; if (JSON.stringify(now) !== last) (last = JSON.stringify(now), seen.push(now)) })
+  /** A restart keeps none of what was being written. */
+  const restart = () => { h.drop(); (h.core as unknown as { writing: Map<string, unknown> }).writing.clear() }
+  const leave = h.source.open(id)
+  write(0, "It’s in ")
+  await shows("Fix the login", "It’s in ")
+
+  seen.splice(0)
+  restart()
+  await h.connect()
+  await settle()
+  write(0, "It’s in the form")
+  await shows("Fix the login", "It’s in the form")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form"]])
+
+  restart()
+  await h.connect()
+  await settle()
+  h.core.change((work) => work.say(id, "It’s in the form.", "agent", run))
+  await shows("Fix the login", "It’s in the form.")
+  write(0, "Now ")
+  await shows("Fix the login", "It’s in the form.", "Now ")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form."], ["Fix the login", "It’s in the form.", "Now "]])
+
+  // It ended that message meanwhile, and nothing of the next is known.
+  restart()
+  h.core.change((work) => work.say(id, "Now it works.", "agent", run))
+  await h.connect()
+  await settle()
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form.", "Now it works."]])
+  leave()
+})
+
+it("keeps the words when he stops a reply while the link is down, also in a conversation he left then", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login")
+  const run = h.runOf(id)
+  h.core.change((work) => { work.moveRun(run.id, "running"); h.core.store.set("run", h.core.store.need("run", run.id), { sent: true } as never) })
+  let leave = h.source.open(id)
+  h.core.live({ log: id, run: run.id, from: 0, text: "It’s in " })
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "It’s in "]))
+  h.drop()
+  h.source.stopping()([id])
+  expect(said(h.source.entries(id))).toEqual(["Fix the login", "It’s in ", "Stopped"])
+  leave()
+  h.core.change((work) => { work.say(id, "It’s in ", "agent", run); work.moveRun(run.id, "stopped") })
+  await h.connect()
+  leave = h.source.open(id)
+  expect(said(h.source.entries(id))!.slice(0, 2)).toEqual(["Fix the login", "It’s in "])
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "It’s in ", "Stopped"]))
+  leave()
+})
+
+it("keeps the words he has read while a conversation catches up, when he comes back to it, opens it twice or misses a line", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login")
+  const run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const write = (from: number, text: string) => h.core.live({ log: id, run: run.id, from, text })
+  const shows = (...texts: string[]) => vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(texts))
+  const seen: ReturnType<typeof said>[] = []
+  let last = ""
+  const see = () => { const now = said(h.source.entries(id)) ?? []; if (JSON.stringify(now) !== last) (last = JSON.stringify(now), seen.push(now)) }
+  h.source.subscribe(see)
+  /** Longer than words wait for the screen, with every answer still on its way. */
+  const slowly = async (act: () => void) => { h.hold(); act(); see(); await settle(); await new Promise((done) => setTimeout(done, 150)); h.release(); await settle() }
+  let leave = h.source.open(id)
+  write(0, "It’s in ")
+  await shows("Fix the login", "It’s in ")
+
+  seen.splice(0)
+  leave()
+  write(8, "the form")
+  await settle()
+  await slowly(() => { leave = h.source.open(id) })
+  await shows("Fix the login", "It’s in the form")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form"]])
+
+  // It ended this message and began the next while he was away.
+  leave()
+  h.core.change((work) => work.say(id, "It’s in the form.", "agent", run))
+  write(0, "Now ")
+  await settle()
+  await slowly(() => { leave = h.source.open(id) })
+  await shows("Fix the login", "It’s in the form.", "Now ")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form.", "Now "]])
+
+  let also = () => {}
+  await slowly(() => { also = h.source.open(id) })
+  also()
+  expect(seen.splice(0)).toEqual([])
+
+  // The link comes back slowly.
+  h.drop()
+  write(4, "it ")
+  h.hold()
+  await h.connect()
+  await new Promise((done) => setTimeout(done, 150))
+  h.release()
+  await shows("Fix the login", "It’s in the form.", "Now it ")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form.", "Now it "]])
+
+  // The end of this message came, but the line before it was lost.
+  h.mac.online = false
+  h.core.change((work) => work.say(id, "Thanks", "me"))
+  await settle()
+  h.mac.online = true
+  await slowly(() => h.core.change((work) => work.say(id, "Now it works.", "agent", run)))
+  await shows("Fix the login", "It’s in the form.", "Thanks", "Now it works.")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form.", "Thanks", "Now it works."]])
+  leave()
+})
+
+it("shows a line that came while the answer with the ones before it was on its way", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login")
+  const leave = h.source.open(id)
+  await settle()
+  leave()
+  h.core.change((work) => work.say(id, "Found it.", "agent", h.runOf(id)))
+  await settle()
+  let late: unknown
+  h.before((message) => { if (message.type === "core.get" && message.query.op === "events" && !late) (late = h.core.handle(message, "mac"), h.mac.deaf = true) })
+  h.source.open(id)
+  expect(late).toBeDefined()
+  h.mac.deaf = false
+  h.core.change((work) => work.say(id, "Fixed it.", "agent", h.runOf(id)))
+  await settle()
+  h.push(late)
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "Found it.", "Fixed it."]))
+})
+
 it("loads an issue's own finished work, however far down his conversations it is", async () => {
   const h = await open()
   const issue = h.elsewhere({ op: "issue.create", issue: { title: "Fix the login" } }).made!
@@ -2109,4 +2303,21 @@ it("writes a name only over the one he saw, and over anything else that changed"
   await h.store.run({ type: "project.delete", project })
   await settle()
   expect([h.read().projects, h.read().threads, h.core.store.all("thread")]).toEqual([[], [], []])
+})
+
+it("shows what he said and answered elsewhere when he opens a conversation he left, also offline", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login"), run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const leave = h.source.open(id)
+  let ask!: Request
+  h.core.change((work) => { ask = work.ask({ kind: "approval", title: "Publish it", thread: id, run: run.id } as Request) })
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "request"]))
+  leave()
+  await h.store.run({ type: "request.answer", request: ask.id, yes: true })
+  await h.store.run({ type: "thread.say", thread: id, text: "Use the new form" })
+  h.drop()
+  h.source.open(id)
+  expect(said(h.source.entries(id))).toEqual(["Fix the login", "request", "You said yes: Publish it", "Use the new form"])
 })

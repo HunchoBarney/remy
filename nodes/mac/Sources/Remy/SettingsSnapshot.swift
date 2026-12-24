@@ -23,7 +23,8 @@ struct SettingsSnapshot {
     var mac: String
     /// The bundle's short version and build; nil for a `swift run` binary.
     var version: (version: String, build: String)?
-    var login: OpenAtLogin.State
+    /// Nil until macOS has said.
+    var login: OpenAtLogin.State?
     var crashReports: Bool
     var floating: Bool
     var menuEvents: Bool
@@ -32,12 +33,12 @@ struct SettingsSnapshot {
 
     var fields: [String: Any] {
         var fields: [String: Any] = [
-            "login": login == .on ? "on" : login == .approvalRequired ? "approval" : login == .unavailable ? "unavailable" : "off",
             "crash_reports": crashReports,
             "floating": floating,
             "menu_events": menuEvents,
             "alerts": alerts.fields,
         ]
+        if let login { fields["login"] = login == .on ? "on" : login == .approvalRequired ? "approval" : login == .unavailable ? "unavailable" : "off" }
         if let account { fields["account"] = ["name": account.name, "home": account.home, "mac": mac] }
         if let version { fields["version"] = ["version": version.version, "build": version.build] }
         return fields

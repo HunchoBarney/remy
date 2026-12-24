@@ -13,20 +13,66 @@ final class HomeEventKit {
     private static let hiddenKey = "home.hiddenCalendars"
 
     private let defaults: UserDefaults
-    private let access: Bool
+    private let ask: (@Sendable () -> Access)?
     private var store: EKEventStore?
+
+    /// What Remy may use here.
+    struct Access: Equatable, Sendable {
+        var calendar = false
+        var reminders = false
+
+        @Sendable static func asked() -> Access {
+            Access(calendar: EKEventStore.authorizationStatus(for: .event) == .fullAccess,
+                   reminders: EKEventStore.authorizationStatus(for: .reminder) == .fullAccess)
+        }
+    }
+
+    /// macOS's last answer; nil until the first. It can take a tenth of a second to give one, which held up the window
+    /// when every read asked again, so it's asked off the main thread and kept until `recheck`.
+    private(set) var access: Access?
+    private var asked = 0
+    private var answered = 0
+    private var first: Task<Void, Never>?
 
     /// `access: false` reads as never allowed, so nothing reaches this Mac's
     /// Calendar or Reminders: the harnesses' Home, on stand-in data only.
-    init(defaults: UserDefaults = .standard, access: Bool = true) {
+    init(defaults: UserDefaults = .standard, access: Bool = true, ask: @escaping @Sendable () -> Access = Access.asked) {
         self.defaults = defaults
-        self.access = access
+        self.ask = access ? ask : nil
+        if !access { self.access = Access() }
+    }
+
+    /// Waits for macOS's first answer.
+    func ready() async {
+        guard access == nil else { return }
+        let first = first ?? Task { await recheck() }
+        self.first = first
+        await first.value
+    }
+
+    /// Asks macOS again. An answer to an earlier question never replaces a later one.
+    func recheck() async {
+        guard let ask else { return }
+        asked += 1
+        let turn = asked
+        let answer = await Task.detached(priority: .userInitiated) { ask() }.value
+        guard turn > answered else { return }
+        answered = turn
+        access = answer
+    }
+
+    /// A change he makes before the first answer is in asks for it there and then.
+    private var allowed: Access {
+        if let access { return access }
+        let answer = ask?() ?? Access()
+        access = answer
+        return answer
     }
 
     static func isMac(_ id: String?) -> Bool { id?.hasPrefix(prefix) == true }
 
-    var calendarAllowed: Bool { access && EKEventStore.authorizationStatus(for: .event) == .fullAccess }
-    var remindersAllowed: Bool { access && EKEventStore.authorizationStatus(for: .reminder) == .fullAccess }
+    var calendarAllowed: Bool { allowed.calendar }
+    var remindersAllowed: Bool { allowed.reminders }
 
     /// The store, made only once access is already granted: making it never
     /// prompts, but asking through it would.

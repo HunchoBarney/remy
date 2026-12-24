@@ -14,6 +14,9 @@ import { cantCode, type Agent, type Issue, type IssueState, type RunState, type 
 export { useMinute, useToday } from "@/hooks/use-minute"
 
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
+/** The same faces as pictures of 64 pixels. WebKit draws an SVG's masks and blurs again each time what is around it is drawn, as on every frame while he resizes the window. */
+const small = import.meta.glob<string>("../assets/bots/*.png", { eager: true, import: "default", query: "?url&no-inline" })
+const faceOf = (face: number, size: number) => size > 32 ? faces["../assets/bots/" + face + ".svg"] : small["../assets/bots/" + face + ".png"]
 
 const Plain = ({ size }: { size: number }) => size < 32
   ? <MessageCircle size={size * 0.8} strokeWidth={1.75} className="text-muted-foreground" aria-hidden />
@@ -24,7 +27,7 @@ export function Face({ agent, size = 20, state, className }: { agent?: Pick<Agen
   if (!agent) return <span className={cn("shrink-0 rounded-full border border-dashed border-faint", className)} style={{ width: size, height: size }} />
   return (
     <span className={cn("relative grid shrink-0 place-items-center", agent.paused && "opacity-50 grayscale", className, agent.face < 0 && "[animation:none]")} style={{ width: size, height: size }}>
-      {agent.face < 0 ? <Plain size={size} /> : <img src={faces["../assets/bots/" + agent.face + ".svg"]} width={size} height={size} alt="" draggable={false} />}
+      {agent.face < 0 ? <Plain size={size} /> : <img src={faceOf(agent.face, size)} width={size} height={size} alt="" draggable={false} />}
       {state && state !== "done" && state !== "stopped" && <Dot state={state} className="absolute -right-0.5 -bottom-0.5 shadow-[0_0_0_1.5px_var(--background)]" />}
     </span>
   )
@@ -139,7 +142,7 @@ export function Pick({ label, value, choices, onPick, open, onOpenChange, childr
   return (
     <Popover open={shown} onOpenChange={change}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent align={align} onCloseAutoFocus={(e) => { if (open !== undefined) e.preventDefault() }} className="w-60 p-0" aria-label={label} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <PopoverContent align={align} className="w-60 p-0" aria-label={label} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
         <Command>
           <CommandInput placeholder={label} />
           <CommandList className="max-h-64">

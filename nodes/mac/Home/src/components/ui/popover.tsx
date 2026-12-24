@@ -1,28 +1,25 @@
 "use client"
 
 import * as React from "react"
+import { CursorBack, useCursorBack } from "@/lib/cursor"
 import { cn } from "@/lib/utils"
 import { Popover as PopoverPrimitive } from "radix-ui"
 
 function Popover({
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Root>) {
-  return <PopoverPrimitive.Root data-slot="popover" {...props} />
+  const [root, back] = useCursorBack(props)
+  return (
+    <CursorBack value={back}>
+      <PopoverPrimitive.Root data-slot="popover" {...props} {...root} />
+    </CursorBack>
+  )
 }
 
 function PopoverTrigger({
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Trigger>) {
-  return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
-}
-
-/**
- * Radix gives the focus back to the button a moment after the popover has left the page. If he has opened something else by then,
- * taking the focus from it would close it. A box around the button, like the dialog it's in, can hold the focus meanwhile: that isn't him.
- */
-function focusTaken() {
-  const held = document.activeElement
-  return !!held && held !== document.body && !held.querySelector("[data-slot=popover-trigger]")
+  return <PopoverPrimitive.Trigger data-slot="popover-trigger" data-opener={React.use(CursorBack).id} {...props} />
 }
 
 function PopoverContent({
@@ -32,21 +29,20 @@ function PopoverContent({
   onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+  const back = React.use(CursorBack)
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
         data-slot="popover-content"
         align={align}
         sideOffset={sideOffset}
-        onCloseAutoFocus={(event) => {
-          onCloseAutoFocus?.(event)
-          if (focusTaken()) event.preventDefault()
-        }}
+        onCloseAutoFocus={(event) => { onCloseAutoFocus?.(event); back.late(event) }}
         className={cn(
-          "z-50 flex w-72 origin-(--radix-popover-content-transform-origin) flex-col gap-2.5 rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden duration-120 ease-out-strong data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "z-50 flex w-72 origin-(--radix-popover-content-transform-origin) flex-col gap-2.5 rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden duration-120 ease-out-strong data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:pointer-events-none! data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className
         )}
         {...props}
+        data-over={back.id}
       />
     </PopoverPrimitive.Portal>
   )
