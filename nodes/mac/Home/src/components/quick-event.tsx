@@ -1,24 +1,26 @@
-import { type Ref, useEffect, useMemo, useRef, useState } from "react"
-import { addDays, differenceInCalendarDays, format, startOfDay } from "date-fns"
+import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from "react"
+import { addDays, differenceInCalendarDays, format } from "date-fns"
 import { Plus } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
 import { useCalendar } from "@/components/calendar-provider"
 import { InlineError } from "@/components/inline-error"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { pickCalendar } from "@/lib/card-apply"
 import { calendarAdd, todaySchedule } from "@/lib/calendar-adapt"
-import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
+import { lineOf, notPast, sayKnown, sayWhen, seedOf, type When, whenAsks, whenOf, type WhenWords } from "@/lib/event-when"
+import { lengthSaid } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
 import type { CalendarSource, NewEvent } from "@/bridge/types"
 import type { MailEventDraft } from "@/lib/mail"
 import { useWords } from "@/hooks/use-words"
 import { dialogFields, GuestRow, RepeatRow, selectStyle, tallDialog, TellRow } from "@/components/event-edit"
 import type { Settles } from "@/components/mail/recipients"
-import { dayOf, type EventWords, follow, isDay, SAVE_WAIT_MS, startsOn, takesGuests } from "@/lib/event-edit"
+import { dayOf, type EventWords, follow, isDay, SAVE_WAIT_MS, takesGuests } from "@/lib/event-edit"
 import type { EventChange } from "../../../../../brain/src/event-contract"
 
 const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
@@ -64,6 +66,32 @@ function SharedRows({ line, words, on, disabled, onChange }: { line: Ref<Settles
   </>
 }
 
+const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240, 360, 480]
+const midnight = (day: string) => new Date(`${day}T00:00`)
+/** The fields that say when and where a new event is, filled from his line for him to check or change. */
+function WhenRows({ when, place, saving, onChange, children }: { when: When; place: string; saving?: boolean; onChange: (part: WhenWords & SharedWords) => void; children: ReactNode }) {
+  const { allDay, day, repeat, hour, said, minutes, further, either } = when
+  const lengths = [...new Set([...LENGTHS, minutes, said])].filter((one) => one !== undefined).sort((a, b) => a - b)
+  return <>
+    {either && <Button size="sm" variant="outline" className="-mt-2 justify-self-start rounded-full" disabled={saving} onClick={() => onChange({ flipped: !when.flipped || undefined })}>
+      Make it {format(new Date(`2000-01-01T${either}`), "h:mm a")}
+    </Button>}
+    <div className="grid grid-cols-2 gap-2">
+      <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => onChange({ date: e.target.value, ...(repeat && e.target.value && { repeat: follow(repeat, day, e.target.value) }) })} />
+      {allDay ? <Input type="date" aria-label="Last day" min={day} value={day && further !== undefined ? dayOf(addDays(midnight(day), further).getTime()) : ""} disabled={saving || !day}
+          onChange={e => onChange({ days: e.target.value ? differenceInCalendarDays(midnight(e.target.value), midnight(day)) : undefined })} />
+        : <Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => onChange({ time: e.target.value })} />}
+      <label className="flex h-8 items-center gap-2.5"><Switch size="sm" aria-label="All day" checked={allDay} disabled={saving} onCheckedChange={whole => onChange({ whole })} />All day</label>
+      {allDay ? <span /> : <select aria-label="Duration" className={selectStyle} value={minutes ?? ""} disabled={saving} onChange={e => onChange({ duration: Number(e.target.value) })}>
+        {minutes === undefined && <option value="" disabled>How long?</option>}
+        {lengths.map(m => <option key={m} value={m}>{lengthSaid(m)}</option>)}
+      </select>}
+      <Input aria-label="Place" placeholder="Place" maxLength={500} value={place} disabled={saving} onChange={e => onChange({ where: e.target.value })} />
+      {children}
+    </div>
+  </>
+}
+
 /** The new event he types, the one Remy read in a message, or one drawn on the grid offline, to check and add. */
 export function EventDraft({ place, close, onAdded, draft, drawn }: { place: string; close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent }) {
   const client = useClient()
@@ -74,39 +102,28 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
     return () => { active.current = false }
   }, [])
   const { ready, sources } = todaySchedule(state, clock())
-  const timed = draft?.start !== undefined && !draft.all_day ? { title: draft.title, start: draft.start, end: draft.end !== undefined && draft.end > draft.start ? draft.end : draft.start + 3_600_000 } : undefined
-  const given = drawn ? drawn.title : draft ? draft.start === undefined ? draft.title : `${draft.title} ${format(draft.start, timed ? "MMMM d 'at' h:mm a" : "MMMM d")}` : ""
-  const [mine, keep] = useWords<{ text?: string; date?: string; time?: string; duration?: number; target?: string } & Pick<EventWords, "add" | "typing" | "repeat" | "tell" | "press">>(place)
+  const more = drawn ?? draft
+  const seed = seedOf(more)
+  const given = draft && seed && !seed.all_day ? `${draft.title} ${format(seed.start, "MMMM d 'at' h:mm a")}` : more?.title ?? ""
+  const [mine, keep] = useWords<{ text?: string; target?: string } & WhenWords & Pick<EventWords, "add" | "typing" | "repeat" | "tell" | "press">>(place)
   const change = (part: typeof mine) => { const next = { ...client.words.get<typeof mine>(place), ...part }; keep(Object.values(next).some((value) => value !== undefined) ? next : undefined) }
   const line = useRef<Settles>(null)
-  const { text = given, date, time, duration } = mine ?? {}
+  const [refused, refuse] = useState<string>()
+  const text = mine?.text ?? given
   const [first] = useState(() => drawn?.calendar || pickCalendar(sources)?.id)
   const target = mine?.target ?? first
-  const typed = useMemo(() => parseQuickEvent(text, clock()), [text])
-  // What he drew keeps its time unless the words he types here name another
-  const atDrawn = drawn && text.trim() ? { title: text.trim(), start: drawn.start, end: drawn.end } : undefined
-  const parsed = timed && text === given ? timed : drawn && text === given ? atDrawn : typed ?? atDrawn
-  const base = parsed ?? drawn
-  const allDay = drawn?.all_day
-  const asked = date ?? (base ? format(base.start, "yyyy-MM-dd") : "")
-  // It starts on the first day its repeat falls on, which the window shows before he adds it
-  const { day, repeat } = mine?.repeat && asked ? startsOn(mine.repeat, asked) : { day: asked, repeat: mine?.repeat ?? null }
-  const hour = time ?? (base ? format(base.start, "HH:mm") : "")
-  const start = new Date(`${day}T${hour}`).getTime()
-  const minutes = duration ?? (base ? (base.end - base.start) / 60_000 : 30)
-  // A whole day ends on its last day's midnight, the same one for a single day
-  const end = allDay && Number.isFinite(start) ? addDays(start, differenceInCalendarDays(drawn.end, drawn.start)).getTime() : start + minutes * 60_000
-  // A time he drew himself may be in the past, as on the grid
-  const notPast = (at: number) => at === drawn?.start || (allDay ? at >= startOfDay(clock()).getTime() : at > clock())
-  const validTime = Number.isFinite(start) && Number.isFinite(new Date(end).getTime()) && notPast(start) &&
-    (allDay || Number.isInteger(minutes) && minutes > 0) && format(start, "yyyy-MM-dd'T'HH:mm") === `${day}T${hour}`
-  const ambiguous = validTime && !allDay && (repeatedHour(start) || repeatedHour(end) || new Date(start).getTimezoneOffset() < new Date(end).getTimezoneOffset())
-  const longTitle = parsed && parsed.title.length > 200
+  const read = useMemo(() => lineOf(text, given, seedOf(drawn ?? draft), clock()), [text, given, drawn, draft])
+  const begun = Boolean(seed || text.trim())
+  const when = whenOf(read, mine ?? {})
+  const { allDay, day, repeat, start, end } = when
+  const ask = begun ? whenAsks(when, read.title, clock(), drawn?.start) : drawn ? "Add a title." : "Type what it is and when."
+  const known = begun && sayKnown(read.title, when)
+  const at = mine?.where ?? read.place ?? more?.place ?? ""
   const calendars = sources.filter(c => c.writable)
   const calendar = calendars.find(c => c.id === (target ?? pickCalendar(sources)?.id))
   const labels = calendarLabels(calendars)
   const name = calendar && labels.get(calendar.id)
-  const overlap = [state.calendar, state.calendarGrid].flatMap(c => c?.events ?? [])
+  const overlap = allDay ? undefined : [state.calendar, state.calendarGrid].flatMap(c => c?.events ?? [])
     .find(e => !e.all_day && e.start < end && e.end > start && sources.some(c => c.id === e.calendar))
   const epoch = state.settings?.epoch
   const isCurrent = () => epoch === client.state.settings?.epoch && state.homeGeneration === client.state.homeGeneration
@@ -117,9 +134,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const shared = add.length > 0 || repeat !== null || Boolean(mine?.typing)
   const guests = takesGuests(calendar, state.features)
   const endsEarly = repeat?.until !== undefined && repeat.until < day
-  const canSave = !(shared && !guests) && !endsEarly && ready && parsed && calendar && name && supported && validTime && !ambiguous && !longTitle && !saving
-  const more = drawn ?? draft
-  const when = () => !allDay ? format(start, "EEE, MMM d · h:mm a") : [...new Set([start, end].map(at => format(at, "EEE, MMM d")))].join(" – ")
+  const canSave = !(shared && !guests) && !endsEarly && ready && begun && !ask && calendar && name && supported && !saving
   /** What ends either kind of add: the words are done with, and the window closes on the day it is on. */
   const done = () => {
     keep(undefined)
@@ -143,13 +158,14 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   }
   const save = async () => {
     const current = todaySchedule(client.state, clock())
-    if (!canSave || !current.ready || !notPast(start) || client.state.writing[writeTarget] ||
+    if (!canSave || !current.ready || !notPast(start, allDay, clock(), drawn?.start) || client.state.writing[writeTarget] ||
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
-    if (guests && !line.current?.settle()) return
+    if (guests && !line.current?.settle()) return refuse(client.words.get<typeof mine>(place)?.typing)
     const now = client.words.get<typeof mine>(place)
-    const words = { title: parsed.title, start, end, ...(allDay && { all_day: true }), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }) }
+    const words = { title: read.title, start, end, ...(allDay && { all_day: true }), ...(at.trim() && { place: at.trim() }), ...(more?.notes && { notes: more.notes }) }
     if (now?.add?.length || now?.repeat) return saveShared({ ...now, repeat: repeat ?? undefined, press: now.press ?? crypto.randomUUID() }, words, calendar.id)
-    const event = { ...words, calendar: calendar.id, ...(drawn?.link && { link: drawn.link }) }
+    // The Mac's Calendar counts the day an all-day event ends on, so it ends just before that midnight there
+    const event = { ...words, end: allDay && calendar.id.startsWith("mac:") ? end - 1 : end, calendar: calendar.id, ...(drawn?.link && { link: drawn.link }) }
     const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
     client.refreshCalendar()
@@ -178,7 +194,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
       id: "quick-event",
       onDismiss: () => { revoke() },
       onAutoClose: () => { revoke() },
-      description: `${when()} · ${name}${action ? "" : " · Undo unavailable"}`,
+      description: `${sayWhen(when)} · ${name}${action ? "" : " · Undo unavailable"}`,
       duration: 10_000,
       action,
     })
@@ -191,36 +207,28 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
           onChange={e => {
             const text = e.target.value === given ? undefined : e.target.value
             // An empty title starts over, and what he tried to add before is another event
-            change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, duration: undefined, ...(mine?.press && { press: undefined, add: undefined, typing: undefined, repeat: undefined, tell: undefined }) })
+            change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, flipped: undefined, whole: undefined, days: undefined, duration: undefined, where: undefined, ...(mine?.press && { press: undefined, add: undefined, typing: undefined, repeat: undefined, tell: undefined }) })
             client.clearError(writeTarget)
           }} />
-        <DialogDescription aria-live="polite" className="wrap-anywhere">
-          {!parsed ? drawn ? "Add a title." : "Include a title, day and time." : longTitle ? "Shorten the title to 200 characters." :
-            ambiguous ? "Choose a time outside the repeated hour." : !validTime ? "Choose a future date and time." :
-            allDay ? `${parsed.title} · ${when()} · All day` :
-            `${parsed.title} · ${when()} – ${format(end, day === format(end, "yyyy-MM-dd") ? "h:mm a" : "EEE, MMM d · h:mm a")}`}
+        <DialogDescription aria-live="polite" className="flex flex-col gap-0.5 wrap-anywhere">
+          {known && <span className="text-foreground">{known}</span>}
+          {ask && <span>{ask}</span>}
         </DialogDescription>
-        {base && <div className="grid grid-cols-2 gap-2">
-          <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => change({ date: e.target.value, ...(repeat && e.target.value && { repeat: follow(repeat, day, e.target.value) }) })} />
-          {!allDay && <><Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => change({ time: e.target.value })} />
-          <select aria-label="Duration" className={selectStyle} value={minutes} disabled={saving} onChange={e => change({ duration: Number(e.target.value) })}>
-            {[...new Set([15, 30, 45, 60, 90, 120, minutes, (base.end - base.start) / 60_000])].sort((a, b) => a - b).map(m => <option key={m} value={m}>{m} min</option>)}
-          </select></>}
+        {begun && <WhenRows when={when} place={at} saving={saving} onChange={change}>
           <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => change({ target: e.target.value })}>
             {!calendar && <option value="">Choose calendar</option>}
             {calendars.map(c => <option key={c.id} value={c.id} disabled={!labels.get(c.id)}>{labels.get(c.id) ?? `${c.name || "Unnamed calendar"} (same name as another)`}</option>)}
           </select>
-        </div>}
-        {base && (guests || shared) && <>
+        </WhenRows>}
+        {begun && (guests || shared) && <>
           <SharedRows line={line} words={{ ...mine, repeat: repeat ?? undefined }} on={isDay(day) ? day : dayOf(clock())} disabled={saving} onChange={change} />
-          <InlineError message={!guests ? "Guests and repeats need the Google Calendar account Remy uses. Choose one of its calendars, or take them off." : endsEarly ? "It stops repeating before it starts." : undefined} />
+          <InlineError message={!guests ? "Guests and repeats need the Google Calendar account Remy uses. Choose one of its calendars, or take them off." : endsEarly ? "It stops repeating before it starts." : refused && mine?.typing === refused ? `“${refused}” isn’t an email address.` : undefined} />
         </>}
-        {more?.place && <p className="truncate text-small">{more.place}</p>}
         {more?.notes && <p className="line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">{more.notes}</p>}
       </div>
-      {base && (guests || shared) && <TellRow told={add.map(({ email, name }) => ({ name: name ?? email, email }))} tell={tell} disabled={saving} onChange={(tell) => change({ tell })} />}
-      {base && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
-      {validTime && overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
+      {begun && (guests || shared) && <TellRow told={add.map(({ email, name }) => ({ name: name ?? email, email }))} tell={tell} disabled={saving} onChange={(tell) => change({ tell })} />}
+      {begun && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
+      {overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
       <InlineError message={state.errors[writeTarget]} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost" onClick={() => { if (!saving) keep(undefined) }}>{saving ? "Close" : "Cancel"}</Button></DialogClose>

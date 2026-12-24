@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { parseQuickEvent, repeatedHour } from "./quick-event"
+import { lengthSaid, type Missing, parseQuickEvent, readQuickEvent, repeatedHour } from "./quick-event"
 
 const june = (day: number, hour: number, minute = 0) => new Date(2026, 5, day, hour, minute).getTime()
 const now = june(17, 12)
@@ -64,5 +64,126 @@ describe("Calendar quick add", () => {
     "from Friday at 3pm to Saturday at 9am", "Practice Friday at 3pm to Saturday",
   ])("does not guess a draft for %j", (text) => {
     expect(parseQuickEvent(text, now)).toBeUndefined()
+  })
+})
+
+describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the morning", () => {
+  const dec = (day: number, hour = 0, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
+  const now = dec(24, 9)
+
+  it.each([
+    // Ranges
+    ["Dinner with Priya Saturday 7pm to 9pm at Nopa", "Dinner with Priya", dec(26, 19), dec(26, 21), "Nopa"],
+    ["Dinner Saturday from 7 to 9 at Nopa", "Dinner", dec(26, 19), dec(26, 21), "Nopa"],
+    ["Dinner Friday between 7 and 9pm", "Dinner", dec(25, 19), dec(25, 21)],
+    ["Dinner Dec 26, 7:00 PM – 9:00 PM", "Dinner", dec(26, 19), dec(26, 21)],
+    ["Lunch Friday 11am-1", "Lunch", dec(25, 11), dec(25, 13)],
+    ["Lunch Friday 11 to 1pm", "Lunch", dec(25, 11), dec(25, 13)],
+    ["Lunch 27 Dec 11 to 1pm", "Lunch", dec(27, 11), dec(27, 13)],
+    ["Class Mon 6pm to 7:30", "Class", dec(28, 18), dec(28, 19, 30)],
+    ["Meeting from 3 to 4 on Friday", "Meeting", dec(25, 15), dec(25, 16)],
+    ["Meeting 3-4pm Friday", "Meeting", dec(25, 15), dec(25, 16)],
+    ["Dentist Jan 4 2-3pm", "Dentist", dec(35, 14), dec(35, 15)],
+    ["Trip Dec 28 3pm to Jan 2 11am", "Trip", dec(28, 15), dec(33, 11)],
+    // Places
+    ["Meet Friday 5pm at Gate 5", "Meet", dec(25, 17), dec(25, 17, 30), "Gate 5"],
+    ["Meet Friday 5 to 7pm at 24 Willie Mays Plaza", "Meet", dec(25, 17), dec(25, 19), "24 Willie Mays Plaza"],
+    ["Dentist tomorrow 9am-10am, 450 Sutter St", "Dentist", dec(25, 9), dec(25, 10), "450 Sutter St"],
+    ["Dinner Saturday 7pm at Nopa with Priya for 2 hours", "Dinner with Priya", dec(26, 19), dec(26, 21), "Nopa"],
+    ["Meet at 8 Main St Friday 5pm", "Meet at 8 Main St", dec(25, 17), dec(25, 17, 30)],
+    // Tomorrow, and the day or time said first
+    ["Tomorrow lunch with Sam at 1pm", "Lunch with Sam", dec(25, 13), dec(25, 13, 30)],
+    ["Saturday 7pm dinner with Priya", "Dinner with Priya", dec(26, 19), dec(26, 19, 30)],
+    ["Lunch day after tomorrow at 1", "Lunch", dec(26, 13), dec(26, 13, 30)],
+    ["Pick up Sam at 3 Friday", "Pick up Sam", dec(25, 15), dec(25, 15, 30)],
+    ["Friday report due Monday 3pm", "Friday report due", dec(28, 15), dec(28, 15, 30)],
+    ["Dinner Friday 7", "Dinner", dec(25, 19), dec(25, 19, 30)],
+    ["Book club the 5th at 6pm", "Book club", dec(36, 18), dec(36, 18, 30)],
+    // Noon, midnight, 24-hour and written times
+    ["Lunch tomorrow at noon", "Lunch", dec(25, 12), dec(25, 12, 30)],
+    ["Lunch Friday noon to 2", "Lunch", dec(25, 12), dec(25, 14)],
+    ["Party Friday 8pm to midnight at Sam's house", "Party", dec(25, 20), dec(26), "Sam's house"],
+    ["Party Friday 8pm-12am", "Party", dec(25, 20), dec(26)],
+    ["Call Friday 19:00-21:00", "Call", dec(25, 19), dec(25, 21)],
+    ["Call Dec 28 19-21", "Call", dec(28, 19), dec(28, 21)],
+    ["Meeting Fri 1500", "Meeting", dec(25, 15), dec(25, 15, 30)],
+    ["Dentist 2027-01-04 14:30", "Dentist", dec(35, 14, 30), dec(35, 15)],
+    ["Dentist Jan 4 2:30p", "Dentist", dec(35, 14, 30), dec(35, 15)],
+    ["Dentist Jan 4 @ 2:30pm", "Dentist", dec(35, 14, 30), dec(35, 15)],
+    ["Dentist Jan 4 - 3pm", "Dentist", dec(35, 15), dec(35, 15, 30)],
+    ["Run Saturday 6 in the morning", "Run", dec(26, 6), dec(26, 6, 30)],
+    ["Morning run Saturday at 7", "Morning run", dec(26, 7), dec(26, 7, 30)],
+    // Lengths
+    ["Review Friday at 3pm for an hour", "Review", dec(25, 15), dec(25, 16)],
+    ["Review Friday at 3pm for 1.5 hours", "Review", dec(25, 15), dec(25, 16, 30)],
+    ["Class Friday 3 PM for an hour and a half", "Class", dec(25, 15), dec(25, 16, 30)],
+    ["Study for 2 hours Friday 3pm", "Study", dec(25, 15), dec(25, 17)],
+    ["Vet in 2 hours", "Vet", dec(24, 11), dec(24, 11, 30)],
+    // Past midnight and into the new year
+    ["Shift Friday 10pm to 2am", "Shift", dec(25, 22), dec(26, 2)],
+    ["New Year's Eve party Dec 31 9pm to 1am", "New Year's Eve party", dec(31, 21), dec(32, 1)],
+    ["Flight Dec 31 10pm to Jan 1 2am", "Flight", dec(31, 22), dec(32, 2)],
+    // Numbers and days that belong to the title
+    ["1:1 with Sam Friday 3pm", "1:1 with Sam", dec(25, 15), dec(25, 15, 30)],
+    ["Read 1984 Friday 3pm", "Read 1984", dec(25, 15), dec(25, 15, 30)],
+    ["Dinner for 4 Friday 7pm", "Dinner for 4", dec(25, 19), dec(25, 19, 30)],
+    ["Flight UA 512 Friday 6am", "Flight UA 512", dec(25, 6), dec(25, 6, 30)],
+    ["Call the 24 hour vet Friday 3pm", "Call the 24 hour vet", dec(25, 15), dec(25, 15, 30)],
+    ["Call May Friday 3pm", "Call May", dec(25, 15), dec(25, 15, 30)],
+    ["Movie night Saturday 7:30pm-10pm", "Movie night", dec(26, 19, 30), dec(26, 22)],
+  ] as [string, string, number, number, string?][])("reads %j", (line, title, start, end, place) => {
+    expect(parseQuickEvent(line, now)).toEqual({ title, start, end, ...(place && { place }) })
+  })
+
+  it.each([
+    ["Vacation Dec 28 to Jan 2", "Vacation", 28, 33],
+    ["Holiday from 28th December until 2nd January", "Holiday", 28, 33],
+    ["Conference Jan 5-7", "Conference", 36, 38],
+    ["Conference 1/5 to 1/7", "Conference", 36, 38],
+    ["Trip Mon-Wed", "Trip", 28, 30],
+    ["Trip Monday through Wednesday", "Trip", 28, 30],
+    ["Trip Friday for 3 days", "Trip", 25, 27],
+    ["Offsite Friday all day", "Offsite", 25, 25],
+    ["Offsite all day Friday", "Offsite", 25, 25],
+    ["PTO Friday", "PTO", 25, 25],
+    ["Mom's birthday May 3", "Mom's birthday", 154, 154],
+  ])("reads %j as whole days, ending the midnight after the last", (line, title, first, last) => {
+    expect(parseQuickEvent(line, now)).toEqual({ title, start: dec(first), end: dec(last + 1), all_day: true })
+  })
+
+  it.each<[string, Missing[], { title: string; day?: number; time?: number }]>([
+    ["Party tonight", ["time"], { title: "Party", day: dec(24) }],
+    ["Party Friday midnight", ["time"], { title: "Party", day: dec(25) }],
+    ["Practice Friday 3pm or 5pm", ["time"], { title: "Practice", day: dec(25) }],
+    ["Practice Friday at 25:99", ["time"], { title: "Practice", day: dec(25) }],
+    ["Drinks Fri 6ish", ["time"], { title: "Drinks", day: dec(25) }],
+    ["Meet Friday 5pm at 8", ["time"], { title: "Meet", day: dec(25) }],
+    ["Dentist Friday at 3 PST", ["time"], { title: "Dentist", day: dec(25) }],
+    ["Conference Jan 5 to 7 at 9am", ["time"], { title: "Conference", day: dec(36) }],
+    ["Dinner at 7", ["day"], { title: "Dinner", time: 1140 }],
+    ["Practice February 30 at 3pm", ["day"], { title: "Practice", time: 900 }],
+    ["Lunch Friday Dec 26 1pm", ["day"], { title: "Lunch", time: 780 }],
+    ["Dentist Dec 20 3pm", ["day"], { title: "Dentist", time: 900 }],
+    ["Camping this weekend", ["day", "time"], { title: "Camping" }],
+    ["Call next week", ["day", "time"], { title: "Call" }],
+    ["Christmas", ["day", "time"], { title: "Christmas" }],
+    ["Shift Friday 9pm to 5pm", ["end"], { title: "Shift", day: dec(25), time: 1260 }],
+    ["Trip Jan 5 to Jan 3", ["end"], { title: "Trip", day: dec(36) }],
+    ["Practice every Friday at 3", ["repeat"], { title: "Practice", day: dec(25), time: 900 }],
+    ["Friday 3pm", ["title"], { title: "", day: dec(25), time: 900 }],
+  ])("keeps what %j says and asks only for the rest", (line, missing, kept) => {
+    const read = readQuickEvent(line, now)
+    expect(read).toMatchObject(kept)
+    expect(read.missing).toEqual(missing)
+    expect([read.start, read.end, parseQuickEvent(line, now)].slice(missing[0] === "title" || missing[0] === "repeat" ? 2 : 0).every((one) => one === undefined)).toBe(true)
+  })
+
+  it("says when an hour could be morning or evening", () => {
+    expect(readQuickEvent("Gym Friday at 6", now)).toMatchObject({ time: 1080, either: true, missing: [] })
+    for (const line of ["Gym Friday at 6pm", "Dinner Friday at 8", "Breakfast Friday at 7", "Gym Friday 18:00"]) expect(readQuickEvent(line, now).either).toBeUndefined()
+  })
+
+  it("says a length the way he would", () => {
+    expect([15, 60, 90, 480, 1440, 7080].map(lengthSaid)).toEqual(["15 min", "1 hr", "1 hr 30 min", "8 hr", "1 day", "4 days 22 hr"])
   })
 })
