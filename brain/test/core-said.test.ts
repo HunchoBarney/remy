@@ -132,6 +132,43 @@ test("stop ends the work in the conversation he is looking at and says which, an
   await it.ended(there);
 });
 
+test("a Stop he says after asking a lot at once still stops the work, in a conversation and everywhere", async (t) => {
+  let running = 0;
+  const { it, looks, speak } = await talking(t, () => { running++; return new Promise<Item>(() => {}); });
+  const [here, there] = [(await it.change({ op: "thread.create", text: "Research bikes" })).made, (await it.change({ op: "thread.create", text: "Plan dinner" })).made];
+  await it.until(() => running === 2, "both to run");
+  await looks(here);
+  const { storage } = it.home.ctx;
+  await storage.put("rateBuckets", { ...await storage.get("rateBuckets"), request: { tokens: 0, at: Date.now() + 3600_000 } });
+  assert.equal((await speak("Add a red one")).text, "Too many requests at once. Try again in a moment.");
+  assert.match((await speak("Stop")).text, /^Stopp(ing|ed) “Research bikes”\.$/);
+  await it.ended(here);
+  assert.equal(it.object("thread", there).state, "running");
+  assert.match((await speak("Stop everything")).text, /Plan dinner/);
+  await it.ended(there);
+});
+
+for (const words of ["Stop, Remy.", "Um, stop it now.", "Stop. Stop!", "Can you stop?", "Stop working on that, please."]) {
+  test(`"${words}" stops the work he is looking at`, async (t) => {
+    let running = 0;
+    const { it, looks, speak } = await talking(t, () => { running++; return new Promise<Item>(() => {}); });
+    const here = (await it.change({ op: "thread.create", text: "Research bikes" })).made;
+    await it.until(() => running === 1, "it to run");
+    await looks(here);
+    assert.match((await speak(words)).text, /^Stopp(ing|ed) “Research bikes”\.$/);
+    await it.ended(here);
+  });
+}
+
+test("a request that only begins like a stop is held to the limit on requests", async (t) => {
+  const { it, looks, speak } = await talking(t, () => say("Here it is."));
+  await looks(null);
+  const { storage } = it.home.ctx;
+  await storage.put("rateBuckets", { ...await storage.get("rateBuckets"), request: { tokens: 0, at: Date.now() + 3600_000 } });
+  assert.equal((await speak("Don't call Rome boring and write me an essay about its history")).text, "Too many requests at once. Try again in a moment.");
+  assert.equal(it.asks.length, 0);
+});
+
 test("work that takes long goes on, and he is told so before the microphone closes", async (t) => {
   let release: (() => void) | undefined;
   const { it } = await talking(t, async () => { await new Promise<void>((resolve) => { release = resolve; }); return say("Here it is."); });

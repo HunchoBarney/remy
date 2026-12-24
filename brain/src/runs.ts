@@ -212,8 +212,21 @@ const CALLS = /\b(?:hang\s+up|(?:phone\s+)?calls?|calling|phone|phoning|ring|rin
 const NOT_CALLING = /\b(?:stop|quit|cancel|end|kill|abort|halt|drop|not|no\s+need|never\s?mind)\b|n['’]?t\b/i;
 /** Whether a message is about stopping calls or asks about stopping, whatever it means. */
 export const speaksOfCalls = (text: string) => (CALLS.test(text) && (NOT_CALLING.test(text) || /\bhang\s+up\b/i.test(text))) || (text.includes("?") && STOP.test(text.trim()));
+/**
+ * How people say just that out loud: "um, can you stop", "stop it now, Remy", "stop, stop", "stop working on that". After
+ * a yes only a bare "stop" counts: "Yes, stop it" and "Yes, forget it" can answer a question about doing just that. So
+ * can "Can you cancel it?", so only "stop", "never mind" and "forget it" are taken this widely.
+ */
+const SPOKEN_STOP = (() => {
+  const words = "ok(?:ay)?|alright|all right|so|hey|remy|please|wait|no|oh|um+|uh+|just|actually|(?:can|could|would|will) you|i (?:want|need) you to";
+  const stop = "(?:stop(?: (?:it|that|this|that one|this one|the agent|the task|what you(?:'re| are) doing|working(?: on (?:it|that|this))?))?|never ?mind(?: (?:it|that|this))?|forget (?:it|that))";
+  const after = "now|right now|please|remy|thanks|thank you";
+  return new RegExp(`^(?:(?:(?:${words}) )*${stop}(?: (?:${stop}|${after}))*|(?:(?:${words}|yes|yeah) )*stop(?: (?:stop|${after}))*)$`, "i");
+})();
 /** Just "stop" or "never mind", with nothing it names. */
 export const stopsThis = (text: string) => {
+  if (text.length > 200) return false;
+  if (SPOKEN_STOP.test(text.replace(/’/g, "'").replace(/[\s,.!?…]+/g, " ").trim())) return true;
   const stop = text.includes("?") ? null : STOP.exec(text.trim().replace(/[.!]+$/, ""));
   return stop !== null && THIS.test((stop[1] ?? stop[2] ?? "").replace(/^[\s,]+/, ""));
 };
@@ -1013,6 +1026,7 @@ export const startsAnswer = (text: string) => {
 export function declines(text: string, running: Addressable[], sending: boolean): boolean {
   const said = words(text.trim().replace(REQUEST_PREFIX, "")).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
   if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return sending || !/\bsend\b/.test(said);
+  if (stopsThis(text)) return true;
   const stop = STOP.exec(said);
   if (!stop) return false;
   const [target, ...exclusions] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
@@ -1374,6 +1388,7 @@ export function control(text: string, running: Addressable[], answering = false,
   const command = !answering && !approval ? correctedCommand(said) : said;
   const negated = correction && NEGATED.exec(command);
   if (negated && STOP.test(negated[1])) return { kind: "keep" };
+  if (stopsThis(said)) return answering ? undefined : { kind: "stop", runs: [runs[0].id] };
   const stop = STOP.exec(command);
   if (stop) {
     const rest = (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
