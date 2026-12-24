@@ -2321,3 +2321,25 @@ it("shows what he said and answered elsewhere when he opens a conversation he le
   h.source.open(id)
   expect(said(h.source.entries(id))).toEqual(["Fix the login", "request", "You said yes: Publish it", "Use the new form"])
 })
+
+it("keeps the words when a run ends in a frame that shows a line before it was lost", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login"), run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.source.open(id)
+  h.core.live({ log: id, run: run.id, from: 0, text: "It’s in " })
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "It’s in "]))
+  h.mac.online = false
+  h.core.change((work) => work.say(id, "Thanks", "me"))
+  await settle()
+  h.mac.online = true
+  const seen: ReturnType<typeof said>[] = []
+  h.source.subscribe(() => { seen.push(said(h.source.entries(id))) })
+  h.hold()
+  h.core.change((work) => { work.say(id, "It’s in the form.", "agent", run); work.moveRun(run.id, "done") })
+  await settle()
+  h.release()
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "Thanks", "It’s in the form."]))
+  expect(seen.filter((lines) => !lines!.some((line) => line!.startsWith("It’s in ")))).toEqual([])
+})
