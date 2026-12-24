@@ -1,21 +1,18 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { createServer as createSocket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startGitHub } from "./code/github.mjs"
 import { setClock } from "./lib/clock.mjs"
-import { cache, from, install, repo, startCloud, wranglerRequire } from "./lib/cloud.mjs"
+import { cache, from, holdAddress, install, repo, startCloud, wranglerRequire } from "./lib/cloud.mjs"
 import { ME, macPlanner } from "./lib/life.mjs"
 import { Mac } from "./lib/mac.mjs"
 import { makeModel } from "./lib/model.mjs"
 import { makeLive, makeTwilio } from "./lib/phone.mjs"
 import { makeServices } from "./lib/services.mjs"
 import { makeWhoop } from "./lib/whoop.mjs"
-
-const freePort = () => new Promise((done) => { const server = createSocket().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)) }) })
 
 export function buildHome() {
   install()
@@ -62,12 +59,12 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(cache, "home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(cache, "home") : buildHome())
   const model = makeModel({ file: join(dir, "model.jsonl"), ...modelOptions })
-  const cloudPort = await freePort()
-  const cloudURL = "http://127.0.0.1:" + cloudPort
+  const address = await holdAddress()
+  const cloudURL = address.url
   const phone = phoneOptions && await startPhone(cloudURL, phoneOptions === true ? {} : phoneOptions, log)
   const whoop = whoopOn ? makeWhoop(cloudURL) : undefined
   const services = await makeServices({ model, phone, whoop, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
-  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...phone?.brainVars, ...whoop?.brainVars, ...brainVars }, keysVars: { ...(phone ? { PHONE_LIVE: "on", LIVE_PER_MINUTE: "60" } : {}), ...keysVars }, phone: Boolean(phone) })
+  const cloud = await startCloud({ dir: join(dir, "cloud"), address, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...phone?.brainVars, ...whoop?.brainVars, ...brainVars }, keysVars: { ...(phone ? { PHONE_LIVE: "on", LIVE_PER_MINUTE: "60" } : {}), ...keysVars }, phone: Boolean(phone) })
   const web = createServer(services.browser)
   await new Promise((done) => web.listen(0, "127.0.0.1", done))
   const webURL = "http://127.0.0.1:" + web.address().port
