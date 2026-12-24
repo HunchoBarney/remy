@@ -150,9 +150,10 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const latest = () => { const el = log.current; if (el) el.scrollTop = el.scrollHeight; following.current = true; setBelow(false) }
   useLayoutEffect(() => { if (following.current) latest(); else setBelow(true) }, [entries, thread?.state, thread?.step, pane])
   const atEnd = () => { const el = log.current; return Boolean(el?.clientHeight) && el!.scrollHeight - el!.scrollTop - el!.clientHeight < 40 }
+  const gone = !thread
   // A taller window can show the end without a scroll.
-  useLayoutEffect(() => log.current ? onResize(log.current, () => { if (atEnd()) { following.current = true; setBelow(false) } }) : undefined, [!thread])
-  if (!thread) return <div className="grid h-full place-items-center text-body text-muted-foreground"><span>This chat is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "home", page: "new" })}>New chat</Button></span></div>
+  useLayoutEffect(() => log.current ? onResize(log.current, () => { if (atEnd()) { following.current = true; setBelow(false) } }) : undefined, [gone])
+  if (gone) return <div className="grid h-full place-items-center text-body text-muted-foreground"><span>This chat is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "home", page: "new" })}>New chat</Button></span></div>
 
   const agent = agentOf(work, thread.agent)
   const project = work.projects.find((p) => p.id === thread.project)
