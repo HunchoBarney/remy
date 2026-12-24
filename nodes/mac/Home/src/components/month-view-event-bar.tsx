@@ -18,6 +18,7 @@ import {
 import {
   getEventLabel,
   isDeclinedByViewer,
+  MONTH_EVENT_HEIGHT,
   resolveEventColorStyle,
 } from "@/lib/event-utils";
 import type { CalendarEvent } from "./calendar-types";
@@ -161,7 +162,7 @@ export function MonthViewEventBar({
       onMouseMove={handleBarMouseMove}
       onKeyDown={handleKeyDown}
       className={cn(
-        "relative h-5 flex items-center overflow-hidden",
+        "relative flex items-center overflow-hidden",
         "cursor-default select-none",
         "focus:outline-none",
         EVENT_FOCUS_RING_CLASS,
@@ -175,7 +176,7 @@ export function MonthViewEventBar({
         isGhost && "opacity-30 pointer-events-none",
         className,
       )}
-      style={colorStyle}
+      style={{ ...colorStyle, height: MONTH_EVENT_HEIGHT }}
     >
       {/* Solid background layer to prevent transparency bleed-through */}
       <div

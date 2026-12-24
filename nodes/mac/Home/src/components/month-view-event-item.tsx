@@ -17,6 +17,7 @@ import {
   formatTime,
   getEventLabel,
   isDeclinedByViewer,
+  MONTH_EVENT_HEIGHT,
   resolveEventColorStyle,
 } from "@/lib/event-utils";
 import type { CalendarEvent } from "./calendar-types";
@@ -121,7 +122,7 @@ export function MonthViewEventItem({
       onPointerDown={handlePointerDown}
       onKeyDown={handleKeyDown}
       className={cn(
-        "h-5 flex items-center overflow-hidden rounded-sm",
+        "shrink-0 flex items-center overflow-hidden rounded-sm",
         "cursor-default select-none",
         "hover:bg-accent",
         "focus:outline-none",
@@ -133,7 +134,7 @@ export function MonthViewEventItem({
         isGhost && "opacity-30 pointer-events-none",
         className,
       )}
-      style={colorStyle}
+      style={{ ...colorStyle, height: MONTH_EVENT_HEIGHT }}
     >
       {/* Colored left border, kept as a gap when declined */}
       <div

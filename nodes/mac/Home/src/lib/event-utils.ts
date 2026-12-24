@@ -914,17 +914,23 @@ export function calculateAllDayEventRows(
 /** Week rows the month view shows at once */
 export const MONTH_VIEW_ROWS = 6;
 
-/** Height of a single event row in the month grid (px): h-5 (20px) + gap-px (1px) */
-export const MONTH_EVENT_ROW_HEIGHT = 21;
+/** Height of an event, a bar and "N more" in the month grid (px), drawn and laid out */
+export const MONTH_EVENT_HEIGHT = 16;
 
-/** Height consumed by the day number header inside each cell (px) */
-const MONTH_DAY_HEADER_HEIGHT = 28;
+/** Space between two rows in a month cell (px) */
+export const MONTH_EVENT_GAP = 1;
+
+/** Height of the day number's line in a month cell (px) */
+export const MONTH_DAY_HEADER_HEIGHT = 23;
+
+/** Space under a month cell's last row (px) */
+export const MONTH_CELL_PADDING_BOTTOM = 2;
+
+/** Bottom border of a month cell (px) */
+const MONTH_CELL_BORDER = 1;
 
 /** Minimum visible event slots per month cell (just "+N more" at smallest) */
 const MIN_MONTH_SLOTS = 1;
-
-/** Maximum visible event slots per month cell (matches Notion Calendar) */
-const MAX_MONTH_SLOTS = 6;
 
 /**
  * One week row inside the month grid.
@@ -1056,15 +1062,14 @@ export function generateWeekRow(
 }
 
 /**
- * Returns the number of visible event slots for a month cell given its
- * pixel height.
- *
- * Clamped to [`MIN_MONTH_SLOTS`, `MAX_MONTH_SLOTS`].
+ * Returns how many rows fit in a month cell of the given pixel height, at
+ * least `MIN_MONTH_SLOTS`.
  */
 export function getMonthSlotCount(cellHeight: number): number {
-  const usable = cellHeight - MONTH_DAY_HEADER_HEIGHT;
-  const raw = Math.floor(usable / MONTH_EVENT_ROW_HEIGHT);
-  return Math.max(MIN_MONTH_SLOTS, Math.min(MAX_MONTH_SLOTS, raw));
+  const usable = cellHeight - MONTH_DAY_HEADER_HEIGHT - MONTH_CELL_PADDING_BOTTOM - MONTH_CELL_BORDER;
+  // The last row has no gap after it
+  const rows = Math.floor((usable + MONTH_EVENT_GAP) / (MONTH_EVENT_HEIGHT + MONTH_EVENT_GAP));
+  return Math.max(MIN_MONTH_SLOTS, rows);
 }
 
 /**
@@ -1261,7 +1266,7 @@ export function calculateMonthCellLayout(
       const remainingSlots = maxSlots - usedSlots;
       const timedEvents = timedByCol[col];
 
-      if (timedEvents.length < remainingSlots) {
+      if (timedEvents.length <= remainingSlots) {
         for (const ev of timedEvents) {
           eventSlots.push({ type: "event-item", event: ev });
         }
