@@ -39,7 +39,7 @@ function Questions({ place, questions, only, answer, after }: { place: string; q
         <fieldset key={q.id}>
           {q.text !== only && <legend className="mb-1.5 text-body text-pretty">{q.text}</legend>}
           <div className="flex flex-wrap items-center gap-1.5">
-            {q.options?.map((o, i) => <Button key={o} type="button" size="sm" variant={quick ? (i ? "pill" : "default") : answers[q.id].includes(o) ? "default" : "pill"} aria-pressed={quick ? undefined : answers[q.id].includes(o)} className="h-auto min-h-[26px] max-w-full rounded-full px-3 py-1 text-left whitespace-normal" onClick={() => pick(q, o)}>{o}</Button>)}
+            {q.options?.map((o, i) => <Button key={o} type="button" size="sm" variant={quick ? (i ? "pill" : "default") : answers[q.id].includes(o) ? "default" : "pill"} aria-pressed={quick ? undefined : answers[q.id].includes(o)} className="h-auto min-h-[26px] max-w-full rounded-full px-3 py-1 text-left whitespace-normal" onClick={(e) => { if (!quick || e.detail < 2) pick(q, o) }}>{o}</Button>)}
             {own(q) && <input aria-label={q.options ? "Something else" : q.text} placeholder={q.options ? "Something else" : "Your answer"} value={typed[q.id] ?? ""} onChange={(e) => setFilled({ chosen, typed: { ...typed, [q.id]: e.target.value } })} className={field} />}
             {quick && !Object.values(typed).some((t) => t.trim()) && after}
           </div>
@@ -78,7 +78,7 @@ export function useRequestCards(requests: Request[], route: Route, className = "
 }
 
 /** One "needs you", the same card in Inbox, Home and the conversation that asked. */
-export function RequestCard({ request, route, inThread }: { request: Request } & ({ route: Route; inThread?: boolean } | { route?: undefined; inThread: true })) {
+export function RequestCard({ request, route, inThread, bare }: { request: Request; /** Inside a block that already says who asks. */ bare?: boolean } & ({ route: Route; inThread?: boolean } | { route?: undefined; inThread: true })) {
   const work = useWork()
   const { run, edit } = useStore()
   const { words } = useClient()
@@ -88,13 +88,13 @@ export function RequestCard({ request, route, inThread }: { request: Request } &
   const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
   const open: ReactNode = !inThread && thread && <Button type="button" size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.open(thread)}>Open</Button>
   return (
-    <article aria-label={request.title} className="rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
-      <div className="flex items-center gap-2 text-small text-muted-foreground">
+    <article aria-label={request.title} className={cn(!bare && "rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]")}>
+      {!bare && <div className="flex items-center gap-2 text-small text-muted-foreground">
         <BotFace agent={agent} size={18} />
         <span className="font-medium text-foreground">{agent?.name}</span>
         {!inThread && thread && <button className="min-w-0 truncate rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => route.open(thread)}>{thread.title}</button>}
         <span className="ml-auto shrink-0 tabular">{ago(request.at, now)}</span>
-      </div>
+      </div>}
       <p className="mt-1.5 text-body font-medium text-pretty">{request.title}</p>
       {request.detail && <p className={cn("mt-1 text-body text-pretty text-muted-foreground", request.kind === "send" && "rounded-lg bg-muted/60 px-2.5 py-1.5 text-foreground/85", request.kind === "command" && "font-mono text-small wrap-anywhere")}>{request.detail}</p>}
       {request.mail ? <RequestMail request={request} /> : !!request.facts?.length && <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-2.5 py-2 text-body">{request.facts.map((f, i) => <div key={i} className="contents"><dt className="text-muted-foreground">{f.label}</dt><dd className={cn("max-h-48 overflow-y-auto whitespace-pre-wrap wrap-anywhere", request.kind === "command" && "font-mono text-small")}>{f.value}</dd></div>)}</dl>}
