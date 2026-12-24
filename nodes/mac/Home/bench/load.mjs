@@ -151,7 +151,9 @@ const scenarios = {
   "bots": view("Bots", (page) => page.getByText("Brief writer").first().waitFor({ timeout: 5000 })),
 }
 const hiddenGuard = ["idle-hidden", "notes-graph-hidden"]
-const guarded = [...hiddenGuard, "idle-reduce-motion", "idle-still"]
+// A screen full of bots at work: only what he can see moves, and a list of them moves as one picture.
+const busyGuard = { "use-next-idle": "idle", "use-next-goal-quiet": "quiet" }
+const guarded = [...hiddenGuard, "idle-reduce-motion", "idle-still", ...Object.keys(busyGuard)]
 scenarios["notes-graph-hidden"] = async (page, measure) => {
   await nav(page, "Notes & Memory"); await page.getByRole("tab", { name: "Memory" }).click().catch(() => {})
   // Past the 15 s answer timer each request Notes sent on opening sets (client.ts ANSWER_MS): those are one-offs.
@@ -224,6 +226,8 @@ const use = {
   "use-now-resize": resizing(["Home", "Mail", "Calendar", "Notes & Memory", "Settings"]),
   "use-next-resize": resizing(["Home", "Mail", "Create", "Bots", "Calendar", "Notes", "Settings"]),
   "use-next-switch": switching(["Mail", "Create", "Bots", "Calendar", "Notes", "Settings", "Home"]),
+  // Home at rest in the new app, while 24 bots are at work.
+  "use-next-idle": async (_page, measure) => ({ idle: await measure("idle", undefined, 6000) }),
   "use-next-mail": mailScroll,
   "use-next-type": async (page, measure) => { await openChat(page); return { type: await measure("type", typing(page, page.getByRole("combobox", { name: "Reply" }).or(page.getByRole("textbox", { name: "Reply" })).first()), 0) } },
   "use-next-answer": async (page, measure) => {
@@ -428,6 +432,10 @@ if (guard) {
   for (const r of results["chromium idle-reduce-motion"] ?? []) {
     const w = r.idle
     if (w.rafPerSec > budget.reduceMotionFramesPerSec || w.infinite > 0) problems.push("Reduce Motion: " + w.rafPerSec + " frames/s (budget " + budget.reduceMotionFramesPerSec + ") and " + w.infinite + " endless animations (" + w.infiniteNames.join(", ") + ") while idle: " + JSON.stringify(w.top))
+  }
+  for (const [name, at] of Object.entries(busyGuard)) for (const r of results["chromium " + name] ?? []) {
+    const w = r[at]
+    if (w.infinite > budget.busyEndlessAnimations) problems.push(name + ": " + w.infinite + " endless animations at once with bots at work (budget " + budget.busyEndlessAnimations + "): " + w.infiniteNames.join(", "))
   }
   if (problems.length) { console.error("\nResource budget failed:\n- " + problems.join("\n- ")); failed = true }
   else console.error("\nResource budget passed.")

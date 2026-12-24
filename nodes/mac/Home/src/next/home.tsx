@@ -8,6 +8,7 @@ import { inboxItems } from "@/lib/inbox"
 import { useMailFallback } from "@/lib/mail-fallback"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
+import { outOfView } from "@/lib/out-of-view"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Home, type OwnToDo } from "@/views/home"
 import { Inbox } from "@/views/inbox"
@@ -139,7 +140,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
       decided={requests.length + waiting}
       decisions={cards}
       working={running.length ? running.map((t) => (
-        <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button key={t.id} ref={outOfView} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
           <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />
           <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><TextShimmer as="span" duration={2} className="block truncate text-small">{t.step ?? "Working"}</TextShimmer></span>
           {t.started_at && <Since from={t.started_at} />}

@@ -134,9 +134,15 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const opener = useRef<HTMLElement>(undefined)
   const log = useRef<HTMLDivElement>(null)
   const following = useRef(true)
+  // Where he was reading. The lines go while he is in another area and are read again when he is back.
+  const at = useRef(0)
   const [below, setBelow] = useState(false)
   const latest = () => { const el = log.current; if (el) el.scrollTop = el.scrollHeight; following.current = true; setBelow(false) }
-  useLayoutEffect(() => { if (following.current) latest(); else setBelow(true) }, [entries, thread?.state, thread?.step, pane])
+  useLayoutEffect(() => {
+    if (following.current) return latest()
+    if (log.current && !log.current.scrollTop) log.current.scrollTop = at.current
+    setBelow(true)
+  }, [entries, thread?.state, thread?.step, pane])
   if (!thread) return <div className="grid h-full place-items-center text-body text-muted-foreground"><span>This chat is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "home", page: "new" })}>New chat</Button></span></div>
 
   const agent = agentOf(work, thread.agent)
@@ -182,7 +188,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             </div>
           </header>
           <div className="relative min-h-0 flex-1">
-            <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
+            <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { if (el.scrollHeight <= el.clientHeight) return; at.current = el.scrollTop; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className={cn("mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4", onlyRemy(thread, entries) && "talk-remy")}>
                 {more && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!said ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : said.map((entry, i) => {

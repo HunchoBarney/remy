@@ -466,10 +466,14 @@ select {
   animation: text-shimmer 2s steps(48) infinite;
 }
 
-/* Endless shimmers repaint on every step, about 24 a second rather than every frame: they hold still while the window is hidden or in the background (use-awake.ts). */
+/* Endless shimmers repaint on every step, about 24 a second rather than every frame: they hold still while the window is hidden or in the background (use-awake.ts), and stop while they are scrolled out of view (out-of-view.ts). */
 :root[data-asleep] .agent-progress-loading-text,
 :root[data-asleep] .text-shimmer {
   animation-play-state: paused;
+}
+.agent-progress-loading-text[data-out],
+.text-shimmer[data-out] {
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

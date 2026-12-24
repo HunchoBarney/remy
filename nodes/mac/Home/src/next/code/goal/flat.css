@@ -9,5 +9,6 @@
 .goal-works { animation: goal-works 1.4s steps(12) infinite; }
 .goal-rings { animation: goal-rings 1.4s steps(12) infinite; }
 .goal-rings rect { transition: transform 0.3s cubic-bezier(0.23, 1, 0.32, 1); }
-.goal-works[data-out], :root[data-asleep] :is(.goal-works, .goal-rings) { animation-play-state: paused; }
+:root[data-asleep] :is(.goal-works, .goal-rings) { animation-play-state: paused; }
+.goal-works[data-out] { animation: none; }
 @media (prefers-reduced-motion: reduce) { .goal-works, .goal-rings { animation: none; } .goal-rings rect { transition: none; } }

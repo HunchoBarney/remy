@@ -7,6 +7,7 @@ import { quick } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 import type { Entry, IssueState } from "@/work/model"
 import { useBox, useBoxWords } from "../../ask"
+import { outOfView } from "@/lib/out-of-view"
 import { Since } from "../../bits"
 import { PullIcon, pullState } from "../../pane"
 import { ShortlistCard } from "../../shortlist"
@@ -16,14 +17,6 @@ import "./flat.css"
 const ring = { viewBox: "0 0 12 12", className: "size-3 text-blue", role: "img", "aria-label": "Working", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" } as const
 const track = <circle cx="6" cy="6" r="4.4" opacity="0.28" />
 const ARC = "M6 1.6 A4.4 4.4 0 0 1 10.4 6"
-let watch: IntersectionObserver | undefined
-/** Marks what is scrolled out of view, so it can rest there. */
-const outOfView = (el: Element | null) => {
-  if (!el || typeof IntersectionObserver === "undefined") return
-  const seen = watch ??= new IntersectionObserver((all) => all.forEach((one) => one.target.toggleAttribute("data-out", !one.isIntersecting)))
-  seen.observe(el)
-  return () => seen.unobserve(el)
-}
 /** A thin ring going round while something works. */
 const Works = () => <svg ref={outOfView} {...ring} className={cn(ring.className, "goal-works")}>{track}<path d={ARC} /></svg>
 
@@ -154,9 +147,15 @@ function Steps({ entry, open }: { entry: Steps; open?: boolean }) {
 export function Follow({ stamp, earlier, className, label, children }: { stamp: unknown; earlier?: () => Promise<unknown>; className?: string; label: string; children: ReactNode }) {
   const list = useRef<HTMLDivElement>(null)
   const near = useRef(true)
+  // Where he was reading. The lines go while he is in another area and are read again when he is back.
+  const at = useRef(0)
   const [below, setBelow] = useState(false)
   const latest = () => { const box = list.current; if (box) box.scrollTop = box.scrollHeight; near.current = true; setBelow(false) }
-  useLayoutEffect(() => { if (near.current) latest(); else setBelow(true) }, [stamp])
+  useLayoutEffect(() => {
+    if (near.current) return latest()
+    if (!list.current!.scrollTop) list.current!.scrollTop = at.current
+    setBelow(true)
+  }, [stamp])
   const back = async () => {
     const box = list.current!, from = box.scrollHeight - box.scrollTop
     near.current = false
@@ -165,7 +164,7 @@ export function Follow({ stamp, earlier, className, label, children }: { stamp: 
   }
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={list} role="log" aria-label={label} tabIndex={0} onScroll={({ currentTarget: b }) => { near.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40; if (near.current) setBelow(false) }} className={cn("h-full overflow-y-auto outline-none [overflow-anchor:none]", className)}>
+      <div ref={list} role="log" aria-label={label} tabIndex={0} onScroll={({ currentTarget: b }) => { if (b.scrollHeight <= b.clientHeight) return; at.current = b.scrollTop; near.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40; if (near.current) setBelow(false) }} className={cn("h-full overflow-y-auto outline-none [overflow-anchor:none]", className)}>
         {earlier && <button className={cn(quiet, "mx-auto flex text-muted-foreground")} onClick={() => void back()}>Earlier</button>}
         {children}
       </div>
