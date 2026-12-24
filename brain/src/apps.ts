@@ -119,9 +119,14 @@ export interface AppAction {
   tool: string; arguments: Record<string, unknown>; account?: AccountRoute;
   /** On a reply: the messages its conversation had when he was asked. */
   seen?: string[];
+  /** On a reply in Chat: when he was asked. Any mail that came later isn't covered by his yes until he's shown it, in `seen`. */
+  asked?: number;
   /** The connections its words may have come from, as the record names them (src/did.ts). It never chooses where the action goes. */
   from?: string[];
 }
+
+/** Gmail's reply action quotes the newest message in the conversation, whichever that is by then. */
+export const repliesByMail = (action: AppAction) => action.tool === "GMAIL_REPLY_TO_THREAD";
 
 /** One thing Remy did, as the Home window's Activity shows it; a later push with the same id updates it. */
 export interface ActivityItem {

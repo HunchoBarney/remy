@@ -70,6 +70,40 @@ it("puts a message on its way back in its box if the window closes first, and se
   expect(next.of("mail.send").at(-1)).toMatchObject({ compose: { key: "k1", text: words.text } })
 })
 
+it("brings a reply held for a newer message back held, whether the window closed before or after he was told, and never sends it by itself", async () => {
+  const reply: Composer = { ...words, kind: "reply", thread: "a", shown: ["a-1"] }
+  const compose = { key: "k1", account: "work", to: words.to, subject: words.subject, text: words.text, thread: "a", shown: ["a-1"] }
+  const held = { key: "k1", state: "failed" as const, thread: "a", error: "Priya wrote after you opened this", compose }
+  const first = open()
+  first.desk.composer("k1", reply)
+  first.desk.submit("k1")
+  for (const _ of ["before he was told", "after"]) {
+    const next = open()
+    await next.outbox([], held)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(next.composers()).toEqual({})
+    expect(next.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "failed", error: "Priya wrote after you opened this" }])
+    next.desk.sendAgain("k1")
+    const message = { id: "a-1", labels: ["INBOX"], from: { name: "Priya", email: "priya@example.com" }, to: [], cc: [], at: NOW, snippet: "", files: [] }
+    await next.say("mail.thread", { type: "mail.thread", thread: { account: "work", id: "a", subject: words.subject, labels: ["INBOX"], messages: [message, { ...message, id: "a-2" }], seen: ["a-1", "a-2"] } })
+    expect(next.of("mail.send")).toEqual([])
+    next.desk.go({ account: "work", id: "a" })
+    next.desk.sendAgain("k1")
+    expect(next.of("mail.send")).toMatchObject([{ compose: { key: "k1", text: words.text, shown: ["a-1", "a-2"] } }])
+  }
+})
+
+it("says what was on screen when he began a reply that comes back in its box", async () => {
+  const first = open()
+  first.desk.composer("k1", { ...words, kind: "reply", thread: "a", shown: ["a-1"] })
+  first.desk.submit("k1")
+  const next = open()
+  expect(next.of("mail.send")).toEqual([])
+  next.desk.submit("k1")
+  await flush()
+  expect(next.of("mail.send").at(-1)).toMatchObject({ compose: { key: "k1", thread: "a", shown: ["a-1"] } })
+})
+
 it("sends it as a new one when he changed it", async () => {
   const first = open()
   first.desk.composer("k1", words)

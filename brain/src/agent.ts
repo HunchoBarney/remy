@@ -2,7 +2,7 @@ import {
   Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, system, tool, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
-import { type ActivityItem, type App, type AppAction, type Apps, receipt, settle } from "./apps.ts";
+import { type ActivityItem, type App, type AppAction, type Apps, receipt, repliesByMail, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import { safeSchema, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import { jcs } from "./approval-keys.ts";
@@ -259,6 +259,10 @@ export class Turn {
   learning = true;
   /** Runs an approved action the home does itself, such as deleting one of Remy's own events; undefined for an app's own action. */
   local?: (action: AppAction) => Promise<{ ok: boolean; text: string }> | undefined;
+  /** Notes the mail this turn has read, so a reply is asked for against what was read. */
+  readMail?: (raws: unknown[]) => void;
+  /** What to ask him instead when the reply he said yes to can't go yet, because someone has written since. */
+  heldReply?: (action: AppAction) => Promise<{ text: string; question: string; app: string; newer: unknown[]; /** Another question is already up. */ busy: boolean } | undefined>;
   /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */
   receipted?: (action: AppAction) => boolean;
 
@@ -890,6 +894,16 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         }
         if (action) {
           turn.pending = turn.pendingToken = undefined;
+          if (repliesByMail(action)) {
+            const held = await turn.heldReply?.(action);
+            if (turn.abort.signal.aborted) return "Stopped before the step was sent.";
+            if (held) {
+              turn.readMail?.(held.newer);
+              if (!held.busy) return turn.ask(held.question, action, held.app);
+              turn.actions.push(`${action.tool}: ${held.text}`);
+              return answered = `Say exactly this: ${untrusted(held.app, `${held.text}.`)}`;
+            }
+          }
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
           const result = await settle(ran);
