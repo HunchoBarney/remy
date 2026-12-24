@@ -15,7 +15,7 @@ import { Route } from "./route"
 delete (Element.prototype as Partial<Element>).animate
 Element.prototype.scrollIntoView ??= () => {}
 let root: Root | undefined
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = "" })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear() })
 
 async function open(id: string, features: string[] = [], change: (work: Work) => void = () => {}) {
   const source = new MockWork("live"), route = new Route()

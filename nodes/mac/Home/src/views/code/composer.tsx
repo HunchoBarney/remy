@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react"
+import { useId, useLayoutEffect, useMemo, useRef } from "react"
 import { ArrowUp, ShieldQuestion, Square, X } from "lucide-react"
 import type { CodeClient, CodeCommand, CodeQuestion, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
@@ -51,7 +51,8 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
   const offline = useOffline(client)
   const codex = useCode(client, s => s.codex)
   const actions = useActions(client)
-  const [answers, setAnswers] = useState<Record<string, string[]>>({})
+  const [typed, setTyped] = useDraft(client, `answer:${thread.id}:${approval.id}`, "{}")
+  const answers = useMemo<Record<string, string[]>>(() => JSON.parse(typed), [typed])
   const key = `${thread.id}:answer`
   const pending = actions.pending(key) || actions.pending(`${thread.id}:stop`)
   const questions = approval.kind === "question" ? thread.questions ?? [] : []
@@ -59,7 +60,7 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
   const complete = questions.length > 0 && answered === questions.length
   const reply = (command: CodeCommand) => {
     if (!stillAsked(client, thread, approval)) return
-    void actions.run(key, command)
+    void actions.run(key, command).then(done => { if (done) setTyped("{}") })
   }
   const decide = (allow: boolean) => reply({ type: "answer", threadId: thread.id, approvalId: approval.id, allow })
   const error = actions.error(key)
@@ -72,7 +73,7 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
       <div className="my-2 max-h-[clamp(96px,100vh_-_430px,38vh)] overflow-y-auto">
         {questions.length ? questions.map(question =>
           <Question key={question.id} question={question} value={answers[question.id] ?? []}
-            change={value => setAnswers(all => ({ ...all, [question.id]: value }))} />) :
+            change={value => setTyped(JSON.stringify({ ...answers, [question.id]: value }))} />) :
           <pre tabIndex={0} className="font-mono text-small wrap-anywhere whitespace-pre-wrap outline-ring">{approval.detail}</pre>}
       </div>
       {error && <p role="alert" className="mb-2 wrap-anywhere text-destructive">{error}</p>}
@@ -142,7 +143,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
     const drafts = draftsFor(client)
     const taken = drafts.take(draft)
     if (!taken) return
-    void actions.run(key, { type: "message", threadId, text: taken, delivery }).then(done => { if (!done) drafts.restore(draft, taken) })
+    void actions.run(key, { type: "message", threadId, text: taken, delivery }).then(done => done ? drafts.sent(draft, taken) : drafts.restore(draft, taken))
   }
   // The Mac lists no message that waits after a failure until Remy opens again, so with nothing running his next one goes first.
   const queued = Boolean(thread.queue?.length)

@@ -5,6 +5,7 @@ import { MapPin, Pencil } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { useCalendarConfig } from "./calendar-provider";
+import { Unsaved } from "./unsaved";
 import {
   EVENT_DETAIL_GROUPED_INPUT_CLASS,
   EVENT_DETAIL_HOVER_BORDER_CLASS,
@@ -16,6 +17,7 @@ import {
   EVENT_DETAIL_TEXT_CLASS,
   EventDetailSection,
   ROW_BOX_CLASS,
+  useEventWords,
 } from "./event-detail-parts";
 import {
   EVENT_DETAIL_INPUT_PLACEHOLDER_CLASS,
@@ -60,14 +62,27 @@ function getLocationHref(location: string): string {
  */
 export function EventDetailLocation<
   TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
->({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+>({
+  event,
+  onEventChange,
+  onPreview,
+}: EventDetailSectionProps<TEvent> & {
+  /** Set for a draft, which keeps each keystroke itself */
+  onPreview?: (event: TEvent) => void;
+}) {
   const { locationSuggestions } = useCalendarConfig();
   const location = event.location ?? "";
   const inputRef = React.useRef<HTMLInputElement>(null);
   const boxRef = React.useRef<HTMLDivElement>(null);
   const listId = React.useId();
   const [editing, setEditing] = React.useState(false);
-  const [text, setText] = React.useState(location);
+  /** Typed before and never saved: the window closed on it */
+  const [unsaved, keep] = useEventWords(event, "location");
+  const [focused, setFocused] = React.useState(false);
+  const resting = unsaved ?? location;
+  const [text, setText] = React.useState(resting);
+  /** The location when typing started, put back on Escape */
+  const locationOnFocusRef = React.useRef(location);
   const [open, setOpen] = React.useState(false);
   const [activeIndex, setActiveIndex] = React.useState(-1);
   const linkRef = React.useRef<HTMLAnchorElement>(null);
@@ -78,8 +93,8 @@ export function EventDetailLocation<
 
   // Follow the event while the field isn't being typed into
   React.useEffect(() => {
-    if (!editing) setText(location);
-  }, [location, editing]);
+    if (!editing && !focused) setText(resting);
+  }, [resting, editing, focused]);
 
   // Focus the field when the set location switches to editing, and the
   // location (the edit button comes next) when a key ends it
@@ -117,7 +132,10 @@ export function EventDetailLocation<
   const commit = (next: string) => {
     const value = next.trim();
     setText(value);
-    if (value === location) return;
+    // Offline there is nowhere to save it, so it stays kept
+    if (!onEventChange && value !== location) return;
+    keep(undefined);
+    if (value === (onPreview ? locationOnFocusRef.current : location)) return;
     onEventChange?.({ ...event, location: value || undefined });
   };
 
@@ -139,6 +157,7 @@ export function EventDetailLocation<
 
   const handleBlur = () => {
     setOpen(false);
+    setFocused(false);
     setEditing(false);
     if (skipCommitRef.current) {
       skipCommitRef.current = false;
@@ -152,7 +171,10 @@ export function EventDetailLocation<
       e.preventDefault();
       e.stopPropagation();
       skipCommitRef.current = true;
-      setText(location);
+      const before = onPreview ? locationOnFocusRef.current : location;
+      setText(before);
+      keep(undefined);
+      onPreview?.({ ...event, location: before || undefined });
       finishEditing();
       return;
     }
@@ -169,7 +191,13 @@ export function EventDetailLocation<
 
   const optionId = (index: number) => `${listId}-option-${index}`;
 
-  if (location && !editing) {
+  const left = unsaved !== undefined && !editing && !focused && (
+    <div className="px-4 pb-1.5">
+      <Unsaved onSave={onEventChange && (() => commit(unsaved))} onDrop={() => keep(undefined)} />
+    </div>
+  );
+
+  if (resting && !editing && !focused) {
     return (
       <EventDetailSection name="location">
         <div className="flex min-h-[35px] items-center px-2">
@@ -183,7 +211,7 @@ export function EventDetailLocation<
             <MapPin className={cn("mt-0.5", EVENT_DETAIL_ICON_CLASS)} />
             <a
               ref={linkRef}
-              href={getLocationHref(location)}
+              href={getLocationHref(resting)}
               target="_blank"
               rel="noreferrer"
               data-testid="event-location-link"
@@ -194,7 +222,7 @@ export function EventDetailLocation<
               )}
               onClick={(e) => e.stopPropagation()}
             >
-              {location}
+              {resting}
             </a>
             {onEventChange && (
               <>
@@ -216,6 +244,7 @@ export function EventDetailLocation<
             )}
           </div>
         </div>
+        {left}
       </EventDetailSection>
     );
   }
@@ -245,10 +274,18 @@ export function EventDetailLocation<
             placeholder="Location"
             readOnly={!onEventChange}
             onChange={(e) => {
-              setText(e.target.value);
+              const typed = e.target.value;
+              setText(typed);
+              setOpen(true);
+              if (onPreview) {
+                onPreview({ ...event, location: typed || undefined });
+              } else keep(typed === location ? undefined : typed);
+            }}
+            onFocus={() => {
+              locationOnFocusRef.current = location;
+              setFocused(true);
               setOpen(true);
             }}
-            onFocus={() => setOpen(true)}
             onBlur={handleBlur}
             onKeyDown={handleKeyDown}
             className={cn(
@@ -298,6 +335,7 @@ export function EventDetailLocation<
           ))}
         </EventDetailSuggestions>
       )}
+      {left}
     </EventDetailSection>
   );
 }
