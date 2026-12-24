@@ -4,8 +4,8 @@ type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?:
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
 type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; outdated?: true };
-/** `true` asks the app again; "just_read" may take the days from a wider range that was asked for a moment ago. */
-export type Check = boolean | "just_read";
+/** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
+export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
 
 /** Where a check of a range or of the list is kept, next to what the window was shown, which later saves are compared with. */
@@ -17,19 +17,28 @@ const daysOf = (key: string) => {
 const timeOf = (page: Kept | undefined) => (page && !Array.isArray(page) && page.checked_at) || 0;
 const within = <T>(rows: T[], from: number, to: number) => (rows as (T & { start: number; end: number })[]).filter((row) => row.end > from && row.start < to);
 
+/** A cut-short read with what the read before it had. */
+const together = <T extends { id: string }>(before: T[], cut: T[]) => {
+  const newer = new Map(cut.map((row) => [row.id, row]));
+  const both = before.map((row) => newer.get(row.id) ?? row), had = new Set(before.map((row) => row.id));
+  return [...both, ...cut.filter((row) => !had.has(row.id))];
+};
+
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */
-export async function readPage<T>(cache: PlanCache, now: () => number, key: string, read: (partial: () => void) => Promise<T[]>,
+export async function readPage<T extends { id: string }>(cache: PlanCache, now: () => number, key: string, read: (partial: () => void) => Promise<T[]>,
   { check, retry, onSaved }: { check: Check; retry: boolean; onSaved?: () => void }): Promise<Timed<T> & { behind?: true }> {
   const saved = cache.saved<Kept<T>>(key), checked = cache.saved<Kept<T>>(checkOf(key));
   const old = saved && !Array.isArray(saved) && saved.outdated;
-  const last = checked && (old ? timeOf(checked) >= timeOf(saved) : timeOf(checked) > timeOf(saved)) ? checked as Timed<T> : undefined;
+  const newer = checked && (old ? timeOf(checked) >= timeOf(saved) : timeOf(checked) > timeOf(saved)) ? checked as Timed<T> : undefined;
+  // One cut short adds to what was saved and takes nothing away; with nothing saved, the app is asked again
+  const last = !newer?.incomplete ? newer : saved && now() - timeOf(saved) < cache.keeps ? { ...newer, rows: together(whole(saved).rows as unknown as T[], newer.rows) } : undefined;
   const days = daysOf(key), prefix = days && key.slice(0, -days.suffix.length);
   if (check === "just_read") {
     const recent = (page?: Kept<T>) => page && !Array.isArray(page) && !page.outdated && !page.incomplete && now() - timeOf(page) < JUST_READ_MS;
     const wide = days ? cache.entries<Kept<T>>(prefix!).find(([name, page]) => {
       const kept = daysOf(name);
       return kept && kept.from <= days.from && kept.to >= days.to && recent(page);
-    })?.[1] : last;
+    })?.[1] : last ?? saved;
     if (recent(wide)) return { rows: days ? within((wide as Timed<T>).rows, days.from, days.to) : (wide as Timed<T>).rows, checked_at: timeOf(wide) };
   }
   const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || (retry && page.incomplete === true));

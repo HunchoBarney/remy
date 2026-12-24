@@ -276,7 +276,7 @@ export type BrainOut =
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string; taught?: string }
-  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; /** Other days to read again with these. */ also?: { from: number; to: number }; retry?: true }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; /** Other days to read again with these. */ also?: { from: number; to: number }; /** These are the days open in Calendar. */ open?: true; retry?: true }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }
   | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }

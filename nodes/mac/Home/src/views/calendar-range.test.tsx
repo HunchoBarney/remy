@@ -56,7 +56,7 @@ function home({ older = false } = {}) {
   const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
   const asked = () => reads().slice(told)
   const titles = () => client.state.calendarGrid?.events.map(e => e.title)
-  return { client, push, answer, go, pass, asked, titles, el }
+  return { client, sent, push, answer, go, pass, asked, titles, el }
 }
 
 it.each([false, true])("reads a week he stays on again when what was saved of it is old, with an older Brain too (%s)", older => {
@@ -200,4 +200,60 @@ it("warns on an event's card about one on the days open in Calendar, once and at
   answer([kickoff, closed])
   act(() => openDetail({ kind: "event", id: found.id, searched: { found: true } }))
   expect(document.querySelector("[role=dialog]")!.textContent!.match(/Overlaps School closed/g)).toHaveLength(1)
+})
+
+it("keeps the events a fresh read cut short leaves out, and takes in what it brings", () => {
+  const { client, go, answer, pass, push, asked, titles } = home()
+  go(NEXT)
+  answer([kickoff], 16 * MIN)
+  pass(1000)
+  const cut = (calendars: CalEvent[] | typeof work[], events: CalEvent[]) => push({ type: "calendar", id: asked()[0].id!, from: NEXT[0], to: NEXT[1], calendars: calendars as typeof work[], events,
+    age: 0, incomplete: ["Google Calendar"], checks: [{ slug: "googlecalendar", status: "partial", checked_at: Date.now() }] })
+  cut([work], [closed])
+  expect(titles()!.sort()).toEqual(["Kickoff", "School closed"])
+  go(THIS)
+  answer([standup])
+  go(NEXT)
+  expect(titles()!.sort()).toEqual(["Kickoff", "School closed"])
+  expect(client.state.calendarGrid!.calendars.map(c => c.id)).toEqual(["work"])
+})
+
+it("doesn't show his own change undone when he comes back to a week, even while it is being saved", () => {
+  const { client, go, answer, titles } = home()
+  go(NEXT)
+  answer([kickoff])
+  act(() => { void client.edits.save({ ...kickoff, start: kickoff.start + 180 * MIN, end: kickoff.end + 180 * MIN }) })
+  go(THIS)
+  answer([standup])
+  go(NEXT)
+  expect(titles()).toEqual([])
+  expect(client.state.calendarGrid!.loading).toBe(true)
+})
+
+it("asks an older Brain once for a week he comes back to, though it keeps saying the old time", () => {
+  const { go, answer, pass, asked, sent } = home({ older: true })
+  const old = Date.now() - 16 * MIN
+  for (let trip = 0; trip < 4; trip++) {
+    go(NEXT)
+    answer([kickoff], Date.now() - old)
+    pass(1500)
+    answer([kickoff])
+    go(THIS)
+    answer([standup])
+    pass(1500)
+  }
+  expect(asked()).toEqual([])
+  expect(sent.filter(m => m.type === "calendar.get" && m.from === NEXT[0] && m.check_today)).toHaveLength(1)
+})
+
+it("keeps the weeks he has seen past what Year brought", () => {
+  const { go, answer, push, titles } = home()
+  const later = [at(34), at(41)] as const, trip = event("Trip", at(36, 9))
+  go(later)
+  answer([trip])
+  go([new Date(2026, 6, 1).getTime(), at(60)])
+  answer([])
+  push({ type: "connection", state: "offline" })
+  go(later)
+  expect(titles()).toEqual(["Trip"])
 })

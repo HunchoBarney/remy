@@ -273,6 +273,8 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 export class PlanCache {
   /** Bumped by every drop, so a read that started before it doesn't put back what was dropped. */
   private generation = 0;
+  /** Bumped by the drops that are of more than events: an account came, went or changed. */
+  private apps = 0;
   private readonly refreshing = new Map<string, Promise<unknown>>();
   /** How long a read is reused, in ms. */
   readonly keeps = FEED_CACHE_MS;
@@ -287,6 +289,15 @@ export class PlanCache {
     return () => {
       if (started !== this.generation) throw new Refusal("Your apps changed. Refresh and try again.");
     };
+  }
+
+  /** Runs a read again if a change to his events dropped what it was reading, so he isn't told to refresh what Remy can. A disconnect still ends it. */
+  async settled<T>(read: (current: () => void) => Promise<T>): Promise<T> {
+    for (let again = 2; ; again--) {
+      const [started, apps] = [this.generation, this.apps];
+      try { return await read(this.guard()); }
+      catch (error) { if (!again || started === this.generation || apps !== this.apps) throw error; }
+    }
   }
 
   private own(key: string): string {
@@ -346,6 +357,7 @@ export class PlanCache {
   /** Forgets what starts with `prefix`, and what any agent's accounts showed of that app. */
   drop(prefix: string): void {
     this.generation++;
+    if (!prefix.includes(":events:")) this.apps++;
     this.refreshing.clear();
     const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
     for (const start of [prefix, `${scoped}:~`]) this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
@@ -624,7 +636,7 @@ export class Calendar {
     const read = run ? apps.filter((app) => CALENDAR_APPS[app]) : [];
     const found = await Promise.all(read.map((app) => {
       const route = app === "googlecalendar" ? google : undefined;
-      return readPage(this.cache, this.now, `${calendarKey(app, route)}:calendars`, (partial) => CALENDAR_APPS[app].calendars(route?.run ?? run!, partial), { check: checkToday, retry })
+      return readPage(this.cache, this.now, `${calendarKey(app, route)}:calendars`, (partial) => CALENDAR_APPS[app].calendars(route?.run ?? run!, partial), { check: checkToday === "days" ? "just_read" : checkToday, retry })
         .then(({ rows: calendars, ...check }) => {
           reads?.set(app, check);
           if (!route) return calendars;

@@ -993,6 +993,7 @@ export class RemyClient {
     const today = new Date(clock()).setHours(0, 0, 0, 0)
     this.loadCalendar(today, new Date(today).setHours(72), true, retry)
     const grid = this.state.calendarGrid
+    this.grid.changed()
     if (grid) this.browseCalendar(grid.from, grid.to, true, disagree)
   }
 
@@ -1340,6 +1341,7 @@ export class RemyClient {
       this.feedWrites.add(id)
       if (message.type === "feed.act") this.feedActs.set(id, message.item)
     }
+    if (/^(calendar\.(create|update)|event\.save)$/.test(message.type)) this.grid.changed()
     if ((target || this.writes.has(id)) && /^(apps|feed|calendar|tasks|suggestions?|event)\./.test(message.type)) {
       const order = ++this.listOrder
       this.requested.set(id, order)

@@ -7,8 +7,12 @@ import type { CalendarSource, CalEvent, Inbound, Outbound, Part } from "./types"
 const FRESH_FOR = 5 * 60_000
 /** How long he has to stay on them first, so paging past a week reads nothing. */
 const STAY = 1000
+/** The Brain sends at most this many days of a longer range. */
+const MOST_DAYS = 93 * 24 * 60 * 60_000
 
 type Days = { calendars: CalendarSource[]; events: CalEvent[] }
+/** Days that were read whole: when the app was asked for them, and how many of his changes to events came before. */
+interface Span { from: number; to: number; at?: number; changes: number }
 type Read = Extract<Inbound, { type: "calendar" }>
 
 /** What reading the grid's days needs of Home. */
@@ -28,10 +32,19 @@ interface GridHome {
 
 const same = <T>(was: T, now: T) => JSON.stringify(was) === JSON.stringify(now) ? was : now
 
-/** When the app was last asked for these days. A Brain that doesn't say how old they are says when it checked each app. */
-function readAt({ age, checks }: Read) {
+/** When the app was last asked for these days. An older Brain says when it first read them, even if Home had it ask again at `known`. */
+function readAt({ age, checks }: Read, known = 0) {
   if (age !== undefined) return clock() - age
-  return checks?.length ? Math.min(...checks.map((check) => check.checked_at)) : undefined
+  return checks?.length ? Math.max(known, Math.min(...checks.map((check) => check.checked_at))) : undefined
+}
+
+/** A read cut short, with what was on screen of the calendars it didn't get through. */
+function together({ calendars, events, checks }: Read, shown?: Days): Days {
+  const whole = new Set(["remy", ...(checks ?? []).filter(check => check.status === "ok").map(check => check.slug)])
+  const cut = shown?.calendars.filter(c => !whole.has(c.source)) ?? []
+  if (!cut.length) return { calendars, events }
+  const key = (e: CalEvent) => e.calendar + "\n" + e.id, ids = new Set(cut.map(c => c.id)), here = new Set(events.map(key)), listed = new Set(calendars.map(c => c.id))
+  return { calendars: [...calendars, ...cut.filter(c => !listed.has(c.id))], events: [...events, ...shown!.events.filter(e => ids.has(e.calendar) && !here.has(key(e)))] }
 }
 
 /** The days open in Calendar: what was saved of them shows at once, and is read again if it is old and he stays. */
@@ -40,7 +53,9 @@ export class GridRead {
   /** Which halves the open read has brought; `parts` may also hold kept ones. */
   private arrived = new Set<Part>()
   /** The days he has seen, kept while the app runs so they show at once, and stay readable offline. */
-  private seen = { spans: [] as [number, number][], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
+  private seen = { spans: [] as Span[], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
+  /** How often he, Remy or another window changed an event since Home opened. */
+  private changes = 0
   private readAt?: number
   /** The read on its way asks the app itself. */
   private asksApp = false
@@ -56,9 +71,11 @@ export class GridRead {
     // Each half he has on screen stays until its new one comes, so a read that fails doesn't empty his days
     if (!again) this.parts = {}
     let shown = { calendars: grid?.calendars ?? calendar?.calendars ?? [], events: again ? grid.events : [], unseen: false }
-    const { spans, events } = this.seen
-    const reached = [...spans].sort((a, b) => a[0] - b[0]).reduce((end, [a, b]) => a <= end ? Math.max(end, b) : end, from)
-    if (connection !== "online" || (!again && reached >= to)) {
+    const { events } = this.seen, online = connection === "online"
+    // Days read before a change may show an event where it no longer is, so only offline do they show
+    const spans = this.seen.spans.filter(span => !online || span.changes === this.changes)
+    const reached = spans.sort((a, b) => a.from - b.from).reduce((end, span) => span.from <= end ? Math.max(end, span.to) : end, from)
+    if (!online || (!again && reached >= to)) {
       const calendars = this.seen.calendars.length ? this.seen.calendars : shown.calendars
       const here = events.filter(e => e.start < to && e.end > from)
       const onMac = (id: string) => id.startsWith("mac:")
@@ -82,6 +99,9 @@ export class GridRead {
     this.seen = { spans: [], calendars: [], events: [] }
   }
 
+  /** An event is being or has been changed, so other days than the open ones are read before they show again. */
+  changed() { this.changes++ }
+
   private stop() {
     clearTimeout(this.staying)
     this.home.stopReading()
@@ -90,7 +110,7 @@ export class GridRead {
   private ask(from: number, to: number, app: boolean) {
     this.arrived.clear()
     this.asksApp = app
-    this.home.send({ type: "calendar.get", from, to, ...(app && { check_today: true as const }) })
+    this.home.send({ type: "calendar.get", from, to, ...(app && { check_today: true as const, open: true as const }) })
   }
 
   /** Reads the open days again if they are old and he is looking. What shows stays until the answer comes, and for good if it fails. */
@@ -118,9 +138,9 @@ export class GridRead {
     if (message.type !== "calendar" || grid.from !== message.from || grid.to !== message.to ||
         !Array.isArray(message.events) || !Array.isArray(message.calendars)) return
     const part = message.part ?? "brain"
-    this.parts[part] = { calendars: message.calendars, events: message.events }
+    this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together(message, this.parts.brain) : { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
-    if (part === "brain") this.readAt = this.asksApp ? clock() : readAt(message)
+    if (part === "brain") this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
     const whole = !message.part || this.arrived.size > 1
     const { connection } = this.home.state()
     const loading = !whole && connection !== "offline"
@@ -129,11 +149,11 @@ export class GridRead {
     const now = this.show({ loading: grid.loading && loading, ...(read && { unseen: false }) })!
     if (read) {
       // A moved event keeps its id, so its old time goes even from days not read now
-      const moved = new Set(now.events.map(e => e.calendar + "\n" + e.id))
+      const moved = new Set(now.events.map(e => e.calendar + "\n" + e.id)), { from } = grid, to = Math.min(grid.to, from + MOST_DAYS)
       this.seen = {
-        spans: [...this.seen.spans.filter(([a, b]) => a < grid.from || b > grid.to), [grid.from, grid.to]],
+        spans: [...this.seen.spans.filter(span => span.from < from || span.to > to), { from, to, at: this.readAt, changes: this.changes }],
         calendars: now.calendars,
-        events: [...this.seen.events.filter(e => (e.end <= grid.from || e.start >= grid.to) && !moved.has(e.calendar + "\n" + e.id)), ...now.events],
+        events: [...this.seen.events.filter(e => (e.end <= from || e.start >= to) && !moved.has(e.calendar + "\n" + e.id)), ...now.events],
       }
       this.stay()
     }

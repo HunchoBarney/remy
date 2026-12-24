@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, before, beforeEach, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -15,6 +16,8 @@ const tuesday = () => 2 - new Date(today() + "T12:00:00Z").getUTCDay()
 const long = (n) => new Date(day(n) + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" })
 
 before(async () => {
+  // Always late morning: the left column names only some of what is ahead, and which depends on the hour
+  setClock()
   rig = await startRig({ next: true, connected: ["gmail", "googlecalendar"], keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
   rig.services.calendarRole = "owner"
   google = rig.services.google
