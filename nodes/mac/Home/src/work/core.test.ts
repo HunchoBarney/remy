@@ -262,6 +262,36 @@ it("shows a run that waits for his yes to start as waiting for him, until he giv
   expect(shown()[0]).toBe("queued")
 })
 
+it("makes a new row only of the task whose words changed: its name, his yes it waits for, or its computer gone", async () => {
+  const h = await open()
+  await h.connect([CORE, "did.get"])
+  const id = await h.start("Plan the trip"), other = await h.start("Find the lease")
+  const row = (row: string, thread: string) => ({ id: row, at: 1000, agent: "remy", text: "Didn't finish what you asked", state: "failed", thread })
+  h.push({ type: "did", id: h.mac.record[0].id, items: [row("core:a", id), row("core:b", other)], more: false })
+  await vi.waitFor(() => expect(h.read().did).toHaveLength(2))
+  await settle()
+  const rows = () => { const { threads, did } = h.read(); return { task: threads.find((t) => t.id === id)!, beside: threads.find((t) => t.id === other)!, did: did[0], didBeside: did[1] } }
+  const changes = async (change: () => void, says: object) => {
+    const was = rows()
+    change()
+    await vi.waitFor(() => expect(rows().task).toMatchObject(says))
+    await settle()
+    const now = rows()
+    expect(now.task).not.toBe(was.task)
+    expect(now.beside).toBe(was.beside)
+    expect(now.didBeside).toBe(was.didBeside)
+    return [was.did, now.did]
+  }
+  const run = h.runOf(id)
+  const [unasked, asked] = await changes(() => h.core.change((work) => work.askToStart(run)), { state: "needs_you" })
+  expect(asked).toBe(unasked)
+  await changes(() => h.elsewhere({ op: "request.answer", request: h.read().requests[0].id, yes: true }), { state: "queued" })
+  await changes(() => h.core.change((work) => work.moveRun(run.id, "running")), { state: "running" })
+  await changes(() => h.core.change(() => h.core.store.set("run", h.core.store.need("run", run.id), { lost: true })), { lost: true, step: expect.stringContaining("is offline") })
+  const [, named] = await changes(() => h.elsewhere({ op: "thread.update", thread: id, set: { title: "Lisbon in May" } }), { title: "Lisbon in May" })
+  expect(named.task).toBe("Lisbon in May")
+})
+
 it("answers questions and approvals once, and puts a refused one's truth on screen", async () => {
   const h = await open()
   await h.connect()

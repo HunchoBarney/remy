@@ -16,6 +16,7 @@ import { TextShimmer } from "@/components/ui/text-shimmer"
 import { usePhone } from "@/hooks/use-phone"
 import { ago } from "@/lib/format"
 import { inboxItems, theirs } from "@/lib/inbox"
+import { workRoom } from "@/lib/room"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { BotApprovals, BotWork, CodeHome, type CodeSlot } from "./home-slots"
@@ -101,7 +102,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, dec
   const asks = (BotApprovals || CodeHome) && !own ? <>{BotApprovals && <Suspense><BotApprovals openBots={() => go("bots")} /></Suspense>}{slot("decisions")}</> : null
   return (
     <>
-      <div className="day-decisions">
+      <div ref={workRoom} className="group/home day-decisions">
         {reminders}
         <Checks />
         <ScanStatus />

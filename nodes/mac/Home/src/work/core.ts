@@ -1,6 +1,7 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { doneRows } from "@/lib/did"
+import { share } from "@/lib/share"
 import { hasTime, isoDay } from "@/lib/format"
 import type { About, Contact, ContactDraft, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
@@ -68,6 +69,9 @@ export class CoreSource implements WorkSource {
   private listeners = new Set<() => void>()
   private made?: Work
   private talks = new Map<string, Entry[] | undefined>()
+  /** What was last handed out, which the next keeps the unchanged parts of. */
+  private was?: Work
+  private said = new Map<string, Entry[] | undefined>()
   /** This connection said it has the core. The last one's word doesn't count. */
   private offered = false
   private ready = false
@@ -109,7 +113,7 @@ export class CoreSource implements WorkSource {
   start(): () => void {
     const { connection, features } = this.client.state
     this.offered = connection === "online" && features.includes(CORE)
-    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => this.follow())]
+    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() })]
     this.follow()
     return () => {
       off.forEach((stop) => stop())
@@ -126,11 +130,15 @@ export class CoreSource implements WorkSource {
     if (this.made) return this.made
     const { copy, client: { state } } = this
     if (!this.loaded && this.revision === undefined) return this.made = { ...emptyWork, adds: this.adds(), offline: state.connection === "offline", loading: true }
-    const group = <T extends { thread: string }>(rows: T[]) => rows.reduce((map, row) => map.set(row.thread, [...(map.get(row.thread) ?? []), row]), new Map<string, T[]>())
+    const group = <T extends { thread: string }>(rows: T[]) => {
+      const by = new Map<string, T[]>()
+      for (const row of rows) { const held = by.get(row.thread); if (held) held.push(row); else by.set(row.thread, [row]) }
+      return by
+    }
     const runs = group(copy.all("run")), results = group(copy.all("result")), asked = from.asking(copy.all("request"))
     const agents = copy.all("agent").sort((a, b) => Number(b.kind === "remy") - Number(a.kind === "remy") || a.created_at - b.created_at)
     const named = agents.map((a) => from.agent(a, copy))
-    return this.made = {
+    return this.made = this.was = share(this.was, {
       agents: named.filter((a) => !a.deleted),
       gone: named.filter((a) => a.deleted),
       projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(from.project),
@@ -158,7 +166,7 @@ export class CoreSource implements WorkSource {
       plans: state.features.includes(PLAN) ? copy.all("plan").sort((a, b) => b.created_at - a.created_at).map(from.plan) : undefined,
       parallel: Object.fromEntries(copy.all("runner").map((r) => [r.id, r.parallel])),
       offline: state.connection !== "online",
-    }
+    } satisfies Work as Work)
   }
 
   private get reminds() { return this.client.state.features.includes(REMINDERS) }
@@ -204,8 +212,9 @@ export class CoreSource implements WorkSource {
   entries = (thread: string): Entry[] | undefined => {
     if (this.talks.has(thread)) return this.talks.get(thread)
     const log = this.copy.logs.get(thread)
-    const made = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, [...this.lives].filter(([, l]) => l.log === thread))
+    const made = log && share(this.said.get(thread), from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, [...this.lives].filter(([, l]) => l.log === thread)))
     this.talks.set(thread, made)
+    this.said.set(thread, made)
     return made
   }
 
@@ -221,6 +230,7 @@ export class CoreSource implements WorkSource {
       this.shown.delete(log)
       this.copy.leave(log)
       this.talks.delete(log)
+      this.said.delete(log)
       if (this.loaded) void this.watch()
     }
   }
@@ -594,6 +604,16 @@ export class CoreSource implements WorkSource {
   }
 
   // The connection.
+
+  private from: unknown[] = []
+  /** Whether the client changed anything the work is made from. Most of what it does, like a letter he types, is not. */
+  private moved() {
+    const { homeGeneration, connection, features, apps, tasks, did, activity, errors } = this.client.state
+    const now = [homeGeneration, connection, features, apps, tasks, did, activity, errors]
+    const moved = now.some((value, i) => value !== this.from[i])
+    this.from = now
+    return moved
+  }
 
   private follow() {
     const { state } = this.client

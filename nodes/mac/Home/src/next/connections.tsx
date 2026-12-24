@@ -2,6 +2,7 @@ import { useState } from "react"
 import { Plus } from "lucide-react"
 import { AppBrowser } from "@/components/app-browser"
 import { Button } from "@/components/ui/button"
+import { useWhoopApp } from "@/components/whoop"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import type { Access, Connection } from "@/work/model"
@@ -35,6 +36,7 @@ function Allowed({ connection }: { connection: Connection }) {
 export function Connections() {
   const client = useClient()
   const work = useWork()
+  const whoop = useWhoopApp()
   const [adding, setAdding] = useState(false)
   return (
     <section aria-label="Connections" className="rounded-[16px] border bg-card">
@@ -46,7 +48,7 @@ export function Connections() {
         </div>
       ))}
       <button disabled={work.offline} onClick={() => setAdding(true)} className="flex h-11 w-full items-center gap-3 rounded-b-[16px] px-3.5 text-body outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50"><span className="grid size-6 place-items-center"><Plus className="size-4" /></span> Connect an app</button>
-      <AppBrowser open={adding} onOpenChange={setAdding} />
+      <AppBrowser open={adding} onOpenChange={setAdding} personal={whoop} />
     </section>
   )
 }
