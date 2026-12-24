@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { FeedItem } from "@/bridge/types"
-import { replyOf } from "@/lib/reply"
+import { remysWords, replyOf } from "@/lib/reply"
 import { useKnown } from "@/lib/known"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -21,10 +21,12 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
   const { errors, writing, replyEdits } = state
   const known = useKnown()
   const [skip, setSkip] = useState<Record<string, boolean>>({})
-  const drafting = writing["bulk-draft"]
+  /** Home may have asked for some of these itself just before, and those come with its own answer. */
+  const drafting = writing["bulk-draft"] || writing["auto-drafts"]
+  const [held, setHeld] = useState<{ id: string; text: string }>()
   const sending = writing["bulk-send"]
   const chosen = items.filter((i) => !skip[i.id] && !i.maybe_sent)
-  const reply = (i: FeedItem) => replyOf(i, state)
+  const reply = (i: FeedItem) => replyOf(i, state, held?.id === i.id ? held.text : undefined)
   const ready = chosen.every((i) => reply(i).text.trim() && !reply(i).behind)
   const send = async () => {
     const result = await client.sendReplies(chosen.map((i) => ({ item: i.id, text: reply(i).text.trim(), ...reply(i).base })), "bulk-send")
@@ -47,7 +49,7 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
                 <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground"><Switch size="sm" disabled={sending || mayHaveSent} checked={!skip[i.id] && !mayHaveSent} onCheckedChange={(on) => setSkip({ ...skip, [i.id]: !on })} aria-label={`Send the reply to ${name}`} /> Send</label>
               </div>
               <NewerMail item={i.id} />
-              {drafting && replyEdits[i.id] === undefined && !i.draft && !i.saved_reply ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={reply(i).text} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${name}`} placeholder="Write a reply" />}
+              {(drafting || writing[`draft-${i.id}`]) && held?.id !== i.id && replyEdits[i.id] === undefined && !i.draft && !i.saved_reply ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={reply(i).text} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} onFocus={() => setHeld((was) => was?.id === i.id ? was : { id: i.id, text: remysWords(i, state) })} onBlur={(e) => { if (!held?.text && document.activeElement !== e.target) setHeld(undefined) }} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${name}`} placeholder="Write a reply" />}
               {!mayHaveSent && !skip[i.id] && <SavedReply item={i} disabled={sending} onLeave={onClose} />}
               {mayHaveSent && <p className="mt-2 text-small text-muted-foreground">Check the app before sending again.</p>}
             </li>
@@ -57,7 +59,7 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
         <InlineError message={errors["bulk-send"] ?? errors["bulk-draft"]} />
         <DialogFooter>
           <Button variant="ghost" className="rounded-full" disabled={sending} onClick={onClose}>Cancel</Button>
-          <Button className="rounded-full" disabled={!chosen.length || !ready || sending || drafting} onClick={send}>{sending ? "Sending…" : `Send ${chosen.length} ${chosen.length === 1 ? "reply" : "replies"}`}</Button>
+          <Button className="rounded-full" disabled={!chosen.length || !ready || sending} onClick={send}>{sending ? "Sending…" : `Send ${chosen.length} ${chosen.length === 1 ? "reply" : "replies"}`}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
