@@ -211,7 +211,7 @@ const wallClock = (at: number, timeZone: string) => {
   return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
 };
 
-/** A date or date-time from an app: with an offset it's exact, without one it's wall-clock time in `timeZone`, and a bare date is its midnight. */
+/** A date or date-time from an app: with an offset it's exact, without one it's wall-clock time in `timeZone`, and a bare date is its midnight. A time the clocks skip is as much later. */
 export function instant(value: unknown, timeZone: string): number {
   const raw = String(value ?? "");
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return startOfDay(raw, timeZone);
@@ -220,7 +220,7 @@ export function instant(value: unknown, timeZone: string): number {
   if (!Number.isFinite(wall)) return NaN;
   let at = wall;
   for (let i = 0; i < 2; i++) at -= wallClock(at, timeZone) - wall;
-  return at;
+  return at + Math.max(0, wall - wallClock(at, timeZone));
 }
 
 export { googleCalendarPage };
