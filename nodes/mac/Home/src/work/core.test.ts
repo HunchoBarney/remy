@@ -169,7 +169,7 @@ it("tells nobody of steps and words while the window is out of sight, but does o
   look(true)
   expect(told).toHaveBeenCalledOnce()
   expect(h.read().threads[0].step).toBe("Reading Dana’s email")
-  expect(said(h.source.entries(id)!).at(-1)).toBe("It’s in Dana’s")
+  expect(said(h.source.entries(id))!.at(-1)).toBe("It’s in Dana’s")
   look(false)
   h.core.change((work) => work.moveRun(run.id, "done"))
   await vi.waitFor(() => expect(h.read().threads[0].state).toBe("done"))
