@@ -87,10 +87,12 @@ async function person(engine, { reduced = false, slow = 0, held = 0, limit = eng
       assert.deepEqual(got, want, note)
     },
     opens: (id) => me.until(me.open, [id], `${id} opens`),
+    /** Counted by the page itself: on a busy machine it can stand still while time passes here, and what it was about to do would be missed. */
+    wait: (ms) => page.evaluate((ms) => new Promise((done) => setTimeout(done, ms)), ms),
     /** Once everything closing has gone and has had its say. */
     async settle() {
       await page.waitForFunction(() => ![...document.querySelectorAll("[data-overlay]")].some((el) => el.closest("[data-state]").dataset.state === "closed"))
-      await page.waitForTimeout(held + 60)
+      await me.wait(held + 60)
     },
   }
   return me
@@ -166,7 +168,7 @@ for (const kind of kinds) {
       await me.key(keys[kind])
       await me.opens(kind + "-key")
       await me.until(async () => (await me.cursor()).in, kind + "-key")
-      await me.page.waitForTimeout(100)
+      await me.wait(100)
       await me.key("Escape")
       await me.until(me.open, [])
       await me.settle()
@@ -182,7 +184,7 @@ for (const kind of kinds) {
     await me.until(me.open, [])
     await me.press(id)
     await me.opens(id)
-    await me.page.waitForTimeout(700)
+    await me.wait(700)
     assert.deepEqual(await me.open(), [id])
     assert.equal((await me.cursor()).in, id)
     await me.key("Escape")
@@ -195,7 +197,7 @@ for (const kind of kinds) {
     await me.press(id)
     await me.opens(id)
     await me.until(async () => (await me.cursor()).in, id)
-    await me.page.waitForTimeout(150)
+    await me.wait(150)
     if (kind === "picker") await me.page.mouse.click(700, 500)
     else await me.press("far")
     await me.until(me.open, [])
@@ -210,11 +212,11 @@ for (const outer of ["dialog", "sheet", "confirm", "card"]) for (const kind of k
     await me.press(box)
     await me.opens(box)
     await me.until(async () => (await me.cursor()).in, box)
-    await me.page.waitForTimeout(150)
+    await me.wait(150)
     await me.press(id)
     await me.until(async () => (await me.open()).includes(id), true)
     await me.until(async () => (await me.cursor()).in, id)
-    await me.page.waitForTimeout(100)
+    await me.wait(100)
     await me.key("Escape")
     await me.until(me.open, [box])
     await me.settle()
@@ -232,7 +234,7 @@ for (const from of ["menu", "picker"]) for (const to of ["dialog", "sheet", "con
     await me.press(id)
     await me.opens(id)
     await me.until(async () => (await me.cursor()).in, id)
-    await me.page.waitForTimeout(150)
+    await me.wait(150)
     await me.press(id + "-pick")
     await me.opens(id + "-next")
     await me.settle()
@@ -248,7 +250,7 @@ check("a box in a card that asks for the cursor has it every time the card opens
   for (const time of ["first", "second", "third"]) {
     await me.press("writes")
     await me.opens("writes")
-    await me.page.waitForTimeout(150)
+    await me.wait(150)
     assert.deepEqual(await me.cursor(), { on: "Words", in: "writes" }, time)
     await me.key("Escape")
     await me.until(me.open, [])
@@ -260,7 +262,7 @@ for (const from of kinds) check(`a box that a pick in a ${from} puts on the page
   await me.press(from + "-reply")
   await me.opens(from + "-reply")
   await me.until(async () => (await me.cursor()).in, from + "-reply")
-  await me.page.waitForTimeout(150)
+  await me.wait(150)
   await me.press(from + "-reply-pick")
   await me.until(me.open, [])
   await me.page.keyboard.type("hello", { delay: 60 })
@@ -279,7 +281,7 @@ for (const [way, leave, on, open] of [
   await me.settle()
   assert.deepEqual(await me.cursor(), { on: "from" })
   await leave(me)
-  await me.page.waitForTimeout(200)
+  await me.wait(200)
   await me.until(me.open, open)
   assert.deepEqual(await me.cursor(), { on })
 })
@@ -288,7 +290,7 @@ for (const kind of kinds) check(`a ${kind} closes on an Escape pressed while it 
   await me.press(kind + "-a")
   await me.opens(kind + "-a")
   await me.settle()
-  await me.page.waitForTimeout(100)
+  await me.wait(100)
   await me.page.evaluate((early) => {
     const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
     Object.defineProperty(event, "timeStamp", { value: early })
