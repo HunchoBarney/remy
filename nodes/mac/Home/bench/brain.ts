@@ -2,15 +2,17 @@ import { MockBrain } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
 import { withMailDesk } from "@/bridge/mock-mail-desk"
 import { previewNotes } from "@/bridge/preview-notes"
+import { whoopReading } from "@/bridge/mock-whoop"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { benchCore } from "./core"
 
 /**
  * The benchmark's stand-in for the Mac and its brain: the preview's MockBrain, reached the way the Mac app reaches
  * Home (window.webkit.messageHandlers.remy in, window.remy.receive out), with its timings replaced by a profile.
- * A read's reply waits reads[type] ms; everything the Mac says on its own (hello's answers) waits mac ms.
+ * A read's reply waits reads[type] ms; everything the Mac says on its own (hello's answers) waits mac ms. With `whoop`,
+ * his WHOOP is connected, and its two answers wait that long.
  */
-type Profile = { mac: number; reads: Record<string, number> }
+type Profile = { mac: number; reads: Record<string, number>; whoop?: { status: number; day: number } }
 type Log = { t: number; dir: "out" | "in"; type: string; id?: string }
 
 declare global {
@@ -39,7 +41,7 @@ proto.emit = function (this: MockBrain, message: Inbound, delay?: number) {
 
 const bench = window as unknown as { __benchNotes?: boolean; __benchBots?: boolean; __benchStill?: boolean; __benchMail?: boolean; __benchCore?: boolean }
 const deliver = (heard: Inbound) => {
-  const message = bench.__benchCore && heard.type === "features" ? { ...heard, types: [...heard.types, "core.v1"] } : heard
+  const message = bench.__benchCore && heard.type === "features" ? { ...heard, types: [...heard.types, "core.v1", ...(profile.whoop ? ["whoop"] : [])] } : heard
   log.push({ t: performance.now(), dir: "in", type: message.type, id: "id" in message ? (message.id as string) : undefined })
   loudly(() => window.remy?.receive(message))
 }
@@ -66,6 +68,8 @@ window.webkit = {
         log.push({ t: performance.now(), dir: "out", type: m.type, id: m.id })
         if (m.type === ("view.rendered" as string)) return
         if (core && String(m.type).startsWith("core.")) return quietly(() => core.receive(message as Parameters<typeof core.receive>[0]))
+        if (profile.whoop && m.type === "whoop.status") return quietly(() => setTimeout(() => deliver({ type: "whoop", id: m.id, state: "connected" }), profile.whoop!.status))
+        if (profile.whoop && m.type === "whoop.day") return quietly(() => setTimeout(() => deliver({ type: "whoop.day", id: m.id, ...whoopReading("connected") }), profile.whoop!.day))
         if (m.id && m.type in profile.reads) asked.set(m.id, m.type)
         void quietly(() => bridge.send(m))
       },

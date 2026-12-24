@@ -26,8 +26,8 @@ const runs = Number(opt("runs", 5))
 const dist = resolve(opt("dist", join(root, "dist")))
 const themes = opt("theme", "dark").split(",")
 const frames = opt("frames")
-const fast = { profile: { mac: 2, reads: { "history.get": 3, "memory.list": 4, "apps.list": 5, "devices.list": 13, "feed.get": 8, "suggestions.get": 13, "tasks.get": 16, "calendar.get": 18, "weather.get": 19 } }, core: 12 }
-const slow = { profile: { mac: 2, reads: { "history.get": 600, "memory.list": 600, "apps.list": 700, "devices.list": 900, "feed.get": 1400, "suggestions.get": 1800, "tasks.get": 1000, "calendar.get": 1200, "weather.get": 1500 } }, core: 800 }
+const fast = { profile: { mac: 2, reads: { "history.get": 3, "memory.list": 4, "apps.list": 5, "devices.list": 13, "feed.get": 8, "suggestions.get": 13, "tasks.get": 16, "calendar.get": 18, "weather.get": 19 }, whoop: { status: 10, day: 400 } }, core: 12 }
+const slow = { profile: { mac: 2, reads: { "history.get": 600, "memory.list": 600, "apps.list": 700, "devices.list": 900, "feed.get": 1400, "suggestions.get": 1800, "tasks.get": 1000, "calendar.get": 1200, "weather.get": 1500 }, whoop: { status: 700, day: 1200 } }, core: 800 }
 const scenarios = {
   "first": { ...fast }, "reopen": { ...fast, again: true },
   "first-slow": { ...slow }, "reopen-slow": { ...slow, again: true },
