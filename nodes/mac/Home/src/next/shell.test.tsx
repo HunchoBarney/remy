@@ -277,6 +277,29 @@ it("leaves the search box open on words he typed while a question was still goin
   expect(route.read()).toMatchObject({ page: "chat", id: "second" })
 })
 
+it("asks once when he presses again while the search box is on its way out", async () => {
+  const { source, press } = await open()
+  const styles = window.getComputedStyle.bind(window)
+  // The box fades out, so it is still there for a moment after it closes.
+  const fading = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const style = styles(el, pseudo)
+    return el.hasAttribute("data-state") ? new Proxy(style, { get: (of, key) => key === "animationName" ? el.getAttribute("data-state") : Reflect.get(of, key, of) }) : style
+  })
+  const run = vi.spyOn(source, "run").mockResolvedValue({ id: "first" } as never)
+  const row = () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith("Ask Remy “"))!
+  await press("k")
+  await act(async () => {
+    const box = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "plan my week")
+    box.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => row().click())
+  expect(row().textContent).toContain("plan my week")
+  await act(async () => row().click())
+  expect(run).toHaveBeenCalledOnce()
+  fading.mockRestore()
+})
+
 it("shows who an email goes to and what it answers, and sends the words on the card once", async () => {
   const { el, source, pass, button } = await open()
   const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')

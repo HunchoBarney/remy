@@ -32,14 +32,14 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   }
   const q = query.trim().toLowerCase()
   const has = (...text: (string | undefined)[]) => Boolean(q) && text.join(" ").toLowerCase().includes(q)
-  const then = (fn: () => void) => { onOpenChange(false); fn() }
+  const then = (fn: () => void) => { if (!open) return; onOpenChange(false); fn() }
   const typed = useRef("")
   typed.current = open ? query.trim() : ""
   const asking = useRef(new Set<string>())
   /** It closes once the thread has started, unless the box holds other words by then. */
   const ask = async () => {
     const text = typed.current
-    if (asking.current.has(text)) return
+    if (!text || asking.current.has(text)) return
     asking.current.add(text)
     const a = await run({ type: "thread.start", text, agent: "remy" })
     asking.current.delete(text)
