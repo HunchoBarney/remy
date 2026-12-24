@@ -135,7 +135,7 @@ export async function makeWorld(now = Date.now(), mailbox = "usual") {
   const out = join(cache, "world.mjs")
   mkdirSync(cache, { recursive: true })
   // Another rig on this checkout may be reading it, so it is swapped in whole.
-  const fresh = join(cache, `world-${randomUUID()}.mjs`)
+  const fresh = join(cache, `world-${process.pid}-${randomUUID()}.mjs`)
   await require("esbuild").build({ entryPoints: [join(repo, "brain/evals/world.ts")], bundle: true, platform: "node", format: "esm", outfile: fresh, external: ["cloudflare:*"], logLevel: "error" })
   renameSync(fresh, out)
   const { World, CATALOG } = await import(out + "?" + now)
