@@ -99,6 +99,21 @@ it("doesn't call a task stopped whose next message the servers still hold", asyn
   expect(stops()).toEqual([])
 })
 
+it("says the same when he presses Stop again before the link is back", async () => {
+  const { click, stops } = await open([thread("a")], [onMac("a")])
+  for (const times of [1, 2]) {
+    await click("Stop")
+    await until(() => expect(said()).toEqual(Array(times).fill("Stopped “Task a”.")))
+  }
+  expect([stops(), warned()]).toEqual([["mac-a"], []])
+})
+
+it("doesn't call a task stopped that a crash cut off, as it may go on", async () => {
+  const { click } = await open([thread("a")], [{ ...onMac("a", "interrupted"), error: "Code stopped while this task was running." }])
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Couldn’t confirm that “Task a” ended, because Remy isn’t connected. Try again once it is."]))
+})
+
 it("doesn't call a task stopped that is gone from this Mac's list, as after a change of account", async () => {
   const { click, on, push } = await open([thread("a")], [onMac("a")])
   on("stop", () => { push({ threads: [] }); throw new Error("Home changed.") })
@@ -160,6 +175,11 @@ it("doesn't claim everything stopped when it never heard what was running", asyn
   await everything([], [], { loading: true })
   expect(warned()).toEqual(["Remy is offline, so it can’t confirm its own work stopped. Try again once it’s back."])
   expect(said()).toEqual([])
+})
+
+it("says it is still loading when he stops everything before the work is there", async () => {
+  await everything([], [], { loading: true, offline: false })
+  expect(warned()).toEqual(["Remy is still loading, so it can’t confirm everything stopped. Try again in a moment."])
 })
 
 it("doesn't say the link is down when the servers were only slow to stop everything", async () => {

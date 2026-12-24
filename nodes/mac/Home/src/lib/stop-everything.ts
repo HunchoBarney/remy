@@ -52,8 +52,9 @@ function family(work: Work, ids: string[]) {
 export async function stopHere(say: typeof toast, work: Work, code: CodeClient, ids: string[]) {
   const { here, elsewhere } = await split(family(work, ids), code)
   const ends = await Promise.all(here.map(async ({ thread, task }) => {
-    // Between turns it may still wait for his answer or publish, and only a task at work can be stopped here.
-    if (!active(task)) return { thread, end: "idle" }
+    // Between turns it may still wait for his answer or publish, and only a task at work can be stopped here. One he
+    // stopped already stays stopped; after a crash, which leaves an error, it may go on.
+    if (!active(task)) return { thread, end: task.status === "interrupted" && !task.error && thread.state !== "queued" ? "stopped" : "idle" }
     await code.send({ type: "stop", threadId: task.id }).catch(() => {})
     const now = code.getSnapshot().threads.find(({ id }) => id === task.id)
     return { thread, end: !now || active(now) ? "unsure" : now.status === "interrupted" ? "stopped" : "idle" }
@@ -96,6 +97,7 @@ export async function sayStopped(say: typeof toast, client: RemyClient, code: Lo
   if (far.length) left.push(unreached(`stop ${list(far)}`))
   if (slow.length) left.push(late(slow))
   if (runs.status === "rejected" || !runs.value) left.push("Remy didn’t confirm its own work stopped. Try again.")
+  else if (going?.unknown && going.late) left.push("Remy is still loading, so it can’t confirm everything stopped. Try again in a moment.")
   else if (going?.unknown || (!reachable && !shared)) left.push("Remy is offline, so it can’t confirm its own work stopped. Try again once it’s back.")
   // Where Code isn't on this Mac there are no coding tasks to stop.
   if (tasks.status === "rejected" && code.connected()) {
