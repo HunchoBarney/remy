@@ -135,14 +135,19 @@ const scenarios = {
     return { idle: await measure("idle") }
   },
   // His running work takes a step every second: with Reduce Motion a card shows the new step at once, without a frame.
-  "idle-reduce-motion": async (page, measure) => ({ idle: await measure("idle", () => page.evaluate((ms) => new Promise((done) => {
-    const run = window.__bench.brain.data.runs.find((r) => r.id === "run-desk")
-    let n = 0
-    __load.quietly(() => { const timer = setInterval(() => {
-      if (++n * 1000 >= ms) { clearInterval(timer); return done() }
-      window.__bench.push({ type: "run", ...run, step: "Reading page " + n, progress: Math.min(0.95, n / 10) })
-    }, 1000) })
-  }), windowMs)) }),
+  "idle-reduce-motion": async (page, measure) => {
+    let drawn = 0
+    const idle = await measure("idle", async () => { drawn = await page.evaluate((ms) => new Promise((done) => {
+      const run = window.__bench.brain.data.runs.find((r) => r.id === "run-desk")
+      let n = 0, drawn = 0
+      __load.quietly(() => { const timer = setInterval(() => {
+        if (document.querySelector(`[title="Reading page ${n}"]`)) drawn++
+        if (++n * 1000 >= ms) { clearInterval(timer); return done(drawn) }
+        window.__bench.push({ type: "run", ...run, step: "Reading page " + n, progress: Math.min(0.95, n / 10) })
+      }, 1000) })
+    }), windowMs) })
+    return { idle: { ...idle, drawn } }
+  },
   // Focused and visible with nothing on Home that moves: no running work, no countdown, the dither off. Only the
   // blinks and the idle glance are left, and they run as Web Animations, so the page itself should ask for no frames.
   "idle-still": async (_page, measure) => ({ idle: await measure("idle") }),
@@ -444,6 +449,7 @@ if (guard) {
   }
   for (const r of results["chromium idle-reduce-motion"] ?? []) {
     const w = r.idle
+    if (!w.drawn) problems.push("Reduce Motion: no card showed the run's new steps, so this measured the wrong screen")
     if (w.rafPerSec > budget.reduceMotionFramesPerSec || w.infinite > 0) problems.push("Reduce Motion: " + w.rafPerSec + " frames/s (budget " + budget.reduceMotionFramesPerSec + ") and " + w.infinite + " endless animations (" + w.infiniteNames.join(", ") + ") while idle: " + JSON.stringify(w.top))
   }
   for (const [name, at] of Object.entries(busyGuard)) for (const r of results["chromium " + name] ?? []) {

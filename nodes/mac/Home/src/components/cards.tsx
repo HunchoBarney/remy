@@ -131,6 +131,7 @@ export function StuckRunActions({ run, className }: { run: Run; className: strin
 export function RunCard({ run, color, dense }: { run: Run; color: string; dense?: boolean }) {
   const client = useClient()
   const { errors, writing } = useRemyState()
+  const reduce = useReducedMotionConfig()
   const target = `run-${run.id}`
   const running = run.state === "running"
   const finished = run.state === "done" || run.state === "stopped" || run.state === "failed"
@@ -183,7 +184,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
       {stuck && <StuckRunActions run={run} className="ml-[30px]" />}
       {running && !stuck && run.progress !== undefined && (
         <div className="mt-1.5 ml-[30px] h-[2px] overflow-hidden rounded-full bg-muted">
-          <div className="h-full origin-left rounded-full transition-transform duration-600 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none" style={{ background: color, transform: `scaleX(${run.progress})` }} />
+          <div className={cn("h-full origin-left rounded-full", !reduce && "transition-transform duration-600 ease-[cubic-bezier(0.23,1,0.32,1)]")} style={{ background: color, transform: `scaleX(${run.progress})` }} />
         </div>
       )}
       <InlineError message={errors[target]} onRetry={() => client.stopRun(run.id)} onDismiss={() => client.clearError(target)} />
