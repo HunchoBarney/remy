@@ -452,7 +452,7 @@ function General() {
           {login === "approval" ? (
             <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => set("login", true)}>Open Login Items…</Button>
           ) : (
-            <Switch checked={login === "on"} disabled={login === "unavailable"} onCheckedChange={(on) => set("login", on)} aria-label="Open at login" />
+            <Switch checked={login === "on"} disabled={settings.login === undefined || login === "unavailable"} onCheckedChange={(on) => set("login", on)} aria-label="Open at login" />
           )}
         </Row>
       </Group>

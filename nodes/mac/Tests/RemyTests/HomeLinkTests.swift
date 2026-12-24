@@ -2,6 +2,7 @@ import CoreLocation
 import EventKit
 import Foundation
 import Synchronization
+import os
 import WebKit
 import Testing
 @testable import Remy
@@ -394,6 +395,44 @@ struct HomeLinkTests {
         #expect(eventKit.observe {} == nil)
         #expect((eventKit.calendar(from: 0, to: Int.max)["events"] as? [Any])?.isEmpty == true)
         #expect(throws: HomeError.self) { try eventKit.save(event: ["start": 0.0, "end": 1.0], id: nil) }
+    }
+
+    @Test func macOSIsAskedOnceAboutCalendarAndRemindersUntilAskedToLookAgain() async {
+        let mac = OSAllocatedUnfairLock(initialState: (asked: 0, access: HomeEventKit.Access(calendar: true)))
+        let eventKit = HomeEventKit(defaults: privateDefaults(), ask: { mac.withLock { $0.asked += 1; return $0.access } })
+        #expect(eventKit.access == nil)
+        async let one: Void = eventKit.ready()
+        async let other: Void = eventKit.ready()
+        _ = await (one, other)
+        #expect(eventKit.calendarAllowed && !eventKit.remindersAllowed)
+        #expect(mac.withLock { $0.asked } == 1)
+
+        mac.withLock { $0.access = .init(reminders: true) }
+        #expect(eventKit.calendarAllowed)
+        await eventKit.recheck()
+        #expect(!eventKit.calendarAllowed && eventKit.remindersAllowed)
+        #expect(mac.withLock { $0.asked } == 2)
+    }
+
+    @Test @MainActor func anOlderLoginAnswerNeverReplacesHisOwnChange() async {
+        let (asked, asking) = AsyncStream.makeStream(of: Void.self)
+        let answer = DispatchSemaphore(value: 0)
+        let older = Task {
+            await OpenAtLogin.check(asking: {
+                asking.finish()
+                answer.wait()
+                return .off
+            })
+        }
+        for await _ in asked {}
+        OpenAtLogin.learn(.on)
+        answer.signal()
+        let changed = await older.value
+        #expect(!changed)
+        #expect(OpenAtLogin.known == .on)
+        let later = await OpenAtLogin.check(asking: { .off })
+        #expect(later)
+        #expect(OpenAtLogin.known == .off)
     }
 
     private func privateDefaults() -> UserDefaults {

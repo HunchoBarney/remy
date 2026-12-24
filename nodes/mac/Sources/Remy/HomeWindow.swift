@@ -92,6 +92,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     func present(_ page: AppSurface.Page) {
         guard let surface else { return }
+        if case .home = page, case .home = surface.page, webView != nil { return }
         if case .setup(let model) = surface.page { model.hideSetup() }
         surface.page = page
         if window == nil, case .setup(let model) = page { model.hideSetup() }
@@ -324,17 +325,16 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     private func loadContent(in window: NSWindow) {
+        window.backgroundColor = Self.pageBackground
         if let surface {
             if case .setup(let model) = surface.page { model.reopenSetup() }
             switch surface.page {
             case .waiting, .setup:
-                window.backgroundColor = .windowBackgroundColor
                 window.contentView = surface.host(webView: nil)
                 return
             case .home: break
             }
         }
-        window.backgroundColor = Self.pageBackground
         let config = WKWebViewConfiguration()
         if let dataStore { config.websiteDataStore = dataStore }
         config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)

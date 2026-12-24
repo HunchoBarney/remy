@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
@@ -13,6 +13,8 @@ import { CalendarView } from "./calendar"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }))
+// The rolling figure needs a real browser, and would arrive partway through a test.
+vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => value }))
 const provider = vi.hoisted(() => ({ props: {} as { takeDraft: (e: object) => boolean; onEventCreate: (e: object) => void } }))
 vi.mock("@/components/calendar-provider", async (load) => ({
   ...await load<typeof import("@/components/calendar-provider")>(),
@@ -230,6 +232,81 @@ it("words a next event after midnight as Tomorrow", () => {
   expect(el.querySelector("[aria-label]")?.getAttribute("aria-label")).toContain("tomorrow at 12:07 AM")
   act(() => root.unmount())
   client.dispose()
+})
+
+describe("the card of what is about to start", () => {
+  const event = { ...review, id: "soon", title: "Standup", start: at(13, 39), end: at(13, 54) }
+  let client: RemyClient, el: HTMLElement, unmount: () => void
+  beforeEach(() => {
+    client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+    client.state = { ...client.state, connection: "online", stale: {}, errors: {}, travel: {}, calendar: { from: 0, to: 1, calendars: [work], events: [], loading: false, checkedAt: Date.now() } }
+    el = document.createElement("div")
+    const root = createRoot(el)
+    unmount = () => { act(() => root.unmount()); client.dispose() }
+    draw = (ready, changes = {}, now = Date.now()) => act(() => root.render(<RemyProvider client={client}><NextEvent key="day" next={{ now, ready, event: { ...event, ...changes }, color: "#507EEC", left: [], sources: [work], holdIssue: undefined }} /></RemyProvider>))
+  })
+  afterEach(() => unmount())
+  let draw: (ready: boolean, changes?: Partial<typeof event> & { place?: string }, now?: number) => void
+  const set = (state: Partial<RemyClient["state"]>) => act(() => (client as unknown as { set: (s: typeof state) => void }).set(state))
+  const label = () => el.querySelector("[aria-label^='Standup'], [aria-label^='Leave by']")
+  const join = () => {
+    const button = [...el.querySelectorAll("button")].find((b) => b.textContent!.includes("Join"))
+    return button && (button.closest("[inert]") ? "waiting" : "ready")
+  }
+
+  it("is there at once, and gets its countdown and Join only when it is checked", () => {
+    draw(false)
+    expect(join()).toBe("waiting")
+    expect(el.textContent).toMatch(/^Next·/)
+    const drawn = label()
+    expect(drawn?.getAttribute("aria-label")).toContain("not checked yet")
+    draw(true)
+    expect(join()).toBe("ready")
+    expect(el.textContent).not.toMatch(/^Next·/)
+    expect(label()).toBe(drawn)
+    expect(drawn?.getAttribute("aria-label")).not.toContain("not checked yet")
+  })
+
+  it("stays through a refresh and a lost link, but not once its check is five minutes old or it has moved", () => {
+    draw(true)
+    draw(false)
+    expect(join()).toBe("ready")
+    set({ connection: "offline" })
+    draw(false, {}, at(13, 38))
+    expect(join()).toBe("ready")
+    draw(false, {}, at(13, 39))
+    expect(join()).toBe("waiting")
+    set({ connection: "online" })
+    draw(false, {}, at(13, 39))
+    expect(join()).toBe("waiting")
+    draw(true, {}, at(13, 39))
+    expect(join()).toBe("ready")
+    draw(false, { start: at(13, 40) })
+    expect(join()).toBe("waiting")
+  })
+
+  it("doesn't call an unchecked event that has begun the next one", () => {
+    draw(false, { start: at(13) })
+    expect(el.textContent).toMatch(/^1:00 PM/)
+  })
+
+  it("says what is true of the drive, and never that it couldn't when it could", () => {
+    const place = "450 Sutter St", soon = { place, start: event.start }
+    draw(false, { place })
+    expect(el.textContent).toContain("Checking the drive")
+    set({ travel: { soon: { ...soon, at: 0, minutes: 3, leave_by: at(13, 36) } } })
+    expect(el.textContent).toContain("Checking the drive")
+    draw(true, { place })
+    expect(el.textContent).toContain("Leave by 1:36 PM")
+    set({ travel: { soon: { ...soon, at: 0, place: "Elsewhere", unavailable: "place" } } })
+    expect(el.textContent).toContain("Checking the drive")
+    set({ travel: { soon: { ...soon, at: 0, unavailable: "place" } } })
+    expect(el.textContent).toContain("Couldn't work out the drive")
+    set({ travel: {}, connection: "offline" })
+    expect(el.textContent).toContain("Drive time can't load while offline")
+    set({ paused: true })
+    expect(el.textContent).toContain("Drive time can't load while Remy is paused")
+  })
 })
 
 it("does not write when the selected calendar changed before the click was handled", () => {

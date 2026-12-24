@@ -194,7 +194,7 @@ it("ignores a reading that comes after a drop or for another account", async () 
   const { id } = home.last("whoop.day")
   await home.push({ type: "connection", state: "offline" })
   await home.push({ ...day(night), id })
-  expect(home.line()).toBeUndefined()
+  expect(home.line()).toBe("WHOOP can't load while offline")
   await home.push({ type: "connection", state: "online" })
   const next = home.last("whoop.day").id
   expect(next).not.toBe(id)

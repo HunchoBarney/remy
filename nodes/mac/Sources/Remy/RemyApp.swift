@@ -322,7 +322,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SettingsSnapshot(
                 mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
                 version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
-                login: OpenAtLogin.state,
+                login: OpenAtLogin.known,
                 crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
                 floating: !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey),
                 menuEvents: self?.nextEvent.on ?? true,
@@ -347,6 +347,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         wireSettings()
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
+        checkLogin()
         restoreAccount()
     }
 
@@ -365,7 +366,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HandsFreeTouchStore().pruneOldFiles()
         diagnostics.start()
         wireWindow()
+        if !signOutIntent.pending, !signedOutHere, Onboarding.opensHome(signIn: Services.storedInstallToken) { home.window.present(.home) }
         home.window.show()
+        checkLogin()
         restoreAccount()
     }
 
@@ -443,7 +446,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.native = { [weak self] in
             SettingsSnapshot(mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
                              version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
-                             login: OpenAtLogin.state,
+                             login: OpenAtLogin.known,
                              crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
                              floating: false, menuEvents: false, alerts: .init(permission: self?.offerAlerts.permission ?? "ask"))
         }
@@ -548,14 +551,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if account == .signedIn { signedOutHere = false } else if signedOutHere { account = .signedOut }
         if account.needsReplacement {
             switch await Relink.recover() {
-            case .adopted: account = .signedIn
+            case .adopted:
+                account = .signedIn
+                // Home may already be open, and asked with the sign-in this one replaced.
+                home.lookUpAccount()
             case .retry: account = .unknown
             case .none:
                 requireSignIn(account)
                 return
             }
         }
-        if account == .signedOut { markSignInProblem(account) }
+        if account == .signedOut {
+            // Nothing he asked while Home was open waits for the next account.
+            brain.stop()
+            markSignInProblem(account)
+        }
         showSetup(account: account)
     }
 
@@ -795,7 +805,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func checkLogin() {
+        Task { if await OpenAtLogin.check() { home.settingsChanged() } }
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
+        checkLogin()
         if appOnly {
             onboarding.cameBack()
             home.refreshPermissions()
