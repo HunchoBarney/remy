@@ -22,6 +22,20 @@ const homeKey = (item: FeedItem, row?: HomeMailRow) => {
   return connection ? connection + ":" + messageOf(item.id) : mailKeyOf(item.id)
 }
 
+/**
+ * What Home's read of the same mail says of each email, by mailbox and message. It's what Home counts from, and it hears
+ * of a reply or a put-off wherever he made it, so Mail takes its word over what a list said when it was read.
+ */
+export function verdicts(rows: HomeMailRow[] = []) {
+  return new Map(rows.filter((row) => row.app === "gmail").map((row) => {
+    const done = row.answered || row.dealt
+    const reply: "yes" | "no" | undefined = done || row.reply_expected === false ? "no"
+      : row.needed || (row.reply_expected && row.matters) ? "yes"
+      : row.ask !== undefined ? "no" : row.reply_expected ? "no" : undefined
+    return [row.connection_key + ":" + row.id.split(":")[2], { matters: row.matters, ...(reply && { reply }) }]
+  }))
+}
+
 /** Gmail filed it as an update, an offer, a list or a social notice, such as a dentist's "Appointment confirmed". Home makes no card of those either. */
 const CLUTTER = ["CATEGORY_UPDATES", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]
 const clutter = (row: MailRow) => CLUTTER.some((label) => row.labels.includes(label))

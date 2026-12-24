@@ -6,8 +6,8 @@ import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastWritten,
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailUpload, MailView } from "@/lib/mail"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf } from "@/lib/mail-rows"
 import { clock } from "@/lib/clock"
-import { fallbackReady, subscribeMailFallback } from "@/lib/mail-fallback"
-import { important, unansweredAt } from "@/lib/mail-needs"
+import { startWaits, subscribeMailFallback } from "@/lib/mail-fallback"
+import { important, unansweredAt, verdicts } from "@/lib/mail-needs"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
 import type { Inbound, MailRow as HomeRow } from "./types"
@@ -85,20 +85,6 @@ const WAIT: Record<Asking["type"], number> = {
 /** Once a file is on its way the Mac says how it ends, after 15 minutes at most. */
 const UPLOAD = 16 * 60 * SECOND
 const READS = new Set<Asking["type"]>(["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox"])
-
-/**
- * What Home's read of the same mail says of each email, by mailbox and message. It's what Home counts from, and it hears
- * of a reply or a put-off wherever he made it, so Mail takes its word over what a list said when it was read.
- */
-function verdicts(rows: HomeRow[] = []) {
-  return new Map(rows.filter((row) => row.app === "gmail").map((row) => {
-    const done = row.answered || row.dealt
-    const reply: "yes" | "no" | undefined = done || row.reply_expected === false ? "no"
-      : row.needed || (row.reply_expected && row.matters) ? "yes"
-      : row.ask !== undefined ? "no" : row.reply_expected ? "no" : undefined
-    return [row.connection_key + ":" + row.id.split(":")[2], { matters: row.matters, ...(reply && { reply }) }]
-  }))
-}
 
 const listKey = (view: MailView, account?: string) => JSON.stringify([view.label ?? "", view.query ?? "", account ?? ""])
 const idle: OpenThread = { loading: false }
@@ -251,8 +237,7 @@ export class MailDesk {
       this.homeMail = home.mail
       /** A newer email takes its conversation's place in Home's rows, so what was said of the older one is kept. */
       this.homeSays = new Map([...this.homeSays, ...verdicts(home.mail ?? [])])
-      /** An email's wait for Remy starts when Home lists it, not when Mail pages back to it, so older mail adds nothing to the number 25 seconds after it loads. */
-      for (const [key, { reply }] of this.homeSays) if (!reply) fallbackReady(key)
+      startWaits(this.homeSays)
       changed = true
     }
     if (changed && on) this.show()
