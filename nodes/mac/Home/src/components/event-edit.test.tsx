@@ -1,0 +1,151 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { toast } from "sonner"
+import { RemyClient } from "@/bridge/client"
+import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
+import type { EventAsk } from "../../../../../brain/src/event-contract"
+import { Dialog } from "@/components/ui/dialog"
+import { type EventDetails, wordsPlace } from "@/lib/event-edit"
+import { RemyProvider } from "@/state"
+import { EventDeleter, EventEditor } from "./event-edit"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }))
+
+const at = (day: number, hour: number) => new Date(2027, 0, day, hour).getTime()
+const event: CalEvent = { id: "googlecalendar:k:p:abc", calendar: "googlecalendar:k:primary", title: "Review", start: at(5, 9), end: at(5, 10) }
+const details: EventDetails = { title: "Review", start: at(5, 9), end: at(5, 10), can: "change", guests: [{ name: "Me", email: "me@example.com", you: true, organizer: true, status: "yes" }, { name: "Ana Ruiz", email: "ana@example.com", status: "yes" }] }
+const weekly: EventDetails = { ...details, rule: ["RRULE:FREQ=WEEKLY"], repeat: { every: "week" }, says: "every week on Tue", scopes: { change: ["one", "following", "all"], delete: ["one", "following", "all"] } }
+const cleanup: (() => void)[] = []
+afterEach(() => { cleanup.splice(0).forEach((fn) => fn()); localStorage.clear(); vi.clearAllMocks() })
+
+async function open(given: EventDetails | undefined = details, deleting = false) {
+  const sent: Outbound[] = []
+  let receive: (m: Inbound) => void
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (fn) => { receive = fn; return () => {} } })
+  client.start()
+  const push = (message: Inbound) => act(async () => receive(message))
+  await push({ type: "connection", state: "online" })
+  const root = createRoot(document.body.appendChild(document.createElement("div")))
+  const close = vi.fn()
+  const Window = deleting ? EventDeleter : EventEditor
+  act(() => root.render(<RemyProvider client={client}><Dialog open><Window event={event} close={close} /></Dialog></RemyProvider>))
+  cleanup.push(() => { act(() => root.unmount()); client.dispose(); document.body.innerHTML = "" })
+  const last = (type: EventAsk["type"]) => sent.filter((m) => m.type === type).at(-1) as Extract<EventAsk, { press: string }>
+  const count = (type: Outbound["type"]) => sent.filter((m) => m.type === type).length
+  const opened = (now: EventDetails) => push({ type: "event.opened", id: last("event.open").id, event: event.id, details: now })
+  if (given) await opened(given)
+  const field = <T extends HTMLElement = HTMLInputElement>(label: string) => document.querySelector<T>(`[aria-label="${label}"]`) ?? [...document.querySelectorAll("label")].filter((one) => one.textContent === label).map((one) => document.getElementById(one.htmlFor) as unknown as T)[0]
+  const type = (label: string, value: string) => act(async () => {
+    const el = field<HTMLInputElement | HTMLSelectElement>(label)
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value)
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }))
+  })
+  const button = (text: string) => [...document.querySelectorAll("button")].find((one) => one.textContent === text || one.getAttribute("aria-label") === text)!
+  const press = (text: string) => act(async () => button(text).click())
+  return { client, sent, push, close, last, count, opened, field, type, button, press, text: () => document.body.textContent! }
+}
+
+it("adds and removes guests with one Save that names who Google emails", async () => {
+  const { type, press, last, text, push, close, button, client } = await open()
+  expect(button("Save").disabled).toBe(true)
+  await type("Add guests", "bo@example.com,")
+  await press("Remove Ana Ruiz")
+  expect(text()).toContain("Google Calendar emails bo@example.com and Ana Ruiz.")
+  await press("Save")
+  expect(last("event.save")).toMatchObject({ event: event.id, calendar: event.calendar, scope: "one", tell: true, was: { title: "Review", guests: ["me@example.com", "ana@example.com"] }, change: { add: [{ email: "bo@example.com" }], remove: ["ana@example.com"] } })
+  expect(button("Saving…").disabled).toBe(true)
+  await push({ type: "event.saved", id: last("event.save").id, event: event.id, said: "Changed “Review”" })
+  expect(close).toHaveBeenCalledOnce()
+  expect(toast.success).toHaveBeenCalledWith("Changed “Review”")
+  expect(client.words.get(wordsPlace(event.id))).toBeUndefined()
+})
+
+it("takes in an address still being typed, and won't save with half of one", async () => {
+  const { type, press, last, count } = await open()
+  await type("Add guests", "bo@")
+  await press("Save")
+  expect(count("event.save")).toBe(0)
+  await type("Add guests", "bo@example.com")
+  await press("Save")
+  expect(last("event.save").change).toEqual({ add: [{ email: "bo@example.com" }] })
+})
+
+it("makes an event repeat, without emailing anyone when he turns that off", async () => {
+  const { type, press, last } = await open()
+  await type("Repeat", "2")
+  await type("Ends", "count")
+  await press("Email the guests")
+  await press("Save")
+  expect(last("event.save")).toMatchObject({ tell: false, change: { repeat: { every: "week", count: 10 } } })
+})
+
+it("says which dates a change is for, and sends the one he picked", async () => {
+  const { type, press, last, text } = await open(weekly)
+  expect(text()).not.toContain("Applies to")
+  await type("Title", "Budget")
+  await press("All events")
+  await press("Save")
+  expect(last("event.save")).toMatchObject({ scope: "all", change: { title: "Budget" } })
+})
+
+it("reads the event again after a save it couldn't confirm, keeps what Google lacks, and tries again as the same change", async () => {
+  const { type, press, last, push, opened, text, count, button, client } = await open()
+  await type("Title", "Budget")
+  await type("Place", "Room 4")
+  await press("Save")
+  const first = last("event.save")
+  await push({ type: "error", id: first.id, error: "Couldn't confirm that with Google Calendar." })
+  expect(text()).toContain("Couldn't confirm that")
+  expect(count("event.save")).toBe(1)
+  await opened({ ...details, title: "Budget" })
+  await press("Save")
+  expect(last("event.save")).toMatchObject({ press: first.press, was: { title: "Budget" }, change: { place: "Room 4" } })
+  await push({ type: "error", id: last("event.save").id, error: "Couldn't confirm that with Google Calendar." })
+  await opened({ ...details, title: "Budget", place: "Room 4" })
+  expect(button("Save").disabled).toBe(true)
+  expect(client.words.get(wordsPlace(event.id))).toBeDefined()
+})
+
+it("only offers to finish a change that stopped halfway", async () => {
+  const { type, press, last, push, field, text, close } = await open(weekly)
+  await type("Title", "Budget")
+  await press("This and following")
+  await press("Save")
+  const first = last("event.save")
+  await push({ type: "event.saved", id: first.id, event: event.id, said: "Save again to finish.", half: true })
+  expect(close).not.toHaveBeenCalled()
+  expect(text()).toContain("Save again to finish.")
+  expect(field("Title").disabled).toBe(true)
+  await press("Save again")
+  expect(last("event.save")).toMatchObject({ press: first.press, scope: "following", change: { title: "Budget" } })
+})
+
+it("lets a guest who may invite add people and nothing else, and leaves a rule it can't write alone", async () => {
+  const { field, button, text } = await open({ ...weekly, repeat: undefined, says: "every month on days 1 and 15", can: "invite" })
+  expect(field("Title").disabled).toBe(true)
+  expect(field("Add guests").disabled).toBe(false)
+  expect(button("Remove Ana Ruiz")).toBeUndefined()
+  expect(field("Repeat")).toBeUndefined()
+  expect(text()).toContain("Every month on days 1 and 15.")
+})
+
+it("deletes the dates he picks and says who is told", async () => {
+  const { press, last, text, push, close } = await open(weekly, true)
+  expect(text()).toContain("Google Calendar emails Ana Ruiz.")
+  await press("All events")
+  await press("Delete")
+  expect(last("event.delete")).toMatchObject({ event: event.id, scope: "all", tell: true, was: { title: "Review" } })
+  await push({ type: "event.saved", id: last("event.delete").id, said: "Deleted “Review”" })
+  expect(close).toHaveBeenCalledOnce()
+})
+
+it("takes someone else's event off his calendar only, telling nobody", async () => {
+  const { press, last, text } = await open({ ...details, can: "nothing" }, true)
+  expect(text()).toContain("This only takes it off your calendar. Nobody is told.")
+  await press("Delete")
+  expect(last("event.delete").tell).toBe(false)
+})

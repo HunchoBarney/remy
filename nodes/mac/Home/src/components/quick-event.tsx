@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { useCalendar } from "@/components/calendar-provider"
 import { InlineError } from "@/components/inline-error"
 import { clock } from "@/lib/clock"
+import { cn } from "@/lib/utils"
 import { pickCalendar } from "@/lib/card-apply"
 import { calendarAdd, todaySchedule } from "@/lib/calendar-adapt"
 import { getPeriodStart } from "@/lib/event-utils"
@@ -16,6 +17,9 @@ import { useClient, useRemyState } from "@/state"
 import type { CalendarSource, NewEvent } from "@/bridge/types"
 import type { MailEventDraft } from "@/lib/mail"
 import { useWords } from "@/hooks/use-words"
+import { GuestRow, RepeatRow, selectStyle, TellRow } from "@/components/event-edit"
+import type { Settles } from "@/components/mail/recipients"
+import { dayOf, type EventWords, follow, SAVE_WAIT_MS, takesGuests } from "@/lib/event-edit"
 
 const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
 
@@ -51,8 +55,6 @@ export function QuickEvent() {
   )
 }
 
-const selectStyle = "h-8 w-full min-w-0 truncate rounded-lg border border-input bg-transparent px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-
 /** The new event he types, the one Remy read in a message, or one drawn on the grid offline, to check and add. */
 export function EventDraft({ place, close, onAdded, draft, drawn }: { place: string; close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent }) {
   const client = useClient()
@@ -65,8 +67,9 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const { ready, sources } = todaySchedule(state, clock())
   const timed = draft?.start !== undefined && !draft.all_day ? { title: draft.title, start: draft.start, end: draft.end !== undefined && draft.end > draft.start ? draft.end : draft.start + 3_600_000 } : undefined
   const given = drawn ? drawn.title : draft ? draft.start === undefined ? draft.title : `${draft.title} ${format(draft.start, timed ? "MMMM d 'at' h:mm a" : "MMMM d")}` : ""
-  const [mine, keep] = useWords<{ text?: string; date?: string; time?: string; duration?: number; target?: string }>(place)
-  const change = (part: typeof mine) => { const next = { ...mine, ...part }; keep(Object.values(next).some((value) => value !== undefined) ? next : undefined) }
+  const [mine, keep] = useWords<{ text?: string; date?: string; time?: string; duration?: number; target?: string } & Pick<EventWords, "add" | "typing" | "repeat" | "tell" | "press">>(place)
+  const change = (part: typeof mine) => { const next = { ...client.words.get<typeof mine>(place), ...part }; keep(Object.values(next).some((value) => value !== undefined) ? next : undefined) }
+  const line = useRef<Settles>(null)
   const { text = given, date, time, duration } = mine ?? {}
   const [first] = useState(() => drawn?.calendar || pickCalendar(sources)?.id)
   const target = mine?.target ?? first
@@ -99,13 +102,41 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const supported = calendar && (calendar.id.startsWith("mac:") || calendar.manual === true)
   const writeTarget = `quick-event-${state.homeGeneration}`
   const saving = state.writing[writeTarget]
-  const canSave = ready && parsed && calendar && name && supported && validTime && !ambiguous && !longTitle && !saving
+  const add = mine?.add ?? [], repeat = mine?.repeat ?? null, tell = mine?.tell ?? true
+  const shared = add.length > 0 || repeat !== null || Boolean(mine?.typing)
+  const guests = takesGuests(calendar, state.features)
+  const endsEarly = repeat?.until !== undefined && repeat.until < day
+  const canSave = !(shared && !guests) && !endsEarly && ready && parsed && calendar && name && supported && validTime && !ambiguous && !longTitle && !saving
   const more = drawn ?? draft
   const when = () => !allDay ? format(start, "EEE, MMM d · h:mm a") : [...new Set([start, end].map(at => format(at, "EEE, MMM d")))].join(" – ")
+  /** One with guests or that repeats goes the way an edit does, so trying again finds the first try. */
+  const saveShared = async (now: NonNullable<typeof mine>) => {
+    if (!parsed || !calendar) return
+    keep(now)
+    const saved = await client.write({
+      type: "event.save", calendar: calendar.id, press: now.press!, scope: "all", tell: Boolean(now.add?.length) && (now.tell ?? true),
+      change: { title: parsed.title, start, end, all_day: Boolean(allDay), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }), ...(now.add?.length && { add: now.add }), ...(now.repeat && { repeat: now.repeat }) },
+    }, writeTarget, "event.saved", SAVE_WAIT_MS)
+    if (!isCurrent()) return
+    client.refreshCalendar()
+    if (!saved) {
+      if (!active.current) toast.error(client.state.errors[writeTarget] || "Not confirmed. Check your calendar.")
+      return
+    }
+    keep(undefined)
+    toast.success(saved.said)
+    if (active.current) {
+      close()
+      onAdded?.(start)
+    }
+  }
   const save = async () => {
     const current = todaySchedule(client.state, clock())
     if (!canSave || !current.ready || !notPast(start) || client.state.writing[writeTarget] ||
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
+    if (guests && !line.current?.settle()) return
+    const now = client.words.get<typeof mine>(place)
+    if (now?.add?.length || now?.repeat) return saveShared({ ...now, press: now.press ?? crypto.randomUUID() })
     const event = { title: parsed.title, calendar: calendar.id, start, end, ...(allDay && { all_day: true }), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }), ...(drawn?.link && { link: drawn.link }) }
     const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
@@ -148,7 +179,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
     })
   }
   return (
-    <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-md">
+    <DialogContent className={cn("max-h-[90dvh] grid-cols-1 overflow-y-auto", guests || shared ? "sm:max-w-lg" : "sm:max-w-md")}>
       <DialogTitle>New event</DialogTitle>
       <Input aria-label="Event title and time" autoFocus placeholder={drawn ? "Title" : "Guitar lesson Friday at 3"} maxLength={240} value={text} disabled={saving}
         onChange={e => {
@@ -163,7 +194,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
           `${parsed.title} · ${when()} – ${format(end, day === format(end, "yyyy-MM-dd") ? "h:mm a" : "EEE, MMM d · h:mm a")}`}
       </DialogDescription>
       {base && <div className="grid grid-cols-2 gap-2">
-        <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => change({ date: e.target.value })} />
+        <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => change({ date: e.target.value, ...(repeat && e.target.value && { repeat: follow(repeat, day, e.target.value) }) })} />
         {!allDay && <><Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => change({ time: e.target.value })} />
         <select aria-label="Duration" className={selectStyle} value={minutes} disabled={saving} onChange={e => change({ duration: Number(e.target.value) })}>
           {[...new Set([15, 30, 45, 60, 90, 120, minutes, (base.end - base.start) / 60_000])].sort((a, b) => a - b).map(m => <option key={m} value={m}>{m} min</option>)}
@@ -173,6 +204,13 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
           {calendars.map(c => <option key={c.id} value={c.id} disabled={!labels.get(c.id)}>{labels.get(c.id) ?? `${c.name || "Unnamed calendar"} (same name as another)`}</option>)}
         </select>
       </div>}
+      {base && (guests || shared) && <>
+        <RepeatRow value={repeat} on={day || dayOf(clock())} disabled={saving} onChange={(repeat) => change({ repeat: repeat ?? undefined })} />
+        <GuestRow line={line} guests={add.map(({ email, name }) => ({ name: name ?? email, email }))} words={mine ?? {}} disabled={saving} onChange={({ remove: _none, ...part }) => change("add" in part ? { ...part, add: part.add?.length ? part.add : undefined } : part)} />
+        <TellRow told={add.map(({ email, name }) => ({ name: name ?? email, email }))} tell={tell} disabled={saving} onChange={(tell) => change({ tell })} />
+        {!guests && <p role="alert" className="text-small text-destructive">Guests and repeats need the Google Calendar account Remy uses. Choose one of its calendars, or take them off.</p>}
+        {endsEarly && <p role="alert" className="text-small text-destructive">It stops repeating before it starts.</p>}
+      </>}
       {more?.place && <p className="truncate text-small">{more.place}</p>}
       {more?.notes && <p className="line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">{more.notes}</p>}
       {base && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}

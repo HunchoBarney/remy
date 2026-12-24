@@ -483,6 +483,8 @@ export class RemyClient {
         case "calendar.delete": return stale.calendar !== undefined && !mac("calendar", typeof message.event === "string" ? message.event : message.event.id)
         // The brain compares `shown` with Google before it sends, so a saved row can only be refused
         case "event.rsvp": return message.shown ? this.state.connection !== "online" : stale.calendar !== undefined && !mac("calendar", message.event)
+        // The brain compares the event with Google before it sends
+        case "event.open": case "event.save": case "event.delete": return this.state.connection !== "online"
         default: return false
       }
     })()

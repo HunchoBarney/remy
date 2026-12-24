@@ -96,7 +96,7 @@ export interface CalendarSource { connection_key?: string; id: string; name: str
 /** Where an event's own calendar puts its place. */
 export interface Pin { lat: number; lon: number }
 export type Answer = "yes" | "no" | "maybe"
-export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; guest_list?: CalEvent["attendees"]; /** His answer to someone else's invite, only where Remy can change it. `series`: the event repeats. */ answer?: { status: Answer | "pending"; series?: string }; lat?: number; lon?: number; prep?: Related[] }
+export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; guest_list?: CalEvent["attendees"]; /** His answer to someone else's invite, only where Remy can change it. `series`: the event repeats. */ answer?: { status: Answer | "pending"; series?: string }; /** It is one date of a repeating event. */ repeats?: true; lat?: number; lon?: number; prep?: Related[] }
 /** One event a ⌘K search found, on any day, with its calendar's name and color. */
 export type FoundEvent = CalEvent & { calendar_name: string; color: string; connection_key: string }
 export interface TaskList { connection_key?: string; id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
