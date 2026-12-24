@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
 import { Follow } from "./bits"
+
+let resized = () => {}
+vi.stubGlobal("ResizeObserver", class { constructor(then: () => void) { resized = then } observe() {} disconnect() {} })
 
 async function talk() {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -14,16 +17,19 @@ async function talk() {
   const box = host.querySelector<HTMLElement>("[role=log]")!
   Object.defineProperties(box, { scrollHeight: { get: () => Math.max(size.lines, size.box) }, clientHeight: { get: () => size.box } })
   const scroll = (top: number) => act(async () => { box.scrollTop = top; box.dispatchEvent(new Event("scroll")) })
-  return { host, box, size, show, scroll, end: async () => { await act(async () => root.unmount()); host.remove() } }
+  const resize = (height: number) => act(async () => { size.box = height; resized() })
+  return { host, box, size, show, scroll, resize, end: async () => { await act(async () => root.unmount()); host.remove() } }
 }
 
 it("follows again once the window is tall enough to show all of a talk he scrolled up in", async () => {
-  const { host, box, size, show, scroll, end } = await talk()
-  await scroll(100)
-  size.box = 900
+  const { host, box, size, show, scroll, resize, end } = await talk()
   await scroll(0)
-  size.lines = 1000
   await show(1)
+  expect(host.textContent).toContain("Latest")
+  await resize(900)
+  expect(host.textContent).not.toContain("Latest")
+  size.lines = 1000
+  await show(2)
   expect(host.textContent).not.toContain("Latest")
   expect(box.scrollTop).toBe(1000)
   await end()

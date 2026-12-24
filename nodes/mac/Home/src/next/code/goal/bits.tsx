@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square } from "lu
 import { Prose, WebLink } from "@/components/prose"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { quick } from "@/lib/motion"
+import { onResize } from "@/lib/on-resize"
 import { cn } from "@/lib/utils"
 import type { Entry, IssueState } from "@/work/model"
 import { useBox, useBoxWords } from "../../ask"
@@ -125,6 +126,9 @@ export function Follow({ stamp, earlier, className, label, children }: { stamp: 
   const [below, setBelow] = useState(false)
   const latest = () => { const box = list.current; if (box) box.scrollTop = box.scrollHeight; near.current = true; setBelow(false) }
   useLayoutEffect(() => { if (near.current) latest(); else setBelow(true) }, [stamp])
+  const atEnd = () => { const box = list.current; return Boolean(box?.clientHeight) && box!.scrollHeight - box!.scrollTop - box!.clientHeight < 40 }
+  // A taller window can show the end without a scroll.
+  useLayoutEffect(() => onResize(list.current!, () => { if (atEnd()) { near.current = true; setBelow(false) } }), [])
   const back = async () => {
     const box = list.current!, from = box.scrollHeight - box.scrollTop
     near.current = false
@@ -133,7 +137,7 @@ export function Follow({ stamp, earlier, className, label, children }: { stamp: 
   }
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={list} role="log" aria-label={label} tabIndex={0} onScroll={({ currentTarget: b }) => { if (!b.clientHeight) return; near.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40; if (near.current) setBelow(false) }} className={cn("h-full overflow-y-auto outline-none [overflow-anchor:none]", className)}>
+      <div ref={list} role="log" aria-label={label} tabIndex={0} onScroll={({ currentTarget: b }) => { if (!b.clientHeight) return; near.current = atEnd(); if (near.current) setBelow(false) }} className={cn("h-full overflow-y-auto outline-none [overflow-anchor:none]", className)}>
         {earlier && <button className={cn(quiet, "mx-auto flex text-muted-foreground")} onClick={() => void back()}>Earlier</button>}
         {children}
       </div>

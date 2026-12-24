@@ -7,6 +7,7 @@ import { TextShimmer } from "@/components/ui/text-shimmer"
 import { usePhone } from "@/hooks/use-phone"
 import { onCard } from "@/lib/phone"
 import { apart, whenOf } from "@/lib/format"
+import { onResize } from "@/lib/on-resize"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread, type Work } from "@/work/model"
 import { useEntries, useRun, useStore, useWork } from "@/work/store"
@@ -148,6 +149,9 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const [below, setBelow] = useState(false)
   const latest = () => { const el = log.current; if (el) el.scrollTop = el.scrollHeight; following.current = true; setBelow(false) }
   useLayoutEffect(() => { if (following.current) latest(); else setBelow(true) }, [entries, thread?.state, thread?.step, pane])
+  const atEnd = () => { const el = log.current; return Boolean(el?.clientHeight) && el!.scrollHeight - el!.scrollTop - el!.clientHeight < 40 }
+  // A taller window can show the end without a scroll.
+  useLayoutEffect(() => log.current ? onResize(log.current, () => { if (atEnd()) { following.current = true; setBelow(false) } }) : undefined, [!thread])
   if (!thread) return <div className="grid h-full place-items-center text-body text-muted-foreground"><span>This chat is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "home", page: "new" })}>New chat</Button></span></div>
 
   const agent = agentOf(work, thread.agent)
@@ -196,7 +200,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             </div>
           </header>
           <div className="relative min-h-0 flex-1">
-            <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { if (!el.clientHeight) return; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
+            <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { if (!el.clientHeight) return; following.current = atEnd(); if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className={cn("mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4", onlyRemy(thread, entries) && "talk-remy")}>
                 {more && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!said ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : said.map((entry, i) => {
