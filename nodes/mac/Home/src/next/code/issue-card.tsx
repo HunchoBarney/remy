@@ -5,7 +5,7 @@ import { DetailCard, Group } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useWords } from "@/hooks/use-words"
-import { ago, dayLabel, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
+import { ago, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -46,7 +46,6 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const idle = !closed(issue) && !running
   /** A task from one of his to-do apps is changed there. Here it can only be ticked off. */
   const own = !isTask(issue)
-  const todo = own && (!issue.project || issue.assignee === "me")
   const noun = issue.key ? "issue" : "to-do"
   const from = issue.source === "remy" ? undefined : issue.source
   const rewrite = async (field: "title" | "body", text: string, was: string) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { [field]: text }, was: { [field]: was } }))
@@ -77,8 +76,8 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         {own ? <Group title="Priority"><Pick label="Priority" value={String(issue.priority)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}><button className={field}><Priority level={issue.priority} /> {priorities[issue.priority]}</button></Pick></Group>
           : issue.priority > 0 && <Group title="Priority"><span className="flex h-7 items-center gap-2 text-body"><Priority level={issue.priority} /> {priorities[issue.priority]}</span></Group>}
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
-        {todo ? <Group title="Due"><DueDate key={issue.id} place={"issue:" + issue.id + ":due"} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
-          : issue.due && <Group title="Due"><span className="text-body">{own ? dayLabel(issue.due, now) : taskDeadline(issue.due, !hasTime(issue.due), now)!.label}</span></Group>}
+        {own ? <Group title="Due"><DueDate key={issue.id} place={"issue:" + issue.id + ":due"} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
+          : issue.due && <Group title="Due"><span className="text-body">{taskDeadline(issue.due, !hasTime(issue.due), now)!.label}</span></Group>}
         {own && work.reminds && !closed(issue) && <Group title="Reminder"><DueDate key={issue.id} place={"issue:" + issue.id + ":remind"} remind due={issue.remind_at} from={issue.due} now={now} onSave={async (at) => Boolean(await run({ type: "issue.remind", issue: issue.id, at }))} />{issue.remind_at !== undefined && <NotificationsOff />}</Group>}
         {from && <Group title="From">{issue.url?.startsWith("https://")
           ? <button className={field} onClick={() => client.send({ type: "open", target: issue.url! })}><AppMark slug={from} className="size-3.5" /> <span className="truncate">Open in {appTitle(from)}</span> <ArrowUpRight className="size-3.5 shrink-0 text-faint" /></button>

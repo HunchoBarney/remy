@@ -52,6 +52,8 @@ function Live({ issue }: { issue: Issue }) {
 }
 const Due = ({ at, now }: { at: number; now: number }) => <span className={cn("flex shrink-0 items-center gap-1 text-small tabular", at < now ? "text-coral" : "text-muted-foreground")}><Calendar className="size-3" />{dayLabel(at, now)}</span>
 
+const Label = ({ name, className }: { name: string; className?: string }) => <span className={cn("max-w-40 truncate rounded-full border px-1.5 text-meta text-muted-foreground", className)}>{name}</span>
+
 function Assignee({ issue, open, onOpenChange }: { issue: Issue; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const work = useWork()
   const run = useRun()
@@ -94,7 +96,7 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
       <span className="flex-1" />
       <Live issue={issue} />
       {starts && <Button size="xs" variant="pill" title={"Start with " + bot.name} onClick={(e) => { e.stopPropagation(); set({ assignee: bot.id, state: "doing" }) }} className="rounded-full px-2.5 opacity-0 group-hover:opacity-100 group-aria-selected:opacity-100 focus-visible:opacity-100">Start</Button>}
-      {issue.labels.map((l) => <span key={l} className="shrink-0 rounded-full border px-1.5 text-meta text-muted-foreground @max-[760px]/issues:hidden">{l}</span>)}
+      {issue.labels.map((l) => <Label key={l} name={l} className="shrink-0 @max-[760px]/issues:hidden" />)}
       {issue.remind_at && !closed(issue) && <span role="img" aria-label={"Reminder " + whenOf(issue.remind_at, now)} className={cn("flex shrink-0 items-center gap-1 text-small tabular", issue.remind_at <= now ? "text-coral" : "text-muted-foreground")}><Bell className="size-3" />{whenOf(issue.remind_at, now)}</span>}
       {issue.due && <Due at={issue.due} now={now} />}
       <Assignee issue={issue} open={menu === "assignee"} onOpenChange={(o) => setMenu(o ? "assignee" : undefined)} />
@@ -104,6 +106,7 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
 
 function Board({ issues, open }: { issues: Issue[]; open: (id: string) => void }) {
   const run = useRun()
+  const now = useMinute()
   const [over, setOver] = useState<IssueState>()
   return (
     <div className="flex h-full gap-3 overflow-x-auto px-4 pb-4">
@@ -119,7 +122,7 @@ function Board({ issues, open }: { issues: Issue[]; open: (id: string) => void }
                 <div key={i.id} draggable role="button" tabIndex={0} data-morph={"issue-" + i.id} onDragStart={(e) => e.dataTransfer.setData("text/issue", i.id)} onClick={() => open(i.id)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(i.id) }} className="rounded-card border bg-card p-2.5 text-body shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-shadow hover:shadow-[0_2px_8px_rgb(0_0_0/0.08)] focus-visible:ring-2 focus-visible:ring-ring/50">
                   <div className="flex items-center gap-1.5 text-small text-muted-foreground"><Priority level={i.priority} />{i.key || (i.source && i.source !== "remy" && <AppMark slug={i.source} className="size-3.5" />)}<span className="flex-1" /><Assignee issue={i} /></div>
                   <p className="mt-0.5 line-clamp-3 font-medium text-pretty">{i.title}</p>
-                  <div className="mt-1.5 flex min-w-0 items-center gap-2 empty:hidden"><Live issue={i} /></div>
+                  <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 empty:hidden"><Live issue={i} />{i.labels.map((l) => <Label key={l} name={l} />)}{i.due && <Due at={i.due} now={now} />}</div>
                 </div>
               ))}
             </div>

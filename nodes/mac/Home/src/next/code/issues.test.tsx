@@ -44,3 +44,18 @@ it("offers Start on an issue in progress whose work was stopped, failed or never
   await act(async () => button(row("Stopped"), "Start")!.click())
   expect(run.mock.calls.map(([command]) => command)).toEqual([{ type: "issue.update", issue: "Stopped", patch: { assignee: "remy", state: "doing" } }])
 })
+
+it("shows an issue's labels and date on its board card, and takes a date on any issue of his", async () => {
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  const { el, run, button } = await open({ issues: [issue("Paginate", { labels: ["api", "bug"], due: tomorrow.setHours(23, 59, 59, 0) }), issue("Tidy")] })
+  await act(async () => button(el, "Board")!.click())
+  const card = (title: string) => [...el.querySelectorAll<HTMLElement>("section [draggable]")].find((c) => c.textContent!.includes(title))!
+  expect(card("Paginate").textContent).toMatch(/apibugTomorrow$/)
+  await act(async () => card("Tidy").click())
+  const dialog = document.querySelector("[role=dialog]")!
+  await act(async () => button(dialog, "Add a date")!.click())
+  await act(async () => button(dialog, "Save")!.click())
+  const { patch } = run.mock.calls[0][0] as { patch: { due: number } }
+  expect(new Date(patch.due).toDateString()).toBe(new Date().toDateString())
+})
