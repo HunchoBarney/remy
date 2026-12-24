@@ -5,18 +5,20 @@ import { startRig } from "../rig.mjs"
 
 /** He gives events guests and repeats, in Calendar and by asking Remy, and nobody is emailed before he says so. */
 const HOUR = 3_600_000
-let rig, me, google
+let rig, me, google, noon
 before(async () => {
   rig = await startRig({ next: true, connected: ["gmail", "googlecalendar"], keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
   rig.services.calendarRole = "owner"
   google = rig.services.google
   const at = new Date(new Date().toLocaleDateString("en-US", { timeZone: "America/Los_Angeles" }) + " 14:00:00 GMT-0800").getTime()
+  noon = at - 2 * HOUR
   const time = (ms) => ({ dateTime: new Date(ms).toISOString(), timeZone: "America/Los_Angeles" })
   const event = (id, summary, start, more) => google.add({ id, summary, start: time(start), end: time(start + HOUR / 2), ...more })
   const guests = [{ email: "sam@riverastudio.dev", responseStatus: "accepted" }, { email: "priya.shah@acme.co", displayName: "Priya Shah", responseStatus: "accepted" }, { email: "theo@acme.co" }]
   event("standup", "Standup", at, { recurrence: ["RRULE:FREQ=WEEKLY"], attendees: guests })
   event("review", "Site review", at + 2 * HOUR, { recurrence: ["RRULE:FREQ=WEEKLY"], attendees: guests })
   event("planning", "Planning", at + 4 * HOUR, { recurrence: ["RRULE:FREQ=WEEKLY"], attendees: guests })
+  event("call", "Short call", noon)
   me = await person(rig, { width: 1263, height: 686, dark: true })
   me.page.setDefaultTimeout(15_000)
   await me.sees("Design review", 30_000)
@@ -46,6 +48,49 @@ test("a new event repeats and invites two people with one press", async () => {
   assert.equal(writes.length, 1)
   assert.match(JSON.stringify(writes[0]), /"summary":"Dinner"[\s\S]*RRULE:FREQ=/)
   assert.deepEqual(emails, ["invite maya@acme.co", "invite theo@acme.co"])
+})
+
+test("a line with a range and a place, and one with several days, are added as written", async () => {
+  const add = box("New event"), line = async (words, shown) => {
+    await me.page.getByRole("button", { name: "New event" }).click()
+    await add.getByLabel("Event title and time").fill(words)
+    await add.getByText(shown).waitFor()
+    await add.getByRole("button", { name: "Add event" }).click()
+    await add.waitFor({ state: "detached" })
+  }
+  const made = (title) => [...google.rows.values()].find(({ summary }) => summary === title)
+  const day = (from, how) => new Date(Date.now() + from * 24 * HOUR).toLocaleDateString(how ? "en-US" : "en-CA", { timeZone: "America/Los_Angeles", ...how })
+  const said = (from) => day(from, { month: "short", day: "numeric" })
+
+  await line("Supper with Priya tomorrow 7pm to 9pm at Nopa", /Supper with Priya · .* · 7:00 PM – 9:00 PM/)
+  const supper = made("Supper with Priya")
+  assert.equal(supper.location, "Nopa")
+  assert.equal(new Date(supper.end.dateTime) - new Date(supper.start.dateTime), 2 * HOUR)
+
+  await line(`Vacation ${said(4)} to ${said(9)}`, new RegExp(`Vacation · .*${said(4)} – .*${said(9)}`))
+  const { start, end } = made("Vacation")
+  assert.deepEqual([start.date, end.date], [day(4), day(10)])
+  sent()
+})
+
+test("a half-hour event dragged by its top edge moves, keeps its length, and ⌘Z puts it back", async () => {
+  const times = () => { const { start, end } = google.rows.get("call"); return [start, end].map(({ dateTime }) => (new Date(dateTime) - noon) / HOUR) }
+  await me.page.getByRole("button", { name: "Today", exact: true }).click()
+  const call = inGrid("Short call")
+  await call.scrollIntoViewIfNeeded()
+  const { x, y, height } = await call.boundingBox()
+  assert.ok(height < 30, `${height} px tall`)
+  await me.page.mouse.move(x + 20, y + 5)
+  await me.page.mouse.down()
+  await me.page.mouse.move(x + 20, y + 5 - height * 2, { steps: 10 })
+  await me.page.mouse.up()
+  await until("the move", () => times()[0] === -1)
+  assert.deepEqual(times(), [-1, -0.5])
+  await me.page.getByText(/“Short call” is now/).first().waitFor()
+  await me.page.keyboard.press("Control+z")
+  await until("the undo", () => times()[0] === 0)
+  assert.deepEqual(times(), [0, 0.5])
+  sent()
 })
 
 test("one date of a repeating event gets a guest and a new title, and the others stay as they were", async () => {

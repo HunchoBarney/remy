@@ -137,6 +137,13 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
       const { data } = await reply.json()
       return { ...data, items: [...data.items.map((one) => ({ ...one, ...(state.calendarRole ? { accessRole: state.calendarRole } : {}) })), ...state.calendars.map(({ events, ...calendar }) => calendar)] }
     },
+    GOOGLECALENDAR_CREATE_EVENT: async ({ summary, location, description, timezone, start_datetime, end_datetime, start_date, end_date }) => {
+      const time = (day, at) => day ? { date: day } : { dateTime: at, timeZone: timezone }
+      const body = { summary, location, description, start: time(start_date, start_datetime), end: time(end_date, end_datetime) }
+      const row = google.change({ method: "POST", body: Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined)) })
+      changed()
+      return { response_data: google.get(row.id) }
+    },
     GOOGLECALENDAR_PATCH_EVENT: async (args) => {
       if (google.rows.has(args.event_id)) {
         const { summary, location, description, start_time, end_time, timezone, rsvp_response } = args, time = (at) => /T/.test(at) ? { dateTime: at, timeZone: timezone } : { date: at }
