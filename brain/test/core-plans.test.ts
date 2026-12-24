@@ -234,7 +234,7 @@ test("a plan takes a new name only over the one he saw, and goes with every chat
   const made = await begin(piece("a", device));
   const { thread, revision, pieces } = plan(made);
   await it.change({ op: "plan.rename", plan: made, expect: revision, title: "Party day" });
-  assert.equal(plan(made).title, "Party day");
+  assert.deepEqual([plan(made).title, it.object("thread", thread!).title], ["Party day", "Plan: Party day"]);
   assert.equal((await press({ op: "plan.rename", plan: made, expect: revision, title: "Mine" })).code, "conflict");
   const [{ thread: own }] = pieces;
   const under = it.core.change((work: any) => work.createThread({ title: "Under", parent: own })).value.id;

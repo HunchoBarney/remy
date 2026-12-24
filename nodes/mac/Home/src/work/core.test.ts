@@ -1843,6 +1843,41 @@ it("never takes back another device's change with his own, even when the answer 
 })
 
 const DELETES = [CORE, "core.delete"]
+it("renames a plan, and deletes it with its chats once he leaves it deleted", async () => {
+  const h = await planned()
+  await h.connect([CORE, "plan.start", "core.delete"])
+  const id = await h.ready()
+  await vi.waitFor(() => expect(h.shown(id).state).toBe("ready"))
+  await h.store.run({ type: "stop", thread: h.saved(id).thread })
+  await h.store.run({ type: "plan.rename", plan: id, title: "Launch day", was: "Launch it" })
+  expect(h.saved(id).title).toBe("Launch day")
+  const remove = (undone: boolean) => h.store.run({ type: "plan.delete", plan: id, everything: true, undone: Promise.resolve(undone) })
+  await remove(true)
+  expect(h.core.store.all("plan")).toHaveLength(1)
+  await settle()
+  const gone = remove(false)
+  expect([h.read().plans, h.read().threads]).toEqual([[], []])
+  await gone
+  expect([h.core.store.all("plan"), h.core.store.all("thread")]).toEqual([[], []])
+  await remove(false)
+  expect(h.error.mock.calls).toEqual([])
+})
+
+it("doesn't send a goal's delete again to a brain that can't do it", async () => {
+  const h = await planned()
+  await h.connect([CORE, "plan.start", "core.delete"])
+  const id = await h.ready()
+  await h.store.run({ type: "stop", thread: h.saved(id).thread })
+  h.mac.deaf = true
+  const gone = [h.store.run({ type: "plan.delete", plan: id, everything: true }), h.store.run({ type: "plan.rename", plan: id, title: "Launch day", was: "Launch it" })]
+  await settle()
+  h.drop()
+  h.mac.sent.length = 0
+  await h.connect([CORE, "plan.start"])
+  await Promise.all(gone)
+  expect(h.mac.sent.filter((message) => message.type === "core.change")).toEqual([])
+})
+
 it("offers to delete only where the brain can, and takes a chat's helpers along once he leaves it deleted", async () => {
   const h = await open()
   await h.connect()

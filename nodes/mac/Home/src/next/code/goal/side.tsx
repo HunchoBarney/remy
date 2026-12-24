@@ -32,7 +32,7 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
       {page(undefined, "New goal", Plus)}
       {work.projects.map((p) => {
         const own = goals.filter((g) => g.project === p.id)
-        return <SideGroup key={p.id} title={p.name} action={<ProjectMenu project={p} />}>
+        return <SideGroup key={p.id} title={p.name} action={<ProjectMenu project={p} route={route} />}>
           {own.map((g) => <GoalItem key={g.id} goal={g} current={g === open} route={route} />)}
         </SideGroup>
       })}

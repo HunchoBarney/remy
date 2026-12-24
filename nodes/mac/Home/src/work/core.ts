@@ -506,7 +506,8 @@ export class CoreSource implements WorkSource {
     const { home } = this
     if (await undone) return {}
     if (this.home !== home) throw new Refused("That was for another home.")
-    await this.change(command)
+    // It may have gone meanwhile, with its project or from another device.
+    await this.change(command).catch((error) => { if (!(error instanceof Refused && error.code === "not_found")) throw error })
     return {}
   }
 

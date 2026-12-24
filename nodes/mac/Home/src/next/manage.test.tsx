@@ -229,13 +229,14 @@ it("renames and deletes a goal that is still a plan", async () => {
 })
 
 it("stops a planned goal's agents, then deletes their chats with it", async () => {
-  const { source, errors, pass, menu, press, dialog, start } = await plan()
+  const { source, store, errors, pass, menu, press, dialog, start } = await plan()
   await start()
   const team = planned(source).pieces.flatMap((p) => p.thread ?? [])
   expect(team.length).toBeGreaterThan(0)
   await menu("Goal options", "Stop and delete…")
   expect(dialog()!.textContent).toContain("Its agents’ chats are deleted too.")
   await press("Stop and delete")
+  expect(store.read().threads.filter((t) => team.includes(t.id))).toEqual([])
   await pass(7_000)
   expect(source.read().plans).toEqual([])
   expect(source.read().threads.filter((t) => team.includes(t.id))).toEqual([])
@@ -251,6 +252,62 @@ it("stops a helper he went on with himself too, before it goes with its chat", a
   expect(run.mock.calls.flatMap(([c]) => (c.type === "stop" ? [c.thread] : []))).toEqual(["ship", "reconnect"])
 })
 
+it("asks before a chat he went on with himself goes with the goal that started it, also with nothing going", async () => {
+  const { source, store, menu, press, dialog, thread } = await open("ship")
+  act(() => set(source, { threads: source.read().threads.map((t) => ({ ...t, state: "done" as const, ...(t.id === "reconnect" && { detached: true }) })) }))
+  await menu("Goal options", "Delete…")
+  expect(dialog()!.textContent).toContain(`That includes “${thread("reconnect")!.title}”, which you went on with yourself.`)
+  expect(store.read().threads.some((t) => t.id === "ship")).toBe(true)
+  await press("Delete")
+  expect(store.read().threads.some((t) => t.id === "ship" || t.id === "reconnect")).toBe(false)
+})
+
+it("leaves a goal whose project was deleted, since nothing of it is left", async () => {
+  const { source, route, errors, pass, press, button } = await open("folders")
+  expect(route.read().id).toBe("folders")
+  const own = [...document.querySelectorAll("[aria-label=Create] section")].find((g) => g.getAttribute("aria-label") === "remy")!.querySelector<HTMLElement>("[aria-label='Project options']")!
+  await act(async () => { own.focus(); own.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) })
+  await pass()
+  await act(async () => button("Stop and delete…")!.click())
+  await pass()
+  await press("Stop and delete")
+  await pass(1_000)
+  expect([source.read().projects.some((p) => p.id === "remy"), route.read()]).toEqual([false, { area: "code" }])
+  expect(errors).toEqual([])
+})
+
+it("stops a task that started while the one before it was being stopped", async () => {
+  const { source, pass, menu, press, start } = await plan()
+  await start()
+  const [first] = planned(source).pieces.flatMap((p) => p.thread ?? [])
+  const really = source.run.bind(source), stops: string[] = []
+  vi.spyOn(source, "run").mockImplementation(async (command) => {
+    const answer = await really(command)
+    if (command.type !== "stop") return answer
+    stops.push(command.thread!)
+    if (stops.includes("next")) return answer
+    const { threads, plans } = source.read()
+    set(source, { threads: [{ ...threads.find((t) => t.id === first)!, id: "next", state: "running" }, ...threads], plans: plans!.map((p) => ({ ...p, pieces: [...p.pieces, { ...p.pieces[0], id: "next", thread: "next", after: [], state: "going" as const }] })) })
+    return answer
+  })
+  await menu("Goal options", "Stop and delete…")
+  await press("Stop and delete")
+  await pass(1_000)
+  expect(stops.at(-1)).toBe("next")
+  expect(live(source.read().threads.find((t) => t.id === "next")!.state)).toBe(false)
+})
+
+it("says what the tasks after it lose before it deletes a finished one's chat", async () => {
+  const { source, route, pass, menu, dialog, start } = await plan()
+  await start()
+  const { pieces } = planned(source), one = pieces.find((p) => p.thread)!
+  act(() => set(source, { threads: source.read().threads.map((t) => (t.id === one.thread ? { ...t, state: "done" as const } : t)), plans: [{ ...planned(source), pieces: [{ ...one, state: "done" }, { ...one, id: "later", thread: undefined, after: [one.id], state: "blocked" }] }] }))
+  act(() => route.go({ area: "code", page: "chat", id: one.thread }))
+  await pass()
+  await menu("Chat options", "Delete…")
+  expect(dialog()!.textContent).toContain("The tasks waiting for it won’t be told what it did.")
+})
+
 it("says a chat wasn't deleted when the link went while it was being stopped", async () => {
   const { source, pass, menu, press, thread } = await open("ship")
   const run = vi.spyOn(source, "run").mockImplementation(async () => { set(source, { offline: true }); return { unreached: true } })
@@ -264,10 +321,14 @@ it("says a chat wasn't deleted when the link went while it was being stopped", a
 })
 
 it("lists every project with its menu, and goes back to the goal when one agent's chat is deleted", async () => {
-  const { source, route, pass, menu, press } = await open("reconnect-logs")
+  const { source, route, pass, menu, write, press } = await open("reconnect-logs")
   const groups = [...document.querySelectorAll("[aria-label=Create] section")].map((g) => [g.getAttribute("aria-label"), Boolean(g.querySelector("[aria-label='Project options']"))])
   expect(groups).toEqual(source.read().projects.map((p) => [p.name, true]))
   expect(source.read().threads.some((t) => t.project === "gaze")).toBe(false)
+  await menu("Chat options", "Rename")
+  await write("Read every log")
+  await press("Save")
+  expect(document.querySelector("main")!.textContent).toContain("Read every log")
   await menu("Chat options", "Delete")
   expect(route.read()).toEqual({ area: "code", page: "chat", id: "ship" })
   await press("Undo")

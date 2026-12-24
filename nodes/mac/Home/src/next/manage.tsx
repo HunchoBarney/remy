@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
-import { live, withHelpers, withPlan, type Plan, type Project, type Thread } from "@/work/model"
+import { live, withHelpers, withPlan, type Plan, type Project, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { projectChoice } from "./nav"
 import { threadPlace, type Place, type Route } from "./route"
@@ -14,7 +14,7 @@ import { useStopThread } from "./stop"
 import { takenBack } from "./undo"
 
 /** The rarer things to do with a chat or a project, always in view. */
-function Menu({ noun, working, onRename, onDelete }: { noun: string; working: boolean; onRename: () => void; onDelete?: () => void }) {
+function Menu({ noun, working, asks, onRename, onDelete }: { noun: string; working: boolean; asks: boolean; onRename: () => void; onDelete?: () => void }) {
   const { offline } = useWork()
   const picked = useRef<() => void>(undefined)
   return (
@@ -23,7 +23,7 @@ function Menu({ noun, working, onRename, onDelete }: { noun: string; working: bo
       {/* What he picks opens once the menu has handed focus back, or that would take the first letters he types. */}
       <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={() => { picked.current?.(); picked.current = undefined }}>
         <DropdownMenuItem disabled={offline} onSelect={() => { picked.current = onRename }}>Rename</DropdownMenuItem>
-        {onDelete && <DropdownMenuItem variant="destructive" disabled={offline} onSelect={() => { picked.current = onDelete }}>{working ? "Stop and delete…" : noun === "Project" ? "Delete…" : "Delete"}</DropdownMenuItem>}
+        {onDelete && <DropdownMenuItem variant="destructive" disabled={offline} onSelect={() => { picked.current = onDelete }}>{working ? "Stop and delete…" : asks ? "Delete…" : "Delete"}</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -79,38 +79,58 @@ function Ask({ title, text, action, close, onYes }: { title: string; text: strin
   )
 }
 
-/** Stops the work `name` still has, and resolves true once all of it stopped, so only then is anything deleted. */
+/** Stops what is going of the chats `name` has, and resolves true once all of it stopped, so only then is anything deleted. */
 function useEnd(name: string) {
   const stop = useStopThread()
   const store = useStore()
-  return async (threads: Thread[]) => {
-    const going = threads.filter((t) => live(t.state))
-    // Stopping one stops what it started, but not a chat he went on with himself.
-    const stopped = await stop(...going.filter((t) => t.detached || !going.some((above) => above.id === t.parent)).map((t) => t.id))
-    if (!stopped && store.read().offline) toast.error(`“${name}” wasn’t deleted, because Remy isn’t connected.`)
-    return stopped
+  return async (its: (work: Work) => Thread[]) => {
+    const asked = new Set<string>()
+    // A plan's next task may start while the one before it is being stopped.
+    for (;;) {
+      const going = its(store.read()).filter((t) => live(t.state) && !asked.has(t.id))
+      if (!going.length) return true
+      for (const { id } of going) asked.add(id)
+      // Stopping one stops what it started, but not a chat he went on with himself.
+      if (await stop(...going.filter((t) => t.detached || !going.some((above) => above.id === t.parent)).map((t) => t.id))) continue
+      if (store.read().offline) toast.error(`“${name}” wasn’t deleted, because Remy isn’t connected.`)
+      return false
+    }
   }
 }
 
-/** Renames and deletes a chat or a goal. `also` is what goes with it, and `up` is where he is once it went. */
-function Kept({ noun, name, goes, also, up, open: opened, route, rename, remove }: { noun: "Chat" | "Goal"; name: string; goes: Thread[]; also?: string; up: (at: Place) => Place; /** Whether he is looking at it, or at something that goes with it. */ open: (at: Place) => boolean; route: Route; rename: (title: string, was: string) => Promise<unknown>; remove: (undone: Promise<boolean>) => Promise<unknown> }) {
+/** Renames and deletes a chat or a goal. `its` finds its chats, `also` is what goes with it, `loses` is what others lose by it, and `up` is where he is once it went. */
+function Kept({ noun, name, its, also, loses, up, open: opened, route, rename, remove }: { noun: "Chat" | "Goal"; name: string; its: (work: Work) => Thread[]; also?: string; loses?: string; up: (at: Place) => Place; /** Whether he is looking at it, or at something that goes with it. */ open: (at: Place) => boolean; route: Route; rename: (title: string, was: string) => Promise<unknown>; remove: (undone: Promise<boolean>) => Promise<unknown> }) {
   const work = useWork()
+  const store = useStore()
   const end = useEnd(name)
   const [open, setOpen] = useState<"rename" | "delete">()
   const close = () => setOpen(undefined)
+  const goes = its(work)
   const working = goes.some((t) => live(t.state))
+  // Create lists these as goals of their own, so he is told before they go.
+  const [own, ...more] = goes.filter((t) => t.detached && goes.some((above) => above.id === t.parent))
+  const asks = working || Boolean(own || loses)
+  const lost = [
+    also && also[0].toUpperCase() + also.slice(1) + " are deleted too.",
+    own && `That includes “${own.title}”${more.length ? ` and ${more.length} more` : ""}, which you went on with yourself.`,
+    loses,
+    working && "What isn’t finished is lost.",
+  ].filter(Boolean).join(" ")
   const go = async () => {
     // Stopping takes a while, and he may have gone on to something else.
     const at = route.read(), here = opened(at)
     const undone = takenBack(`Deleting “${name}”${also ? " and " + also : ""}`)
     if (here) route.go(up(at))
     void remove(undone)
-    if (await undone && here) route.go(at)
+    if (!await undone || !here) return
+    // Its project may have been deleted since.
+    const { plans = [], threads } = store.source.read()
+    if ([...plans, ...threads].some(({ id }) => id === at.id)) route.go(at)
   }
   return <>
-    <Menu noun={noun} working={working} onRename={() => setOpen("rename")} onDelete={work.deletes ? () => (working ? setOpen("delete") : void go()) : undefined} />
+    <Menu noun={noun} working={working} asks={asks} onRename={() => setOpen("rename")} onDelete={work.deletes ? () => (asks ? setOpen("delete") : void go()) : undefined} />
     {open === "rename" && <Rename noun={noun.toLowerCase()} name={name} max={200} close={close} save={rename} />}
-    {open === "delete" && <Ask title={`Stop “${name}” and delete it?`} text={(also ? also[0].toUpperCase() + also.slice(1) + " are deleted too. " : "") + "What isn’t finished is lost."} action="Stop and delete" close={close} onYes={() => void end(goes).then((stopped) => { if (stopped) void go() })} />}
+    {open === "delete" && <Ask title={working ? `Stop “${name}” and delete it?` : `Delete “${name}”?`} text={lost} action={working ? "Stop and delete" : "Delete"} close={close} onYes={() => void end(its).then((stopped) => { if (stopped) void go() })} />}
   </>
 }
 
@@ -118,9 +138,13 @@ function Kept({ noun, name, goes, also, up, open: opened, route, rename, remove 
 export function ThreadMenu({ thread, noun = "Chat", up, route }: { thread: Thread; noun?: "Chat" | "Goal"; up?: Place; route: Route }) {
   const work = useWork()
   const run = useRun()
-  const goes = withHelpers(work.threads, thread.id)
+  const its = (work: Work) => withHelpers(work.threads, thread.id)
+  const goes = its(work)
+  const plan = work.plans?.find((p) => p.pieces.some((piece) => piece.thread === thread.id))
+  const done = plan?.pieces.find((piece) => piece.thread === thread.id && piece.state === "done")
+  const awaited = done && plan!.pieces.some((piece) => piece.after.includes(done.id) && (piece.state === "waiting" || piece.state === "blocked"))
   const parent = work.threads.find((t) => t.id === thread.parent)
-  return <Kept noun={noun} name={thread.title} goes={goes} also={goes.length > 1 ? "the chats it started" : undefined} route={route}
+  return <Kept noun={noun} name={thread.title} its={its} also={goes.length > 1 ? "the chats it started" : undefined} loses={awaited ? "The tasks waiting for it won’t be told what it did." : undefined} route={route}
     up={({ area }) => up ?? (parent ? threadPlace(parent) : area === "bots" ? { area, id: thread.agent } : { area })} open={(at) => goes.some((t) => t.id === at.id)}
     rename={(title, was) => run({ type: "thread.rename", thread: thread.id, title, was })} remove={(undone) => run({ type: "thread.delete", thread: thread.id, undone })} />
 }
@@ -129,29 +153,36 @@ export function ThreadMenu({ thread, noun = "Chat", up, route }: { thread: Threa
 export function PlanMenu({ plan, route }: { plan: Plan; route: Route }) {
   const work = useWork()
   const run = useRun()
-  const goes = withPlan(work.threads, plan)
-  return <Kept noun="Goal" name={plan.title} goes={goes} also={goes.some((t) => t.id !== plan.thread) ? "its agents’ chats" : undefined} route={route}
+  const its = (work: Work) => withPlan(work.threads, work.plans?.find((p) => p.id === plan.id) ?? plan)
+  const goes = its(work)
+  return <Kept noun="Goal" name={plan.title} its={its} also={goes.some((t) => t.id !== plan.thread) ? "its agents’ chats" : undefined} route={route}
     up={() => ({ area: "code" })} open={(at) => at.id === plan.id || goes.some((t) => t.id === at.id)}
     rename={(title, was) => run({ type: "plan.rename", plan: plan.id, title, was })} remove={(undone) => run({ type: "plan.delete", plan: plan.id, everything: true, undone })} />
 }
 
 /** Renames and deletes a project. It needs no page of its own, so it goes wherever the project's name is. */
-export function ProjectMenu({ project }: { project: Project }) {
+export function ProjectMenu({ project, route }: { project: Project; route: Route }) {
   const work = useWork()
   const run = useRun()
+  const store = useStore()
   const end = useEnd(project.name)
   const [open, setOpen] = useState<"rename" | "delete">()
   const close = () => setOpen(undefined)
-  const going = work.threads.filter((t) => live(t.state) && (t.project === project.id || work.issues.some((i) => i.id === t.issue && i.project === project.id)))
+  const its = ({ threads, issues }: Work) => threads.filter((t) => t.project === project.id || issues.some((i) => i.id === t.issue && i.project === project.id))
+  const working = its(work).some((t) => live(t.state))
   const bots = work.agents.some((a) => a.project === project.id)
   const remove = async () => {
-    if (!await end(going) || !await run({ type: "project.delete", project: project.id })) return
+    if (!await end(its)) return
+    const { plans = [], issues, ...was } = store.read()
+    if (!await run({ type: "project.delete", project: project.id })) return
+    const { area, id } = route.read()
+    if (area === "code" && id && [...its({ issues, ...was }), ...[...plans, ...issues].filter((it) => it.project === project.id)].some((it) => it.id === id)) route.go({ area })
     if (projectChoice.read() === project.id) projectChoice.set("")
     toast(<span className="line-clamp-2 wrap-anywhere">Deleted “{project.name}”</span>)
   }
   return <>
-    <Menu noun="Project" working={going.length > 0} onRename={() => setOpen("rename")} onDelete={work.deletes ? () => setOpen("delete") : undefined} />
+    <Menu noun="Project" working={working} asks onRename={() => setOpen("rename")} onDelete={work.deletes ? () => setOpen("delete") : undefined} />
     {open === "rename" && <Rename noun="project" name={project.name} max={80} close={close} save={(name, was) => run({ type: "project.rename", project: project.id, name, was })} />}
-    {open === "delete" && <Ask title={going.length ? `Stop the work in “${project.name}” and delete it?` : `Delete “${project.name}”?`} text={`Its chats, issues and plans are deleted for good.${bots ? " Its bots stay, paused." : ""} Your own folders and GitHub aren’t touched.`} action={going.length ? "Stop and delete" : "Delete"} close={close} onYes={() => void remove()} />}
+    {open === "delete" && <Ask title={working ? `Stop the work in “${project.name}” and delete it?` : `Delete “${project.name}”?`} text={`Its chats, issues and plans are deleted for good.${bots ? " Its bots stay, paused." : ""} Your own folders and GitHub aren’t touched.`} action={working ? "Stop and delete" : "Delete"} close={close} onYes={() => void remove()} />}
   </>
 }
