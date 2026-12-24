@@ -255,6 +255,8 @@ export interface Work {
   reminds?: boolean
   /** The last of those, newest first. */
   told?: Told[]
+  /** He can delete chats and projects. Left out where the brain doesn't offer it. */
+  deletes?: boolean
   /** Everyone he saved in Remy. Left out where the brain can't keep them. */
   contacts?: SavedContact[]
   /** Goals split into work for several agents, the newest first. Left out where the brain doesn't offer it. */
@@ -293,6 +295,10 @@ export type Command =
   | { type: "project.create"; name: string; key: string }
   /** The same `key` again is the same press, so trying again never does it twice. */
   | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
+  /** `was` is the name he saw: one given somewhere else since is never written over. */
+  | { type: "thread.rename"; thread: string; title: string; was: string }
+  /** The chats it started go too. `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
+  | { type: "thread.delete"; thread: string; undone?: Promise<boolean> }
   | { type: "thread.say"; thread: string; text: string; key?: string }
   /** The same words to each of these runs of one project, and to nothing that starts after them. */
   | { type: "tell"; project: string; runs: string[]; text: string; key: string }
@@ -306,8 +312,9 @@ export type Command =
   | { type: "plan.start"; plan: string; pieces: PlanDraftPiece[] }
   /** Starts a blocked piece without what it waits for. */
   | { type: "plan.go"; plan: string; piece: string }
-  /** What its pieces did stays. */
-  | { type: "plan.delete"; plan: string }
+  | { type: "plan.rename"; plan: string; title: string; was: string }
+  /** What its pieces did stays, unless `everything` takes their chats and its own along. `undone` as for a chat. */
+  | { type: "plan.delete"; plan: string; everything?: true; undone?: Promise<boolean> }
   /** Asks him about a pull request of this thread's, and merges nothing: only his yes to that does. */
   | { type: "pull.merge"; thread: string; url: string }
   | { type: "stop"; thread?: string }
@@ -331,6 +338,9 @@ export type Command =
   | { type: "connection.allow"; connection: string; agent: string; access?: Access }
   /** Adds a repository to a project as owner/name, or removes it. */
   | { type: "project.repo"; project: string; repo: string; remove?: boolean }
+  | { type: "project.rename"; project: string; name: string; was: string }
+  /** Its chats, issues and plans go too. Its bots stay, paused. */
+  | { type: "project.delete"; project: string }
   | { type: "did.undo"; did: string }
   | { type: "computer.remove"; computer: string }
   | { type: "contact.create"; contact: ContactDraft; key: string }
@@ -376,6 +386,15 @@ export function stepsOf<P extends PlanDraftPiece>(pieces: P[]): P[][] {
   return steps
 }
 export const childrenOf = (work: Work, thread: string) => work.threads.filter((t) => t.parent === thread)
+/** A thread and every one that was started under it. */
+export function withHelpers(threads: Thread[], thread: string): Thread[] {
+  const all = threads.filter((t) => t.id === thread)
+  // The list grows as it is read, so it reaches the helpers of helpers.
+  for (const { id } of all) all.push(...threads.filter((t) => t.parent === id && !all.includes(t)))
+  return all
+}
+/** Every chat of a plan: the one it was written in and those of its pieces, with the chats their agents started. */
+export const withPlan = (threads: Thread[], plan: Plan) => [...new Set([plan, ...plan.pieces].flatMap(({ thread }) => (thread ? withHelpers(threads, thread) : [])))]
 /** The thread that says most about an issue now: one that is live, or the latest. */
 export const issueThread = (work: Work, issue: Issue) => {
   const threads = work.threads.filter((t) => t.issue === issue.id || issue.threads.includes(t.id))

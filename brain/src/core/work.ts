@@ -184,10 +184,18 @@ export class Work {
     return this.store.set("thread", thread, changed);
   }
 
-  deleteThread(name: string): void {
+  /** `helpers`: the threads its agents started go too. */
+  deleteThread(name: string, helpers?: true): void {
+    const going = [name];
+    // The list grows as it is read, so it reaches the helpers of helpers.
+    if (helpers) for (const above of going) going.push(...this.store.all("thread", { parent: above }).map(({ id }) => id).filter((id) => !going.includes(id)));
+    if (going.some((id) => this.store.need("thread", id).active)) throw new CoreError("refused", "Stop its work before deleting this thread.");
+    for (const id of going) this.dropThread(id);
+  }
+
+  private dropThread(name: string): void {
     const { store } = this;
-    const { active, workspace } = store.need("thread", name);
-    if (active) throw new CoreError("refused", "Stop its work before deleting this thread.");
+    const { workspace } = store.need("thread", name);
     const last = workspace && store.all("run", { thread: name }).find((run) => run.sent && run.runner === workspace.runner);
     if (last && store.get("runner", last.runner!)) this.order(last, { op: "close", thread: name, workspace });
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
@@ -495,7 +503,7 @@ export class Work {
     if (asked.length) this.store.setBody(askOf(run), JSON.stringify(asked));
   }
 
-  private dropInstruction(name: string): void {
+  dropInstruction(name: string): void {
     this.store.setBody(name, "");
     this.store.remove("instruction", name);
   }
@@ -1078,17 +1086,6 @@ export class Work {
     this.moveFolders(name, changed.folders ?? []);
     if (changed.folders) for (const { runner, folder } of project.folders) this.store.firstSeen(runner, folder);
     return this.store.set("project", project, changed);
-  }
-
-  deleteProject(name: string): void {
-    const { store } = this;
-    store.need("project", name);
-    if ((["thread", "issue", "agent"] as const).some((kind) => store.list(kind, { project: name, limit: 1 }).objects.length)) {
-      throw new CoreError("refused", "This project still has work in it. Archive it instead.");
-    }
-    for (const told of store.all("instruction", { project: name })) this.dropInstruction(told.id);
-    for (const plan of store.all("plan", { project: name })) this.plans.drop(plan);
-    store.remove("project", name);
   }
 
   createContact(draft: ContactDraft): Contact {

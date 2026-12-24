@@ -15,6 +15,7 @@ const RUNNERS = "runners"
 const TELL = "run.tell"
 const REMINDERS = "core.reminders.v1"
 const CONTACTS = "core.contacts"
+const DELETE = "core.delete"
 const PLAN = "plan.start"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
@@ -164,6 +165,7 @@ export class CoreSource implements WorkSource {
       invite: this.code,
       joined: this.joined,
       tells: state.features.includes(TELL),
+      deletes: state.features.includes(DELETE),
       reminds: this.reminds,
       contacts: state.features.includes(CONTACTS) && this.people ? this.contacts() : undefined,
       told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(from.told),
@@ -319,6 +321,11 @@ export class CoreSource implements WorkSource {
         const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined }, command.key)
         return { id: made }
       }
+      case "thread.rename": {
+        await this.rename(() => copy.get("thread", command.thread), (thread) => thread.title, command.title, command.was, ({ id, revision }) => this.change({ op: "thread.update", thread: id, expect: revision, set: { title: command.title } }))
+        return {}
+      }
+      case "thread.delete": return this.remove({ op: "thread.delete", thread: command.thread, helpers: true }, command.undone)
       case "thread.say":
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
         await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
@@ -350,7 +357,11 @@ export class CoreSource implements WorkSource {
         return {}
       }
       case "plan.go": await this.change({ op: "plan.go", plan: command.plan, piece: command.piece }); return {}
-      case "plan.delete": await this.change({ op: "plan.delete", plan: command.plan }); return {}
+      case "plan.rename": {
+        await this.rename(() => copy.get("plan", command.plan), (plan) => plan.title, command.title, command.was, ({ id, revision }) => this.change({ op: "plan.rename", plan: id, expect: revision, title: command.title }))
+        return {}
+      }
+      case "plan.delete": return this.remove({ op: "plan.delete", plan: command.plan, everything: command.everything }, command.undone)
       case "pull.merge": await this.change({ op: "pull.merge", thread: command.thread, url: command.url }); return {}
       case "stop": {
         const { home } = this
@@ -371,14 +382,8 @@ export class CoreSource implements WorkSource {
         const { issue, patch, was } = command
         return was ? this.inTurn(issue, () => this.reword(issue, patch, was)) : this.updateIssue(issue, patch)
       }
-      case "issue.delete": {
-        // What he saw when he pressed it: an issue someone added to since then stays.
-        const { home } = this, expect = copy.get("issue", command.issue)?.revision
-        if (await command.undone) return {}
-        if (this.home !== home) throw new Refused("That was for another home.")
-        await this.change({ op: "issue.delete", issue: command.issue, expect })
-        return {}
-      }
+      // What he saw when he pressed it: an issue someone added to since then stays.
+      case "issue.delete": return this.remove({ op: "issue.delete", issue: command.issue, expect: copy.get("issue", command.issue)?.revision }, command.undone)
       case "issue.remind": {
         if (!this.reminds) throw new Refused("Remy can’t remind you right now.", "unsent")
         await this.change({ op: "issue.remind", issue: command.issue, at: command.at ?? null, was: command.was })
@@ -434,6 +439,11 @@ export class CoreSource implements WorkSource {
         await this.inTurn(command.project, () => save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error }))
         return {}
       }
+      case "project.rename": {
+        await this.rename(() => copy.get("project", command.project), (project) => project.name, command.name, command.was, ({ id, revision }) => this.change({ op: "project.update", project: id, expect: revision, set: { name: command.name } }))
+        return {}
+      }
+      case "project.delete": await this.change({ op: "project.delete", project: command.project, everything: true }); return {}
       case "contact.create": {
         const { made } = await this.change({ op: "contact.create", contact: command.contact }, command.key)
         // Trying again answers with the one made the first time, which may not be here yet, or may be deleted since.
@@ -488,6 +498,29 @@ export class CoreSource implements WorkSource {
       } })
     }
     // A refusal for an old version brings the new one, to look at again.
+    await save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
+  }
+
+  /** Deletes something once he can't take it back any more. */
+  private async remove(command: CoreCommand, undone?: Promise<boolean>): Promise<Answer> {
+    const { home } = this
+    if (await undone) return {}
+    if (this.home !== home) throw new Refused("That was for another home.")
+    // It may have gone meanwhile, with its project or from another device.
+    await this.change(command).catch((error) => { if (!(error instanceof Refused && error.code === "not_found")) throw error })
+    return {}
+  }
+
+  /** Writes a name only over the one he saw. */
+  private async rename<T>(find: () => T | undefined, nameOf: (it: T) => string, name: string, was: string, write: (it: T) => Promise<unknown>) {
+    const save = async () => {
+      const it = find()
+      if (!it) throw new Refused("That’s gone.", "not_found")
+      if (nameOf(it) === name) return
+      if (nameOf(it) !== was) throw new Refused("That was changed somewhere else, so nothing was written over.", "conflict")
+      await write(it)
+    }
+    // Working on it makes a new version too, so one refused for that is written over the new one.
     await save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
   }
 
@@ -718,7 +751,7 @@ export class CoreSource implements WorkSource {
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       const { features } = this.client.state
-      this.drop(({ message }) => message.type === "core.change" && (message.command.op === "run.tell" ? !features.includes(TELL) : message.command.op.startsWith("plan.") ? !features.includes(PLAN) : message.command.op.startsWith("contact.") && !features.includes(CONTACTS)), UNSURE)
+      this.drop(({ message }) => message.type === "core.change" && (message.command.op === "run.tell" ? !features.includes(TELL) : message.command.op === "plan.rename" || (message.command.op === "plan.delete" && message.command.everything) ? !features.includes(DELETE) : message.command.op.startsWith("plan.") ? !features.includes(PLAN) : message.command.op === "thread.delete" || message.command.op === "project.delete" ? !features.includes(DELETE) : message.command.op.startsWith("contact.") && !features.includes(CONTACTS)), UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),

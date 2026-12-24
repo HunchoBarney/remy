@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { Words } from "@/bridge/words"
 import { useFields } from "@/lib/fields"
-import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
+import { editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Thread, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -49,6 +49,12 @@ function under(older: Command, newer: Command): Command | undefined {
   return older
 }
 
+/** All of it but these chats, and what they ask him. */
+function without(work: Work, threads: Thread[]): Work {
+  const gone = new Set(threads.map((t) => t.id))
+  return { ...work, threads: work.threads.filter((t) => !gone.has(t.id)), requests: work.requests.filter((r) => !r.thread || !gone.has(r.thread)) }
+}
+
 /** Applies what a command will do before the answer arrives, so a click never waits for the network. */
 export function ahead(work: Work, { command, at: now, last }: Pending): Work {
   const patchIssue = (id: string, change: (issue: Issue) => Issue) => ({ ...work, issues: work.issues.map((i) => (i.id === id ? change(i) : i)) })
@@ -62,8 +68,12 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       return here ? i : { ...i, comments: [...comments, { id: "sending", by: "me", at: now, text: command.text }] }
     })
     case "pull.merge": return { ...work, threads: work.threads.map((t) => (t.id === command.thread ? { ...t, merge: { state: "asking" as const } } : t)) }
+    case "thread.delete": return without(work, withHelpers(work.threads, command.thread))
     case "plan.update": return { ...work, plans: work.plans?.map((p) => (p.id === command.plan ? { ...p, pieces: command.pieces } : p)) }
-    case "plan.delete": return { ...work, plans: work.plans?.filter((p) => p.id !== command.plan) }
+    case "plan.delete": {
+      const plan = work.plans?.find((p) => p.id === command.plan)
+      return { ...(plan && command.everything ? without(work, withPlan(work.threads, plan)) : work), plans: work.plans?.filter((p) => p !== plan) }
+    }
     case "request.answer": return { ...work, requests: work.requests.filter((r) => r.id !== command.request) }
     case "agent.update": return { ...work, agents: work.agents.map((a) => (a.id === command.agent ? { ...a, ...command.patch } : a)) }
     case "connection.allow": return { ...work, connections: work.connections.map((c) => {

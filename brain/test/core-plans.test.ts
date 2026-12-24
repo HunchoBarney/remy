@@ -229,6 +229,24 @@ test("a draft that didn't come says so and can be asked for again, and a plan wi
   assert.equal(it.object("thread", thread!).plan, undefined);
 });
 
+test("a plan takes a new name only over the one he saw, and goes with every chat of it only once all of them rest", async (t) => {
+  const { it, device, plan, begin, press, end } = await office(t);
+  const made = await begin(piece("a", device));
+  const { thread, revision, pieces } = plan(made);
+  await it.change({ op: "plan.rename", plan: made, expect: revision, title: "Party day" });
+  assert.deepEqual([plan(made).title, it.object("thread", thread!).title], ["Party day", "Plan: Party day"]);
+  assert.equal((await press({ op: "plan.rename", plan: made, expect: revision, title: "Mine" })).code, "conflict");
+  const [{ thread: own }] = pieces;
+  const under = it.core.change((work: any) => work.createThread({ title: "Under", parent: own })).value.id;
+  const apart = it.core.change((work: any) => work.createThread({ title: "Apart" })).value.id;
+  assert.match((await press({ op: "plan.delete", plan: made, everything: true })).error, /Stop its work/);
+  assert.ok(it.object("thread", own!) && it.object("plan", made));
+  end("a");
+  await it.ended(own!);
+  await it.change({ op: "plan.delete", plan: made, everything: true });
+  assert.deepEqual([it.list("plan"), it.list("thread").map(({ id }) => id).filter((id) => [thread, own, under, apart].includes(id))], [[], [apart]]);
+});
+
 /** A plan whose drafting run is held at its second turn, after its first draft arrived. */
 async function held(t: Parameters<typeof lab>[0], then: Answer) {
   let go!: () => void;

@@ -22,7 +22,7 @@ export function SideItem({ icon: Icon, lead, label, count, current, onClick, str
 export function SideGroup({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section aria-label={title} className="mt-4">
-      <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5"><h3 className="text-meta font-medium text-sidebar-foreground/55">{title}</h3>{action}</div>
+      <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5"><h3 title={title} className="min-w-0 truncate text-meta font-medium text-sidebar-foreground/55">{title}</h3>{action}</div>
       {children}
     </section>
   )

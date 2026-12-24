@@ -420,7 +420,8 @@ export type CoreCommand =
   /** With `text`, its first message, which starts a run. Refused when `repo` is given and isn't the first of its project's, so work can't start in one he wasn't shown. */
   | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
-  | { op: "thread.delete"; thread: string }
+  /** `helpers`: the threads its agents started go with it. Refused while anything in what it deletes is still going. */
+  | { op: "thread.delete"; thread: string; helpers?: true }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
   | { op: "thread.send"; thread: string; text: string; queue?: true }
   /** All or none, and starts nothing. One already here from the same `source` gets the messages it doesn't have, unless it went on here since. */
@@ -442,8 +443,9 @@ export type CoreCommand =
   | { op: "plan.start"; plan: string; expect: number }
   /** Starts one `blocked` piece without what it waits for. One that isn't blocked any more stays as it is. */
   | { op: "plan.go"; plan: string; piece: string }
-  /** Refused while a piece is going. What its pieces did stays. */
-  | { op: "plan.delete"; plan: string }
+  | { op: "plan.rename"; plan: string; expect?: number; title: string }
+  /** Refused while a piece is going. What its pieces did stays, unless `everything` deletes their threads and its own too, and then it is refused while any of those is still going. */
+  | { op: "plan.delete"; plan: string; everything?: true }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -464,7 +466,8 @@ export type CoreCommand =
   | { op: "agent.run"; agent: string }
   | { op: "project.create"; project: ProjectDraft }
   | { op: "project.update"; project: string; expect?: number; set: Patch<ProjectDraft & { archived: true }> }
-  | { op: "project.delete"; project: string }
+  /** Refused while it has a thread, an issue or a bot. `everything` deletes its threads and issues too, unless one is still being worked on, and pauses its bots, which stay. */
+  | { op: "project.delete"; project: string; everything?: true }
   | { op: "contact.create"; contact: ContactDraft }
   | { op: "contact.update"; contact: string; expect?: number; set: Patch<ContactDraft> }
   | { op: "contact.delete"; contact: string; expect?: number }
