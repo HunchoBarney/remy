@@ -5,7 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { FeedItem } from "@/bridge/types"
-import { replyOf } from "@/lib/reply"
+import { remysWords, replyOf } from "@/lib/reply"
 import { useKnown } from "@/lib/known"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -49,7 +49,7 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
                 <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground"><Switch size="sm" disabled={sending || mayHaveSent} checked={!skip[i.id] && !mayHaveSent} onCheckedChange={(on) => setSkip({ ...skip, [i.id]: !on })} aria-label={`Send the reply to ${name}`} /> Send</label>
               </div>
               <NewerMail item={i.id} />
-              {drafting && held?.id !== i.id && replyEdits[i.id] === undefined && !i.draft && !i.saved_reply ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={reply(i).text} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} onFocus={() => setHeld((was) => was?.id === i.id ? was : { id: i.id, text: reply(i).text })} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${name}`} placeholder="Write a reply" />}
+              {(drafting || writing[`draft-${i.id}`]) && held?.id !== i.id && replyEdits[i.id] === undefined && !i.draft && !i.saved_reply ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={reply(i).text} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} onFocus={() => setHeld((was) => was?.id === i.id ? was : { id: i.id, text: remysWords(i, state) })} onBlur={(e) => { if (!held?.text && document.activeElement !== e.target) setHeld(undefined) }} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${name}`} placeholder="Write a reply" />}
               {!mayHaveSent && !skip[i.id] && <SavedReply item={i} disabled={sending} onLeave={onClose} />}
               {mayHaveSent && <p className="mt-2 text-small text-muted-foreground">Check the app before sending again.</p>}
             </li>

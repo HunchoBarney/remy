@@ -65,24 +65,22 @@ const replyIn = async (subject, at = me) => {
 const drafts = (about) => rig.services.world.gmail.all.filter(({ labelIds, subject }) => labelIds.includes("DRAFT") && subject.includes(about)).map(({ body }) => body)
 const sent = (about) => rig.services.outbox.filter(({ subject }) => subject?.includes(about)).map(({ body }) => body)
 
-test("a draft of Remy's that comes after he clicked in the box waits until he asks for it", async (t) => {
+test("a draft of Remy's that comes after he clicked in the box stays out of the words he types", async (t) => {
   t.after(() => letDraftsGo())
   await until("Remy is drafting", () => draftsAsked)
-  const dialog = await card(/^Jordan Lee: Dinner/)
+  const dialog = await card(/^Priya Shah/)
   const box = dialog.getByRole("textbox").first()
   await box.click()
   letDraftsGo()
-  const remys = () => rig.mac.pageFrames.filter(({ to, message }) => to === "page" && message.type === "feed").flatMap(({ message }) => message.items ?? []).findLast(({ from, draft }) => from?.name === "Jordan Lee" && draft)?.draft
+  const remys = () => rig.mac.pageFrames.filter(({ to, message }) => to === "page" && message.type === "feed").flatMap(({ message }) => message.items ?? []).findLast(({ from, draft }) => from?.name === "Priya Shah" && draft)?.draft
   await until("his draft is on Home", remys)
   await settle(500)
   assert.equal(await box.inputValue(), "")
-  await me.page.keyboard.type("Not Saturday.")
-  assert.equal(await box.inputValue(), "Not Saturday.")
-  await me.page.keyboard.press("Control+a")
-  await me.page.keyboard.press("Backspace")
-  await dialog.getByRole("button", { name: "Draft", exact: true }).click()
-  assert.equal(await box.inputValue(), remys())
-  await me.shot("home-remys-draft-asked-for")
+  await dialog.getByRole("button", { name: "Draft", exact: true }).waitFor()
+  await me.shot("home-remys-draft-on-offer")
+  await me.page.keyboard.type("Slide 7 is next.")
+  assert.equal(await box.inputValue(), "Slide 7 is next.")
+  await until("Gmail has only his words", () => drafts("Q4 deck").join() === "Slide 7 is next.")
 })
 
 test("a reply he rewrote on Home is the one Mail opens and Gmail has", async () => {
@@ -195,4 +193,5 @@ test("an email he closed offline is in Drafts once the connection is back", asyn
   await me.page.locator("[aria-label=Conversations] [role=listitem]").filter({ hasText: "Lunch on Friday" }).first().waitFor()
   await me.shot("drafts-after-offline")
   assert.equal(rig.services.world.gmail.all.find(({ body }) => body === "Are you free at noon?").to, "ana@example.com")
+  assert.deepEqual(rig.services.outbox.filter(({ subject }) => !/Dinner|Contract/.test(subject)), [], "only the two replies he sent went")
 })

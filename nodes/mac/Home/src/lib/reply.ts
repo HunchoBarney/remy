@@ -12,7 +12,10 @@ export interface HomeReply {
   other?: string
 }
 
-/** `held` is what the box said when he put the cursor in it: a draft of Remy's that comes after that leaves it alone. */
+/** Remy's own words in a reply box, and none where they are his: those must go when he discards them, so they are never held. */
+export const remysWords = (item: FeedItem, { replyEdits }: Pick<RemyState, "replyEdits">) => item.saved_reply || replyEdits[item.id] !== undefined ? "" : item.draft ?? ""
+
+/** `held` is what Remy had in the box when he put the cursor in it: a draft that comes after that leaves it alone. */
 export function replyOf(item: FeedItem, { replyEdits, replyBases }: Pick<RemyState, "replyEdits" | "replyBases">, held?: string): HomeReply {
   const edit = replyEdits[item.id]
   const text = edit ?? (item.saved_reply ? undefined : held) ?? item.draft ?? ""

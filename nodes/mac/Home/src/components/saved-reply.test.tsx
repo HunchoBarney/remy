@@ -186,3 +186,42 @@ it("waits in Review drafts for the drafts Home had already asked for", () => {
   show(remys)
   expect(box()).toBe("Both changes are fine")
 })
+
+it.each(["opened", "drafts"] as const)("doesn't bring back a reply he discarded while his cursor was in it (%s)", (at) => {
+  const { show, box } = mount(his(5, "Sunday works."), at)
+  focus()
+  show(remys)
+  expect(box()).toBe("")
+})
+
+it("shows Remy's draft on a card he opens again, whatever he did in the box before", () => {
+  const { show, box } = mount(his(5, "Sunday works."), "opened")
+  const reopen = (next: FeedItem) => {
+    focus()
+    act(() => openDetail(null))
+    show(next)
+    act(() => openDetail({ kind: "feed", id: remys.id }))
+  }
+  reopen(undrafted)
+  expect(box()).toBe("")
+  reopen(remys)
+  expect(box()).toBe("Both changes are fine")
+})
+
+it("shows a draft that came late in Review drafts once he leaves the empty box", () => {
+  const { show, box, button } = mount(undrafted, "drafts")
+  focus()
+  show(remys)
+  expect(box()).toBe("")
+  act(() => document.body.querySelector("textarea")!.blur())
+  expect(box()).toBe("Both changes are fine")
+  expect(button(/^Send 1 reply$/)!.disabled).toBe(false)
+})
+
+it("waits in Review drafts for a draft he asked for on its card", () => {
+  const { client, show, box } = mount(undrafted, "drafts")
+  act(() => { void client.write({ type: "feed.draft", items: ["gmail:a"], explicit: true }, "draft-gmail:a", "feed") })
+  expect(box()).toBeUndefined()
+  show(remys)
+  expect(box()).toBe("Both changes are fine")
+})
