@@ -25,6 +25,8 @@ interface UseVerticalScrollReturn {
   isAnimating: boolean;
   /** Trigger a slide animation for programmatic navigation */
   triggerSlideAnimation: (rowsDelta: number) => void;
+  /** Drop a scroll that hasn't settled, so it can't move the date again */
+  cancelScroll: () => void;
 }
 
 /** Debounce time after last wheel event before snapping */
@@ -47,6 +49,7 @@ export function useVerticalScroll({
   const prefersReducedMotion = usePrefersReducedMotion();
 
   const scrollEndTimer = useRef<ReturnType<typeof setTimeout>>(null);
+  const snapTimer = useRef<ReturnType<typeof setTimeout>>(null);
   const accumulatedDelta = useRef(0);
   const onNavigateRef = useRef(onNavigate);
   useEffect(() => {
@@ -71,7 +74,7 @@ export function useVerticalScroll({
       if (rowsDelta === 0) {
         setIsAnimating(true);
         setScrollOffset(0);
-        setTimeout(() => {
+        snapTimer.current = setTimeout(() => {
           setIsAnimating(false);
           setIsScrolling(false);
         }, SNAP_ANIMATION_MS);
@@ -83,7 +86,7 @@ export function useVerticalScroll({
       setIsAnimating(true);
       setScrollOffset(targetOffset);
 
-      setTimeout(() => {
+      snapTimer.current = setTimeout(() => {
         onNavigateRef.current(-rowsDelta);
         setScrollOffset(0);
         setIsAnimating(false);
@@ -93,6 +96,17 @@ export function useVerticalScroll({
     },
     [rowHeight, prefersReducedMotion],
   );
+
+  const cancelScroll = useCallback(() => {
+    if (scrollEndTimer.current) clearTimeout(scrollEndTimer.current);
+    if (snapTimer.current) clearTimeout(snapTimer.current);
+    scrollEndTimer.current = null;
+    snapTimer.current = null;
+    accumulatedDelta.current = 0;
+    setScrollOffset(0);
+    setIsScrolling(false);
+    setIsAnimating(false);
+  }, []);
 
   // Programmatic slide animation for button/keyboard navigation
   const triggerSlideAnimation = useCallback(
@@ -161,5 +175,6 @@ export function useVerticalScroll({
     isScrolling,
     isAnimating,
     triggerSlideAnimation,
+    cancelScroll,
   };
 }

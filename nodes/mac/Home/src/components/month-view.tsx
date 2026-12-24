@@ -14,7 +14,6 @@ import {
   addWeeks,
   isWeekend,
   startOfDay,
-  startOfMonth,
 } from "date-fns";
 
 import { cn } from "@/lib/utils";
@@ -29,6 +28,7 @@ import {
   generateConsecutiveWeeks,
   generateWeekRow,
   getAllDayEventRange,
+  getMonthShown,
   parseCellDate,
 } from "@/lib/event-utils";
 import { isMultiDayEvent } from "@/lib/event-utils";
@@ -56,6 +56,9 @@ import type { MonthWeekRow } from "@/lib/event-utils";
 
 /** Base buffer rows on each side (extends dynamically with scroll distance) */
 const BUFFER_ROWS = 2;
+
+/** How far past the top row a scroll goes before the next row counts as on top */
+const TOP_ROW_HOLD = 0.75;
 
 interface ContextMenuState {
   x: number;
@@ -131,29 +134,12 @@ export function MonthView({
     [currentDate, weekStartsOn, locale],
   );
 
-  // Derive the display month from the center of the visible rows.
-  // This determines the header title and adjacent-month dimming.
-  const displayMonth = useMemo(() => {
-    const middleRow = weekRows[Math.floor(weekRows.length / 2)];
-    if (!middleRow) return startOfMonth(currentDate);
-    // Use the Thursday of the middle row (ISO convention for determining the week's month)
-    const midDate = middleRow.days[Math.min(4, middleRow.days.length - 1)].date;
-    return startOfMonth(midDate);
-  }, [weekRows, currentDate]);
-
   // Tell the provider which view is on screen. `reportView` changes with the
   // provider's state, so this also re-checks after every switch. A layout
   // effect: the provider adopts month view before the first paint.
   useLayoutEffect(() => {
     reportView({ view: "month" });
   }, [reportView]);
-
-  // Report the display month to the provider (header and sidebar sync). Not
-  // while it is adopting this view: the date is about to change.
-  useEffect(() => {
-    if (!isProviderInSync) return;
-    reportDisplayMonth(displayMonth);
-  }, [isProviderInSync, displayMonth, reportDisplayMonth]);
 
   // Weekday columns in display order, starting on `weekStartsOn`, named in
   // the calendar's locale ("Sun", "Mon") like the rows' days
@@ -239,18 +225,53 @@ export function MonthView({
     [currentDate, goToDate],
   );
 
-  const { scrollOffset, slideOffset, isAnimating, triggerSlideAnimation } =
-    useVerticalScroll({
-      containerRef: scrollContainerRef,
-      rowHeight,
-      onNavigate: handleScrollNavigate,
-      disabled: isDragging || isResizing || isDrawing,
-    });
+  const {
+    scrollOffset,
+    slideOffset,
+    isAnimating,
+    triggerSlideAnimation,
+    cancelScroll,
+  } = useVerticalScroll({
+    containerRef: scrollContainerRef,
+    rowHeight,
+    onNavigate: handleScrollNavigate,
+    disabled: isDragging || isResizing || isDrawing,
+  });
+
+  // The row on top while scrolling. It holds until the next one is well in
+  // view, so a scroll resting between two rows can't flick the title.
+  const [topRow, setTopRow] = useState(0);
+  const scrolledRows = rowHeight > 0 ? -scrollOffset / rowHeight : 0;
+  const nextTopRow =
+    Math.abs(scrolledRows - topRow) > TOP_ROW_HOLD
+      ? Math.round(scrolledRows)
+      : topRow;
+  if (nextTopRow !== topRow) setTopRow(nextTopRow);
+
+  // The month that fills most of the view: the header's title, and the days
+  // that aren't dimmed
+  const displayMonth = useMemo(
+    () =>
+      getMonthShown(
+        addWeeks(currentDate, nextTopRow),
+        weekStartsOn,
+        showWeekends,
+      ),
+    [currentDate, nextTopRow, weekStartsOn, showWeekends],
+  );
+
+  // Report the display month to the provider (header and sidebar sync),
+  // before the first paint. Not while it is adopting this view: the date is
+  // about to change.
+  useLayoutEffect(() => {
+    if (!isProviderInSync) return;
+    reportDisplayMonth(displayMonth);
+  }, [isProviderInSync, displayMonth, reportDisplayMonth]);
 
   // Detect external currentDate changes (button/keyboard nav) and trigger slide animation
   const prevDateRef = useRef(currentDate);
   const wasProviderInSyncRef = useRef(isProviderInSync);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const wasProviderInSync = wasProviderInSyncRef.current;
     wasProviderInSyncRef.current = isProviderInSync;
 
@@ -263,6 +284,9 @@ export function MonthView({
     const prevDate = prevDateRef.current;
     prevDateRef.current = currentDate;
 
+    if (prevDate === currentDate) return;
+    // An arrow or Today replaces a scroll that is still settling
+    cancelScroll();
     if (prevDate.getTime() === currentDate.getTime()) return;
     // Dates set while the provider adopts this view (an undone switch, such
     // as "+N more" without a week view to open) are not navigation
@@ -276,7 +300,7 @@ export function MonthView({
     if (weeksDelta !== 0) {
       triggerSlideAnimation(weeksDelta);
     }
-  }, [currentDate, isProviderInSync, triggerSlideAnimation]);
+  }, [currentDate, isProviderInSync, triggerSlideAnimation, cancelScroll]);
 
   /** Whether a day is in one of the on-screen week rows */
   const isDayVisible = useCallback(
