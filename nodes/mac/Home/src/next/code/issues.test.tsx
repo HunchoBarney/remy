@@ -1,0 +1,46 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { MockWork } from "@/work/mock"
+import type { Issue, RunState, Thread, Work } from "@/work/model"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { projectChoice } from "../nav"
+import { Route } from "../route"
+import { Issues } from "./issues"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+Element.prototype.scrollIntoView ??= () => {}
+let root: Root | undefined
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; projectChoice.set(""); localStorage.clear() })
+
+const issue = (title: string, more: Partial<Issue> = {}): Issue => ({ id: title, key: "R-1", title, state: "doing", priority: 0, labels: [], assignee: "remy", project: "remy", threads: [], at: 1, ...more })
+const task = (id: string, state: RunState, at = 1): Thread => ({ id, title: id, agent: "remy", at, state, project: "remy" })
+
+async function open(change: Partial<Work>) {
+  const source = new MockWork("live")
+  const shown: Work = { ...source.read(), ...change }
+  vi.spyOn(source, "read").mockImplementation(() => shown)
+  const run = vi.spyOn(source, "run").mockResolvedValue({})
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Issues route={new Route({ area: "code", page: "issues" })} container={null} /></WorkProvider></RemyProvider></TooltipProvider>))
+  const button = (within: Element, name: string) => [...within.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
+  const row = (title: string) => [...el.querySelectorAll("[role=option]")].find((r) => r.textContent!.includes(title))!
+  return { el, run, button, row }
+}
+
+it("offers Start on an issue in progress whose work was stopped, failed or never began", async () => {
+  const { run, button, row } = await open({
+    threads: [task("s", "stopped", 2), task("before", "done"), task("f", "failed"), task("d", "done"), task("r", "running")],
+    issues: [issue("Stopped", { threads: ["before", "s"] }), issue("Failed", { threads: ["f"] }), issue("Never"), issue("Finished", { threads: ["d"] }), issue("Going", { threads: ["r"] }), issue("Mine", { assignee: "me" })],
+  })
+  expect(["Stopped", "Failed", "Never", "Finished", "Going", "Mine"].filter((title) => button(row(title), "Start"))).toEqual(["Stopped", "Failed", "Never"])
+  await act(async () => button(row("Stopped"), "Start")!.click())
+  expect(run.mock.calls.map(([command]) => command)).toEqual([{ type: "issue.update", issue: "Stopped", patch: { assignee: "remy", state: "doing" } }])
+})

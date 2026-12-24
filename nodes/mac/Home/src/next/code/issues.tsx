@@ -76,7 +76,10 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
   const set = (patch: IssuePatch) => void run({ type: "issue.update", issue: issue.id, patch })
   const held = blocked(work, issue)
   const bot = agentOf(work, issue.assignee) ?? taker(work, issue.project)
-  const starts = issue.project && issue.state === "todo" && !held && bot && !issue.threads.some((id) => live(work.threads.find((t) => t.id === id)?.state))
+  const last = issueThread(work, issue)?.state
+  /** With a bot whose work was stopped, failed or never began. */
+  const halted = issue.state === "doing" && agentOf(work, issue.assignee) && last !== "done"
+  const starts = issue.project && (issue.state === "todo" || halted) && !held && bot && !live(last)
   return (
     <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-[30px] items-center gap-2.5 rounded-lg px-3 text-body", REACH, on && "bg-foreground/[0.055]")}>
       {isTask(issue) ? <span className="grid size-5 place-items-center"><Priority level={issue.priority} /></span> : <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
