@@ -95,7 +95,12 @@ function Code({ route, container, native }: { route: Route; container: HTMLEleme
 function CalendarArea({ route, container }: { route: Route; container: HTMLElement | null }) {
   const { id } = useAreaPlace(route, "calendar")
   const todos = useDueToDos(route).map((t) => ({ ...t, onPress: () => route.go({ area: "calendar", id: t.id }) }))
-  return <><CalendarView todos={todos} todosLoading={useWork().loading} /><IssueCard id={id} route={route} container={container} onClose={route.close} /></>
+  const run = useRun()
+  const find = async (text: string) => {
+    const started = await run({ type: "thread.start", text, agent: "remy" })
+    return started?.id ? () => { if (route.read().area === "calendar") route.go({ area: "home", page: "chat", id: started.id! }) } : undefined
+  }
+  return <><CalendarView todos={todos} todosLoading={useWork().loading} onFind={find} /><IssueCard id={id} route={route} container={container} onClose={route.close} /></>
 }
 
 function NotesArea({ route }: { route: Route }) {

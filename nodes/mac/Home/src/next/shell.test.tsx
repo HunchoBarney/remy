@@ -524,3 +524,30 @@ it("opens what Remy remembers from Settings, not his notes, each time he asks", 
     expect(tab(), time).toMatch(/^Notes/)
   }
 })
+
+it("opens the chat that finds him a time, and keeps his words when it doesn't start", async () => {
+  const { client, source, route, pass, button, send } = await open()
+  await act(async () => (client as unknown as { set: (state: object) => void }).set({ connection: "online" }))
+  await act(async () => route.go({ area: "calendar" }))
+  await pass(500)
+  await act(async () => { await vi.dynamicImportSettled() })
+  await pass(500)
+  const box = () => document.querySelector<HTMLInputElement>('[placeholder^="30 min"]')
+  const find = async () => { await act(async () => button("Find", document).click()); await pass(500) }
+  await act(async () => button(/^ ?Find a time$/).click())
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box()!, "30 min with Priya")
+    box()!.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  source.failing = true
+  await find()
+  expect(route.read()).toEqual({ area: "calendar" })
+  expect(box()?.value).toBe("30 min with Priya")
+
+  source.failing = false
+  await find()
+  expect(route.read()).toMatchObject({ area: "home", page: "chat" })
+  expect(source.read().threads.find((t) => t.id === route.read().id)?.title).toBe("Find a time for 30 min with Priya")
+  expect(send.mock.calls.filter(([message]) => message.type === "request")).toEqual([])
+  expect(document.querySelector("[data-slot=popover-content][data-state=open]")).toBeNull()
+})
