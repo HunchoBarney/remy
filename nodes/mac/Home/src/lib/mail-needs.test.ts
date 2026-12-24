@@ -37,16 +37,19 @@ test("an unjudged person waits for Remy, then falls back after the grace period"
   expect(ids(needsHim([maya], now + MAIL_FALLBACK_MS).all)).toEqual(["maya"])
 })
 
-test("until Remy has read it, only this week's mail that Gmail kept out of its other tabs waits for an answer", () => {
+test("until Remy has read it, only what a person wrote him this week waits for an answer, whatever tab Gmail put it in", () => {
   const person = { kind: "person", matters: true } as const
   const rows = [
     row("maya", "Maya Ortiz", person, 6),
     row("sam", "Sam Lee", person, 9),
-    { ...row("dentist", "Dr. Amari's office", { kind: "appointment", matters: true }), labels: ["INBOX", "CATEGORY_UPDATES"] },
+    row("dentist", "Dr. Amari's office", { kind: "appointment", matters: true }),
+    { ...row("nina", "Nina Park", person), labels: ["INBOX", "CATEGORY_PROMOTIONS"] },
+    { ...row("plumber", "Joe Reyes", person), labels: ["INBOX", "CATEGORY_UPDATES"] },
+    row("party", "Ana Ruiz", { kind: "invite", matters: true }),
   ]
   const waiting = (all: MailRow[]) => ids(all.filter((one) => unansweredAt(one, now, true)))
-  expect(waiting(rows)).toEqual(["maya"])
-  expect(waiting(rows.map((one) => ({ ...one, sort: { ...one.sort!, reply: "yes" } })))).toEqual(["maya", "sam", "dentist"])
+  expect(waiting(rows)).toEqual(["maya", "nina", "plumber", "party"])
+  expect(waiting(rows.map((one) => ({ ...one, sort: { ...one.sort!, reply: "yes" } })))).toEqual(["maya", "sam", "dentist", "nina", "plumber", "party"])
 })
 
 test("a promotion, a newsletter or a cold pitch never needs him, whatever it's said to be", () => {

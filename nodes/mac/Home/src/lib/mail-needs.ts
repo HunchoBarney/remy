@@ -36,14 +36,13 @@ export function verdicts(rows: HomeMailRow[] = []) {
   }))
 }
 
-/** Gmail filed it as an update, an offer, a list or a social notice, such as a dentist's "Appointment confirmed". Home makes no card of those either. */
-const CLUTTER = ["CATEGORY_UPDATES", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]
-const clutter = (row: MailRow) => CLUTTER.some((label) => row.labels.includes(label))
+/** What a person writes that may want an answer, as Home's cards have it. An "Appointment confirmed" or an invoice doesn't. */
+const LETTERS = new Set(["person", "invite"])
 
-/** Somebody's mail he hasn't answered. Until Remy has read it, that's any person's from this week, so the number doesn't grow as older mail loads; after, only what wants an answer. */
+/** Somebody's mail he hasn't answered. Until Remy has read it, that's what a person wrote him this week; after, only what wants an answer. */
 export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
   row.sort?.reply === "yes" ? !quiet(row)
-  : row.sort?.reply === undefined && important(row) && !clutter(row) && row.at > now - WEEK && (fallback || fallbackReady(rowKey(row), now))
+  : row.sort?.reply === undefined && important(row) && LETTERS.has(row.sort.kind) && row.at > now - WEEK && (fallback || fallbackReady(rowKey(row), now))
 
 export const unanswered = (row: MailRow) => unansweredAt(row)
 
