@@ -23,13 +23,14 @@ import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
-import type { About } from "@/work/model"
+import type { About, Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { useAlerts } from "./alerts"
 import { Bots, BotsSide } from "./bots"
 import { Bar } from "./bar"
 import { Issues } from "./code/issues"
-import { CodeSide, useProject } from "./code/side"
+import { boxAt } from "./code/goal/goals"
+import { GoalSide } from "./code/goal/side"
 import { IssueCard } from "./code/issue-card"
 import { Origin } from "./code/origin"
 import { carry, focusAsk } from "./ask"
@@ -43,12 +44,11 @@ import { Palette } from "./palette"
 import { Rail } from "./rail"
 import { Route, threadPlace, useAreaPlace, usePlace, type Area, type Place } from "./route"
 import { unstopped } from "./stop"
-import { ThreadView } from "./thread"
 import "./next.css"
 
 const TodayCode = retryableLazy<ComponentProps<typeof import("@/views/code").CodeView>>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
-const Overview = retryableLazy<{ route: Route; native: boolean }>(() => import("./code/overview").then((m) => ({ default: m.CodeOverview })))
-const Pulls = retryableLazy<{ route: Route }>(() => import("./code/overview").then((m) => ({ default: m.Pulls })))
+const Create = retryableLazy<{ route: Route }>(() => import("./code/goal/page").then((m) => ({ default: m.Create })))
+const Pulls = retryableLazy<{ route: Route }>(() => import("./code/pulls").then((m) => ({ default: m.Pulls })))
 const CalendarView = retryableLazy<ComponentProps<typeof import("@/views/calendar").CalendarView>>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const People = retryableLazy<{ route: Route; container?: HTMLElement | null }>(() => import("./person").then((m) => ({ default: m.People })))
 const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
@@ -59,10 +59,13 @@ const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then
 export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean }>; useOn: () => boolean; useOpen: () => Omit<About, "kind"> | undefined; useWaiting: () => number }
 
 /** Home, Needs you and every conversation show a call's own card, so the line under the bar is for the rest. */
-const showsCalls = ({ area, page }: Place) => page === "chat" || (area === "home" && (!page || page === "needs" || page === "earlier"))
+const showsCalls = ({ area, page, id }: Place) => page === "chat" || (area === "code" && Boolean(id) && page !== "issues") || (area === "home" && (!page || page === "needs" || page === "earlier"))
 
 /** The box a page has of its own. Where there is one, "Ask Remy" goes to it and no panel opens beside it. */
-const ownBox = ({ area, page, id }: Place) => (page === "chat" && id ? "thread:" + id : area !== "home" ? undefined : page === "new" ? "new" : page ? undefined : "home")
+const ownBox = (work: Work, place: Place) => {
+  const { area, page, id } = place
+  return area === "code" ? boxAt(work, place) : page === "chat" && id ? "thread:" + id : area !== "home" ? undefined : page === "new" ? "new" : page ? undefined : "home"
+}
 
 const SIDE = 236
 /** How far the page's name in the bar moves to make room for the sidebar. */
@@ -72,10 +75,9 @@ const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => t
 function Code({ route, container, native }: { route: Route; container: HTMLElement | null; native: boolean }) {
   const place = useAreaPlace(route, "code")
   if (native && place.page === "local") return <TodayCode origin={(core) => <Origin core={core} route={route} />} />
-  if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "issues") return <Issues route={route} container={container} />
   if (place.page === "pulls") return <Pulls route={route} />
-  return <Overview route={route} native={native} />
+  return <Create route={route} />
 }
 
 /** Today's Calendar, where one of his to-dos due today opens over it. */
@@ -95,9 +97,8 @@ function NotesArea({ route }: { route: Route }) {
 function Title({ route }: { route: Route }) {
   const work = useWork()
   const place = usePlace(route)
-  const project = useProject()
   const page = place.area === "code" ? { issues: "Issues", pulls: "Pull requests" }[place.page ?? ""] ?? "" : place.area === "home" ? { needs: "Needs you", todos: "To-dos", did: "What Remy did", earlier: "Earlier chats", inbox: "Inbox" }[place.page ?? ""] ?? "" : place.area === "bots" ? (place.page === "chat" || work.agents.some((a) => a.id === place.id) ? "" : "Everyone") : place.area === "mail" ? "" : areaInfo(place.area).label
-  return <h1 className="truncate text-body font-semibold">{page}{place.area === "code" && page && project && <span className="font-normal text-muted-foreground"> · {project.name}</span>}</h1>
+  return <h1 className="truncate text-body font-semibold">{page}</h1>
 }
 
 export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
@@ -122,10 +123,10 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const waiting = slot?.useWaiting() ?? 0
   const about = onScreen(place, work, openMail)
   // On a page with its own box the panel stays away, and is back when he leaves.
-  const panel = dock && !ownBox(place)
+  const panel = dock && !ownBox(work, place)
   /** Goes to the page's own box, and from Today to his latest chat with what he had typed there. False where there is none. */
   const toBox = useCallback(() => {
-    let box = ownBox(route.read())
+    let box = ownBox(store.read(), route.read())
     if (!box) return false
     const chat = box === "home" ? latestChat(store.read()) : undefined
     if (chat) {
@@ -159,7 +160,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     if (link?.error) toast(link.error === "unknown" ? "Remy couldn’t find that app" : link.error === "ambiguous" ? "More than one app matches " + (link.name ?? "that") : link.error === "unavailable" ? "Connecting apps isn’t available right now" : (link.name ?? "That app") + " isn’t available yet")
   }, [link])
 
-  const sides: Partial<Record<Area, ReactNode>> = { home: <HomeSide route={route} />, code: <CodeSide route={route} />, bots: <BotsSide route={route} />, ...(mail && { mail: <mail.Side /> }) }
+  const sides: Partial<Record<Area, ReactNode>> = { home: <HomeSide route={route} />, code: <GoalSide route={route} native={native} />, bots: <BotsSide route={route} />, ...(mail && { mail: <mail.Side /> }) }
   const hasSide = Boolean(sides[place.area])
   const sideOpen = hasSide && (narrow ? peek : wide)
   const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
