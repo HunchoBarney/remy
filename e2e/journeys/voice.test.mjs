@@ -9,13 +9,14 @@ describe(receipts ? "with request receipts" : "as the Brain ships", () => {
 let rig, me
 const mic = () => me.page.getByRole("button", { name: "Talk to Remy" })
 const off = () => me.page.getByRole("button", { name: "Stop talking" })
+/** The click is over before the Mac has heard of it, so he can speak once Home shows the microphone open. */
+const open = async () => { await mic().click(); await off().waitFor() }
 const until = async (check, wait = 10_000) => { for (const from = Date.now(); Date.now() - from < wait;) { if (await check()) return true; await new Promise((done) => setTimeout(done, 30)) } return false }
 before(async () => { rig = await startRig({ connected: ["gmail", "googlecalendar"], talk: true, brainVars: receipts ? { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } : {} }); me = await person(rig); await me.go("Chat") })
 after(async () => { await me?.close(); await rig?.stop() })
 
 test("he presses the button, asks out loud, and the answer is read out and lands in the same chat", async () => {
-  await mic().click()
-  await off().waitFor()
+  await open()
   const turn = await rig.mac.speak("What's on my calendar tomorrow?")
   assert.match(turn.answer, /Lunch with Jordan/)
   assert.ok(turn.aloud)
@@ -72,7 +73,7 @@ test("“stop that” stops the work he typed", async () => {
   const typed = me.ask("Find the parking permit email").catch((error) => error)
   await until(() => rig.mac.frames.some(({ to, message }) => to === "brain" && message.via === "typed"))
   await new Promise((done) => setTimeout(done, 1500))
-  await mic().click()
+  await open()
   const from = Date.now()
   const turn = await rig.mac.speak("stop that")
   assert.match(turn.answer, /stop/i)
@@ -83,7 +84,7 @@ test("“stop that” stops the work he typed", async () => {
 })
 
 test("losing the connection while he waits gets a plain answer, and talking works again after", async () => {
-  if (!rig.mac.talking) await mic().click()
+  if (!rig.mac.talking) await open()
   const clear = rig.fault("GMAIL_FETCH_EMAILS", { delay: 4000 })
   const pending = rig.mac.speak("Find the parking permit email", { wait: 70_000 })
   await until(() => rig.mac.said.at(-1).answer === undefined && rig.mac.frames.at(-1))

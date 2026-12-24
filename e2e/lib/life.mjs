@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { mkdirSync, renameSync } from "node:fs"
 import { join } from "node:path"
 import { createRequire } from "node:module"
 import { realpathSync } from "node:fs"
@@ -133,7 +134,10 @@ export async function makeWorld(now = Date.now(), mailbox = "usual") {
   const require = createRequire(join(realpathSync(join(repo, "brain/node_modules/wrangler")), "package.json"))
   const out = join(cache, "world.mjs")
   mkdirSync(cache, { recursive: true })
-  await require("esbuild").build({ entryPoints: [join(repo, "brain/evals/world.ts")], bundle: true, platform: "node", format: "esm", outfile: out, external: ["cloudflare:*"], logLevel: "error" })
+  // Another rig on this checkout may be reading it, so it is swapped in whole.
+  const fresh = join(cache, `world-${randomUUID()}.mjs`)
+  await require("esbuild").build({ entryPoints: [join(repo, "brain/evals/world.ts")], bundle: true, platform: "node", format: "esm", outfile: fresh, external: ["cloudflare:*"], logLevel: "error" })
+  renameSync(fresh, out)
   const { World, CATALOG } = await import(out + "?" + now)
   const world = new World(now)
   const people = /priya|jordan|maya|alex|dana|greg|linda|sam@ortiz|karan/i
