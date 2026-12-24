@@ -35,12 +35,17 @@ import { dayColumns } from "@/lib/day-columns"
 import { openDetail } from "@/lib/detail"
 import { useClient, useRemyState } from "@/state"
 import { appear } from "@/lib/motion"
+import { stillWhileResizing } from "@/lib/resizing"
 import { room, workRoom } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 import "./home.css"
 
 const homeRoom = room(791)
+const workList = (el: HTMLElement | null) => {
+  const offs = [workRoom(el), stillWhileResizing(el)]
+  return () => offs.forEach((off) => off?.())
+}
 
 const Counter = later<CounterProps & { value: number }>(() => import("@/vendor/react-bits/Counter").then((m) => m.default), ({ value }) => value)
 
@@ -340,7 +345,7 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
     </aside>
   )
   const work = (
-    <div ref={workRoom} className="group/home day-work">
+    <div ref={workList} className="group/home day-work">
       <div className="day-ask">
         {ask ?? <><Composer />
         <AnswerPeek go={go} />
