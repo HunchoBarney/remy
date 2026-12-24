@@ -124,6 +124,14 @@ it("doesn't call a task stopped that is gone from this Mac's list, as after a ch
   expect(said()).toEqual([])
 })
 
+it("doesn't call a task stopped that turns out to be cut off by a crash when he presses", async () => {
+  const { click, on, change } = await open([thread("a")], [onMac("a")])
+  on("stop", ({ threadId }) => { change({ status: "interrupted", error: "Code stopped while this task was running." }, threadId) })
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Couldn’t confirm that “Task a” ended, because Remy isn’t connected. Try again once it is."]))
+  expect(said()).toEqual([])
+})
+
 it("doesn't call a task stopped that finished its turn by itself", async () => {
   const { click, on, change } = await open([thread("a")], [onMac("a")])
   on("stop", ({ threadId }) => { change({ status: "completed" }, threadId) })

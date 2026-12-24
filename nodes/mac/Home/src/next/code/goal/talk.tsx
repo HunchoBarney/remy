@@ -129,7 +129,7 @@ export function Talk({ goal, agent, route }: { goal: Goal; agent?: Thread; route
         <div className="flex h-9 items-center gap-2">
           <h1 className="min-w-0 flex-1 truncate text-lead font-semibold" title={goal.title}>{goal.title}</h1>
           {started && <span role="status" className="shrink-0 text-small text-foreground/75 tabular">{done} of {all} done</span>}
-          {on.length > 0 ? <Stop count={on.length} stopping={!work.offline && top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
+          {on.length > 0 ? <Stop count={on.length} disabled={work.offline} stopping={top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
         </div>
         {started && <div aria-hidden className="mt-0.5 h-1 overflow-hidden rounded-full bg-foreground/15"><div className="h-full rounded-full bg-blue transition-[width] duration-500 ease-out" style={{ width: (100 * done) / all + "%" }} /></div>}
       </header>

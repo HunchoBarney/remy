@@ -26,10 +26,6 @@ export interface WorkSource {
   reload?(): void
   /** Loads the rows before the oldest of what was done. */
   olderDid?(): void
-  /** Notes what each conversation runs now. The returned call shows those runs as stopped, once this Mac has confirmed it, until the servers say more about them. */
-  stopping?(): (threads: string[]) => void
-  /** This Mac is at work on these, so an earlier Stop says nothing about them any more. */
-  resumed?(threads: string[]): void
   /** Loads conversations older than those in `read`; undefined when all are there. */
   older?(): (() => Promise<void>) | undefined
 }

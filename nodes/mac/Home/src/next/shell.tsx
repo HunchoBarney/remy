@@ -43,7 +43,7 @@ import { useNativeViews } from "./native"
 import { Palette } from "./palette"
 import { Rail } from "./rail"
 import { Route, threadPlace, useAreaPlace, usePlace, type Area, type Place } from "./route"
-import { unstopped, useStoppedHere } from "./stop"
+import { unstopped } from "./stop"
 import "./next.css"
 
 const TodayCode = retryableLazy<ComponentProps<typeof import("@/views/code").CodeView>>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
@@ -138,7 +138,6 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     return true
   }, [client, route, store])
   useAlerts(route)
-  useStoppedHere(codeClient)
   useNativeViews(native, route, place, Boolean(mail))
   const { link, confirms } = useRemyState()
   const [feedback, setFeedback] = useState(false)
@@ -183,15 +182,9 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const titleX = useTransform(slide, (x) => (narrow ? 0 : (x * TITLE) / SIDE))
 
   const stop = useCallback(() => {
-    const confirm = store.source.stopping?.(), before = codeClient.getSnapshot().threads
     const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
-    const shared = run({ type: "stop" })
-    import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared.then(async (answer) => {
-      if (!answer) return undefined
-      if (!answer.unreached && !store.read().offline) return { unsure: unstopped(store.read(), answer), away: [] }
-      const [, tasks] = await stopped
-      return m.leftElsewhere(store.read(), codeClient, before, tasks.status === "fulfilled" ? confirm : undefined)
-    }))).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
+    const shared = run({ type: "stop" }).then((answer) => answer && unstopped(store.read(), answer))
+    import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
   }, [client, run, store])
 
   useEffect(() => {

@@ -335,8 +335,8 @@ export type Command =
   | { type: "contact.update"; contact: string; set: ContactPatch; was: ContactSeen }
   | { type: "contact.delete"; contact: string }
   | { type: "contact.restore"; contact: string; was: ContactDraft }
-/** What a command came back with. `unconfirmed` names what it couldn't confirm. `unreached`: Remy's servers gave a Stop no answer. `undo` takes back what it did. */
-export interface Answer { id?: string; unconfirmed?: string[]; unreached?: true; undo?: Command }
+/** What a command came back with. `unconfirmed` names what it couldn't confirm. `undo` takes back what it did. */
+export interface Answer { id?: string; unconfirmed?: string[]; undo?: Command }
 /** What stays where the work runs and is fetched only when looked at. */
 export interface Workspace { patch?: string; terminal?: string }
 
