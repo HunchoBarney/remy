@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react"
 import { Camera, ChevronDown, X } from "lucide-react"
 import { toast } from "sonner"
 import { photoKey } from "@/bridge/contacts"
@@ -8,6 +8,7 @@ import { DetailCard } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
+import { useWords } from "@/hooks/use-words"
 import { clock } from "@/lib/clock"
 import { savedId, type Contact } from "@/lib/contacts"
 import { months, sayBirthday } from "@/lib/format"
@@ -64,7 +65,6 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
   const { homeGeneration } = useRemyState()
   const { people, named } = useDirectory()
   const undoable = useUndo()
-  const [, redraw] = useReducer((n: number) => n + 1, 0)
   /** The form being saved, which may not be the one on screen by the time it is. */
   const [sending, setSending] = useState<string>()
   const [tried, setTried] = useState(false)
@@ -78,22 +78,28 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
   const start: ContactEdit = useMemo(() => ({ set: from ? fieldsFrom(from) : {}, seen: {} }), [from])
   useEffect(() => setTried(false), [at])
   const self = adding ? place.id : place.id && savedId(place.id)
-  const typed = () => (at && store.contacts.get(at)) || start
-  const edit = typed()
+  const words = client.words, box = "contact:" + (at ?? "")
+  const [unsaved, put] = useWords<ContactEdit>(box)
+  /** What he has typed by now, which may be more than was last drawn. */
+  const typed = () => words.get<ContactEdit>(box)
+  const edit = unsaved ?? start
   const saving = Boolean(at) && sending === at
   const fields: Fields = useMemo(() => ({ ...fieldsOf(kept), ...edit.set }), [kept, edit])
   const matches = useMemo(() => already(fields, people, self), [fields, people, self])
+  const opened = useRef<string>(undefined)
+  useEffect(() => {
+    const now = (kept && at) || undefined
+    if (opened.current === now) return
+    opened.current = now
+    // A save the window closed on did arrive, so these aren't unsaved any more.
+    if (unsaved && kept && !saving && !changesOf(unsaved, kept).changed) put(undefined)
+  }, [at, kept, unsaved, saving, put])
   const close = () => route.close({ area: "contacts" })
   if (!at || (!adding && !kept)) return <DetailCard open={false} onOpenChange={() => {}} container={container} layoutId="contact-none" title="" />
 
-  const put = (next?: ContactEdit) => {
-    if (next) store.contacts.set(at, next)
-    else store.contacts.delete(at)
-    redraw()
-  }
   /** Goes on from what he has typed by now, because a picture is ready only later. */
   const set = <K extends Field>(key: K, value: Fields[K]) => {
-    const now = typed()
+    const now = typed() ?? start
     put({ ...now, set: { ...now.set, [key]: value }, seen: key in now.set || !kept ? now.seen : { ...now.seen, [key]: kept[key] } })
   }
   const wrong = problems(fields, new Date(clock()).getFullYear())
@@ -108,14 +114,14 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
     if (Object.keys(wrong).length) return void requestAnimationFrame(() => document.querySelector<HTMLElement>("#" + FORM + " [aria-invalid=true]")?.focus())
     setSending(at)
     const saved = kept ? run({ type: "contact.update", contact: kept.id, set: changes!.set, was: changes!.was }) : add()
-    const mine = store.contacts.get(at)
+    const mine = typed()
     const answer = await saved
     setSending((now) => (now === at ? undefined : now))
     if (!answer || !here()) return
-    if (store.contacts.get(at) === mine) {
+    if (typed() === mine) {
       const { area, page, id } = route.read()
       const open = area === "contacts" && page === place.page && id === place.id
-      put()
+      put(undefined)
       if (open) close()
       if (open && !kept && answer.id) client.contacts.select(savedId(answer.id))
     }
@@ -129,7 +135,7 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
     const answer = await run(create)
     if (!here()) return
     if (!answer?.id) {
-      const now = store.contacts.get(at)
+      const now = typed()
       if (now && store.failure(create) === "refused") put({ ...now, sent: undefined })
       return answer
     }
@@ -142,7 +148,7 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
     close()
     const answer = await run({ type: "contact.delete", contact: kept!.id })
     if (!answer || !here()) return
-    put()
+    put(undefined)
     if (answer.unconfirmed) undoable("Remy didn’t confirm that " + name + " was deleted", kept!.id, answer.undo, ONLY_COPY_MS)
     else undoable("Deleted " + name, kept!.id, answer.undo)
   }
@@ -161,7 +167,7 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
     <DetailCard open onOpenChange={(open) => !open && close()} container={container} layoutId={adding ? place.id ? "contact-add" : "contact-new" : "contact-edit"} size="sm" title={adding ? "New contact" : "Edit contact"}
       footer={<>
         {!adding && <Button type="button" variant="ghost" className="-ml-2.5 rounded-full px-3.5 text-destructive hover:text-destructive" disabled={saving} onClick={() => void remove()}>Delete contact</Button>}
-        <Button type="button" variant="ghost" className="ml-auto rounded-full px-3.5" disabled={saving} onClick={() => { put(); close() }}>Cancel</Button>
+        <Button type="button" variant="ghost" className="ml-auto rounded-full px-3.5" disabled={saving} onClick={() => { put(undefined); close() }}>Cancel</Button>
         <Button type="submit" form={FORM} className="rounded-full px-3.5" disabled={!ready || saving}>{saving ? "Saving…" : "Save"}</Button>
       </>}>
       <form id={FORM} noValidate onSubmit={(e) => void save(e)}>

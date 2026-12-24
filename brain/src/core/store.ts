@@ -112,7 +112,7 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[][] = [[
 const DAY_MS = 24 * 60 * 60 * 1000;
 const KEY_TTL_MS = 7 * DAY_MS;
 /** What Home may press again from words it kept, which it does for 90 days: pressed again, it's still made once. */
-const MADE = "'issue.create', 'issue.comment', 'agent.create', 'project.create', 'plan.create', 'thread.create', 'thread.send', 'run.tell'";
+const MADE = "'issue.create', 'issue.comment', 'agent.create', 'project.create', 'plan.create', 'thread.create', 'thread.send', 'run.tell', 'contact.create'";
 const MADE_TTL_MS = 100 * DAY_MS;
 /** Past this many changes, opening again is cheaper than catching up. */
 const SYNC_LIMIT = 500;
