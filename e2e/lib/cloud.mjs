@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
+import { connect, createServer } from "node:net"
 import { join, resolve } from "node:path"
 import { offset, WORKER_CLOCK } from "./clock.mjs"
 
@@ -60,14 +61,35 @@ export function bundle(name) {
   return { script, vars: varsOf(readFileSync(join(root, "wrangler.toml"), "utf8")) }
 }
 
-export async function startCloud({ dir, outbound, port = 0, log = () => {}, brainVars = {}, keysVars = {}, phone = false }) {
+/** Remy's address, open from before anyone is told it until the rig stops, so nothing else on the machine can take it. Whatever comes in goes on to the port the cloud started on, and is turned away while there is no cloud. */
+export async function holdAddress() {
+  const callers = new Set()
+  let port
+  const server = createServer({ allowHalfOpen: true, noDelay: true }, (caller) => {
+    if (!port) return caller.destroy()
+    const cloud = connect({ port, host: "127.0.0.1", allowHalfOpen: true, noDelay: true })
+    callers.add(caller)
+    caller.on("error", () => {}).on("close", () => { callers.delete(caller); cloud.destroy() })
+    cloud.on("error", () => {}).on("close", () => caller.destroy())
+    caller.pipe(cloud).pipe(caller)
+  })
+  await new Promise((done, failed) => server.once("error", failed).listen(0, "127.0.0.1", done))
+  return {
+    url: "http://127.0.0.1:" + server.address().port,
+    leadTo: (url) => { port = Number(new URL(url).port) },
+    leadNowhere: () => { port = undefined },
+    close: () => { server.close(); for (const caller of callers) caller.destroy() },
+  }
+}
+
+export async function startCloud({ dir, outbound, address, log = () => {}, brainVars = {}, keysVars = {}, phone = false }) {
   const brain = bundle("brain"), keys = bundle("jarvis-keys")
   const clock = offset ? { RIG_CLOCK: String(offset) } : {}
   const require = wranglerRequire()
   const { Miniflare, Response, Log, LogLevel, convertV4MiniflareOptions } = require("miniflare")
   const worker = { modules: true, compatibilityDate: "2026-11-01", compatibilityFlags: ["nodejs_compat"], outboundService: async (request) => outbound(request, Response) }
   const options = {
-    host: "127.0.0.1", port, log: new Log(LogLevel.ERROR),
+    host: "127.0.0.1", port: 0, log: new Log(LogLevel.ERROR),
     handleStructuredLogs: ({ level, message }) => log(`${level}: ${message}`),
     resourcePersistencePath: dir,
     cf: { country: "US", region: "California", regionCode: "CA", city: "San Francisco", latitude: "37.7749", longitude: "-122.4194", timezone: "America/Los_Angeles", colo: "SFO", asn: 7922 },
@@ -94,14 +116,13 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     ],
   }
   let mf, workers
-  const boot = async (port) => {
-    mf = new Miniflare(convertV4MiniflareOptions({ ...options, port }))
-    const url = await mf.ready
+  const boot = async () => {
+    mf = new Miniflare(convertV4MiniflareOptions(options))
+    address.leadTo(await mf.ready)
     const [keys, admin] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
     workers = { keys, admin }
-    return url
   }
-  let url = await boot(port)
+  await boot()
   if (phone) {
     // The Brain's own install, for work no device asked for: registered and put on a tier as the owner does by hand.
     const file = join(dir, "brain-token")
@@ -111,14 +132,16 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
       writeFileSync(file, made.token)
     }
     options.workers[0].bindings.KEYS_TOKEN = readFileSync(file, "utf8")
+    address.leadNowhere()
     await mf.dispose()
-    url = await boot(port)
+    await boot()
   }
   /** Kills the Brain and jarvis-keys where they stand, with nothing closed or finished, and starts them again on what they had stored. */
   const crash = async () => {
+    address.leadNowhere()
     for (const pid of spawnSync("pgrep", ["-P", String(process.pid), "workerd"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)) process.kill(Number(pid), "SIGKILL")
     await mf.dispose().catch(() => {})
-    await boot(Number(new URL(url).port))
+    await boot()
   }
   /** Leaves a home as a minute without a message would: with its full allowance of them. The limit itself stays. */
   const rested = async (home) => {
@@ -132,5 +155,5 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     try { json = JSON.parse(text) } catch {}
     return { status: reply.status, json, text }
   }
-  return { url: String(url).replace(/\/$/, ""), keys: via("keys"), admin: via("admin"), crash, rested, stop: () => mf.dispose(), require }
+  return { url: address.url, keys: via("keys"), admin: via("admin"), crash, rested, stop: async () => { address.close(); await mf.dispose() }, require }
 }
