@@ -114,7 +114,7 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
   const soon = e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
   const place = e && drivable(e.place) ? e.place!.trim() : undefined
   const below = hours && !leave
-  const drive = place && e && e.start > now && !leave && !drives[e.id] ? connection === "offline" ? "Drive time can't load while offline" : "Checking the drive" : undefined
+  const drive = place && e && e.start > now && !leave ? drives[e.id] ? "Couldn't work out the drive" : connection === "offline" ? "Drive time can't load while offline" : "Checking the drive" : undefined
   const leaveLine = e && leave ? `Leave by ${leaveTime(leave.at, now)} for ${e.title}${leave.minutes ? ` (${leave.minutes} min)` : ""}` : undefined
   return (
     <AnimatePresence initial={false} mode="popLayout">
