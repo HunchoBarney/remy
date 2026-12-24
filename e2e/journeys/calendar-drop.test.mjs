@@ -93,6 +93,33 @@ for (const [save, read] of [[0, 0], [1_500, 0], [5_000, 1_500]]) test(`a dropped
   assert.ok(places[0].includes(says(was + HOUR)))
 })
 
+test("a read already on its way when he drops it never puts it back", async () => {
+  const was = stored(), row = google.rows.get("gym"), { list } = google, slow = 5_000
+  let behind = 0, saved = Infinity
+  await rig.cloud.aged(rig.account, 10 * 60_000)
+  await me.reopen()
+  await me.go("Calendar")
+  await swim().waitFor()
+  rig.fault(READ, { delay: slow })
+  // A read asked for before the save tells what Google had then
+  google.list = (args) => {
+    if (Date.now() - slow >= saved) return list(args)
+    if (stored() !== was) behind++
+    const { start, end } = row
+    Object.assign(row, { start: time(was), end: time(was + HOUR) })
+    try { return structuredClone(list(args)) } finally { Object.assign(row, { start, end }) }
+  }
+  try {
+    await me.page.waitForTimeout(1_500)
+    await drag(was + HOUR)
+    await until("Google has the new time", () => stored() === was + HOUR)
+    saved = Date.now()
+    await me.page.waitForTimeout(slow * 2 + 1_000)
+  } finally { google.list = list }
+  assert.ok(behind, "no read was on its way")
+  assert.equal((await seen()).length, 1, (await seen()).join(" | "))
+})
+
 for (const pause of [0, 500, 1_000, 1_500]) test(`two moves ${pause} ms apart leave one true message, and its Undo works`, async () => {
   const { page } = me, was = stored()
   rig.fault(SAVE, { delay: 1_500 })
