@@ -21,6 +21,8 @@ const shows: { show: Show; label: string }[] = [{ show: "all", label: "Open" }, 
 const todoShows = shows.filter((s) => s.show === "mine" || s.show === "done")
 const showChoice = keptChoice<Show>("remy.issues.show", "all", (v): v is Show => shows.some((s) => s.show === v))
 const boardChoice = keptChoice<boolean>("remy.issues.board", false, (v): v is boolean => typeof v === "boolean")
+/** Room at the end of a list to scroll its last row clear of three notices, which cover the bottom of the window. */
+const CLEAR = "pb-[340px]"
 const order: IssueState[] = ["review", "doing", "todo", "backlog", "done", "canceled"]
 
 /** His to-dos are everything on his own plate; Code's issues are the ones that belong to a project. */
@@ -105,7 +107,7 @@ function Board({ issues, open }: { issues: Issue[]; open: (id: string) => void }
             onDrop={(e) => { setOver(undefined); const id = e.dataTransfer.getData("text/issue"); if (id) void run({ type: "issue.update", issue: id, patch: { state } }) }}
             className={cn("flex w-[236px] min-w-[200px] flex-1 shrink-0 flex-col rounded-card transition-colors", over === state && "bg-muted/70")}>
             <h3 className="flex h-8 shrink-0 items-center gap-2 px-2 text-small font-semibold"><IssueGlyph state={state} /> {label} <span className="font-normal text-muted-foreground tabular">{cards.length}</span></h3>
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-1">
+            <div className={cn("min-h-0 flex-1 space-y-2 overflow-y-auto p-1", CLEAR)}>
               {cards.map((i) => (
                 <div key={i.id} draggable role="button" tabIndex={0} data-morph={"issue-" + i.id} onDragStart={(e) => e.dataTransfer.setData("text/issue", i.id)} onClick={() => open(i.id)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(i.id) }} className="rounded-card border bg-card p-2.5 text-body shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-shadow hover:shadow-[0_2px_8px_rgb(0_0_0/0.08)] focus-visible:ring-2 focus-visible:ring-ring/50">
                   <div className="flex items-center gap-1.5 text-small text-muted-foreground"><Priority level={i.priority} />{i.key || (i.source && i.source !== "remy" && <AppMark slug={i.source} className="size-3.5" />)}<span className="flex-1" /><Assignee issue={i} /></div>
@@ -184,7 +186,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {board ? <Board issues={show === "done" ? issues : [...issues, ...matching(work.issues, "done", project?.id, todos).filter((i) => show !== "mine" || todos || i.assignee === "me")]} open={open} /> : (
-          <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className="goal-lines h-full overflow-y-auto px-2 pb-8">
+          <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className={cn("goal-lines h-full overflow-y-auto px-2", CLEAR)}>
             {issues.map((i) => {
               const heading = i.state !== group ? (group = i.state) : undefined
               return (
