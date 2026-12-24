@@ -308,6 +308,16 @@ export class MockWork implements WorkSource {
     this.later(6000, tick)
   }
 
+  private dropProject(gone: string) {
+    const { threads, issues, projects, agents, plans } = this.work
+    const its = ({ project }: { project?: string }) => project === gone
+    if (threads.some((t) => its(t) && live(t.state))) throw new Error("Stop its work before deleting this project.")
+    this.set({
+      projects: projects.filter((p) => p.id !== gone), threads: threads.filter((t) => !its(t)), issues: issues.filter((i) => !its(i)), plans: plans?.filter((p) => !its(p)),
+      agents: agents.map((a) => (its(a) ? { ...a, project: undefined, paused: true } : a)),
+    })
+  }
+
   run = async (command: Command): Promise<Answer> => {
     await this.wait()
     if (this.work.offline) throw new Error("Remy is offline. Nothing was sent.")
@@ -515,16 +525,7 @@ export class MockWork implements WorkSource {
         this.set({ projects: this.work.projects.map((p) => (p.id === command.project ? editRepo(p, command.repo, command.remove) : p)) })
         return {}
       case "project.rename": this.set({ projects: this.work.projects.map((p) => (p.id === command.project ? { ...p, name: command.name } : p)) }); return {}
-      case "project.delete": {
-        const { threads, issues, projects, agents, plans } = this.work
-        const its = ({ project }: { project?: string }) => project === command.project
-        if (threads.some((t) => its(t) && live(t.state))) throw new Error("Stop its work before deleting this project.")
-        this.set({
-          projects: projects.filter((p) => p.id !== command.project), threads: threads.filter((t) => !its(t)), issues: issues.filter((i) => !its(i)), plans: plans?.filter((p) => !its(p)),
-          agents: agents.map((a) => (its(a) ? { ...a, project: undefined, paused: true } : a)),
-        })
-        return {}
-      }
+      case "project.delete": this.dropProject(command.project); return {}
       case "contact.create": return this.keep(this.id("con"), command.contact)
       case "contact.restore": return this.keep(command.contact, command.was)
       case "contact.update": {

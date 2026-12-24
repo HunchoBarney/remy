@@ -1,5 +1,5 @@
 import { Ellipsis } from "lucide-react"
-import { useId, useState } from "react"
+import { useId, useRef, useState } from "react"
 import { toast } from "sonner"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -16,12 +16,14 @@ import { takenBack } from "./undo"
 /** The rarer things to do with a chat or a project, always in view. */
 function Menu({ noun, working, onRename, onDelete }: { noun: string; working: boolean; onRename: () => void; onDelete?: () => void }) {
   const { offline } = useWork()
+  const picked = useRef<() => void>(undefined)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" aria-label={noun + " options"} title={noun + " options"} className="shrink-0 text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-44">
-        <DropdownMenuItem disabled={offline} onSelect={onRename}>Rename</DropdownMenuItem>
-        {onDelete && <DropdownMenuItem variant="destructive" disabled={offline} onSelect={onDelete}>{working ? "Stop and delete…" : noun === "Chat" ? "Delete" : "Delete…"}</DropdownMenuItem>}
+      {/* What he picks opens once the menu has handed focus back, or that would take the first letters he types. */}
+      <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={() => { picked.current?.(); picked.current = undefined }}>
+        <DropdownMenuItem disabled={offline} onSelect={() => { picked.current = onRename }}>Rename</DropdownMenuItem>
+        {onDelete && <DropdownMenuItem variant="destructive" disabled={offline} onSelect={() => { picked.current = onDelete }}>{working ? "Stop and delete…" : noun === "Chat" ? "Delete" : "Delete…"}</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -88,7 +90,7 @@ export function ThreadMenu({ thread, route }: { thread: Thread; route: Route }) 
   const remove = async () => {
     const parent = work.threads.find((t) => t.id === thread.parent)
     const { area } = route.read()
-    const undone = takenBack("Deleting " + thread.title)
+    const undone = takenBack(`Deleting “${thread.title}”`)
     route.go(parent ? threadPlace(parent) : area === "bots" ? { area, id: thread.agent } : { area })
     void run({ type: "thread.delete", thread: thread.id, undone })
     if (await undone) route.go(threadPlace(thread))
@@ -115,7 +117,7 @@ export function ProjectMenu({ project }: { project: Project }) {
     if ((await Promise.all(tops.map((t) => stop(t.id)))).includes(false)) return
     if (!await run({ type: "project.delete", project: project.id })) return
     if (projectChoice.read() === project.id) projectChoice.set("")
-    toast(<span className="line-clamp-2 wrap-anywhere">Deleted {project.name}</span>)
+    toast(<span className="line-clamp-2 wrap-anywhere">Deleted “{project.name}”</span>)
   }
   return <>
     <Menu noun="Project" working={going.length > 0} onRename={() => setOpen("rename")} onDelete={work.deletes ? () => setOpen("delete") : undefined} />

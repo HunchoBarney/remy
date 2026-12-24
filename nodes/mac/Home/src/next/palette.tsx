@@ -49,7 +49,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   const inPeople = Boolean(work.contacts) && route.read().area === "contacts"
   // The first row is what Enter runs: a command, then what was found. A question goes to Remy, whatever it matches.
   const asks = q && (
-    <CommandGroup className={question(q) ? undefined : "sticky bottom-0 bg-popover"}>
+    <CommandGroup className={question(q) ? undefined : "sticky bottom-0 border-t bg-popover/60 backdrop-blur-xl"}>
       <CommandItem value="ask" keywords={[q]} onSelect={() => void ask()}><MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span><CommandShortcut className="tracking-normal">⌘↵</CommandShortcut></CommandItem>
     </CommandGroup>
   )
@@ -73,8 +73,8 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
             <CommandItem value="Send feedback" onSelect={() => then(feedback)}>Send feedback</CommandItem>
             <CommandItem value="Stop everything" onSelect={() => then(stop)}>Stop everything<CommandShortcut>⌘.</CommandShortcut></CommandItem>
           </CommandGroup>
-          <PaletteGroup heading="Chats and threads" items={work.threads.filter((t) => has(t.title, t.branch, t.pull && "#" + t.pull.number))}>{(t) => <CommandItem key={t.id} value={"thread " + t.id} keywords={[q]} onSelect={() => then(() => route.go(threadPlace(t)))}><Face agent={agentOf(work, t.agent)} size={18} /><span className="truncate">{t.title}</span><CommandShortcut className="tracking-normal">{ago(t.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
-          <PaletteGroup heading="Issues and to-dos" items={work.issues.filter((i) => has(i.title, i.key))}>{(i) => <CommandItem key={i.id} value={"issue " + i.id} keywords={[q]} onSelect={() => then(() => route.go(issuePlace(i)))}><IssueGlyph state={i.state} /><span className="truncate">{i.title}</span><CommandShortcut className="tracking-normal">{i.key}</CommandShortcut></CommandItem>}</PaletteGroup>
+          <PaletteGroup heading="Chats and threads" items={work.threads.filter((t) => has(t.title, t.branch, t.pull && "#" + t.pull.number))}>{(t) => <CommandItem key={t.id} value={"thread " + t.id} keywords={[q]} onSelect={() => then(() => route.go(threadPlace(t)))}><Face agent={agentOf(work, t.agent)} size={18} /><span className="truncate">{t.title}</span><CommandShortcut className="shrink-0 tracking-normal">{ago(t.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
+          <PaletteGroup heading="Issues and to-dos" items={work.issues.filter((i) => has(i.title, i.key))}>{(i) => <CommandItem key={i.id} value={"issue " + i.id} keywords={[q]} onSelect={() => then(() => route.go(issuePlace(i)))}><IssueGlyph state={i.state} /><span className="truncate">{i.title}</span><CommandShortcut className="shrink-0 tracking-normal">{i.key}</CommandShortcut></CommandItem>}</PaletteGroup>
           {open && <MailSearch query={query} run={then} />}
           {open && <ContactSearch heading="People" query={query} openContacts={(id) => then(() => { client.contacts.select(id); route.go({ area: "contacts" }) })} />}
           <PaletteGroup heading="Bots" items={work.agents.filter((a) => has(a.name, a.role))}>{(a) => <CommandItem key={a.id} value={"bot " + a.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "bots", id: a.id }))}><Face agent={a} size={18} /> {a.name}<CommandShortcut className="truncate pl-6 tracking-normal">{a.role}</CommandShortcut></CommandItem>}</PaletteGroup>
