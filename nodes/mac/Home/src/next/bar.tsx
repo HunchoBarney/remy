@@ -9,8 +9,8 @@ import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 import { useWork } from "@/work/store"
-import { live } from "@/work/model"
-import { agentOf, Dot, Face, Since } from "./bits"
+import { live, type RunState } from "@/work/model"
+import { agentOf, Dot, Face, Since, statusOf } from "./bits"
 import { useRequestCards } from "./request"
 import { threadPlace, usePlace, type Route } from "./route"
 import { OpenMicrophone } from "./talk"
@@ -19,20 +19,22 @@ import { ordered } from "./side"
 
 const pill = "btn-frost flex h-[24px] items-center gap-1.5 rounded-full px-2.5 text-small font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60"
 
-/** Everything running, from any area, with the one Stop. */
+/** What is going on, from any area, with the one Stop. Counts only what is running, or what is queued when nothing is. */
 function Working({ route, stop }: { route: Route; stop: () => void }) {
   const work = useWork()
   const [open, setOpen] = useState(false)
-  const running = work.threads.filter((t) => t.state === "running" || t.state === "queued")
+  const count = (state: RunState) => work.threads.filter((t) => t.state === state).length
+  const state = count("running") ? "running" : "queued"
+  const says = count(state) + (state === "running" ? " working" : " queued")
   const list = ordered(work.threads.filter((t) => live(t.state))).flatMap((t) => [t, ...work.threads.filter((c) => c.parent === t.id && live(c.state))])
-  if (!running.length) return null
+  if (!count(state)) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><button className={pill} aria-label={running.length + " working"}><Dot state="running" />{running.length} working</button></PopoverTrigger>
+      <PopoverTrigger asChild><button className={pill} aria-label={says}><Dot state={state} />{says}</button></PopoverTrigger>
       <PopoverContent align="end" className="w-[380px] gap-0 p-1.5">
         {list.map((t) => (
           <button key={t.id} onClick={() => { setOpen(false); route.go(threadPlace(t)) }} className={cn("flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-muted focus-visible:bg-muted", t.parent && list.some((p) => p.id === t.parent) && "pl-8")}>
-            <Face agent={agentOf(work, t.agent)} size={24} /><span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><span className="flex items-center gap-1.5 text-small text-muted-foreground"><Dot state={t.state!} /><span className="truncate">{t.step}</span></span></span>
+            <Face agent={agentOf(work, t.agent)} size={24} /><span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><span className="flex items-center gap-1.5 text-small text-muted-foreground"><Dot state={t.state!} /><span className="truncate">{statusOf(t)}</span></span></span>
             {t.started_at && <Since from={t.started_at} />}
           </button>
         ))}

@@ -12,7 +12,7 @@ import { Confirm } from "@/views/settings"
 import { childrenOf, closed, live, type Access, type Agent, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, useMinute } from "./bits"
+import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, statusOf, useMinute } from "./bits"
 import { draftBot } from "./bot-draft"
 import { Words } from "./code/issue-card"
 import { DidRow } from "./did"
@@ -81,7 +81,7 @@ function Everyone({ route }: { route: Route }) {
           {work.agents.map((a) => {
             const { thread, more } = nowOf(work, a)
             const kids = thread ? childrenOf(work, thread.id).filter((c) => live(c.state)) : []
-            const today = work.did.filter((d) => d.agent === a.id && d.at >= midnight).length
+            const today = work.did.filter((d) => d.agent === a.id && d.at >= midnight && d.state === "done" && !d.undone).length
             return (
               <li key={a.id} className="group flex items-start gap-4 border-b py-4 first:pt-1 last:border-0">
                 <button onClick={() => route.go({ area: "bots", id: a.id })} aria-label={a.name} className="rounded-2xl outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={a} size={56} className={thread?.state === "running" ? "face-work" : undefined} /></button>
@@ -89,12 +89,12 @@ function Everyone({ route }: { route: Route }) {
                   <div className="flex items-baseline gap-2">
                     <button onClick={() => route.go({ area: "bots", id: a.id })} className="rounded text-lead font-semibold underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">{a.name}</button>
                     <span className="min-w-0 truncate text-small text-muted-foreground">{a.role}</span>
-                    <span className="ml-auto shrink-0 text-small text-muted-foreground tabular">{today ? today + " done today" : idleLine(a, now, on)}</span>
+                    <span className="ml-auto shrink-0 text-small text-muted-foreground tabular">{today > 0 && today + " done today"}</span>
                   </div>
                   {thread ? (
                     <button onClick={() => route.open(thread)} className="mt-1 -ml-2 flex w-[calc(100%+8px)] items-center gap-2 rounded-lg px-2 py-1 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
                       <Dot state={thread.state!} /><span className="min-w-0 truncate text-body font-medium">{thread.title}</span>
-                      <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{thread.step}</span>
+                      <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{statusOf(thread)}</span>
                       {kids.length > 0 && <span className="flex -space-x-1.5">{kids.map((k) => <Face key={k.id} agent={agentOf(work, k.agent)} size={18} />)}</span>}
                       {thread.started_at && <Since from={thread.started_at} />}
                     </button>
@@ -111,7 +111,7 @@ function Everyone({ route }: { route: Route }) {
             <button key={t.id} onClick={() => route.open(t)} className="-mx-2 flex h-9 w-[calc(100%+16px)] items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
               <Face agent={agentOf(work, t.agent)} size={22} />
               <span className="min-w-0 truncate font-medium">{t.title}</span>
-              <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.state === "done" ? t.step : t.step ?? stateWords[t.state!]}</span>
+              <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.state === "done" ? cameOf(t, []) : statusOf(t)}</span>
               {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
               {t.state !== "done" && <Dot state={t.state!} />}
               <span className="shrink-0 text-small text-faint tabular">{ago(t.at, now)}</span>
@@ -283,7 +283,7 @@ function When({ agent }: { agent: Agent }) {
 
 /** What a task is doing or came to, unless its title or what is listed below already says so. */
 const cameOf = (t: Thread, did: Did[]) => {
-  const said = t.state === "failed" ? t.step ?? stateWords.failed : live(t.state) ? t.step : t.result ?? t.step
+  const said = t.state === "failed" ? t.step ?? stateWords.failed : live(t.state) ? statusOf(t) : t.result ?? t.step
   return said === t.title || did.some((d) => d.thread === t.id && [d.text, d.about, d.why].includes(said)) ? undefined : said
 }
 
@@ -322,7 +322,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
             <Dot state={thread.state!} />
             <button onClick={() => route.open(thread)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
               <span className="block truncate text-body font-medium">{thread.title}</span>
-              {busy ? <TextShimmer as="span" duration={2} className="block truncate text-small">{thread.step ?? "Working"}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{thread.step ?? stateWords[thread.state!]}</span>}
+              {busy ? <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(thread)!}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{statusOf(thread)}</span>}
             </button>
             {thread.started_at && <Since from={thread.started_at} />}
             {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}

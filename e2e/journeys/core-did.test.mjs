@@ -22,6 +22,8 @@ const report = (run, ...reports) => runner.report(run, ...reports)
 const state = (state) => ({ type: "state", state })
 const did = () => me.page.getByRole("region", { name: "What Remy did" })
 const rows = async (region) => (await region.locator("button[aria-expanded], button:disabled").allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim())
+/** What the home keeps of all this, which never holds what he asked for or what was said. */
+const kept = async () => JSON.stringify((await rig.mac.ask({ type: "did.get" })).items)
 const home = () => me.page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Home", exact: true }).click()
 
 before(async () => {
@@ -71,7 +73,7 @@ test("what happens while Home is open appears there, once each", async () => {
   const broken = await task("Rework the importer ZEBRA")
   report(broken.run, { type: "state", state: "failed", reason: "ZEBRA" })
   await did().getByText("Didn't finish what you asked").waitFor()
-  assert.equal((await rows(did())).filter((row) => /^Failed ?Didn't finish what you asked$/.test(row)).length, 1)
+  assert.equal((await rows(did())).filter((row) => /^Failed ?Didn't finish what you asked Rework the importer ZEBRA$/.test(row)).length, 1)
 
   const shipped = await task("Add an export button ZEBRA")
   report(shipped.run, { type: "result", key: "pr", result: { kind: "pull_request", title: "Add an export button", url: "https://github.com/acme/notes-api/pull/7", pull_request: { state: "open" } } })
@@ -91,17 +93,36 @@ test("what happens while Home is open appears there, once each", async () => {
   report(going.run, state("stopped"))
   await home()
   await did().getByText("Stopped work in Notes app").waitFor()
-  assert.doesNotMatch(await did().innerText(), /ZEBRA|Tidy the settings/)
+  assert.ok((await rows(did())).includes("Stopped work in Notes app Tidy the settings"))
+  assert.doesNotMatch(await kept(), /ZEBRA|Tidy the settings/)
 })
 
-test("a reply he approves on Home is named there without what it says", async () => {
+test("a reply he approves on Home names who it went to, as he calls them, and keeps nothing it says", async () => {
   await home()
   await change({ op: "thread.create", text: "Reply to Jordan saying ZEBRA we are in" })
   const asked = await until("he was never asked", async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "request" } })).changes.find(({ object }) => object.state === "open")?.object)
   await me.page.getByRole("main").getByRole("article").filter({ hasText: asked.title }).getByRole("button", { name: asked.yes ?? "Approve", exact: true }).click()
-  await did().getByText("Sent a reply to jordan.lee@gmail.com").waitFor()
+  await did().getByText("Sent a reply to Jordan Lee").waitFor()
   assert.equal(rig.services.outbox.length, 1)
-  assert.doesNotMatch(await did().innerText(), /ZEBRA|we are in/)
+  await change({ op: "contact.create", contact: { name: "Jordan from climbing", emails: [{ value: "jordan.lee@gmail.com" }], phones: [] } })
+  await did().getByText("Sent a reply to Jordan from climbing").click()
+  await did().getByText("jordan.lee@gmail.com", { exact: true }).waitFor()
+  assert.doesNotMatch(await kept(), /ZEBRA|we are in|Jordan from climbing/)
+})
+
+test("a bot that waits for his OK needs him, and isn't counted as working", async () => {
+  const count = me.page.getByRole("button", { name: /^\d+ (working|queued)$/ })
+  await until("something was still going", async () => await count.count() === 0)
+  const agent = (await change({ op: "agent.create", agent: { name: "Morning list", instructions: "Say what is due.", ask_always: true } })).made
+  await change({ op: "thread.create", agent, text: "What is due today?" })
+  await me.go("Bots")
+  const row = me.page.getByRole("main").getByRole("button", { name: /What is due today\?/ })
+  await row.getByText("Waiting for your OK.").waitFor()
+  await row.getByLabel("Needs you").waitFor()
+  assert.equal(await count.count(), 0)
+  const asked = await until("he was never asked", async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "request" } })).changes.find(({ object }) => object.state === "open" && object.title.includes("Morning list"))?.object)
+  await change({ op: "request.answer", request: asked.id, yes: true })
+  await row.getByLabel("Needs you").waitFor({ state: "detached" })
 })
 
 test("what was done while the window was away is on top when he is back", async () => {
@@ -118,6 +139,7 @@ test("what was done while the window was away is on top when he is back", async 
   await look(true)
   await since.getByText("Finished what you asked").waitFor()
   assert.equal((await rows(since)).length, 1)
-  assert.equal((await rows(did())).filter((row) => row === "Finished what you asked").length, 0)
+  assert.deepEqual(await rows(since), ["Finished what you asked Fix the sidebar ZEBRA"])
+  assert.equal((await rows(did())).filter((row) => row.includes("Fix the sidebar")).length, 0)
   assert.deepEqual(me.errors, [])
 })

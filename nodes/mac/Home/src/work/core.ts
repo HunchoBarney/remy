@@ -127,7 +127,7 @@ export class CoreSource implements WorkSource {
     const { copy, client: { state } } = this
     if (!this.loaded && this.revision === undefined) return this.made = { ...emptyWork, adds: this.adds(), offline: state.connection === "offline", loading: true }
     const group = <T extends { thread: string }>(rows: T[]) => rows.reduce((map, row) => map.set(row.thread, [...(map.get(row.thread) ?? []), row]), new Map<string, T[]>())
-    const runs = group(copy.all("run")), results = group(copy.all("result"))
+    const runs = group(copy.all("run")), results = group(copy.all("result")), asked = from.asking(copy.all("request"))
     const agents = copy.all("agent").sort((a, b) => Number(b.kind === "remy") - Number(a.kind === "remy") || a.created_at - b.created_at)
     const named = agents.map((a) => from.agent(a, copy))
     return this.made = {
@@ -135,7 +135,7 @@ export class CoreSource implements WorkSource {
       gone: named.filter((a) => a.deleted),
       projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(from.project),
       threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)
-        .map((t) => from.thread(t, runs.get(t.id) ?? [], results.get(t.id) ?? [], this.lives, copy, !this.shown.has(t.id) && !t.active && this.seen.unread(t.id, t.last_at), this.whole(t))),
+        .map((t) => from.thread(t, runs.get(t.id) ?? [], results.get(t.id) ?? [], this.lives, copy, !this.shown.has(t.id) && !t.active && this.seen.unread(t.id, t.last_at), this.whole(t), asked)),
       requests: copy.all("request").filter((r) => r.state === "open").sort((a, b) => b.created_at - a.created_at).map((r) => from.request(r, copy)),
       closed: copy.all("request").filter((r) => r.state !== "open" && (r.mail?.edit || r.unsent)).map((r) => from.request(r, copy)),
       issues: [
@@ -143,7 +143,7 @@ export class CoreSource implements WorkSource {
         ...(state.tasks?.tasks.map((t) => from.task(t, state.tasks!.lists)) ?? []),
       ],
       connections: from.connections(state.apps, agents.filter((a) => !a.deleted)),
-      did: doneRows(state.did, state.activity, state.features, false).map((row) => ("did" in row ? from.record(row.did, agents) : from.did(row.item))),
+      did: doneRows(state.did, state.activity, state.features, false).map((row) => ("did" in row ? from.record(row.did, agents, copy) : from.did(row.item))),
       moreDid: state.did?.more,
       didError: state.errors["earlier-did"] ?? state.errors["load-did"],
       computers: from.computers(copy.all("runner")),

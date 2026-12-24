@@ -7,7 +7,7 @@ import { live } from "@/work/model"
 import { useWork } from "@/work/store"
 import { useComputers } from "./computer"
 import { projectChoice } from "./nav"
-import { agentOf, Dot, Face, stateWords, useMinute } from "./bits"
+import { agentOf, Dot, Face, statusOf, useMinute } from "./bits"
 import { addDevice, threadPlace, usePlace, type Route } from "./route"
 
 export function Devices({ route }: { route: Route }) {
@@ -29,7 +29,7 @@ function Work({ here, route }: { here: string; route: Route }) {
       {threads.length > 0 && <Group title="Coding">{threads.map((t) => (
         <button key={t.id} onClick={() => route.go(threadPlace(t))} className={row}>
           <Face agent={agentOf(work, t.agent)} size={24} />
-          <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{t.title}</span><span className="flex items-center gap-1.5 text-small text-muted-foreground">{t.state && <Dot state={t.state} />}<span className="min-w-0 truncate">{live(t.state) ? t.step ?? stateWords[t.state!] : t.branch ?? ago(t.at, now)}</span></span></span>
+          <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{t.title}</span><span className="flex items-center gap-1.5 text-small text-muted-foreground">{t.state && <Dot state={t.state} />}<span className="min-w-0 truncate">{live(t.state) || t.state === "failed" ? statusOf(t) : t.branch ?? ago(t.at, now)}</span></span></span>
           {t.added !== undefined && <span className="shrink-0 text-meta tabular"><span className="text-event-green">+{t.added}</span> <span className="text-event-red">−{t.removed}</span></span>}
           <ChevronRight className="size-3.5 shrink-0 text-faint" />
         </button>

@@ -100,13 +100,17 @@ function mergeOf(t: CoreThread, pull: Result | undefined, all: Run[], last: Run 
   return { state: all.some((r) => r.merge === url && active(r)) ? "asking" : all.some(active) ? "busy" : runner.online ? "ready" : "offline", ...(why && { why }) }
 }
 
-/** `whole`: `all` are all it has. */
-export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean, whole: boolean): Thread {
+/** The runs that wait for his yes before they start. */
+export const asking = (requests: CoreRequest[]) => new Set(requests.flatMap((r) => (r.state === "open" && r.run && r.id.startsWith(r.run + ":start") ? [r.run] : [])))
+
+/** `whole`: `all` are all it has. `asked`: the runs that wait for his yes to start, which the core still calls queued. */
+export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean, whole: boolean, asked?: ReadonlySet<string>): Thread {
   // One that merges is no part of the work, but while it goes on or once it failed, that is what is to say.
   const runs = all.filter((r) => !r.merge)
   const latest = (rows: Run[]) => rows.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
   const last = latest(all), work = newest(runs.filter(active)) ?? latest(runs)
-  const run = newest(all.filter(active)) ?? (last?.state === "failed" ? last : work)
+  const waits = t.state === "queued" ? all.find((r) => r.state === "queued" && !r.stopping && asked?.has(r.id)) : undefined
+  const run = waits ?? newest(all.filter(active)) ?? (last?.state === "failed" ? last : work)
   const going = run && active(run)
   const takes = runs.filter((r) => active(r) && r.sent && !r.stopping).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))[0]
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
@@ -114,7 +118,7 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
   const diff = changesOf(t, results, from)
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? run.merge ? "Checking the pull request" : live.get(run.id)?.step : run.reason
   return {
-    id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,
+    id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: waits ? "needs_you" : t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
     detached: !!t.parent && !!work && (!work.parent || (from.get("run", work.parent)?.thread ?? t.parent) !== t.parent),
@@ -159,10 +163,10 @@ export const task = (t: Task, lists: TaskList[]): Issue => ({
   labels: [], assignee: "me", threads: [], due: t.due_all_day && t.due !== undefined ? new Date(t.due).setHours(23, 59, 59, 0) : t.due, at: t.due ?? 0, source: lists.find((l) => l.id === t.list)?.source ?? "remy", url: t.url,
 })
 export const did = (a: ActivityItem): Did => ({ id: a.id, at: a.at, agent: "remy", app: a.app, text: a.text, state: a.verified === false ? "unconfirmed" : undefined, undo: a.undoable, undone: a.undone })
-/** A row of the brain's record. A bot copied from today's app keeps its face on what it did before. */
-export function record(row: Recorded, agents: Pick<CoreAgent, "id" | "old_bot">[]): Did {
+/** A row of the brain's record. A bot copied from today's app keeps its face on what it did before. The record never holds a task's title, so it is read from the task while there is one. */
+export function record(row: Recorded, agents: Pick<CoreAgent, "id" | "old_bot">[], from: Lookup): Did {
   const now = (id: string) => agents.find((a) => a.old_bot === id)?.id ?? id
-  return { ...row, agent: now(row.agent), item: row.item?.kind === "agent" && row.item.id ? { ...row.item, id: now(row.item.id) } : row.item }
+  return { ...row, task: from.get("thread", row.thread)?.title, agent: now(row.agent), item: row.item?.kind === "agent" && row.item.id ? { ...row.item, id: now(row.item.id) } : row.item }
 }
 
 /** What he picked for an answered request, with its question when there is more than one to tell apart. */
