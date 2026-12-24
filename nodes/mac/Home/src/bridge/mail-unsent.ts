@@ -1,6 +1,6 @@
 import { toast } from "sonner"
 import type { MailFile, MailMessage, MailOut, MailThread } from "@/lib/mail"
-import { written } from "@/lib/mail-compose"
+import { savedDraft, written } from "@/lib/mail-compose"
 import type { Words } from "./words"
 
 /** A file on a message he's writing. With a `key` it's ready to send. */
@@ -43,6 +43,10 @@ export interface Composer {
   /** He pressed Send on it and the window closed before anyone said it arrived, so its key may be spent: `same` while his words are still the ones he sent. */
   pressed?: "same" | "changed"
   saved?: "saving" | "saved" | "failed"
+  /** The version of the conversation's reply these words build on, 0 when there was none. */
+  base?: number
+  /** He has since saved this reply somewhere else, and picks between the two. No `text` when only Gmail can show it; no `version` when it was typed on this Mac. */
+  other?: { version?: number; text?: string; draft?: string }
   /** Changed since it was last saved to Gmail. */
   touched?: boolean
   /** Remy is writing it. */
@@ -88,6 +92,8 @@ export class UnsentMail {
   readonly parked = new Map<string, Composer>()
   /** Replies he had written more of than Gmail had. They show at once; he's told if the draft has gone from Gmail since. */
   private changed: Composer[] = []
+  /** Those of them Gmail couldn't be asked about this time. */
+  private unread = new Set<string>()
   private reading?: string
   /** Messages he changed after Send, once he's been told the first version went. */
   readonly told = new Set<string>()
@@ -100,6 +106,7 @@ export class UnsentMail {
     this.kept = new Map(all)
     this.parked.clear()
     this.changed = []
+    this.unread.clear()
     const back: Record<string, Composer> = {}
     for (const [key, composer] of all) {
       if (mine[key] || waiting.has(key)) continue
@@ -124,6 +131,9 @@ export class UnsentMail {
     this.kept = now
   }
 
+  /** Whether it isn't known yet if Gmail still has the draft he wrote more of. */
+  checking(key: string) { return !this.unread.has(key) && this.changed.some((composer) => composer.key === key) }
+
   /** What the brain has or is done with. One he pressed Send on before the window closed is the brain's now; one he changed since stays, and he's told once. */
   arrived(items: MailOut[], spent: string[]) {
     const went = new Set([...items.filter((item) => ["held", "sending", "sent"].includes(item.state)).map((item) => item.key), ...spent])
@@ -145,9 +155,9 @@ export class UnsentMail {
     return gone
   }
 
-  /** Home sent the reply saved as this draft. */
-  replied(account: string, draft: string) {
-    for (const [key, composer] of this.parked) if (composer.account === account && composer.draft === draft) this.parked.delete(key)
+  /** The reply saved as this draft, or from this message, is over. */
+  replied(account: string, draft?: string, over?: string) {
+    for (const [key, composer] of this.parked) if (key === over || (draft && composer.account === account && composer.draft === draft)) this.parked.delete(key)
   }
 
   /** Brings the parked ones back as Gmail has them now. One that's gone from there was sent or thrown away; one that can't be read stays for next time. */
@@ -168,8 +178,10 @@ export class UnsentMail {
       const read = await this.inGmail(composer).catch(() => undefined)
       if (session !== this.desk.session()) return
       if (read) this.found(composer, read.now !== undefined)
+      else this.unread.add(composer.key)
     }
     this.reading = undefined
+    if (this.unread.size || Object.keys(this.desk.composers()).length) this.desk.show(this.desk.composers())
   }
 
   private found(composer: Composer, there: boolean) {
@@ -188,7 +200,7 @@ export class UnsentMail {
       for (const place of composer.thread ? [composer.thread] : await this.desk.places(composer)) {
         const thread = await this.desk.thread(composer.account, place, last)
         const message = thread?.messages.find((one) => one.draft === composer.draft)
-        if (message) return { now: await this.asSaved(composer, message, thread!.subject) }
+        if (message) return { now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && savedDraft(thread!) === composer.draft && { base: thread!.saved }) } }
         if (!thread || thread.messages.some((one) => one.draft === "")) throw new Error("Gmail didn't say")
       }
     }
