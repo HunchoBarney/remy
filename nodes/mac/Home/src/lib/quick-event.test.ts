@@ -150,6 +150,26 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
     ["Book club Friday at 7 at night", "Book club", dec(25, 19), dec(25, 19, 30)],
     ["Party Friday night at 1", "Party", dec(26, 1), dec(26, 1, 30)],
     ["Party tomorrow night at 2", "Party", dec(26, 2), dec(26, 2, 30)],
+    // A part of the day inside a name says nothing about the time
+    ["Coffee at Morning Star Cafe Friday at 3", "Coffee at Morning Star Cafe", dec(25, 15), dec(25, 15, 30)],
+    ["Lunch at Night Market Friday at 1", "Lunch at Night Market", dec(25, 13), dec(25, 13, 30)],
+    ["Friday night leftovers Saturday at 1", "Friday night leftovers", dec(26, 13), dec(26, 13, 30)],
+    ["Saturday Night Live Saturday 11:30pm", "Saturday Night Live", dec(26, 23, 30), dec(27)],
+    ["Dinner tonight at 7 in the evening", "Dinner", dec(24, 19), dec(24, 19, 30)],
+    ["Flight tonight 3am", "Flight", dec(25, 3), dec(25, 3, 30)],
+    // Parties and films at midday, and planning one in the morning
+    ["Birthday party Saturday 12-3", "Birthday party", dec(26, 12), dec(26, 15)],
+    ["Office party tomorrow 12:30", "Office party", dec(25, 12, 30), dec(25, 13)],
+    ["Movie Saturday 12:15", "Movie", dec(26, 12, 15), dec(26, 12, 45)],
+    ["Birthday party Saturday 11-1", "Birthday party", dec(26, 11), dec(26, 13)],
+    ["Party planning Monday 10", "Party planning", dec(28, 10), dec(28, 10, 30)],
+    // Ranges said before the day, or up to noon
+    ["Meeting 9-10 tomorrow", "Meeting", dec(25, 9), dec(25, 10)],
+    ["Meeting 9 to 10:30 on Friday", "Meeting", dec(25, 9), dec(25, 10, 30)],
+    ["1-1 tomorrow at 3", "1-1", dec(25, 15), dec(25, 15, 30)],
+    ["Kids 5-7 Friday at 3pm", "Kids 5-7", dec(25, 15), dec(25, 15, 30)],
+    ["Meeting Friday 9am to noon", "Meeting", dec(25, 9), dec(25, 12)],
+    ["Read The Daily Friday 4pm", "Read The Daily", dec(25, 16), dec(25, 16, 30)],
     // Lengths said in halves, run together or in words, and four-digit ranges
     ["Meeting in an hour and a half", "Meeting", dec(24, 10, 30), dec(24, 11)],
     ["Meeting in 2 hours and 30 minutes", "Meeting", dec(24, 11, 30), dec(24, 12)],
@@ -159,6 +179,8 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
     ["Meeting Monday 1400-1500", "Meeting", dec(28, 14), dec(28, 15)],
     // A place that sounds like a time zone
     ["Walk Friday 3pm Central Park", "Walk Central Park", dec(25, 15), dec(25, 15, 30)],
+    ["Meet Friday 3pm central library", "Meet central library", dec(25, 15), dec(25, 15, 30)],
+    ["Friday 3pm family time", "Family time", dec(25, 15), dec(25, 15, 30)],
   ] as [string, string, number, number, string?][])("reads %j", (line, title, start, end, place) => {
     expect(parseQuickEvent(line, now)).toEqual({ title, start, end, ...(place && { place }) })
   })
@@ -209,6 +231,15 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
     ["Trip Dec 28 to Jan 2 9am", ["time", "end"], { title: "Trip", day: dec(28) }],
     ["Call Friday 3pm Eastern", ["time"], { title: "Call", day: dec(25) }],
     ["Call Friday 3pm London time", ["time"], { title: "Call", day: dec(25) }],
+    ["Call Friday 3pm, Eastern", ["time"], { title: "Call", day: dec(25) }],
+    ["Call Friday 3pm UK time", ["time"], { title: "Call", day: dec(25) }],
+    ["Call Friday 3pm Boston time", ["time"], { title: "Call", day: dec(25) }],
+    ["Call Friday 3pm India time", ["time"], { title: "Call", day: dec(25) }],
+    ["Call Friday 3pm NYC time", ["time"], { title: "Call", day: dec(25) }],
+    ["Shopping tonight 4 to 6", ["time"], { title: "Shopping", day: dec(24), minutes: 120 }],
+    ["Call tonight at 4", ["time"], { title: "Call", day: dec(24) }],
+    ["Friday night dinner at 4", ["time"], { title: "Dinner", day: dec(25) }],
+    ["Busy until 3pm Friday", ["time"], { title: "Busy", day: dec(25) }],
     ["Standup daily at 9am", ["repeat", "day"], { title: "Standup", time: 540 }],
     ["Weekly sync Friday 3pm", ["repeat"], { title: "Weekly sync", day: dec(25), time: 900 }],
     ["Rent Friday 9am monthly", ["repeat"], { title: "Rent", day: dec(25), time: 540 }],
@@ -221,6 +252,7 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
 
   it("says when an hour could be morning or evening", () => {
     expect(readQuickEvent("Gym Friday at 6", now)).toMatchObject({ time: 1080, either: true, missing: [] })
+    expect(readQuickEvent("Birthday party Saturday 11-1", now)).toMatchObject({ time: 660, either: true })
     for (const line of ["Gym Friday at 6pm", "Dinner Friday at 8", "Breakfast Friday at 7", "Gym Friday 18:00"]) expect(readQuickEvent(line, now).either).toBeUndefined()
   })
 

@@ -18,6 +18,13 @@ export function seedOf(event?: NewEvent | MailEventDraft) {
   return { ...event, start, end: end !== undefined && end > start ? end : event.all_day ? addDays(start, 1).getTime() : start + 3_600_000 }
 }
 
+/** A date he says without its year stays in the year of the event Remy read. */
+function inYear(day: number, text: string, from: Date) {
+  const date = new Date(day), year = from.getFullYear()
+  const dated = [format(date, "MMM"), format(date, "M/d")].some((said) => text.toLowerCase().includes(said.toLowerCase()))
+  return dated && !/\b\d{4}\b/.test(text) && year > date.getFullYear() ? new Date(year, date.getMonth(), date.getDate()).getTime() : day
+}
+
 /** His line as read. What was drawn or read for him fills in only what his words leave out. */
 export function lineOf(text: string, given: string, seed: ReturnType<typeof seedOf>, now: number, drawn = false): QuickLine {
   const typed = readQuickEvent(text, now)
@@ -37,7 +44,7 @@ export function lineOf(text: string, given: string, seed: ReturnType<typeof seed
   const read: Omit<QuickLine, "missing"> = {
     ...said,
     ...(drawn && typed.unsure.some((one) => one === "day" || one === "time" || one === "end") && { title: text.trim() }),
-    day: open("day") ? slot.day : typed.day,
+    day: open("day") ? slot.day : typed.day && inYear(typed.day, text, at),
     ...(whole ? { all_day: true as const, days: days ?? (ended ? slot.days : undefined), ...(time !== undefined && { time, ...(minutes && { minutes }) }) } : { time: open("time") ? slot.time : time, minutes: minutes ?? (ended ? slot.minutes : undefined) }),
   }
   const filled = { day: read.day, time: whole || read.time, end: whole ? read.days : read.minutes }

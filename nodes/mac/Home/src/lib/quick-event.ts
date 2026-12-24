@@ -54,13 +54,18 @@ const PASSED = /\b(?:yesterday|last|ago)\b/i
 const NOT_WHEN = /\b(?:1[:-]1|24\/7|(?<!\bin )\d+(?:\.\d+)?[ -]?(?:hours?|hrs?|h|minutes?|mins?|days?|weeks?))\b(?! (?:from|after|before)\b)/gi
 const ADDRESS = "\\d{1,5} (?:[A-Z0-9][\\w’'.]* ){1,3}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Way|Plaza|Pl|Place|Ct|Court)\\b"
 const PART = "(morning|afternoon|evening|night)"
+/** What can follow a time or a part of the day that is no part of a name. */
+const NEXT = `(?=$|[,;]| (?:at|with|for|from|on|in|to|until|and|\\d|[-–—]|${DAY}))`
 /** The minutes each part of a day covers, from the midnight before it. A night runs on into the next morning. */
 const PARTS: Record<string, [number, number]> = { morning: [0, 719], afternoon: [720, 1200], evening: [960, 1440], night: [1020, 1680] }
 /** Several days that also have a time, which could be each day's or the first's: "Jan 5-7 at 9am". */
 const DAYS_AND_TIME = re(`\\b${MONTH} \\d{1,2}(?:st|nd|rd|th)? ?(?:[-–—]|to|through) ?\\d{1,2}(?:st|nd|rd|th)?\\b(?![:.]\\d| ?[ap]m)`)
 /** Something meant as a time that couldn't be read as one: "25:99", "6ish". */
 const ODD_TIME = /(?:\bat )?\b\d{1,2}(?::\d\d|(?::\d\d)? ?[ap]m|ish| o[’']clock)\b/i
-const EVENING = /\b(?:dinner|supper|drinks|cocktails|happy hour|movie|party|concert|gig|evening|night)\b/i
+const ABOUT = "(?! (?:plan|prep|meet|call|review|sync|shop|menu|budget|set ?up|clean))"
+const EVENING = re(`\\b(?:dinner|supper|drinks|cocktails|happy hour|evening|night)\\b${ABOUT}`)
+/** What is mostly in the evening, though seldom surely: a birthday party can be at 11 in the morning. */
+const OUTING = re(`\\b(?:movie|party|concert|gig)\\b${ABOUT}`)
 const MORNING = /\b(?:breakfast|brunch|sunrise|morning)\b/i
 /** What covers whole days unless a time is given. */
 const WHOLE = /\b(?:birthday|anniversary|vacation|holiday|day off|pto|out of office)$/i
@@ -68,6 +73,8 @@ const WHOLE = /\b(?:birthday|anniversary|vacation|holiday|day off|pto|out of off
 /** Rewrites ways of saying a day or time that chrono misreads or skips. The part of the day it is in goes to `parts`. */
 function tidy(line: string, today: Date, parts: Set<string>) {
   const inPart = (part: string) => { parts.add(part.toLowerCase()) }
+  // "Friday night leftovers Saturday at 1": the first day is part of the title
+  const named = (said: string, index: number, all: string) => index === 0 && re(`(?<!\\b(?:to|until|through|and|or)|[-–—]) ${DAY}`).test(all.slice(said.length))
   return line.replace(/\s+/g, " ").trim()
     .replace(/(\d) ?([ap])\b(?![.’'])/gi, "$1$2m").replace(/(\d) ?([ap])\.m\.?/gi, "$1$2m")
     .replace(/(?:\b(\d+) ?)?(?:\b1\/2|½)(?=[ -]?(?:hours?|hrs?|h|days?)\b)/gi, (_, count = "0") => `${count}.5`)
@@ -75,15 +82,16 @@ function tidy(line: string, today: Date, parts: Set<string>) {
     .replace(/@ ?(?=\d{1,2}(?::\d\d| ?[ap]m|$))/gi, "at ")
     .replace(/(?:\b|')till?\b/gi, "until")
     .replace(/\b(to|until|[-–—]) ?midnight\b/gi, "$1 12am").replace(/\bnoon(?= ?(?:to|until|[-–—]) ?\d)/gi, "12pm")
+    .replace(/(\d(?: ?[ap]m)? ?(?:to|until|[-–—])) ?noon\b/gi, "$1 12pm")
     .replace(re(`\\b(${CLOCK}) (?:in the (morning|afternoon)|(?:in the|at) (evening|night))\\b`, "gi"), (_, clock: string, light: string | undefined, dark: string | undefined, index: number, all: string) => {
       if (light) return `${clock}${/^m/i.test(light) ? "am" : "pm"}`
       if (!/(?:\bto|\buntil|[-–—]) ?$/i.test(all.slice(0, index))) inPart(dark!)
       return `${clock}${parseInt(clock) < 12 && (parseInt(clock) > 4 || /^e/i.test(dark!)) ? "pm" : "am"}`
     })
-    .replace(/\btonight\b/gi, () => { inPart("night"); return "today" })
+    .replace(/\btonight\b/gi, (said, index: number, all: string) => { if (named(said, index, all)) return said; inPart("night"); return "today" })
     .replace(/\bthis (morning|afternoon|evening)\b/gi, (_, part: string) => { inPart(part); return "today" })
-    .replace(re(`(${DAY}),? ${PART}\\b`, "gi"), (_, day: string, part: string) => { inPart(part); return day })
-    .replace(/ (?:in the|at) (morning|afternoon|evening|night)\b/gi, (_, part: string) => { inPart(part); return "" })
+    .replace(re(`(${DAY}),? ${PART}\\b`, "gi"), (said, day: string, part: string, index: number, all: string) => { if (named(said, index, all)) return said; inPart(part); return day })
+    .replace(re(` (?:in the ${PART}\\b|at (night)\\b${NEXT})`, "gi"), (_, part: string | undefined, night: string) => { inPart(part ?? night); return "" })
     .replace(/\b(?:the )?day after tomorrow\b/gi, "in 2 days")
     .replace(re(`(?:\\b(${WEEKDAY}),? )?\\bthe (\\d{1,2})(?:st|nd|rd|th)\\b(?=$|,| (?:at|from|until|to|all|for|\\d))`, "gi"), (said, weekday: string | undefined, day: string) => {
       const months = [0, 1, 2].map(more => new Date(today.getFullYear(), today.getMonth() + more, +day))
@@ -96,6 +104,7 @@ function tidy(line: string, today: Date, parts: Set<string>) {
     .replace(re(`\\bbetween (${CLOCK}(?: ?[ap]m)?) and (?=\\d)`, "gi"), "from $1 to ")
     .replace(re(`(${DAY},?) [-–—] (?=${CLOCK} ?[ap]m|\\d{1,2}:\\d\\d)`, "gi"), "$1 ")
     .replace(re(`(${DAY},?) (${CLOCK}) ?(?:[-–—]|to|until) ?(?=${CLOCK}(?![\\d/]))`, "gi"), "$1 from $2 to ")
+    .replace(re(`(?<!\\d[:/.]?|[-–—]|${MONTH} )\\b(?!1 ?[-–—] ?1\\b)(${CLOCK}) ?(?:[-–—]|to|until) ?(${CLOCK}(?: ?[ap]m)?),? (?:on )?(${NEAR})\\b(?! (?:at |from )?\\d)`, "gi"), "$3 from $1 to $2")
     .replace(re(`(\\b${NEAR}) ([1-9]|1[0-2])(?=$| (?:at|with|for|in|to|until)\\b)`, "gi"), "$1 at $2")
 }
 
@@ -107,15 +116,25 @@ function lengthOf([, amount, unit, rest = ""]: RegExpExecArray) {
   return { minutes: Math.round(/^m/i.test(unit) ? count : (count + more) * 60) }
 }
 
+/** Places people name a clock by that are neither a country nor a time zone's own city. */
+const PLACES = /^(?:uk|usa?|uae|nyc|sf|la|dc|east coast|west coast|boston|washington|san francisco|seattle|miami|austin|dallas|houston|atlanta|philadelphia|las vegas|montreal|mumbai|delhi|new delhi|bangalore|bengaluru|beijing|barcelona|munich|geneva|milan|california|texas|florida|england|scotland|wales|your|his|her|their)$/i
+const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+/** Whether these words name somewhere with its own clock: "London", "India", "NYC". */
+function hasClock(place: string) {
+  const name = place.toLowerCase(), countries = new Intl.DisplayNames("en", { type: "region" })
+  return PLACES.test(place) || Intl.supportedValuesOf("timeZone").some(zone => zone.split("/").at(-1)!.replaceAll("_", " ").toLowerCase() === name) ||
+    letters.some(a => letters.some(b => countries.of(a + b)?.toLowerCase() === name))
+}
+
 /** The words after a time that put it on another place's clock: "Eastern", "ET", "London time". */
 function zoneIn(text: string) {
-  const found = re(`(?<=(?:\\d(?: ?[ap]m)?|\\bnoon)(?:,? ${DAY})?) (?:([ecmp]t)\\b|(?:eastern|central|mountain|pacific)(?: (?:standard|daylight))?( time)?\\b|(\\w+(?: \\w+)?) time\\b)`).exec(text)
+  const found = re(`(?<=(?:\\d(?: ?[ap]m)?|\\bnoon)(?:,? ${DAY})?,?) (?:([ecmp]t)\\b|(?:eastern|central|mountain|pacific)( (?:standard|daylight))?( time)?\\b|(\\w+(?: \\w+)?) time\\b)`).exec(text)
   if (!found) return undefined
-  const [words, letters, , place] = found
-  if (letters) return letters === letters.toUpperCase() ? words : undefined
-  if (place) return /^(?:your|his|her|their)$/i.test(place) || Intl.supportedValuesOf("timeZone").some(zone => zone.split("/").at(-1)!.replaceAll("_", " ").toLowerCase() === place.toLowerCase()) ? words : undefined
-  // "3pm Central Park" is a place
-  return /^ [A-Z]/.test(text.slice(found.index + words.length).replace(re(`^ ${DAY}`), "")) ? undefined : words
+  const [words, short, standard, time, place] = found
+  if (short) return short === short.toUpperCase() ? words : undefined
+  if (place) return hasClock(place) ? words : undefined
+  // "3pm Central Park" and "3pm central library" are places
+  return standard || time || re(`^${NEXT}`).test(text.slice(found.index + words.length)) ? words : undefined
 }
 
 const hasDay = ({ start, text }: ParsedResult) => (start.isCertain("day") || start.isCertain("weekday")) && !VAGUE.test(text)
@@ -144,6 +163,8 @@ export function readQuickEvent(line: string, now: number): QuickLine {
     if (found) text = `${text.slice(0, found.index)} ${text.slice(found.index + found[0].length)}`
     return found
   }
+  // "Tonight at 7 in the evening" names one part of the day twice
+  if (parts.has("evening")) parts.delete("night")
   const whole = !!take(/\b(?:all|whole|full)[ -]day\b/i)
   const lasting = take(LENGTH)
   const length = lasting ? lengthOf(lasting) : undefined
@@ -151,7 +172,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   const often = take(re(`\\b(?:every|each)(?: other| second)?(?: (?:day|week|month|year|weekday|${PART})\\b| (?=${WEEKDAY}s?\\b))`))
   if (often?.[1]) parts.add(often[1].toLowerCase())
   // "Weekly sync" is a title that repeats, and a "weekly" beside the time is no part of one
-  if (often || take(re(`,? \\b${OFTEN}\\b(?=$|,| (?:at|on|from|starting|for|${NEAR})\\b)`)) || /^(?:daily|(?:bi-?)?(?:weekly|monthly))\b/i.test(text)) missing.add("repeat")
+  if (often || take(re(`,? (?<!\\bthe )\\b${OFTEN}\\b(?=$|,| (?:at|on|from|starting|for|${NEAR})\\b)`)) || /^(?:daily|(?:bi-?)?(?:weekly|monthly))\b/i.test(text)) missing.add("repeat")
   if (take(/\b(?:on )?weekdays\b/i)) missing.add("repeat")
   text = text.replace(re(`\\b(${WEEKDAY.replace("(?:day)?", "day")})s\\b`, "gi"), (_, day: string) => { missing.add("repeat"); return day })
   // A day no month has, such as February 30
@@ -229,7 +250,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   const [startWords, endWords] = split ? [split[1], split[2]] : [words, ""]
   const part = parts.size === 1 ? [...parts][0] : undefined
   const unclear = times.length !== 1 || days.length > 1 || odd || other || whole || range || daysAndTime || parts.size > 1 || zone || clock.start.isCertain("timezoneOffset") || clock.end?.isCertain("timezoneOffset") ||
-    (!part && /\bmidnight\b/i.test(startWords))
+    (!part && /\bmidnight\b/i.test(startWords)) || /\buntil *$/i.test(text.slice(0, clock.index))
   if (unclear) {
     missing.add("time")
     if (range || daysAndTime || times.some(one => one.end)) missing.add("end")
@@ -243,7 +264,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
     const hour = Math.floor(minutes / 60)
     if (hour === 12) return minutes
     if (MORNING.test(title) && hour > 4) return minutes
-    return hour < 8 || EVENING.test(title) ? minutes + 720 : minutes
+    return hour < 8 || EVENING.test(title) || (hour < 10 && OUTING.test(title)) ? minutes + 720 : minutes
   }
   const endPart = clock.end, otherDay = re(DAY).test(endWords) && (re(DAY).test(startWords) || re(`^ ?${DAY}`).test(endWords))
   const endSettled = endPart?.isCertain("hour") && settled(endPart, endWords)
@@ -253,11 +274,12 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   if (settled(clock.start, startWords)) time = within(spoken, spoken + 1440) ?? spoken
   else {
     const until = endSettled && !otherDay ? minutesOf(endPart!) : undefined
-    if (part) time = within(early, early + 720, early + 1440)
+    // "Tonight at 4" is as likely the afternoon as the small hours
+    if (part) time = part === "night" && early >= 180 && early < 300 ? undefined : within(early, early + 720, early + 1440)
     else if (until !== undefined) time = [early, early + 720].sort((a, b) => (until - a + 1440) % 1440 - (until - b + 1440) % 1440).find(one => one !== until)!
-    else if (early < 60) time = EVENING.test(title) ? undefined : early + 720
+    else if (early < 60) time = EVENING.test(title) || (early === 0 && !endPart && OUTING.test(title)) ? undefined : early + 720
     else {
-      either = early >= 360 && early < 600 && !EVENING.test(title) && !MORNING.test(title)
+      either = early >= 360 && early < (OUTING.test(title) ? 720 : 600) && !EVENING.test(title) && !MORNING.test(title)
       time = usual(early)
     }
     // The midnight a day starts on is seldom the 12 he means

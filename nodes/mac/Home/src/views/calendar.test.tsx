@@ -712,6 +712,51 @@ describe("an event he moves or stretches", () => {
     expect(updates(view)[1].event).toMatchObject({ id: `mac:abc@${at(16)}`, start: review.start, end: review.end })
   })
 
+  /** Drags it twice before either save is answered, then answers both. */
+  const twice = async (view: ReturnType<typeof open>, first: "ok" | "error", second: "ok" | "error") => {
+    const before = updates(view).length
+    for (const hour of [16, 18]) act(() => provider.props.onEventUpdate({ ...review, id: JSON.stringify([work.id, review.id]), calendarId: work.id, start: new Date(at(hour)), end: new Date(at(hour + 1)), isAllDay: false, conference: { url: review.link } }))
+    for (const [i, reply] of [first, second].entries()) {
+      const { id } = updates(view)[before + i]
+      await act(async () => view.push(reply === "ok" ? { type: "ok", id } as Inbound : { type: "error", id, error: "Read only" }))
+    }
+  }
+
+  it.each([["error", "ok", 18], ["ok", "error", 16]] as const)("goes back to where it was when one of two quick drags is refused (%s, %s)", async (first, second, kept) => {
+    const view = grid()
+    await twice(view, first, second)
+    expect(said()).toEqual([`“Review” is now ${kept - 12}:00 PM – ${kept - 11}:00 PM`])
+    await undo()
+    expect(updates(view)).toHaveLength(3)
+    expect(updates(view)[2].event).toMatchObject({ start: review.start, end: review.end })
+  })
+
+  it("goes back to where it was after two refused drags and one that is saved", async () => {
+    const view = grid()
+    await twice(view, "error", "error")
+    expect(toast).not.toHaveBeenCalled()
+    await move(view, at(20), at(21))
+    await undo()
+    expect(updates(view)[3].event).toMatchObject({ start: review.start, end: review.end })
+  })
+
+  it("uses the name a Mac event has now after it is moved away and back", async () => {
+    const first = { ...review, id: `mac:abc@${review.start}` }, away = { ...first, id: `mac:abc@${at(16)}`, start: at(16), end: at(17) }
+    const view = grid([first])
+    const again = (event: CalEvent) => {
+      const asked = view.reads().length
+      act(() => view.client.refreshCalendar())
+      for (const one of view.reads().slice(asked)) view.answer(one, [event])
+      expect(view.client.state.calendarGrid!.events).toMatchObject([event])
+    }
+    await move(view, away.start, away.end, "ok", first.id)
+    again(away)
+    await move(view, first.start, first.end, "ok", away.id)
+    again(first)
+    await move(view, at(18), at(19), "ok", first.id)
+    expect(updates(view).map(({ event }) => event.id)).toEqual([first.id, away.id, first.id])
+  })
+
   it("offers no Undo for a change that was refused, never answered, or left the times alone", async () => {
     const view = grid()
     await move(view, at(16), at(17), "error")

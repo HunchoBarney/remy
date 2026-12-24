@@ -535,3 +535,20 @@ it("adds a repeating line just once on a calendar that can't repeat", async () =
   act(() => confirm.click())
   expect(creates()[0].event).toMatchObject({ title: "Standup", start: +new Date(2026, 5, 22, 9), end: +new Date(2026, 5, 22, 9, 30) })
 })
+
+it("asks again about repeating once he types another repeating line", async () => {
+  const { enter, confirm } = await open("mac:work")
+  enter("Standup every Monday at 9")
+  press("Just once")
+  expect(confirm.disabled).toBe(false)
+  enter("Yoga every Tuesday at 6pm")
+  expect(dialog()).toContain("or add it just once.")
+  expect(confirm.disabled).toBe(true)
+})
+
+it.each([["Reunion January 5 at 3pm", 5], ["Reunion January 6 at 3pm", 6]])("keeps the year Remy read in a message when he types %j", async (line, day) => {
+  const { enter, confirm, creates } = await open("mac:work", true, { draft: { title: "Reunion", start: +new Date(2028, 0, 5, 15), end: +new Date(2028, 0, 5, 17) } })
+  enter(line)
+  act(() => confirm.click())
+  expect(creates()[0].event).toMatchObject({ title: "Reunion", start: +new Date(2028, 0, day, 15), end: +new Date(2028, 0, day, 17) })
+})
