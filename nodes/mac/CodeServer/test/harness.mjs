@@ -272,4 +272,5 @@ export const assertEngineGit = (scratch, bin) => {
   return threads.map(({ frame }) => frame.method);
 };
 
-export const removeScratch = (scratch) => rmSync(scratch.root, { recursive: true, force: true });
+/** The engine of a helper that was killed can still write there for a moment. */
+export const removeScratch = (scratch) => rmSync(scratch.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

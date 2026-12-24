@@ -10,6 +10,7 @@
     "test": "vitest run",
     "bench": "node bench/open.mjs",
     "bench:load": "node bench/load.mjs",
+    "bench:opening": "node bench/opening.mjs",
     "bench:code": "node bench/code.mjs"
   },
   "dependencies": {

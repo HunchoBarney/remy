@@ -48,6 +48,7 @@ private extension HarnessWorld {
     #expect(first["name"] as? String == "Studio Mac" && first["folders"] as? [String] == [])
     #expect(first["publish"] as? Bool == false && first["merge"] as? Bool == false)
     #expect(first["link"] as? String == link.runner.link)
+    #expect(first["app"] as? String == BrainRunner.opening)
 
     _ = try await trial.ready(sessions)
     #expect(try await trial.world.connected(2)["folders"] as? [String] == ["p1"])

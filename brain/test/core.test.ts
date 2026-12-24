@@ -388,6 +388,28 @@ test("bots, projects and Remy keep what depends on them", () => {
   change({ op: "project.delete", project });
 });
 
+test("a project deleted with everything takes its threads, issues and plans, keeps its bots paused, and leaves the rest alone", () => {
+  const { change, refused, object, core } = harness();
+  const project = change({ op: "project.create", project: { name: "Home" } }).made!, other = change({ op: "project.create", project: { name: "Other" } }).made!;
+  const bot = change({ op: "agent.create", agent: { name: "Coder", instructions: "Fix bugs", project } }).made!;
+  const old = change({ op: "agent.create", agent: { name: "Old", instructions: "", project } }).made!;
+  change({ op: "agent.delete", agent: old });
+  const [mine, theirs] = [project, other].map((project) => change({ op: "issue.create", issue: { title: "Bug", project } }).made!);
+  change({ op: "issue.update", issue: theirs, set: { blocked_by: [mine] } });
+  const thread = change({ op: "thread.create", project, title: "Notes", issue: theirs }).made!, kept = change({ op: "thread.create", title: "Chat" }).made!;
+  const hidden = change({ op: "thread.create", project, title: "Archived" }).made!;
+  change({ op: "thread.update", thread: hidden, set: { archived: true } });
+  assert.equal(refused({ op: "project.delete", project }).code, "refused");
+  const going = change({ op: "thread.create", project, agent: bot, text: "Go" }).made!;
+  assert.equal(refused({ op: "project.delete", project, everything: true }).error, "Stop its work before deleting this project.");
+  assert.ok([thread, hidden, going].every((id) => core.store.get("thread", id)) && core.store.get("issue", mine) && !object("agent", bot).paused);
+  change({ op: "run.stop", thread: going });
+  change({ op: "project.delete", project, everything: true });
+  assert.deepEqual([core.store.all("project").map(({ id }) => id), core.store.all("thread").map(({ id }) => id), core.store.all("issue").map(({ id }) => id)], [[other], [kept], [theirs]]);
+  assert.deepEqual([object("agent", bot).paused, object("agent", bot).project, object("agent", bot).deleted, object("issue", theirs).blocked_by, object("issue", theirs).ready], [true, undefined, undefined, [], true]);
+  assert.equal(core.store.body(mine), "");
+});
+
 test("a log pages both ways without gaps, and lists page without repeats", () => {
   const { change, core, get } = harness();
   const thread = change({ op: "thread.create", title: "Long" }).made!;

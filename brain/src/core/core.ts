@@ -3,12 +3,14 @@ import type { Sql } from "../memory.ts";
 import { Agents, type Body } from "./agents.ts";
 import { apply, inbound } from "./commands.ts";
 import { type Changed, CoreError, CoreStore } from "./store.ts";
-import { type Devices, Runners } from "./runners.ts";
-import { ACTIVE, OPEN_ISSUE, Work } from "./work.ts";
+import { type Devices, type Live, Runners } from "./runners.ts";
+import { ACTIVE, isActive, OPEN_ISSUE, Work } from "./work.ts";
 
 export const CORE = "core.v1";
 /** The home keeps the contacts he saves in Remy. */
 export const CORE_CONTACTS = "core.contacts";
+/** Deleting a thread or a project can take what is in it along. */
+export const CORE_DELETE = "core.delete";
 /** A device that notifies him of what waits for him. */
 export const CORE_ALERTS = "core.alerts.v1";
 /** What a brain that keeps reminders says, and a device that takes them with its alerts. */
@@ -53,6 +55,8 @@ export class Core {
   private readonly waiting = { changes: new Map<string, CoreChange>(), events: [] as CoreEvent[] };
   private timer?: ReturnType<typeof setTimeout>;
   private flushed = 0;
+  /** The message each run on a device is writing. Never stored: after a restart the device tells it again. */
+  private readonly writing = new Map<string, Live & { text: string }>();
   /** Hears each change once it is saved, for the record of what was done (src/did.ts). */
   heard?: (changed: Changed) => void;
   /** An agent made a bot (tools/work.ts). */
@@ -76,6 +80,8 @@ export class Core {
   /** Runs one change and tells every window. */
   change<T>(run: (work: Work) => T): Changed & { value: T } {
     const changed = this.store.change(() => run(this.work));
+    for (const { run, body } of changed.events) if (run && body.type === "message" && body.from !== "me") this.writing.delete(run);
+    for (const change of changed.changes) if (change.kind === "run" && ("gone" in change || !isActive(change.object))) this.writing.delete("gone" in change ? change.gone : change.object.id);
     this.push(changed);
     this.heard?.(changed);
     if ((changed.changes.length || changed.ordered) && !this.settling) {
@@ -225,11 +231,33 @@ export class Core {
   }
 
   /** What a run is doing this moment: its step for every window, its words for those that show it. */
-  live({ log, run, step, text }: { log: string; run: string; step?: string; text?: string }): void {
+  live({ log, run, step, text, from }: Live): void {
+    const news = text === undefined ? undefined : this.write(log, run, text, from);
+    // What a window hasn't heard yet can end the message before this one.
+    if (news && this.waiting.events.length) this.flush();
     for (const window of this.windows()) {
-      const words = window.logs.includes(log) ? text : undefined;
-      if (step !== undefined || words !== undefined) window.send({ type: "core.live", log, run, ...(step === undefined ? {} : { step }), ...(words === undefined ? {} : { text: words }) });
+      const words = window.logs.includes(log) ? news : undefined;
+      if (step !== undefined || words) window.send({ type: "core.live", log, run, ...(step === undefined ? {} : { step }), ...words });
     }
+  }
+
+  /** Adds to the message a run is writing. What is new in it, if anything is: a device tells all of it again after each hello. */
+  private write(log: string, run: string, text: string, from?: number): { text: string; from: number } | undefined {
+    const had = this.writing.get(run)?.text ?? "";
+    const at = from ?? had.length;
+    if (at > had.length) return undefined;
+    const now = had.slice(0, at) + text;
+    if (now && had.startsWith(now)) return undefined;
+    if (now) this.writing.set(run, { log, run, text: now }); else this.writing.delete(run);
+    return now.startsWith(had) ? { text: now.slice(had.length), from: had.length } : { text, from: at };
+  }
+
+  unfinished(run: string): string | undefined { return this.writing.get(run)?.text; }
+
+  /** What is being written in these logs, for a window that begins to show them. */
+  written(logs: readonly string[]): Live[] {
+    if (this.waiting.events.length) this.flush();
+    return [...this.writing.values()].filter(({ log }) => logs.includes(log)).map((live) => ({ ...live, from: 0 }));
   }
 
   private push({ changes, events }: Changed): void {

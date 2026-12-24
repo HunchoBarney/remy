@@ -1,3 +1,4 @@
+import { homeKey, WHOOP_LINE_KEY } from "./snapshot"
 import type { Inbound, Outbound } from "./types"
 
 export type WhoopState = "needs_setup" | "signed_out" | "connected" | "expired" | "unconfirmed"
@@ -37,16 +38,36 @@ export interface WhoopView {
   busy: "connect" | "disconnect" | null
   /** He disconnected here and WHOOP said the sign-in is over. */
   confirmed: boolean
+  /** His day had WHOOP's line the last time Home was open, so its space is kept until the status is known. */
+  kept: boolean
   error?: string
 }
-const empty: WhoopView = { status: null, reading: null, waiting: false, busy: null, confirmed: false }
+const empty: WhoopView = { status: null, reading: null, waiting: false, busy: null, confirmed: false, kept: false }
+
+/** Whether his day has WHOOP's line. */
+export const hasLine = (status: WhoopStatus) => status.state === "connected" || status.state === "expired"
+
+function readLine() {
+  try {
+    const key = homeKey()
+    return key !== null && localStorage.getItem(WHOOP_LINE_KEY) === key
+  } catch { return false }
+}
+
+function keepLine(has: boolean) {
+  try {
+    const key = homeKey()
+    if (has && key) localStorage.setItem(WHOOP_LINE_KEY, key)
+    else localStorage.removeItem(WHOOP_LINE_KEY)
+  } catch { /* Next time the line comes in once it is known. */ }
+}
 
 /**
  * His WHOOP as Home sees it. It has its own store: a reading never reaches the saved Home or the rest of Home's state, and
  * it is dropped as soon as nothing shows it.
  */
 export class WhoopLink {
-  private state = empty
+  private state: WhoopView = { ...empty, kept: readLine() }
   private listeners = new Set<() => void>()
   private pending = new Map<string, { type: WhoopOut["type"]; timer: ReturnType<typeof setTimeout> }>()
   private watching = 0
@@ -91,7 +112,10 @@ export class WhoopLink {
   private failed(id: string, error: string) {
     const ask = this.take(id)
     if (ask?.type === "whoop.day") this.read({ state: "unavailable" })
-    else if (ask?.type === "whoop.status") this.retry = setTimeout(() => this.load(), MINUTE)
+    else if (ask?.type === "whoop.status") {
+      if (!this.state.status) this.set({ reading: { state: "unavailable" } })
+      this.retry = setTimeout(() => this.load(), MINUTE)
+    }
     else if (ask?.type === "whoop.connect") this.set({ busy: null, error: "Couldn't open WHOOP's sign-in. Try again." })
     else if (ask?.type === "whoop.disconnect") {
       this.set({ busy: null, error })
@@ -170,6 +194,7 @@ export class WhoopLink {
     const was = this.state.status?.state
     const confirmed = status.state === "signed_out" && (this.state.confirmed || (was === "unconfirmed" && !this.state.status?.lost))
     if (status.state === "connected") clearTimeout(this.link)
+    keepLine(hasLine(status))
     this.set({ status, confirmed, ...(status.state === "connected" ? { waiting: false, error: undefined } : {}) })
     if (status.state !== "connected") this.forget()
     else if (was !== "connected") this.refresh()

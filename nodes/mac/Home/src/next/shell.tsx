@@ -11,11 +11,13 @@ import { FeedbackDialog } from "@/components/feedback"
 import { HomeDither } from "@/components/home-dither"
 import { loadAfterHome } from "@/components/later"
 import { PlanEvents } from "@/components/plan-sheet"
+import { StaleNote } from "@/components/stale"
 import { Button } from "@/components/ui/button"
 import { InPlace } from "@/components/in-place"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { toPage } from "@/lib/cursor"
 import { useDither } from "@/lib/dither"
 import { MAIL_EVENT } from "@/lib/mail"
 import { viewRoom } from "@/lib/room"
@@ -39,13 +41,14 @@ import { carry, focusAsk } from "./ask"
 import { Dock, latestChat, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
 import { newContact } from "./contact-edit"
+import { useKeptFrame } from "./frame"
 import { HomeArea, HomeSide, placeFor, useDueToDos } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
 import { Palette } from "./palette"
 import { Rail } from "./rail"
 import { Route, threadPlace, useAreaPlace, usePlace, type Area, type Place } from "./route"
-import { unstopped } from "./stop"
+import { unstopped, useStoppedHere } from "./stop"
 import "./next.css"
 
 const TodayCode = retryableLazy<ComponentProps<typeof import("@/views/code").CodeView>>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
@@ -67,6 +70,13 @@ const showsCalls = ({ area, page, id }: Place) => page === "chat" || (area === "
 const ownBox = (work: Work, place: Place) => {
   const { area, page, id } = place
   return area === "code" ? boxAt(work, place) : page === "chat" && id ? "thread:" + id : area !== "home" ? undefined : page === "new" ? "new" : page ? undefined : "home"
+}
+
+/** Puts the cursor on the page he picked in search: in its own box, or on the page itself. */
+const land = (work: Work, place: Place) => {
+  const box = ownBox(work, place)
+  toPage()
+  if (box) focusAsk(box)
 }
 
 const SIDE = 236
@@ -100,6 +110,7 @@ function Title({ route }: { route: Route }) {
   const work = useWork()
   const place = usePlace(route)
   const page = place.area === "code" ? { issues: "Issues", pulls: "Pull requests" }[place.page ?? ""] ?? "" : place.area === "home" ? { needs: "Needs you", todos: "To-dos", did: "What Remy did", earlier: "Earlier chats", inbox: "Inbox" }[place.page ?? ""] ?? "" : place.area === "bots" ? (place.page === "chat" || work.agents.some((a) => a.id === place.id) ? "" : "Everyone") : place.area === "mail" ? "" : areaInfo(place.area).label
+  if (place.area === "home" && !place.page) return <><h1 className="sr-only">Home</h1><StaleNote /></>
   return <h1 className="truncate text-body font-semibold">{page}</h1>
 }
 
@@ -122,6 +133,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const [visited, setVisited] = useState<Area[]>([place.area])
   if (!visited.includes(place.area)) setVisited([...visited, place.area])
   const wide = sideChoice.use()
+  const layout = layoutChoice.use()
   const narrow = useMediaQuery("(max-width: 940px)")
   const [peek, setPeek] = useState(false)
   const reduce = Boolean(useReducedMotionConfig())
@@ -145,6 +157,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     focusAsk(box)
     return true
   }, [client, route, store])
+  const beside = useRef<HTMLElement>(null)
+  useStoppedHere(codeClient)
   useNativeViews(native, route, place, Boolean(mail))
   const { link, confirms } = useRemyState()
   const [feedback, setFeedback] = useState(false)
@@ -171,6 +185,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const sides = useMemo<Partial<Record<Area, ReactNode>>>(() => ({ home: <Timely of={() => <HomeSide route={route} />} />, code: <Timely of={() => <GoalSide route={route} native={native} />} />, bots: <Timely of={() => <BotsSide route={route} />} />, ...(mail && { mail: <Timely of={() => <mail.Side />} /> }) }), [route, native, mail])
   const hasSide = Boolean(sides[place.area])
   const sideOpen = hasSide && (narrow ? peek : wide)
+  useKeptFrame(root, place.area === "home" && !place.page, sideOpen, dither, Boolean(mail), layout)
   const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
   const [at, setAt] = useState(place)
   if (at !== place) { setAt(place); setPeek(false) }
@@ -190,9 +205,15 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const titleX = useTransform(slide, (x) => (narrow ? 0 : (x * TITLE) / SIDE))
 
   const stop = useCallback(() => {
+    const confirm = store.source.stopping?.(), before = codeClient.getSnapshot().threads
     const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
-    const shared = run({ type: "stop" }).then((answer) => answer && unstopped(store.read(), answer))
-    import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
+    const shared = run({ type: "stop" })
+    import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared.then(async (answer) => {
+      if (!answer) return undefined
+      if (!answer.unreached && !store.read().offline) return { unsure: unstopped(store.read(), answer), away: [] }
+      const [, tasks] = await stopped
+      return m.leftElsewhere(store.read(), codeClient, before, tasks.status === "fulfilled" ? confirm : undefined)
+    }))).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
   }, [client, run, store])
 
   useEffect(() => {
@@ -262,7 +283,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         <Button variant="ghost" size="icon-sm" aria-label={sideOpen ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOpen} title="Sidebar (⌃⌘S)" disabled={!hasSide} onClick={toggleSide} className="text-muted-foreground"><PanelLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Back" title="Back (⌘[)" onClick={() => route.step(-1)} className="text-muted-foreground"><ChevronLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
-        <motion.div style={{ x: titleX, marginLeft: 4 + (sideOpen && !narrow ? TITLE : 0) }} className="pointer-events-none min-w-0 flex-1"><Title route={route} /></motion.div>
+        <motion.div style={{ x: titleX, marginLeft: 4 + (sideOpen && !narrow ? TITLE : 0) }} data-title className="pointer-events-none min-w-0 flex-1"><Title route={route} /></motion.div>
         <Bar route={route} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
       </header>
       <OfflineNotice />
@@ -276,7 +297,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           <motion.div inert={!sideOpen} style={{ x: sideX }} className={cn("pointer-events-auto h-full", narrow && "rounded-r-xl bg-background", narrow && sideOpen && "shadow-xl")}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><InPlace><div className="h-full">{sides[a]}</div></InPlace></Activity>)}</motion.div>
           </div>
         </div>
-        <main className="relative min-w-0 flex-1 [clip-path:inset(0_0_0_-236px)]">
+        <main className="relative min-w-0 flex-1 outline-none [clip-path:inset(0_0_0_-236px)]" data-page>
           <motion.div style={{ x: pageX }} className="absolute inset-0">
           {visited.map((a) => (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
@@ -289,12 +310,12 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           ))}
           </motion.div>
         </main>
-        {panel && <Dock route={route} about={about} close={() => setDock(false)} />}
+        {panel && <Dock ref={beside} route={route} about={about} close={() => setDock(false)} />}
       </div>
       <DetailHost container={root} go={go} uber prep />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
-      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (!toBox()) setDock(true) }} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
+      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
     </div>
     </FaceOnce>
   )

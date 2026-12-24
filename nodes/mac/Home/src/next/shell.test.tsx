@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { FRAME_KEY } from "@/bridge/snapshot"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
@@ -105,6 +106,42 @@ it("goes on with his latest chat from Ask Remy, and adds no second box where one
   await act(async () => button("New chat", panel()!).click())
   expect(beside().value).toBe("")
   expect(beside().getAttribute("aria-label")).toBe("Ask Remy")
+}, 30_000)
+
+it("gives the cursor back after search, or to what he picked in it", async () => {
+  const { el, route, pass, press } = await open()
+  const search = async (row?: string) => {
+    await press("k")
+    await pass(300)
+    expect(document.activeElement).toBe(document.querySelector("[cmdk-input]"))
+    if (row) await act(async () => document.querySelector<HTMLElement>(`[cmdk-item][data-value="${row}"]`)!.click())
+    else await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) })
+    await pass(500)
+    expect(document.querySelector("[cmdk-input]")).toBeNull()
+  }
+  const page = el.querySelector("main")
+  const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+  box.focus()
+  await search()
+  expect(document.activeElement).toBe(box)
+  await search("Toggle appearance dark light")
+  expect(document.activeElement).toBe(box)
+
+  await search("go Bots")
+  expect(route.read().area).toBe("bots")
+  expect(document.activeElement).toBe(page)
+  await search("Ask Remy about this")
+  const beside = el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  expect(document.activeElement).toBe(beside)
+  beside.blur()
+  await search("Ask Remy about this")
+  expect(document.activeElement).toBe(beside)
+  await search("Issues list")
+  expect(route.read().area).toBe("code")
+  expect(document.activeElement).toBe(page)
+  await search("New chat task")
+  expect(route.read()).toMatchObject({ area: "home", page: "new" })
+  expect(document.activeElement).toBe(el.querySelector('[data-shell="home"] textarea'))
 }, 30_000)
 
 it("leaves words typed in the panel in front of him when his chats arrive after them", async () => {
@@ -277,6 +314,53 @@ it("leaves the search box open on words he typed while a question was still goin
   expect(route.read()).toMatchObject({ page: "chat", id: "second" })
 })
 
+it("runs the row that search shows as chosen, and keeps asking Remy one press away", async () => {
+  const { source, route, pass, press } = await open()
+  const run = vi.spyOn(source, "run")
+  const box = () => document.querySelector<HTMLInputElement>("[cmdk-input]")!
+  const rows = () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].map((o) => o.textContent!.trim())
+  const chosen = () => document.querySelector("[cmdk-item][data-selected=true]")?.textContent?.trim()
+  const search = async (text: string) => {
+    if (!box()) await press("k")
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box(), text)
+      box().dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await pass(400)
+  }
+  const enter = async (more: KeyboardEventInit = {}) => { await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...more })) }); await pass(500) }
+
+  await search("new contact")
+  expect(chosen()).toMatch(/^New contact/)
+  expect(rows().at(-1)).toMatch(/^Ask Remy “new contact”/)
+  await enter()
+  expect(run).not.toHaveBeenCalled()
+  expect(route.read()).toMatchObject({ area: "contacts" })
+  expect(box()).toBeNull()
+
+  // A command comes before what was found, and what was found before asking.
+  for (const [text, first] of [["issues", /^Issues/], ["set", /^Settings/], ["eset", /^Sunday reset/], ["worktrees", /^Accept worktrees/], ["remind me to call mum", /^Ask Remy “/]] as const) {
+    await search(text)
+    expect(chosen(), text).toMatch(first)
+    expect(rows().at(text === "remind me to call mum" ? 0 : -1), text).toMatch(/^Ask Remy “/)
+  }
+  for (const text of ["new contact?", "what are my issues", "what's on my calendar", "how do I stop everything", "is my mail connected", "can you stop everything"]) {
+    await search(text)
+    expect(chosen(), text).toMatch(/^Ask Remy “/)
+  }
+  // It stops all his work without asking, so it takes the whole word.
+  await search("stop")
+  expect(chosen()).toMatch(/^Stop everything/)
+  for (const text of ["sto", "everything"]) { await search(text); expect(rows().filter((row) => row.startsWith("Stop everything⌘")), text).toEqual([]) }
+  // Names and commands that only start like a question.
+  for (const text of ["will", "do"]) { await search(text); expect(chosen(), text).not.toMatch(/^Ask Remy “/) }
+
+  await search("new contact")
+  await enter({ metaKey: true })
+  expect(run.mock.calls.map(([c]) => c)).toEqual([{ type: "thread.start", text: "new contact", agent: "remy" }])
+  expect(route.read()).toMatchObject({ area: "home", page: "chat" })
+})
+
 it("asks once when he presses again while the search box is on its way out", async () => {
   const { source, press } = await open()
   const styles = window.getComputedStyle.bind(window)
@@ -388,4 +472,31 @@ it("lets a press on the open area's name through to the bar that moves the windo
   expect(moves()).toBe(0)
   await act(async () => { bar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })) })
   expect(moves()).toBe(1)
+})
+
+it("keeps the bar and areas for the next opening with nothing that counts, names or reports anything, and only from Home", async () => {
+  window.remyHomeKey = "home-a"
+  window.webkit = { messageHandlers: { remy: { postMessage: () => {} } } }
+  const app = document.head.appendChild(Object.assign(document.createElement("script"), { type: "module" }))
+  app.setAttribute("src", "data:text/javascript,1")
+  try {
+    const { el, source, route, pass, press } = await open({ native: true })
+    await pass(1100)
+    const saved = () => JSON.parse(localStorage.getItem(FRAME_KEY) ?? "null")
+    expect(saved()).toMatchObject({ key: "home-a", app: app.src })
+    const frame = document.createElement("div")
+    frame.innerHTML = saved().html
+    expect(el.querySelector("header")!.textContent).toMatch(/working|to answer/)
+    expect([...frame.querySelectorAll("nav button")].map((b) => b.getAttribute("aria-label"))).toEqual([...el.querySelectorAll("nav[aria-label=Areas] button")].map((b) => b.getAttribute("aria-label")))
+    expect(frame.querySelector("header")!.textContent).toBe(" Search ⌘K Ask Remy")
+    expect(frame.querySelector("nav")!.textContent).not.toMatch(/\d/)
+    expect(frame.querySelector("main, aside, article, h1, [aria-description]")).toBeNull()
+    for (const thread of source.read().threads) expect(saved().html).not.toContain(thread.title)
+    expect((frame.firstElementChild as HTMLElement).hasAttribute("inert")).toBe(true)
+    localStorage.removeItem(FRAME_KEY)
+    await press("2")
+    expect(route.read().area).not.toBe("home")
+    await pass(1100)
+    expect(saved()).toBeNull()
+  } finally { app.remove(); delete window.remyHomeKey; delete window.webkit }
 })

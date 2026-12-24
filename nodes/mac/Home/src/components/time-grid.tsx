@@ -54,7 +54,7 @@ import { EventSeriesScopeDialog } from "./event-series-scope-dialog";
 import { WeekViewAllDayRow } from "./week-view-all-day-row";
 import { CalendarDayHeaders } from "./calendar-day-headers";
 import { WeekViewGrid } from "./week-view-grid";
-import { WeekViewTimeAxis } from "./week-view-time-axis";
+import { TIME_AXIS_WIDTH, WeekViewTimeAxis } from "./week-view-time-axis";
 import { WeekViewTimeIndicator } from "./week-view-time-indicator";
 import { usePeopleInTimeGrid } from "./week-view-people";
 import {
@@ -72,12 +72,6 @@ import { AddTimeZoneButton, TimeZoneAxisLabel } from "./time-zone-axis-label";
  * Zooming out (the provider's `hourHeight`) goes below it.
  */
 const MIN_HOUR_HEIGHT = 48;
-
-/**
- * Width of one time axis column in pixels (4rem = 64px). Each additional
- * time zone adds a column of the same width.
- */
-export const TIME_AXIS_WIDTH = 64;
 
 /** Hour labels of an additional time zone column before they're known (on the server and during hydration) */
 const NO_LABELS: string[] = [];

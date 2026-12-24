@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
-import { ACTIVE, BRAIN_RUNNER, isActive, type Work } from "./work.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, type Work, wordsOf } from "./work.ts";
 
 export const RUNNER = "runner.v1";
 /** How deep runs may start runs: a lead, its helpers and theirs. */
@@ -17,7 +17,8 @@ const line = z.string().trim().min(1).max(500);
 const count = z.number().nonnegative();
 const on = z.literal(true);
 const reports = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional() }),
+  z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional() }),
+  z.object({ type: z.literal("waiting"), reason: line.optional() }),
   z.object({ type: z.literal("message"), text: z.string().min(1).max(64_000), from: z.literal("me").optional() }),
   z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional() }),
   z.object({
@@ -53,7 +54,7 @@ const inbound = z.discriminatedUnion("type", [
     model: name.optional(), effort: z.enum(["low", "medium", "high"]).optional(),
   }),
   z.object({ type: z.literal("runner.report"), run: name, seq: z.number().int().positive(), reports: z.array(z.unknown()).min(1).max(MAX_REPORTS) }),
-  z.object({ type: z.literal("runner.live"), run: name, step: line.optional(), text: z.string().max(16_000).optional() }),
+  z.object({ type: z.literal("runner.live"), run: name, step: line.optional(), text: z.string().max(16_000).optional(), from: z.number().int().nonnegative().optional() }),
   z.object({ type: z.literal("runner.part"), fetch: name, text: z.string().optional(), next: count.optional(), error: line.optional() }),
 ]);
 /** What a runner may send, with each report still unread: one bad report must not hold up the rest. */
@@ -67,13 +68,16 @@ export interface Devices {
   /** A run said where it works. */
   placed?(run: Run, workspace: Omit<Workspace, "runner">): void;
 }
+export type Live = Omit<Extract<CoreOutbound, { type: "core.live" }>, "type">;
 interface Hub {
   store: CoreStore;
   work: Work;
   devices: Devices;
   agents?: Agents;
   change<T>(run: (work: Work) => T): Changed & { value: T };
-  live(message: { log: string; run: string; step?: string; text?: string }): void;
+  live(message: Live): void;
+  /** The message a run was writing when it was last heard of. */
+  unfinished(run: string): string | undefined;
 }
 
 /**
@@ -110,7 +114,7 @@ export class Runners {
       case "runner.report": return this.report(runner, message);
       case "runner.live": {
         const run = this.hub.store.get("run", message.run);
-        if (run && run.runner === runner && isActive(run)) this.hub.live({ log: run.thread, run: run.id, step: message.step, text: message.text });
+        if (run && run.runner === runner && isActive(run)) this.hub.live({ log: run.thread, run: run.id, step: message.step, text: message.text, from: message.from });
         return;
       }
       case "runner.part": {
@@ -144,7 +148,7 @@ export class Runners {
         // A merge order goes out again only while nothing came of it: a computer that lost one could ask about something else by now.
         } else if (!store.ordersFor(run.id).some(({ op }) => op === "merge")) {
           work.unconfirmed(({ id }) => id === run.id, `${name} no longer has this work.`);
-          if (!store.ordersFor(run.id).some((command) => command.op === "stop")) work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
+          if (!store.ordersFor(run.id).some((command) => command.op === "stop")) this.lost(work, run, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
         }
       }
       work.forgotten(runner, held, `${name} no longer has this work.`);
@@ -156,7 +160,14 @@ export class Runners {
     });
     const orders = store.orders(runner);
     this.sent.set(runner, orders.at(-1)?.n ?? 0);
-    devices.send(runner, { type: "runner.ready", runner, commands: orders.map(({ command }) => command), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])) });
+    devices.send(runner, { type: "runner.ready", runner, commands: orders.map(({ command }) => command), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
+  }
+
+  /** Nothing more comes of a run, so he keeps what it had written of its last message. */
+  private lost(work: Work, run: Run, state: "failed" | "stopped", why: { reason?: string }): void {
+    const words = this.hub.unfinished(run.id) ?? (run.lost && this.hub.store.body(wordsOf(run.id)));
+    if (words) work.say(run.thread, words, "agent", run);
+    work.moveRun(run.id, state, why);
   }
 
   /** A device's connection ended. Its work goes on there, so its runs keep their state and are marked `lost`. */
@@ -169,7 +180,10 @@ export class Runners {
     if (!known?.online) return;
     this.hub.change((work) => {
       store.set("runner", known, { online: false, seen_at: store.now });
-      for (const run of work.activeRuns()) if (run.runner === runner && run.sent && !run.lost) store.set("run", run, { lost: true });
+      for (const run of work.activeRuns()) if (run.runner === runner && run.sent && !run.lost) {
+        store.setBody(wordsOf(run.id), this.hub.unfinished(run.id) ?? "");
+        store.set("run", run, { lost: true });
+      }
     });
   }
 
@@ -190,7 +204,7 @@ export class Runners {
       work.unconfirmed((run) => run.runner === runner, `${known.name} was removed.`);
       // What he said last is in the thread. Nothing is left to start it on.
       store.dropOrdersTo(runner);
-      for (const run of work.activeRuns()) if (run.runner === runner) work.moveRun(run.id, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
+      for (const run of work.activeRuns()) if (run.runner === runner) this.lost(work, run, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
       store.dropOrdersTo(runner);
       work.dropFolders(runner);
       store.remove("runner", runner);
@@ -299,7 +313,10 @@ export class Runners {
     switch (report.type) {
       case "state":
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
-        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason });
+        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason, cut: report.state === "stopped" && !run.stopping ? report.cut : undefined });
+        return;
+      case "waiting":
+        if (run.state === "queued" && run.reason !== report.reason) store.set("run", run, { reason: report.reason });
         return;
       case "message": return void work.say(run.thread, report.text, report.from ?? "agent", run);
       case "step": {

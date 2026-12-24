@@ -201,14 +201,14 @@ export function Box({ place, label, placeholder, send, disabled, busy, again, ch
 }
 
 /** Stops at the first press, or after one more when that ends the work of several. */
-export function Stop({ count, ask = count > 1 ? `Stop all ${count}?` : undefined, all = count > 1, stop, stopping, disabled }: { count: number; /** What he says yes to first. */ ask?: string; all?: boolean; stop: () => Promise<unknown>; stopping?: boolean; disabled?: boolean }) {
+export function Stop({ count, ask = count > 1 ? `Stop all ${count}?` : undefined, all = count > 1, stop, stopping }: { count: number; /** What he says yes to first. */ ask?: string; all?: boolean; stop: () => Promise<unknown>; stopping?: boolean }) {
   const [sure, setSure] = useState(false)
   const [busy, setBusy] = useState(false)
   const go = async () => { setBusy(true); await stop(); setBusy(false); setSure(false) }
   // The question went with what it was about, so it doesn't come back by itself.
   if (sure && !ask) setSure(false)
-  if (sure && ask && !stopping) return <Sure ask={ask} yes="Stop" busy={busy || disabled} go={() => void go()} cancel={() => setSure(false)} />
-  return <button className={cn(quiet, "shrink-0")} disabled={stopping || busy || disabled} onClick={() => (ask ? setSure(true) : void go())}><Square className="size-2.5 fill-current" />{stopping || busy ? "Stopping" : all ? "Stop all" : "Stop"}</button>
+  if (sure && ask && !stopping) return <Sure ask={ask} yes="Stop" busy={busy} go={() => void go()} cancel={() => setSure(false)} />
+  return <button className={cn(quiet, "shrink-0")} disabled={stopping || busy} onClick={() => (ask ? setSure(true) : void go())}><Square className="size-2.5 fill-current" />{stopping || busy ? "Stopping" : all ? "Stop all" : "Stop"}</button>
 }
 export const Sure = ({ ask, yes, busy, go, cancel }: { ask: string; yes: string; busy?: boolean; go: () => void; cancel: () => void }) => (
   <span role="group" aria-label={ask} className="flex shrink-0 items-center gap-1 text-small">{ask}<button autoFocus className={quiet} onClick={cancel}>Cancel</button><Button size="sm" variant="destructive" className="rounded-full px-3 text-small" disabled={busy} onClick={go}>{yes}</Button></span>

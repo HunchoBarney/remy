@@ -28,16 +28,19 @@ export function setClockAt(ms) {
   offset = next
 }
 
-/** The same clock for a Worker started with `RIG_CLOCK`, whose alarms the runtime keeps by the real one. Without it, nothing changes. */
+/** The same clock for a Worker started with `RIG_CLOCK`, whose alarms the runtime keeps by the real one; without it, time is left alone. `rested` gives a home its full allowance of messages back. */
 export const WORKER_CLOCK = `import { env } from "cloudflare:workers";
 const by = Number((env as any).RIG_CLOCK ?? 0);
 if (by) (${shiftDate})(by);
-export const clocked = (Class: any) => !by ? Class : class extends Class {
+export const clocked = (Class: any) => class extends Class {
   constructor(ctx: any, env: any) {
     const { storage } = ctx, set = storage.setAlarm.bind(storage), get = storage.getAlarm.bind(storage);
-    storage.setAlarm = (at: number | Date, options?: unknown) => set(Number(at) - by, options);
-    storage.getAlarm = async (options?: unknown) => { const at = await get(options); return at === null ? null : at + by; };
+    if (by) {
+      storage.setAlarm = (at: number | Date, options?: unknown) => set(Number(at) - by, options);
+      storage.getAlarm = async (options?: unknown) => { const at = await get(options); return at === null ? null : at + by; };
+    }
     super(ctx, env);
   }
+  async rested() { await this.ctx.storage.delete("rateBuckets"); }
 };
 `

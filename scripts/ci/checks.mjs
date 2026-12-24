@@ -14,7 +14,7 @@ const loadedByCore = [
 ].map((name) => `brain/src/${name}.ts`)
 const home = {
   inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",
-    "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/src/core-contract.ts", "brain/package.json", "brain/tsconfig.json",
+    "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/src/core-contract.ts", "brain/src/event-contract.ts", "brain/src/repeats.ts", "brain/package.json", "brain/tsconfig.json",
     "brain/src/core/", ...loadedByCore],
   cwd: "nodes/mac/Home", node: NODE, install: npm,
 }
@@ -89,7 +89,7 @@ export const checks = {
   },
   swift: {
     inputs: ["nodes/mac/Sources/", "nodes/mac/Tests/", "nodes/mac/Resources/", "nodes/mac/ThirdParty/", "nodes/mac/Package.swift", "nodes/mac/Package.resolved",
-      "nodes/mac/Info.plist", "nodes/mac/Makefile", "nodes/mac/scripts/tree-sha256.sh", "nodes/mac/RemyCode/"],
+      "nodes/mac/Info.plist", "nodes/mac/Home/index.html", "nodes/mac/Makefile", "nodes/mac/scripts/tree-sha256.sh", "nodes/mac/RemyCode/"],
     cwd: "nodes/mac", os: "macos", cores: 8, exclusive: true, buildCache: true,
     needs: { command: "swift", why: "a Mac with Swift 6.3" },
     steps: [["make vendor"], [{ swiftTests: "--force-resolved-versions" }]],

@@ -3,6 +3,7 @@ import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core
 import { runNow } from "./agents.ts";
 import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
+import { deleteProject } from "./projects.ts";
 import { MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
 /** The most a contact's picture may take, as a data URL. */
@@ -120,7 +121,7 @@ const changes = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), repo: line(140).optional(), text: words.optional(),
     base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
   z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
-  z.strictObject({ op: z.literal("thread.delete"), thread: id }),
+  z.strictObject({ op: z.literal("thread.delete"), thread: id, helpers: on.optional() }),
   z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),
   z.strictObject({ op: z.literal("issue.create"), issue }),
   z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
@@ -132,7 +133,7 @@ const changes = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("agent.run"), agent: id }),
   z.strictObject({ op: z.literal("project.create"), project }),
   z.strictObject({ op: z.literal("project.update"), project: id, expect, set: patch(project.extend({ archived: on })) }),
-  z.strictObject({ op: z.literal("project.delete"), project: id }),
+  z.strictObject({ op: z.literal("project.delete"), project: id, everything: on.optional() }),
 ]);
 /** What a person can change besides starting and stopping work, by its `op`. Agents get these as tools (tools/work.ts). */
 export const changeSchema = (op: string) => changes.options.find((option) => option.shape.op.value === op)!;
@@ -152,7 +153,8 @@ const command = z.union([
   z.strictObject({ op: z.literal("plan.update"), plan: id, expect, pieces: z.array(planPiece).min(1).max(MAX_PIECES) }),
   z.strictObject({ op: z.literal("plan.start"), plan: id, expect: z.number().int().nonnegative() }),
   z.strictObject({ op: z.literal("plan.go"), plan: id, piece }),
-  z.strictObject({ op: z.literal("plan.delete"), plan: id }),
+  z.strictObject({ op: z.literal("plan.rename"), plan: id, expect, title: line(200) }),
+  z.strictObject({ op: z.literal("plan.delete"), plan: id, everything: on.optional() }),
   z.strictObject({ op: z.literal("pull.merge"), thread: id, url }),
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
@@ -198,7 +200,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       return { made };
     }
     case "thread.update": return { made: work.updateThread(command.thread, command.set, command.expect).id };
-    case "thread.delete": work.deleteThread(command.thread); return {};
+    case "thread.delete": work.deleteThread(command.thread, command.helpers); return {};
     case "thread.send": {
       const going = command.queue ? undefined : work.taker(command.thread);
       const said = work.say(command.thread, command.text, "me", going, undefined, from === "me");
@@ -213,7 +215,8 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "plan.update": return { made: work.plans.update(command.plan, command.pieces, command.expect).id };
     case "plan.start": return { made: work.plans.start(command.plan, command.expect).id };
     case "plan.go": return { made: work.plans.go(command.plan, command.piece).id };
-    case "plan.delete": work.plans.remove(command.plan); return {};
+    case "plan.rename": return { made: work.plans.rename(command.plan, command.title, command.expect).id };
+    case "plan.delete": work.plans.remove(command.plan, command.everything); return {};
     case "pull.merge": return { made: work.merge(command.thread, command.url).id };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */
@@ -233,7 +236,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "agent.run": return { made: runNow(work, command.agent) };
     case "project.create": return { made: work.createProject(command.project).id };
     case "project.update": return { made: work.updateProject(command.project, command.set, command.expect).id };
-    case "project.delete": work.deleteProject(command.project); return {};
+    case "project.delete": deleteProject(work, command.project, command.everything); return {};
     case "contact.create": return { made: work.createContact(command.contact).id };
     case "contact.update": return { made: work.updateContact(command.contact, command.set, command.expect).id };
     case "contact.delete": work.deleteContact(command.contact, command.expect); return {};

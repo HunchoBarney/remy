@@ -70,7 +70,7 @@ export class CoreWire {
       if (!made) up.push({ type: "runner.accept", command: command.command, error });
       return made ? [made] : [];
     };
-    if (message.type === "runner.ready") down.push({ type: "welcome", protocol: 1, seen: { ...this.unlisted, ...message.acked }, commands: message.commands.flatMap(take) });
+    if (message.type === "runner.ready") down.push({ type: "welcome", protocol: 1, seen: { ...this.unlisted, ...message.acked }, commands: message.commands.flatMap(take), ...(message.live === true && { live: true as const }) });
     else if (message.type === "runner.command") down.push(...take(message.command));
     else if (message.type === "runner.ack") down.push({ type: "seen", runId: message.run, seq: message.seq });
     else if (message.type === "runner.ask") down.push({ type: "again" });
@@ -188,8 +188,9 @@ export class CoreWire {
         }
         const why = line(reason ?? summary);
         // A request is what makes a run wait for him, so the run itself just carries on.
-        return { type: "state", state: state === "needs_you" ? "running" : state, ...(why && { reason: why }) };
+        return { type: "state", state: state === "needs_you" ? "running" : state, ...(why && { reason: why }), ...(data.cut === true && { cut: true }) };
       }
+      case "waiting": return { type: "waiting", ...(line(data.reason) && { reason: line(data.reason) }) };
       case "text": return String(data.text).trim() ? { type: "message", text: String(data.text).slice(0, WORDS), ...(data.from === "me" && { from: "me" }) } : step("Thinking");
       case "step": return step(String(data.title), data.ok !== false, {
         ...(data.command !== undefined && { tool: "command", detail: String(data.command).slice(0, 4_000) }),

@@ -7,10 +7,11 @@ import { draftOf, live, type Entry, type Thread } from "@/work/model"
 import { useEntries, useRun, useStore, useWork } from "@/work/store"
 import { Ask, focusAsk, inBox, useBoxWords } from "../../ask"
 import { agentOf, useToday } from "../../bits"
+import { PlanMenu, ThreadMenu } from "../../manage"
 import { RequestCard } from "../../request"
 import type { Route } from "../../route"
 import { useStopThread } from "../../stop"
-import { Moment } from "../../thread"
+import { GoOn, Moment } from "../../thread"
 import { Box, Follow, Mark, quiet, Stop, Sure, Words } from "./bits"
 import { agentPlace, alone, boxOf, conversation, drafted, oneEach, planBox, workers, type Goal, type Said } from "./goals"
 import { To, ToldLine, useTell } from "./tell"
@@ -129,7 +130,8 @@ export function Talk({ goal, agent, route }: { goal: Goal; agent?: Thread; route
         <div className="flex h-9 items-center gap-2">
           <h1 className="min-w-0 flex-1 truncate text-lead font-semibold" title={goal.title}>{goal.title}</h1>
           {started && <span role="status" className="shrink-0 text-small text-foreground/75 tabular">{done} of {all} done</span>}
-          {on.length > 0 ? <Stop count={on.length} disabled={work.offline} stopping={top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
+          {on.length > 0 ? <Stop count={on.length} stopping={!work.offline && top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
+          {plan ? work.deletes && <PlanMenu plan={plan} route={route} /> : lead && <ThreadMenu noun="Goal" thread={lead} route={route} />}
         </div>
         {started && <div aria-hidden className="mt-0.5 h-1 overflow-hidden rounded-full bg-foreground/15"><div className="h-full rounded-full bg-blue transition-[width] duration-500 ease-out" style={{ width: (100 * done) / all + "%" }} /></div>}
       </header>
@@ -143,6 +145,7 @@ export function Talk({ goal, agent, route }: { goal: Goal; agent?: Thread; route
             </div>
           ))}
           {doing && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={doing}>{doing}</span></p>}
+          {lead && said && <GoOn thread={lead} />}
           {drafting && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" />Splitting it into tasks</p>}
           {plan?.state === "ready" && <p className="text-body">Here is the plan. Change what you like, then start it.</p>}
         </div>

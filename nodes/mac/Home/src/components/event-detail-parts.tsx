@@ -14,6 +14,10 @@ export const HomeEventDetails = React.createContext<{
   guests: (eventId: string) => CalEvent["attendees"];
   /** The event, when it is an invite he can answer here */
   invite?: (eventId: string) => CalEvent | undefined;
+  /** Opens the window that changes a stored event, for one whose guests or dates a change could reach: nothing is changed in the popover then */
+  edit?: (eventId: string) => (() => void) | undefined;
+  /** Moves the event being created to the New event window, where it can have guests and repeat */
+  more?: (event: { id: string; calendarId?: string }) => (() => void) | undefined;
   /** Where what is typed into an event waits until the event has it */
   words?: Words;
 } | null>(null);

@@ -552,6 +552,23 @@ test("work past the model's limits waits and says so, also to a window that open
   assert.deepEqual([threads.map((thread) => it.object("thread", thread).state), most, it.asks.length], [threads.map(() => "done"), 2, 8]);
 });
 
+test("a window that begins to show a thread gets the message being written there, whole", async (t) => {
+  const release: (() => void)[] = [];
+  const it = lab(t, async () => { await new Promise<void>((resolve) => release.push(resolve)); return say("Done."); });
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Hi" })).made;
+  await it.until(() => release.length === 1);
+  const [{ id: run }] = it.list("run", { thread });
+  for (const text of ["It’s in ", "the login"]) it.home.core().live({ log: thread, run, text });
+  const later = await it.open();
+  const live = () => later.sent.filter((message) => message.type === "core.live" && message.text !== undefined);
+  assert.deepEqual(live(), []);
+  await it.home.webSocketMessage(later, JSON.stringify({ type: "core.watch", id: "watch", logs: [thread] }));
+  assert.deepEqual(live(), [{ type: "core.live", log: thread, run, text: "It’s in the login", from: 0 }]);
+  release[0]();
+  await it.ended(thread);
+});
+
 test("what he asked for goes before what a schedule started", async (t) => {
   const release: (() => void)[] = [];
   const it = lab(t, async () => {

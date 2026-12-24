@@ -13,6 +13,7 @@ import {
   SquareDashed,
   TabletSmartphone,
   Trash2,
+  UsersRound,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -26,7 +27,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useCalendarConfig } from "./calendar-provider";
+import { useCalendarConfig, useCalendarEventDraft } from "./calendar-provider";
 import { Attendees, guestSummary } from "./evidence";
 import { InviteAnswer } from "./invite-answer";
 import { eventInvite } from "@/lib/invite";
@@ -52,6 +53,7 @@ import {
   EVENT_DETAIL_SECONDARY_CLASS,
   EVENT_DETAIL_TEXT_CLASS,
   EventDetailDivider,
+  EventDetailPlaceholderRow,
   EventDetailGroup,
   HomeEventDetails,
   closeMenuOnEscape,
@@ -310,7 +312,10 @@ export function EventDetailPanel<
   const isHome = React.useContext(HomeEventDetails);
   // Offline a change to a stored event would be lost, so none is taken
   const readOnly = !onTitlePreview && Boolean(isHome?.offline(event));
-  const onEventChange = readOnly ? undefined : change;
+  const { discard } = useCalendarEventDraft();
+  const edit = onTitlePreview ? undefined : isHome?.edit?.(event.id);
+  const more = onTitlePreview && isHome?.more?.(event);
+  const onEventChange = readOnly || edit ? undefined : change;
   /** The connection dropped with this event open, so what the title shows may never have arrived */
   const missed = React.useRef<string | null>(null);
   if (readOnly) missed.current = event.id;
@@ -522,6 +527,7 @@ export function EventDetailPanel<
           </DropdownMenuContent>
         </DropdownMenu>}
         <div className="flex items-center gap-0.5">
+          {edit && <Button variant="secondary" size="xs" disabled={readOnly} className="mr-1 rounded-full" onClick={edit}>Edit</Button>}
           {/* A draft isn't stored: nothing to cut, copy, duplicate or delete */}
           {!onTitlePreview && (
             <DropdownMenu>
@@ -680,6 +686,7 @@ export function EventDetailPanel<
       {/* Who and where */}
       <EventDetailGroup name="who">
         {isHome ? <>{isHome.invite && <EventDetailAnswer event={isHome.invite(event.id)} />}<EventDetailGuests guests={isHome.guests(event.id)} /></> : <EventDetailParticipants event={event} onEventChange={onEventChange} />}
+        {more && <EventDetailPlaceholderRow icon={UsersRound} label="Guests and repeat" onClick={() => { discard(); more(); }} />}
         {conferencingSection}
         <EventDetailLocation event={event} onEventChange={onEventChange} onPreview={onTitlePreview} />
         {event.leaveBy && (

@@ -4,6 +4,7 @@ import { isSameDay } from "date-fns";
 import { cn } from "@/lib/utils";
 import { useTimeZoneLabel } from "@/hooks/use-timezone-label";
 import { useCalendarConfig } from "./calendar-provider";
+import { TIME_AXIS_WIDTH } from "./week-view-time-axis";
 import type { WeekViewDayColumnsProps } from "./week-view-types";
 
 /**
@@ -69,7 +70,7 @@ export function CalendarDayHeaders({
   return (
     <div
       className={cn("grid", className)}
-      style={{ gridTemplateColumns: "4rem 1fr" }}
+      style={{ gridTemplateColumns: `${TIME_AXIS_WIDTH}px 1fr` }}
     >
       {/* Timezone label */}
       <div className="text-muted-foreground flex items-center justify-end pr-2 text-xxs">

@@ -10,6 +10,8 @@ export const MAX_PIECE_WORDS = 4000;
 /** The most of what an earlier piece said that a later one starts with. */
 const MAX_SAID = 6000;
 const DRAFT = "Plan this goal:";
+/** What the thread a plan is written in is called. */
+const writing = (title: string) => firstLine(`Plan: ${title}`, 80);
 const UNCHANGED = "Remy didn't change the plan.";
 
 /** `pieces` with each one after all it waits for. */
@@ -54,7 +56,7 @@ export class Plans {
   private ask(plan: Plan, text: string): Plan {
     const { store, work } = this;
     if (store.need("project", plan.project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
-    const thread = plan.thread ?? work.createThread({ title: firstLine(`Plan: ${plan.title}`, 80), project: plan.project, runner: BRAIN_RUNNER, read_only: true }).id;
+    const thread = plan.thread ?? work.createThread({ title: writing(plan.title), project: plan.project, runner: BRAIN_RUNNER, read_only: true }).id;
     const asked = store.set("plan", plan, { state: "drafting", reason: undefined, thread });
     work.startRun(thread, { text, said: work.say(thread, text, "me") });
     return asked;
@@ -95,19 +97,41 @@ export class Plans {
     if (piece.state !== "blocked") return plan;
     const why = this.held(plan, piece);
     if (why) throw new CoreError("refused", why);
+    return this.again(plan, id, this.begin(plan, piece));
+  }
+
+  /** He goes on in `thread` with work that was cut off, so its piece goes on too, and what waits for it waits again. */
+  resumed(thread: string): void {
+    const { plan: name } = this.store.need("thread", thread);
+    const plan = name ? this.store.get("plan", name) : undefined;
+    const piece = plan?.pieces.find((piece) => piece.thread === thread);
+    if (plan && piece?.state === "stopped") this.again(plan, piece.id, { ...piece, state: "going", reason: undefined });
+  }
+
+  /** Puts `now` in the place of the piece `id`, and has what waits for that one wait again. */
+  private again(plan: Plan, id: string, now: PlanPiece): Plan {
     const later = new Set([id]);
     for (let size = 0; size < later.size;) {
       size = later.size;
       for (const other of plan.pieces) if (other.after.some((before) => later.has(before))) later.add(other.id);
     }
-    return this.advance(plan, plan.pieces.map((other) => other.id === id ? this.begin(plan, piece)
-      : later.has(other.id) && other.state === "blocked" ? { ...other, state: "waiting", reason: undefined } : other));
+    return this.advance(plan, plan.pieces.map((other) => other.id === id ? now : later.has(other.id) && other.state === "blocked" ? { ...other, state: "waiting", reason: undefined } : other));
   }
 
-  remove(name: string): void {
-    const plan = this.store.need("plan", name);
+  rename(name: string, title: string, expect?: number): Plan {
+    const plan = this.work.current("plan", name, expect);
+    const thread = plan.thread && this.store.get("thread", plan.thread);
+    if (thread && thread.title === writing(plan.title)) this.store.set("thread", thread, { title: writing(title) });
+    return this.store.set("plan", plan, { title });
+  }
+
+  /** `everything`: the thread it was written in and those of its pieces go too, with the threads their agents started. */
+  remove(name: string, everything?: true): void {
+    const { store, work } = this;
+    const plan = store.need("plan", name);
     if (plan.pieces.some(({ state }) => state === "going")) throw new CoreError("refused", "Stop its work before removing this plan.");
     this.drop(plan);
+    if (everything) for (const { thread } of [plan, ...plan.pieces]) if (thread && store.get("thread", thread)) work.deleteThread(thread, true);
   }
 
   /** Stops whatever still writes `plan`. */

@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { keepNavigation, takeNavigation } from "@/bridge/native"
 import type { Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { openMail, takeMailIntent } from "@/lib/mail"
@@ -50,6 +51,15 @@ it("still opens Inbox while Mail has its place", async () => {
   offer(["mail.v1"])
   await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "inbox" } })) })
   await vi.waitFor(() => expect(el.textContent).toContain("Inbox is open"))
+})
+
+it("goes where the Mac asked before it was listening, and leaves that for the new app", async () => {
+  const stop = keepNavigation()
+  window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "inbox" } }))
+  const { el } = mount(true)
+  await vi.waitFor(() => expect(el.textContent).toContain("Inbox is open"))
+  stop()
+  expect(takeNavigation()).toMatchObject({ view: "inbox" })
 })
 
 it("comes forward when something opens a conversation, and goes when the brain takes Mail back", async () => {

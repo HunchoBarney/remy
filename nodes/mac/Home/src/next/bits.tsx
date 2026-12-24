@@ -9,7 +9,7 @@ import { outOfView } from "@/lib/out-of-view"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { isTask } from "@/work/from-core"
-import { cantCode, type Agent, type Issue, type IssueState, type RunState, type Work } from "@/work/model"
+import { cantCode, type Agent, type Issue, type IssueState, type RunState, type Thread, type Work } from "@/work/model"
 
 export { useMinute, useToday } from "@/hooks/use-minute"
 
@@ -67,6 +67,8 @@ export function useLine(place = "") {
 }
 
 export const stateWords: Record<RunState, string> = { queued: "Queued", running: "Working", needs_you: "Needs you", done: "Done", failed: "Failed", stopped: "Stopped" }
+/** What a task is doing in its own words, or the word for its state when it gave none. */
+export const statusOf = (t: Pick<Thread, "state" | "step">) => t.step ?? (t.state && stateWords[t.state])
 const dots: Record<RunState, string> = { queued: "bg-faint", running: "bg-blue work-pulse", needs_you: "bg-coral", done: "bg-lime-600 dark:bg-lime-500", failed: "bg-destructive", stopped: "bg-faint" }
 export function Dot({ state, className }: { state: RunState; className?: string }) {
   return <span ref={state === "running" ? outOfView : undefined} role="img" aria-label={stateWords[state]} className={cn("size-[7px] shrink-0 rounded-full", dots[state], className)} />
