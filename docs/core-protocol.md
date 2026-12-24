@@ -115,12 +115,12 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 | `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
 | `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run. `waiting {reason?}` says what a queued run waits for there. A `stopped` with `cut: true` was cut off because the device closed: it stays stopped until he goes on with it |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
-| `runner.live {run, step?, text?, from?}` | The current step, or words of the message being written and where in it they begin. The brain never stores them, so the device sends all of that message again after `runner.ready`. Only what the agent says to him: never a file, a diff or what a command printed |
+| `runner.live {run, step?, text?, from?}` | The current step, or words of the message being written and where in it they begin. The brain holds them in memory, and stores them only when the device goes offline, in case it never comes back. So the device sends all of that message again after `runner.ready`, but no words at all to a brain whose `runner.ready` lacks `live`: that one doesn't know `from`. Only what the agent says to him: never a file, a diff or what a command printed |
 | `runner.part {fetch, text?, next?, error?}` | The answer to `runner.fetch` |
 
 | Brain sends | Meaning |
 |---|---|
-| `runner.ready {runner, commands, acked}` | Answers `runner.hello` |
+| `runner.ready {runner, commands, acked, live}` | Answers `runner.hello`. `live: true` says that it reads `from` in `runner.live` |
 | `runner.command {command}` | `start`, `merge`, `message`, `answer`, `stop` or `close` |
 | `runner.ack {run, seq}` | Reports up to `seq` are stored. 0 answers `runner.begin` |
 | `runner.ask` | Send `runner.hello` again |
