@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { Words } from "@/bridge/words"
+import { useFields } from "@/lib/fields"
 import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
@@ -205,9 +206,10 @@ export function useStore() {
   if (!store) throw new Error("WorkProvider is missing")
   return store
 }
+/** The work. The component redraws when a list it reads changes, not on every change. */
 export function useWork(): Work {
   const store = useStore()
-  return useSyncExternalStore(store.subscribe, store.read, store.read)
+  return useFields(store.subscribe, store.read)
 }
 export const useRun = () => useStore().run
 

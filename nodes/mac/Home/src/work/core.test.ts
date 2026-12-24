@@ -4,7 +4,7 @@ import type { Inbound, Outbound } from "@/bridge/types"
 import { Words } from "@/bridge/words"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
-import type { Entry } from "./model"
+import { atWork, type Entry } from "./model"
 import * as from from "./from-core"
 import { WorkStore } from "./store"
 
@@ -21,6 +21,7 @@ interface Work {
   moveRun(run: string, state: Run["state"], more?: { reason?: string }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
+  askToStart(run: Run): void
   plans: { drafted(plan: string, pieces: PlanDraftPiece[]): unknown }
 }
 interface Store {
@@ -231,6 +232,65 @@ it("catches up on what it missed, in the lists and in the open conversation", as
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Watch the build", "It passed."]))
   expect(h.read()).toMatchObject({ offline: false, threads: [{ id, state: "done" }] })
   expect(h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "open")).toHaveLength(1)
+})
+
+it("names the task a row of the record is about, as it is called now, and nothing for one that is gone", async () => {
+  const h = await open()
+  await h.connect([CORE, "did.get"])
+  const id = await h.start("Plan the trip")
+  const row = (row: string, thread: string) => ({ id: row, at: 1000, agent: "remy", text: "Didn't finish what you asked", state: "failed", thread })
+  h.push({ type: "did", id: h.mac.record[0].id, items: [row("core:a", id), row("core:b", "thread_gone")], more: false })
+  const tasks = () => h.read().did.map((d) => d.task)
+  await vi.waitFor(() => expect(tasks()).toEqual(["Plan the trip", undefined]))
+  h.elsewhere({ op: "thread.update", thread: id, set: { title: "Lisbon in May" } })
+  await vi.waitFor(() => expect(tasks()).toEqual(["Lisbon in May", undefined]))
+})
+
+it("shows a run that waits for his yes to start as waiting for him, until he gives it", async () => {
+  const h = await open()
+  await h.connect()
+  const bot = h.elsewhere({ op: "agent.create", agent: { name: "Morning", instructions: "Say what is on", ask_always: true } }).made!
+  const id = await h.start("What is on today?", { agent: bot })
+  const shown = () => { const t = h.read().threads.find((t) => t.id === id)!; return [t.state, t.step] }
+  await vi.waitFor(() => expect(shown()[0]).toBe("queued"))
+  const run = h.runOf(id)
+  h.core.change((work) => { work.askToStart(run); h.core.store.set("run", run, { reason: "Waiting for your OK." }) })
+  await vi.waitFor(() => expect(h.read().requests).toHaveLength(1))
+  expect(h.core.store.need("run", run.id).state).toBe("queued")
+  expect(shown()).toEqual(["needs_you", "Waiting for your OK."])
+  h.elsewhere({ op: "request.answer", request: h.read().requests[0].id, yes: true })
+  await vi.waitFor(() => expect(h.read().requests).toEqual([]))
+  expect(shown()[0]).toBe("queued")
+})
+
+it("makes a new row only of the task whose words changed: its name, his yes it waits for, or its computer gone", async () => {
+  const h = await open()
+  await h.connect([CORE, "did.get"])
+  const id = await h.start("Plan the trip"), other = await h.start("Find the lease")
+  const row = (row: string, thread: string) => ({ id: row, at: 1000, agent: "remy", text: "Didn't finish what you asked", state: "failed", thread })
+  h.push({ type: "did", id: h.mac.record[0].id, items: [row("core:a", id), row("core:b", other)], more: false })
+  await vi.waitFor(() => expect(h.read().did).toHaveLength(2))
+  await settle()
+  const rows = () => { const { threads, did } = h.read(); return { task: threads.find((t) => t.id === id)!, beside: threads.find((t) => t.id === other)!, did: did[0], didBeside: did[1] } }
+  const changes = async (change: () => void, says: object) => {
+    const was = rows()
+    change()
+    await vi.waitFor(() => expect(rows().task).toMatchObject(says))
+    await settle()
+    const now = rows()
+    expect(now.task).not.toBe(was.task)
+    expect(now.beside).toBe(was.beside)
+    expect(now.didBeside).toBe(was.didBeside)
+    return [was.did, now.did]
+  }
+  const run = h.runOf(id)
+  const [unasked, asked] = await changes(() => h.core.change((work) => work.askToStart(run)), { state: "needs_you" })
+  expect(asked).toBe(unasked)
+  await changes(() => h.elsewhere({ op: "request.answer", request: h.read().requests[0].id, yes: true }), { state: "queued" })
+  await changes(() => h.core.change((work) => work.moveRun(run.id, "running")), { state: "running" })
+  await changes(() => h.core.change(() => h.core.store.set("run", h.core.store.need("run", run.id), { lost: true })), { lost: true, step: expect.stringContaining("is offline") })
+  const [, named] = await changes(() => h.elsewhere({ op: "thread.update", thread: id, set: { title: "Lisbon in May" } }), { title: "Lisbon in May" })
+  expect(named.task).toBe("Lisbon in May")
 })
 
 it("answers questions and approvals once, and puts a refused one's truth on screen", async () => {
@@ -741,6 +801,83 @@ it("asks him nothing for a run this Mac stopped, and its piece of a plan is stop
   h.drop()
   h.source.stopping()([id])
   expect(seen()).toEqual([0, "stopped"])
+})
+
+it("makes a new row and a new talk only of the conversation this Mac stopped, and again once the servers say more", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job"), other = await onMac(h, "Other job"), run = h.runOf(id)
+  for (const one of [id, other]) h.source.open(one)
+  await settle()
+  const seen = () => ({ row: shows(h, id)!, beside: shows(h, other)!, talk: h.source.entries(id)!, talkBeside: h.source.entries(other)! })
+  const lines = () => seen().talk.flatMap((e) => (e.kind === "notice" ? [e.text] : []))
+  h.drop()
+  const before = seen()
+  h.source.stopping()([id])
+  const stopped = seen()
+  expect(stopped.row).not.toBe(before.row)
+  expect(stopped.talk).not.toBe(before.talk)
+  expect([stopped.row.state, lines()]).toEqual(["stopped", ["Stopped"]])
+  expect(stopped.beside).toBe(before.beside)
+  expect(stopped.talkBeside).toBe(before.talkBeside)
+
+  await h.connect()
+  await settle()
+  expect(seen().row, "nothing new was said, so nothing redraws").toBe(stopped.row)
+  h.core.change(() => h.core.store.set("run", h.runOf(id), { reason: "Still going" }))
+  await settle()
+  const after = seen()
+  expect(after.row).not.toBe(stopped.row)
+  expect(after.talk).not.toBe(stopped.talk)
+  expect([after.row.state, after.row.run, lines()]).toEqual(["running", run.id, []])
+  expect(after.beside).toBe(before.beside)
+})
+
+it("counts a run this Mac stopped as neither at work nor lost, also when the servers lose touch with this Mac", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job"), other = await onMac(h, "Other job")
+  const counts = (one: string) => [atWork(h.read(), shows(h, one)!), shows(h, one)?.lost, shows(h, one)?.step]
+  expect(counts(id)).toEqual([true, undefined, undefined])
+  h.drop()
+  h.source.stopping()([id])
+  expect(counts(id)).toEqual([false, undefined, undefined])
+  h.core.change(() => { for (const one of [id, other]) h.core.store.set("run", h.runOf(one), { lost: true }) })
+  await h.connect()
+  await settle()
+  expect(counts(other)).toEqual([false, true, "MacBook is offline"])
+  expect(counts(id)).toEqual([false, undefined, undefined])
+  expect(shows(h, id)?.state).toBe("stopped")
+
+  const again = await onMac(h, "Third job")
+  h.core.change(() => h.core.store.set("run", h.runOf(again), { lost: true }))
+  await settle()
+  expect(counts(again)).toEqual([false, true, "MacBook is offline"])
+  h.source.stopping()([again])
+  expect(counts(again)).toEqual([false, undefined, undefined])
+})
+
+it("doesn't say a run this Mac stopped waits for his yes, only one behind it that does", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Long job"), run = h.runOf(id)
+  h.core.change((work) => { work.askToStart(run); h.core.store.set("run", h.core.store.need("run", run.id), { sent: true }) })
+  await vi.waitFor(() => expect(shows(h, id)?.state).toBe("needs_you"))
+  const asks = () => [shows(h, id)?.state, h.read().requests.length]
+  h.drop()
+  h.source.stopping()([id])
+  expect(asks()).toEqual(["stopped", 0])
+  await h.connect()
+  await settle()
+  expect(asks()).toEqual(["stopped", 0])
+
+  const { id: _, revision: _r, created_at: _c, updated_at: _u, started_at: _s, sent: _t, ...rest } = run
+  h.core.change(() => h.core.store.add("run", { ...rest, id: "run_next", state: "queued" }))
+  await settle()
+  expect(asks()).toEqual(["queued", 0])
+  h.core.change((work) => work.askToStart(h.core.store.need("run", "run_next")))
+  await settle()
+  expect(asks()).toEqual(["needs_you", 1])
 })
 
 it("says within seconds that a Stop got no answer", async () => {

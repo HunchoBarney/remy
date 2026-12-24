@@ -10,8 +10,8 @@ export function useDirectory() {
   const { contacts } = useClient()
   const { apps } = useRemyState()
   const data = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
-  const { all, named, names, events } = contacts.people(apps)
-  return { ...data, people: all, named, addresses: names, events, contacts }
+  const { all, named, names, cards, events } = contacts.people(apps)
+  return { ...data, people: all, named, addresses: names, cards, events, contacts }
 }
 
 export function useNamedGuests<T extends { name: string; email?: string }>(guests: T[]) {

@@ -18,14 +18,16 @@ import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useDither } from "@/lib/dither"
 import { MAIL_EVENT } from "@/lib/mail"
+import { viewRoom } from "@/lib/room"
 import { spring } from "@/lib/motion"
 import { cn } from "@/lib/utils"
+import { useMinute } from "@/hooks/use-minute"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
 import type { About, Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
-import { useAlerts } from "./alerts"
+import { Alerts } from "./alerts"
 import { Bots, BotsSide } from "./bots"
 import { Bar } from "./bar"
 import { Issues } from "./code/issues"
@@ -101,6 +103,12 @@ function Title({ route }: { route: Route }) {
   return <h1 className="truncate text-body font-semibold">{page}</h1>
 }
 
+/** An area, redrawn every half minute while he is in it, as a "5m ago" is as old as the last redraw. */
+function Timely({ of }: { of: () => ReactNode }) {
+  useMinute()
+  return of()
+}
+
 export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
   const client = useClient()
   const work = useWork()
@@ -137,7 +145,6 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     focusAsk(box)
     return true
   }, [client, route, store])
-  useAlerts(route)
   useStoppedHere(codeClient)
   useNativeViews(native, route, place, Boolean(mail))
   const { link, confirms } = useRemyState()
@@ -161,7 +168,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     if (link?.error) toast(link.error === "unknown" ? "Remy couldn’t find that app" : link.error === "ambiguous" ? "More than one app matches " + (link.name ?? "that") : link.error === "unavailable" ? "Connecting apps isn’t available right now" : (link.name ?? "That app") + " isn’t available yet")
   }, [link])
 
-  const sides: Partial<Record<Area, ReactNode>> = { home: <HomeSide route={route} />, code: <GoalSide route={route} native={native} />, bots: <BotsSide route={route} />, ...(mail && { mail: <mail.Side /> }) }
+  // The areas follow the work themselves, so they are made once here, and one he left doesn't redraw behind the one he is in.
+  const sides = useMemo<Partial<Record<Area, ReactNode>>>(() => ({ home: <Timely of={() => <HomeSide route={route} />} />, code: <Timely of={() => <GoalSide route={route} native={native} />} />, bots: <Timely of={() => <BotsSide route={route} />} />, ...(mail && { mail: <Timely of={() => <mail.Side />} /> }) }), [route, native, mail])
   const hasSide = Boolean(sides[place.area])
   const sideOpen = hasSide && (narrow ? peek : wide)
   const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
@@ -228,22 +236,27 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   }, [client])
 
   const go = (view: View) => route.go(placeFor(view, Boolean(mail)))
-  const inbox = <div className="h-full overflow-y-auto"><TodayInbox onChat={() => go("chat")} /></div>
-  const view = (area: Area) => {
-    switch (area) {
-      case "home": return <HomeArea route={route} preview={dayPreview} inbox={mail && inbox} container={root} />
-      case "code": return <Code route={route} container={root} native={native} />
-      case "bots": return <Bots route={route} container={root} />
-      case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={sideOpen && !narrow} /> : inbox
-      case "calendar": return <CalendarArea route={route} container={root} />
-      case "contacts": return <People route={route} container={root} />
-      case "notes": return <NotesArea route={route} />
-      case "devices": return <Devices route={route} />
-      case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
+  const folders = sideOpen && !narrow
+  const views = useMemo(() => {
+    const inbox = <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go(placeFor("chat", Boolean(mail)))} /></div>
+    const view = (area: Area) => {
+      switch (area) {
+        case "home": return <HomeArea route={route} preview={dayPreview} inbox={mail && inbox} container={root} />
+        case "code": return <Code route={route} container={root} native={native} />
+        case "bots": return <Bots route={route} container={root} />
+        case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={folders} /> : inbox
+        case "calendar": return <CalendarArea route={route} container={root} />
+        case "contacts": return <People route={route} container={root} />
+        case "notes": return <NotesArea route={route} />
+        case "devices": return <Devices route={route} />
+        case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
+      }
     }
-  }
+    return new Map(visited.map((area) => [area, <Timely of={() => view(area)} />]))
+  }, [visited, route, mail, dayPreview, root, native, folders])
   return (
     <FaceOnce value>
+    <Alerts route={route} />
     <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
       {dither && <HomeDither palette={areaInfo(place.area).palette} />}
       {!native && <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>{["#FF5F57", "#FEBC2E", "#28C840"].map((c) => <span key={c} className="size-3 rounded-full shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" style={{ background: c }} />)}</span>}
@@ -270,8 +283,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           {visited.map((a) => (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
               <InPlace>
-                <div className="@container/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
-                  <ViewBoundary><Suspense>{view(a)}</Suspense></ViewBoundary>
+                <div ref={viewRoom} className="group/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
+                  <ViewBoundary><Suspense>{views.get(a)}</Suspense></ViewBoundary>
                 </div>
               </InPlace>
             </Activity>

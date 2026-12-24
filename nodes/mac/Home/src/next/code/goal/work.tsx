@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { Fragment, memo, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react"
 import { ArrowLeft, ChevronRight } from "lucide-react"
 import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
@@ -15,35 +15,36 @@ import { names, paneOf } from "../../thread"
 import { NextStep, useHere } from "../here"
 import { PlanDraft } from "../plan"
 import { Follow, Heading, Mark, plain, quiet, Row, Stop, Tabs, TaskMark, Words } from "./bits"
-import { agentPlace, agentRows, alone, goalPlace, NOTE, short, spentOn, started, workers, type AgentRow, type Goal, type Tab } from "./goals"
+import { agentPlace, agentRows, alone, goalPlace, goalsOf, NOTE, short, spentOn, started, workers, type AgentRow, type Goal, type Tab } from "./goals"
 
 const Empty = ({ children }: { children: string }) => <p className="px-4 py-3 text-body text-muted-foreground">{children}</p>
 
-/** Lines under their headings, which glide when one moves to another heading. */
-function Groups<T>({ groups, id, children }: { groups: { label: string; items: T[] }[]; id: (item: T) => string; children: (item: T) => ReactNode }) {
+/** A line that glides when `order` changes. */
+const Line = ({ order, id, children }: { order: string; id?: string; children: ReactNode }) => <MovingRow as="li" layout="position" layoutDependency={order} data-row={id}>{children}</MovingRow>
+const Head = memo(function Head({ order, label, count }: { order: string; label: string; count: number }) {
+  return <Line order={order}><Heading count={count}>{label}</Heading></Line>
+})
+/** Lines under their headings, which glide when one moves to another heading. Each is a `Line` that is kept while it says the same, so one that changes doesn’t redraw the rest. */
+function Groups<T>({ groups, id, children }: { groups: { label: string; items: T[] }[]; id: (item: T) => string; children: (item: T, order: string) => ReactElement }) {
   const order = groups.flatMap((g) => [g.label, ...g.items.map(id)]).join()
-  const line = { as: "li", layout: "position", layoutDependency: order } as const
   return (
     <ul className="goal-lines px-2 pb-2">
-      <AnimatePresence initial={false}>
-        {groups.filter((g) => g.items.length).flatMap((g) => [
-          <MovingRow key={"h:" + g.label} {...line}><Heading count={g.items.length}>{g.label}</Heading></MovingRow>,
-          ...g.items.map((item) => <MovingRow key={id(item)} data-row={id(item)} {...line}>{children(item)}</MovingRow>),
-        ])}
+      <AnimatePresence initial={false} presenceAffectsLayout={false}>
+        {groups.filter((g) => g.items.length).flatMap((g) => [<Head key={"h:" + g.label} order={order} label={g.label} count={g.items.length} />, ...g.items.map((item) => <Fragment key={id(item)}>{children(item, order)}</Fragment>)])}
       </AnimatePresence>
     </ul>
   )
 }
 
-const AgentLine = memo(function AgentLine({ thread, name, look, group, says, since, wide, open }: { thread?: string; name: string; look: AgentRow["look"]; group: AgentRow["group"]; says: string; since?: number; wide: number; open: (thread?: string) => void }) {
-  return <Row mark={<Mark state={look} />} name={name} wide={wide} dim={group === "rests"} asks={group === "asks"} says={says} since={since} onClick={thread || look === "failed" ? () => open(thread) : undefined} />
+const AgentLine = memo(function AgentLine({ order, id, thread, name, look, group, says, since, wide, open }: { order: string; id: string; thread?: string; name: string; look: AgentRow["look"]; group: AgentRow["group"]; says: string; since?: number; wide: number; open: (thread?: string) => void }) {
+  return <Line order={order} id={id}><Row mark={<Mark state={look} />} name={name} wide={wide} dim={group === "rests"} asks={group === "asks"} says={says} since={since} onClick={thread || look === "failed" ? () => open(thread) : undefined} /></Line>
 })
 function Agents({ rows, open }: { rows: AgentRow[]; open: (thread?: string) => void }) {
   const of = (group: AgentRow["group"]) => rows.filter((r) => r.group === group)
   const wide = Math.min(12, Math.max(...rows.map((r) => r.name.length)))
   return (
     <Groups id={(r: AgentRow) => r.id} groups={[{ label: "Waiting on you", items: of("asks") }, { label: "Working", items: of("works") }, { label: "Idle", items: of("rests") }]}>
-      {({ thread, name, look, group, says, since }) => <AgentLine thread={thread?.id} {...{ name, look, group, says, since, wide, open }} />}
+      {({ id, thread, name, look, group, says, since }, order) => <AgentLine thread={thread?.id} {...{ order, id, name, look, group, says, since, wide, open }} />}
     </Groups>
   )
 }
@@ -84,7 +85,7 @@ function Tasks({ goal, route }: { goal: Goal; route: Route }) {
           ))}
         </section>
       ))}</div> : <Groups id={(t: Task) => t.piece.id} groups={groups}>
-        {(t) => <Row mark={<TaskMark state={t.state} asks={t.asks} failed={failed(t)} />} name={t.piece.title} dim={t.state === "done"} says={held(t)} onClick={open(t)} act={anyway(t)} end={<>{pull(t)}<span className="shrink-0 text-small text-muted-foreground">{who(t)}</span></>} />}
+        {(t, order) => <Line order={order} id={t.piece.id}><Row mark={<TaskMark state={t.state} asks={t.asks} failed={failed(t)} />} name={t.piece.title} dim={t.state === "done"} says={held(t)} onClick={open(t)} act={anyway(t)} end={<>{pull(t)}<span className="shrink-0 text-small text-muted-foreground">{who(t)}</span></>} /></Line>}
       </Groups>}
     </>
   )
@@ -171,12 +172,18 @@ function Agent({ goal, thread, name, tab: asked, route }: { goal: Goal; thread: 
 type Team = "agents" | "tasks" | "changes"
 export function Work({ goal, agent, tab: pane = "live", route }: { goal: Goal; agent?: Thread; tab?: Tab; route: Route }) {
   const work = useWork()
+  const store = useStore()
   const rows = agentRows(work, goal)
   const draft = goal.plan && goal.plan.state !== "started" && goal.plan.state !== "done"
   const [asked, setTab] = useState<Team>()
   const tab = asked ?? "agents"
   const { tokens, more } = spentOn(goal.team)
-  const open = useCallback((id?: string) => { if (!id) return setTab("tasks"); const t = goal.team.find((one) => one.id === id); if (t) route.go(agentPlace(goal, t)) }, [goal, route])
+  const { id } = goal
+  const open = useCallback((agent?: string) => {
+    if (!agent) return setTab("tasks")
+    const now = goalsOf(store.read()).find((g) => g.id === id), one = now?.team.find((t) => t.id === agent)
+    if (now && one) route.go(agentPlace(now, one))
+  }, [id, route, store])
   const side = "flex min-h-0 min-w-0 flex-1 flex-col"
   const box = useRef<HTMLElement>(null)
   /** The line he pressed, which has the keyboard again when he comes back to the list. */

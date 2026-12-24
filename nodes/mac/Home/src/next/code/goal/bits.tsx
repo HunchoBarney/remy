@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { motion } from "motion/react"
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { motion, useReducedMotionConfig } from "motion/react"
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square } from "lucide-react"
 import { AnimatePresence } from "@/components/in-place"
 import { Prose, WebLink } from "@/components/prose"
@@ -34,10 +34,13 @@ export function TaskMark({ state, asks, failed }: { state: IssueState; asks?: bo
 
 /** Words that change in place, without the line moving. */
 export function Now({ children, className }: { children: string; className?: string }) {
+  const reduce = useReducedMotionConfig()
+  // `y` would run on the page's own thread. Motion doesn't leave a transform out by itself for less motion, so this does.
+  const at = (y: number) => (reduce ? {} : { transform: `translateY(${y}px)` })
   return (
     <span className={cn("grid min-w-0 flex-1 overflow-hidden", className)} title={children}>
       <AnimatePresence initial={false}>
-        <motion.span key={children} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={quick} className="col-start-1 row-start-1 min-w-0 truncate">{children}</motion.span>
+        <motion.span key={children} initial={{ opacity: 0, ...at(5) }} animate={{ opacity: 1, ...at(0) }} exit={{ opacity: 0, ...at(-5) }} transition={quick} className="col-start-1 row-start-1 min-w-0 truncate">{children}</motion.span>
       </AnimatePresence>
     </span>
   )
@@ -71,7 +74,7 @@ export function Tabs<T extends string>({ tabs, on, pick, label }: { tabs: { tab:
 }
 
 /** Something he said or was told, or what an agent did. */
-export function Words({ entry, open }: { entry: Entry; /** Its steps show without a press. */ open?: boolean }) {
+export const Words = memo(function Words({ entry, open }: { entry: Entry; /** Its steps show without a press. */ open?: boolean }) {
   if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[88%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
   if (entry.kind === "say") return <Prose text={entry.text} />
   if (entry.kind === "steps") return <Steps entry={entry} open={open} />
@@ -89,7 +92,7 @@ export function Words({ entry, open }: { entry: Entry; /** Its steps show withou
     </div>
   )
   return null
-}
+})
 type Steps = Extract<Entry, { kind: "steps" }>
 /** Counts of lines added and removed keep their colours. */
 const tinted = (text: string) => text.split(" ").map((word, n) => <span key={n} className={/^\+\d+$/.test(word) ? "text-event-green" : /^[−-]\d+$/.test(word) ? "text-event-red" : undefined}>{n > 0 && " "}{word}</span>)

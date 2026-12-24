@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useSyncExternalStore
 import type { RemyClient, RemyState } from "./bridge/client"
 import { guardClickThrough } from "./lib/click-through"
 import { openDetail } from "./lib/detail"
+import { useFields } from "./lib/fields"
 
 const ClientContext = createContext<RemyClient | null>(null)
 
@@ -27,9 +28,10 @@ export function useClient() {
   return client
 }
 
+/** The app's state. The component redraws when a field it reads changes, not on every change. */
 export function useRemyState(): RemyState {
   const client = useClient()
-  return useSyncExternalStore(client.subscribe, () => client.state, () => client.state)
+  return useFields(client.subscribe, () => client.state)
 }
 
 /** The logo's four, then the cua-driver cursor palette's amber, mint, violet and cyan: slot n is run n's cursor on the Mac. */

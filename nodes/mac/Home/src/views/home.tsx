@@ -16,6 +16,7 @@ import { later } from "@/components/later"
 import { needsEmail } from "@/components/needs-you"
 import { HomeStream } from "./home-stream"
 import { WeatherChip } from "@/components/weather"
+import { WhoopDay } from "@/components/whoop"
 import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
 import { useMediaQuery } from "@/hooks/use-media-query"
@@ -33,9 +34,12 @@ import { dayColumns } from "@/lib/day-columns"
 import { openDetail } from "@/lib/detail"
 import { useClient, useRemyState } from "@/state"
 import { appear } from "@/lib/motion"
+import { room, workRoom } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 import "./home.css"
+
+const homeRoom = room(791)
 
 const Counter = later<CounterProps & { value: number }>(() => import("@/vendor/react-bits/Counter").then((m) => m.default), ({ value }) => value)
 
@@ -306,6 +310,7 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
   const day = (
     <aside aria-label="Your day" className="day-column">
       {dayRight && date}
+      <WhoopDay />
       <StaleLine parts={["calendar"]} />
       <Fresh parts={["calendar"]}>
         <div className="day-next">
@@ -332,7 +337,7 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
     </aside>
   )
   const work = (
-    <div className="day-work @container/home">
+    <div ref={workRoom} className="group/home day-work">
       <div className="day-ask">
         {ask ?? <><Composer />
         <AnswerPeek go={go} />
@@ -341,5 +346,5 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
       <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} reminders={reminders} decisions={decisions} decided={decided} working={working} done={done} judged={judged} />
     </div>
   )
-  return <div data-home data-day={dayRight ? "right" : undefined}>{dayRight ? <>{work}{day}</> : <>{date}{day}{work}</>}</div>
+  return <div ref={homeRoom} data-home data-day={dayRight ? "right" : undefined}>{dayRight ? <>{work}{day}</> : <>{date}{day}{work}</>}</div>
 }

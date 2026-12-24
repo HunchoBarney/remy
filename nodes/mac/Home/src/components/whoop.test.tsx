@@ -1,243 +1,250 @@
 // @vitest-environment happy-dom
-import { act } from "react"
+import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, expect, it, vi } from "vitest"
+import { MotionConfig } from "motion/react"
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { whoopReading } from "@/bridge/mock-whoop"
 import type { Inbound, Outbound } from "@/bridge/types"
+import { WHOOP_GUIDE, type WhoopOut, type WhoopReading, type WhoopStatus } from "@/bridge/whoop"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { openDetail, useDetail } from "@/lib/detail"
 import { RemyProvider } from "@/state"
-import { Whoop, type WhoopLatest, type WhoopStatus } from "./whoop"
-import { WhoopSetup } from "./whoop-setup"
+import { SettingsView } from "@/views/settings"
+import { WhoopCard, WhoopDay } from "./whoop"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
 
+const AT = new Date(2026, 11, 23, 9, 0).getTime()
+const MINUTE = 60_000
 const cleanups: (() => void)[] = []
-afterEach(() => cleanups.splice(0).forEach((clean) => clean()))
+beforeAll(() => import("@/views/settings").then(() => {}), 60_000)
+beforeEach(() => { vi.useFakeTimers({ now: AT }) })
+afterEach(() => {
+  cleanups.splice(0).forEach((clean) => clean())
+  act(() => openDetail(null))
+  localStorage.clear()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
-function mount(status: WhoopStatus) {
-  let receive: (message: Inbound) => void = () => {}
+function Day() {
+  const detail = useDetail()
+  return <><WhoopDay /><WhoopCard container={document.body} open={detail?.kind === "whoop"} /></>
+}
+
+function mount(node: ReactNode, status?: WhoopStatus, features = ["whoop"]) {
   const sent: Outbound[] = []
-  const client = new RemyClient({ subscribe: (push) => { receive = push; return () => {} }, send: (request) => sent.push(request) })
+  let receive: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (l) => { receive = l; return () => {} } })
+  const push = (m: object) => act(async () => receive(m as Inbound))
+  const of = <T extends Outbound["type"]>(type: T) => sent.filter((m): m is Extract<Outbound, { type: T }> => m.type === type)
+  const last = (type: WhoopOut["type"]) => of(type).at(-1) as WhoopOut
+  const reply = (type: WhoopOut["type"], message: object) => push({ ...message, id: last(type).id })
   client.start()
   receive({ type: "settings", settings: { epoch: "first", hotkey: "", apps: [] } })
+  receive({ type: "features", types: features })
   receive({ type: "connection", state: "online" })
-  const element = document.createElement("div")
-  document.body.append(element)
-  const root = createRoot(element)
-  const requests: string[] = []
-  const answers = new Map<number, (value: WhoopLatest) => void>()
-  function show(key: string, state = status) {
-    const link = {
-      account: "first", status: state,
-      connect: () => requests.push("connect"),
-      disconnect: () => requests.push("disconnect"),
-      latest: () => new Promise<WhoopLatest>((resolve) => answers.set(requests.push("latest"), resolve)),
-    }
-    act(() => root.render(<RemyProvider client={client}><Whoop key={key} link={link} /></RemyProvider>))
-  }
-  show("first")
-  cleanups.push(() => { act(() => root.unmount()); client.dispose(); element.remove() })
-  const click = (text: string) => {
-    const button = Array.from(element.querySelectorAll("button")).find((el) => el.textContent === text)!
-    act(() => button.click())
-    return requests.length
-  }
-  const push = async (message: Inbound) => { await act(async () => receive(message)) }
-  const answer = async (id: number, value: WhoopLatest) => { await act(async () => answers.get(id)!(value)) }
-  return { client, sent, show, click, push, element, requests, answer }
+  if (status) receive({ type: "whoop", id: last("whoop.status").id, ...status })
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  act(() => root.render(<MotionConfig reducedMotion="always"><TooltipProvider><RemyProvider client={client}>{node}</RemyProvider></TooltipProvider></MotionConfig>))
+  const unmount = () => act(() => root.unmount())
+  cleanups.push(() => { unmount(); el.remove(); client.dispose() })
+  const find = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].filter((b) => b.textContent?.trim() === name || b.getAttribute("aria-label") === name).at(-1)
+  const click = (name: string) => act(async () => {
+    expect(find(name), `Missing ${name}: ${document.body.textContent}`).toBeDefined()
+    find(name)!.click()
+  })
+  return { client, sent, of, last, push, reply, unmount, find, click, line: () => document.querySelector(".day-whoop")?.textContent ?? undefined, text: () => document.body.textContent! }
+}
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const day = (reading: WhoopReading) => ({ type: "whoop.day", ...reading })
+const night = whoopReading("connected", AT)
+
+it("asks nothing and shows nothing while the server doesn't offer WHOOP", async () => {
+  const home = mount(<><Day /><SettingsView section="apps" /></>, undefined, [])
+  await wait(MINUTE)
+  expect(home.sent.filter((m) => m.type.startsWith("whoop"))).toEqual([])
+  expect(home.text()).not.toMatch(/whoop/i)
+})
+
+it("shows last night in one line and the rest in its card", async () => {
+  const home = mount(<Day />, { state: "connected" })
+  expect(document.querySelector('.day-whoop[role="status"]')).not.toBeNull()
+  await home.reply("whoop.day", day(night))
+  expect(home.line()).toBe("7h 18m asleep · 71% recoveryWHOOP")
+  await home.click("WHOOP: 7h 18m asleep, 71% recovery")
+  for (const part of ["WHOOP · 11:01 PM – 6:52 AM", "3h 51m", "1h 28m", "1h 59m", "33m", "86%", "58 ms", "54 bpm"]) expect(home.text()).toContain(part)
+})
+
+it("tells the time on the clock where he slept, not the Mac's", async () => {
+  const home = mount(<Day />, { state: "connected" })
+  const end = Date.UTC(2026, 11, 23, 5, 30)
+  const sleep = { state: "scored" as const, start: end - 420 * MINUTE, end, offset: 540, asleep: 400 }
+  await home.reply("whoop.day", day({ state: "ok", sleep, recovery: { state: "none" } }))
+  await home.click("WHOOP: 6h 40m asleep")
+  expect(home.text()).toContain("7:30 AM – 2:30 PM")
+  expect(home.text()).toContain("None yet")
+})
+
+it.each<[string, string]>([
+  ["unscored", "Sleep not scored yetWHOOP"], ["unscorable", "Sleep not scoredWHOOP"], ["norecovery", "7h 18m asleepWHOOP"],
+  ["none", "No sleep from last nightWHOOP"], ["unavailable", "Couldn't load WHOOP"],
+])("says so when WHOOP's answer is %s, with no made-up number", async (scene, line) => {
+  const home = mount(<Day />, { state: "connected" })
+  await home.reply("whoop.day", day(whoopReading(scene, AT)))
+  expect(home.line()).toBe(line)
+  expect(home.text()).not.toMatch(/undefined|NaN|0%/)
+})
+
+it("keeps no reading once nothing shows it, and none in the rest of Home or on the Mac", async () => {
+  const home = mount(<Day />, { state: "connected" })
+  const sent = home.sent.length
+  await home.reply("whoop.day", day(night))
+  await wait(2 * MINUTE)
+  expect(home.client.whoop.snapshot().reading).toEqual(night)
+  for (const elsewhere of [home.client.state, home.sent.slice(sent), { ...localStorage }]) expect(JSON.stringify(elsewhere)).not.toMatch(/asleep|438|recovery/)
+  home.unmount()
+  expect(home.client.whoop.snapshot().reading).toBeNull()
+  await wait(60 * MINUTE)
+  expect(home.of("whoop.day")).toHaveLength(1)
+})
+
+it("drops the reading while the window is hidden and asks again when it's back", async () => {
+  const home = mount(<Day />, { state: "connected" })
+  await home.reply("whoop.day", day(night))
+  const show = (visible: boolean) => act(async () => { window.dispatchEvent(new CustomEvent("remy:window", { detail: { key: visible, visible } })) })
+  await show(false)
+  expect(home.client.whoop.snapshot().reading).toBeNull()
+  await show(true)
+  expect(home.of("whoop.day")).toHaveLength(2)
+  await home.reply("whoop.day", day(night))
+  expect(home.line()).toContain("7h 18m asleep")
+})
+
+it("asks again after half an hour, sooner while WHOOP is still scoring, and no sooner than WHOOP allows", async () => {
+  const home = mount(<Day />, { state: "connected" })
+  await home.reply("whoop.day", day(whoopReading("unscored", AT)))
+  await wait(5 * MINUTE)
+  expect(home.of("whoop.day")).toHaveLength(2)
+  await home.reply("whoop.day", day({ state: "unavailable", retry_after: 1200 }))
+  await wait(19 * MINUTE)
+  expect(home.of("whoop.day")).toHaveLength(2)
+  await wait(MINUTE)
+  expect(home.of("whoop.day")).toHaveLength(3)
+  await home.reply("whoop.day", day(night))
+  await wait(29 * MINUTE)
+  expect(home.of("whoop.day")).toHaveLength(3)
+  await wait(MINUTE)
+  expect(home.of("whoop.day")).toHaveLength(4)
+})
+
+it("ignores a reading that comes after a drop or for another account", async () => {
+  const home = mount(<Day />, { state: "connected" })
+  const { id } = home.last("whoop.day")
+  await home.push({ type: "connection", state: "offline" })
+  await home.push({ ...day(night), id })
+  expect(home.line()).toBeUndefined()
+  await home.push({ type: "connection", state: "online" })
+  const next = home.last("whoop.day").id
+  expect(next).not.toBe(id)
+  await home.push({ type: "settings", settings: { epoch: "second", hotkey: "", apps: [] } })
+  await home.push({ ...day(night), id: next })
+  expect(home.client.whoop.snapshot().reading).toBeNull()
+  expect(home.text()).not.toContain("7h 18m")
+})
+
+it("connects from Settings: opens WHOOP in his browser, and the server says when it's done", async () => {
+  const home = mount(<SettingsView section="apps" />, { state: "signed_out" })
+  await home.click("Connect")
+  await home.reply("whoop.connect", { type: "whoop.connect", url: "https://brain.example/v1/whoop/start?ticket=t" })
+  expect(home.of("open").at(-1)!.target).toBe("https://brain.example/v1/whoop/start?ticket=t")
+  expect(home.text()).toContain("Continue in your browser")
+  await home.push({ type: "whoop", state: "connected" })
+  expect(home.text()).toContain("WHOOPConnectedDisconnect")
+})
+
+it("goes back to Connect when the sign-in page can't be opened or its link runs out", async () => {
+  const home = mount(<SettingsView section="apps" />, { state: "signed_out" })
+  await home.click("Connect")
+  await wait(15_000)
+  expect(home.text()).toContain("Couldn't open WHOOP's sign-in. Try again.")
+  await home.click("Connect")
+  await home.reply("whoop.connect", { type: "whoop.connect", url: "https://brain.example/v1/whoop/start?ticket=t" })
+  await wait(10 * MINUTE)
+  expect(home.text()).toContain("Not connected")
+  expect(home.find("Connect")).toBeDefined()
+})
+
+it("says what the server is missing and opens the setup page", async () => {
+  const home = mount(<SettingsView section="apps" />, { state: "needs_setup", missing: ["WHOOP_CLIENT_SECRET"] })
+  expect(home.text()).toContain("Remy's server needs your WHOOP Client Secret")
+  expect(document.querySelector("input")).toBeNull()
+  await home.click("How to set up")
+  expect(home.of("open").at(-1)!.target).toBe(WHOOP_GUIDE)
+})
+
+const disconnect = async (home: ReturnType<typeof mount>) => {
+  await home.click("Disconnect")
+  await home.click("Disconnect")
 }
 
-const sample = { ended: 1775218621689, sleep: 435, light: 240, deep: 65, rem: 130, performance: 88, recovery: 82, hrvMs: 64.3, restingBpm: 47 }
-const privateDetails = /82%|7h 15m|64\.3 ms|47 bpm|88%|4h|1h 5m|2h 10m/
-
-function setupGuide(next?: () => void) {
-  const root = createRoot(document.createElement("div"))
-  act(() => root.render(<WhoopSetup host="mira.example" close={() => {}} next={next} />))
-  cleanups.push(() => { act(() => root.unmount()); vi.restoreAllMocks() })
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-  const click = async (name: string) => {
-    const button = Array.from(dialog.querySelectorAll("button")).find(item => item.textContent?.trim() === name)!
-    await act(async () => button.click())
-  }
-  return { dialog, click }
-}
-
-it("guides OAuth without a credential field or shared callback and copies only setup information", async () => {
-  const next = vi.fn()
-  const { dialog, click } = setupGuide(next)
-  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined)
-  expect(dialog.textContent).toContain("https://mira.example/oauth/whoop/callback")
-  expect(dialog.textContent).toContain("Permission for Remy is still unconfirmed")
-  expect(dialog.querySelector("input, textarea, form, a[href]")).toBeNull()
-  await click("Copy read scopes")
-  await click("Copy callback path")
-  await click("Copy setup guide")
-  const [scopes, path, guide] = copy.mock.calls.map(([value]) => value)
-  expect(scopes).toBe("read:sleep read:recovery")
-  expect(path).toBe("/oauth/whoop/callback")
-  expect(guide).toContain("https://developer-dashboard.whoop.com/apps/create")
-  expect(guide).not.toMatch(/workers\.dev|client_secret=|access_token=|read:cycles|read:workout|mira\.example/)
-  await click("Your server")
-  expect(dialog.textContent).toContain("Keep credentials on the server")
-  expect(dialog.querySelector("input, textarea, form, a[href]")).toBeNull()
-  expect(next).not.toHaveBeenCalled()
-  await click("Simulate sign-in")
-  expect(next).toHaveBeenCalledOnce()
+it("says WHOOP confirmed a disconnect only when it did", async () => {
+  const home = mount(<SettingsView section="apps" />, { state: "connected" })
+  await disconnect(home)
+  await home.push({ type: "whoop", state: "unconfirmed" })
+  await home.reply("whoop.disconnect", { type: "whoop", state: "unconfirmed" })
+  expect(home.text()).toContain("Disconnected here · WHOOP hasn't confirmed it yet")
+  await home.push({ type: "whoop", state: "signed_out" })
+  expect(home.text()).toContain("Disconnected · WHOOP confirmed it")
 })
 
-it("falls back to selectable text and cannot link from the read-only guide", async () => {
-  const { dialog, click } = setupGuide()
-  vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("Clipboard unavailable"))
-  await click("Copy callback path")
-  expect(dialog.querySelector("pre")?.textContent).toBe("/oauth/whoop/callback")
-  expect(dialog.textContent).not.toContain("Copied")
-  await click("Your server")
-  expect(dialog.textContent).not.toContain("Simulate sign-in")
-  await click("Back")
-  expect(dialog.textContent).toContain("Use your own WHOOP app")
+it("claims no confirmation for a sign-in that had already ended or that he removed himself", async () => {
+  const ended = mount(<SettingsView section="apps" />, { state: "expired" })
+  await disconnect(ended)
+  await ended.push({ type: "whoop", state: "signed_out" })
+  await ended.reply("whoop.disconnect", { type: "whoop", state: "signed_out" })
+  expect(ended.text()).toContain("Not connected")
+  cleanups.splice(0).forEach((clean) => clean())
+  const lost = mount(<SettingsView section="apps" />, { state: "unconfirmed", lost: true })
+  expect(lost.text()).toContain("Remove Remy in WHOOP's app to finish")
+  await lost.click("I removed it")
+  expect(lost.last("whoop.disconnect")).toMatchObject({ removed: true })
+  await lost.reply("whoop.disconnect", { type: "whoop", state: "signed_out" })
+  expect(lost.text()).toContain("Not connected")
 })
 
-it("keeps personal setup separate and never opens the old shared handoff, even after a click", async () => {
-  const { client, sent, element, push, click, requests, show } = mount("setup")
-  expect(element.textContent).toContain("Use your own developer app")
-  expect(element.querySelector("input,textarea")).toBeNull()
-  const url = "https://remy-brain.gokayakusa.workers.dev/v1/apps/whoop/start?ticket=" + "x".repeat(43)
-  const legacy = { type: "apps.whoop", id: "not-a-click", status: "pending", url } as unknown as Inbound
-  await push(legacy)
-  expect(requests).toEqual([])
-  click("Set up")
-  expect(requests).toEqual(["connect"])
-  await push(legacy)
-  expect(sent.some((message) => message.type === "open")).toBe(false)
-  expect(JSON.stringify(client.state)).not.toContain("ticket=")
-  show("first", "denied")
-  expect(element.textContent).toContain("Permission declined")
-  expect(element.textContent).not.toContain("View latest")
+it("doesn't call a disconnect done when the connection dropped first", async () => {
+  const home = mount(<SettingsView section="apps" />, { state: "connected" })
+  await disconnect(home)
+  await home.push({ type: "connection", state: "offline" })
+  expect(home.text()).toContain("The connection dropped before Remy confirmed that.")
+  expect(home.text()).not.toMatch(/Disconnected/)
 })
 
-it("keeps a requested readout out of client and snapshot inputs, hides it on blur and never restores it on reopen", async () => {
-  const { client, sent, element, push, click, show, answer, requests } = mount("connected")
-  expect(requests).toEqual([])
-  expect(element.textContent).not.toMatch(privateDetails)
-  const id = click("View latest")
-  expect(requests).toEqual(["latest"])
-  await push({ type: "apps.whoop", id: "unrelated", status: "connected", latest: sample } as unknown as Inbound)
-  expect(element.textContent).not.toMatch(privateDetails)
-  await answer(id, sample)
-  expect(element.textContent).toContain("7h 15m")
-  expect(element.textContent).toContain("82%")
-  for (const label of ["Light", "4h", "Deep", "1h 5m", "REM", "2h 10m", "88%", "64.3 ms", "47 bpm"]) expect(element.textContent).toContain(label)
-  const details = element.querySelector('[aria-label="Latest WHOOP readings"]')!
-  expect(details.closest('[role="status"], [role="alert"], [aria-live]')).toBeNull()
-  expect(element.querySelector('[aria-expanded="true"]')?.getAttribute("aria-controls")).toBe(details.id)
-  expect(client.state.apps).toEqual([])
-  const stored = /1775218621689|"sleep":435|"recovery":82|"hrvMs"|"restingBpm"|"performance":88|"light":240|"deep":65|"rem":130/
-  expect(JSON.stringify(client.state)).not.toMatch(stored)
-  expect(JSON.stringify(localStorage)).not.toMatch(stored)
-  act(() => { window.dispatchEvent(new Event("blur")) })
-  expect(element.textContent).not.toMatch(privateDetails)
-  await answer(click("View latest"), sample)
-  expect(element.textContent).toContain("82%")
-  show("reopened")
-  expect(element.textContent).not.toMatch(privateDetails)
-  expect(requests).toEqual(["latest", "latest"])
-  expect(JSON.stringify(sent)).not.toMatch(/whoop/i)
+it("offers the way back in when WHOOP signed him out, and shows no old numbers", async () => {
+  const home = mount(<Day />, { state: "connected" })
+  await home.reply("whoop.day", day(night))
+  await home.push({ type: "whoop", state: "expired" })
+  expect(home.line()).toBe("WHOOP signed out")
+  expect(home.text()).not.toContain("71%")
+  await home.click("WHOOP: WHOOP signed out")
+  await home.click("Reconnect")
+  expect(home.of("whoop.connect")).toHaveLength(1)
 })
 
-it("uses only actual stage shares, with an exact local end date and text alternatives for every segment", async () => {
-  const { element, answer, click } = mount("connected")
-  const ended = +new Date(2026, 11, 10, 7, 10)
-  const latest = { ended, sleep: 444, light: 240, deep: 84, rem: 120, performance: 88, recovery: 72, hrvMs: 64, restingBpm: 52 }
-  await answer(click("View latest"), latest)
-  expect(element.querySelector("time")?.dateTime).toBe(new Date(ended).toISOString())
-  for (const value of ["7h 24m", "4h", "1h 24m", "2h", "72%", "64 ms", "52 bpm", "88%"]) expect(element.textContent).toContain(value)
-  const bars = element.querySelectorAll<HTMLElement>('[data-slot="sleep-stages"] > *')
-  expect(bars.length).toBe(3)
-  ;[240, 84, 120].forEach((minutes, index) => expect(parseFloat(bars[index].style.width)).toBeCloseTo(minutes / 444 * 100))
-  click("Hide")
-  expect(element.querySelector("time")).toBeNull()
-  expect(element.textContent).not.toMatch(/64 ms|52 bpm|72%|7h 24m|88%/)
-})
-
-it("clears the entire result on visibility changes and never reuses it while sharing", async () => {
-  const { element, answer, click } = mount("connected")
-  await answer(click("View latest"), sample)
-  expect(element.textContent).toContain("64.3 ms")
-  act(() => { document.dispatchEvent(new Event("visibilitychange")) })
-  expect(element.textContent).not.toMatch(privateDetails)
-  await answer(click("View latest"), "private")
-  expect(element.textContent).toContain("screen sharing")
-  expect(element.textContent).not.toMatch(privateDetails)
-  expect(element.querySelector("time")).toBeNull()
-})
-
-it("never fills gaps with estimated stages or presents a pending or absent result as a number", async () => {
-  const { element, answer, click } = mount("connected")
-  await answer(click("View latest"), { ended: sample.ended, sleep: "missing", light: 240, rem: 120, performance: 88, recovery: "unavailable" })
-  expect(element.querySelector('[data-slot="sleep-stages"]')).toBeNull()
-  expect(element.textContent).toContain("4h")
-  expect(element.textContent).toContain("2h")
-  expect(element.textContent).toContain("88%")
-  expect(element.textContent).toContain("Not available")
-  expect(element.textContent).toContain("Couldn’t load")
-  click("Hide")
-  await answer(click("View latest"), { ended: sample.ended, sleep: "pending", recovery: "unscorable" })
-  expect(element.textContent).toContain("Pending")
-  expect(element.textContent).toContain("Not scored")
-  expect(element.textContent).not.toMatch(/%| bpm| ms|[0-9]h /)
-  expect(element.querySelector('[data-slot="sleep-stages"]')).toBeNull()
-})
-
-it("drops late values after blur, connection loss and a different view taking focus", async () => {
-  const { element, push, click, show, answer } = mount("connected")
-  const late = click("View latest")
-  act(() => { window.dispatchEvent(new Event("blur")) })
-  await answer(late, sample)
-  expect(element.textContent).not.toMatch(privateDetails)
-  const closed = click("View latest")
-  show("new")
-  await answer(closed, sample)
-  expect(element.textContent).not.toMatch(privateDetails)
-  const prior = click("View latest")
-  await push({ type: "connection", state: "offline" })
-  expect(element.textContent).toBe("")
-  await push({ type: "connection", state: "online" })
-  await answer(prior, sample)
-  expect(element.querySelector("time")).toBeNull()
-  expect(element.textContent).not.toMatch(privateDetails)
-})
-
-it("clears numbers at disconnect and distinguishes pending revocation from success", async () => {
-  const { element, answer, click, requests, show } = mount("connected")
-  await answer(click("View latest"), sample)
-  click("Disconnect")
-  expect(requests.at(-1)).toBe("disconnect")
-  expect(element.textContent).not.toMatch(privateDetails)
-  show("first", "revoking")
-  expect(element.textContent).toContain("Revocation unconfirmed")
-  click("Retry disconnect")
-  expect(requests.at(-1)).toBe("disconnect")
-  show("first", "ready")
-  expect(element.textContent).toContain("Connect")
-  expect(element.textContent).not.toContain("View latest")
-})
-
-it("allows disconnect while reading and ignores a late connected response from that read", async () => {
-  const { click, answer, element, show } = mount("connected")
-  const read = click("View latest")
-  const remove = click("Disconnect")
-  expect(remove).not.toBe(read)
-  show("first", "ready")
-  await answer(read, sample)
-  expect(element.textContent).toContain("Connect")
-  expect(element.textContent).not.toMatch(privateDetails)
-})
-
-it("never gives a replacement account a reply to the previous account's request", async () => {
-  const { click, push, answer, element, client } = mount("connected")
-  await push({ type: "settings", settings: { epoch: "first", hotkey: "", apps: [] } })
-  const id = click("View latest")
-  await push({ type: "settings", settings: { epoch: "replacement", hotkey: "", apps: [] } })
-  await answer(id, sample)
-  expect("whoop" in client.state).toBe(false)
-  expect(element.textContent).toBe("")
+it("asks again when the server turns the question down, or says signed out while it's still connected", async () => {
+  const home = mount(<Day />)
+  await home.reply("whoop.status", { type: "error", error: "too_fast" })
+  const asked = home.of("whoop.status").length
+  await wait(MINUTE)
+  expect(home.of("whoop.status")).toHaveLength(asked + 1)
+  await home.reply("whoop.status", { type: "whoop", state: "connected" })
+  await home.reply("whoop.day", day({ state: "signed_out" }))
+  await home.reply("whoop.status", { type: "whoop", state: "connected" })
+  await wait(MINUTE)
+  await home.reply("whoop.day", day(night))
+  expect(home.line()).toContain("asleep")
 })

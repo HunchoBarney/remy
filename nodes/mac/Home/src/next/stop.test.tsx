@@ -219,13 +219,18 @@ async function cut(ids: string[], tasks: CodeThread[], { at = ids[0], confirms =
       { kind: "run", object: { ...row, id: "run-" + id, thread: id, agent: "remy", title: "Task " + id, state, runner: "dev_mac", access: "write", root: "run-" + id, depth: 0, sent: true, started_at: 1 } },
     ]),
   ]
+  let heard = 1, missed: unknown[] = []
+  const news = (runs: Record<string, object>) => {
+    heard++
+    return changes.filter((c) => c.kind === "run" && c.object.id.slice(4) in runs).map((c) => Object.assign(c, { object: { ...c.object, revision: heard, ...runs[c.object.id.slice(4)] } }))
+  }
   const listeners = new Set<(message: Inbound) => void>()
   const push = (message: unknown) => listeners.forEach((l) => l(message as Inbound))
   const bridge: Bridge = {
     subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
     send: (raw: Outbound) => {
       const { id, type, query } = raw as unknown as { id: string; type: string; query?: { op: string } }
-      if (type.startsWith("core.") && type !== "core.change") queueMicrotask(() => push({ type: "core", id, revision: 1, changes: query?.op === "open" ? changes : [], events: [] }))
+      if (type.startsWith("core.") && type !== "core.change") queueMicrotask(() => push({ type: "core", id, revision: heard, changes: query?.op === "open" ? changes : query?.op === "sync" ? missed : [], events: [] }))
     },
   }
   let now = tasks, revision = codeClient.getSnapshot().revision + 1
@@ -249,7 +254,14 @@ async function cut(ids: string[], tasks: CodeThread[], { at = ids[0], confirms =
   if (!online) await drop()
   const { el, find } = view!
   return {
-    drop, click: view!.click,
+    drop, click: view!.click, text: () => el.textContent!,
+    /** The servers say this of the runs of these tasks. */
+    tell: (runs: Record<string, object>) => act(async () => { const changes = news(runs); push({ type: "core.changed", revision: heard, changes, events: [] }) }),
+    /** The link is back, and with it what the servers say of the runs of these tasks. */
+    back: async (runs: Record<string, object>) => {
+      missed = news(runs)
+      await act(async () => { push({ type: "connection", state: "online" }); push({ type: "features", types: [CORE] }) })
+    },
     /** What still says that work is going on. */
     going: () => ({
       rows: ids.filter((id) => el.querySelector(`div[title="Task ${id}"] [aria-label=Working]`)),
@@ -273,6 +285,21 @@ it("shows a task as stopped everywhere once this Mac stopped it, and as before o
   expect(going()).toEqual(none)
   await mac("running", "a")
   expect(going()).toEqual(all(["a"]))
+})
+
+it("shows a task it stopped as neither lost nor going when the link returns, and as going once the servers say so", async () => {
+  const { click, going, back, tell, text } = await cut(["a", "b"], [onMac("a")])
+  await click("Stop")
+  await until(() => expect(said()).toEqual(["Stopped “Task a”."]))
+  expect(going()).toMatchObject({ rows: ["b"], dot: true, thinking: false, stop: false })
+  await back({ a: { lost: true }, b: { lost: true } })
+  await until(() => expect(going().dot).toBe(false))
+  expect(going()).toMatchObject({ rows: ["b"], thinking: false, stop: false })
+  expect(text()).not.toContain("MacBook is offline")
+  await tell({ a: { lost: undefined } })
+  await until(() => expect(going()).toMatchObject({ rows: ["a", "b"], dot: true, thinking: true, stop: true }))
+  await tell({ a: { lost: true } })
+  await until(() => expect(text()).toContain("MacBook is offline"))
 })
 
 it("leaves a task as it was that this Mac couldn't confirm, and one that runs elsewhere", async () => {
