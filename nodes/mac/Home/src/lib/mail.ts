@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react"
 
-export { MAIL_CAPABILITY, MAIL_PAGE_SIZE, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "../../../../../brain/src/mail-contract"
+export { MAIL_CAPABILITY, MAIL_PAGE_SIZE, ONE_DRAFT, OVER_ERROR, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "../../../../../brain/src/mail-contract"
 export type {
   MailAccount, MailAddress, MailAnswer, MailChange, MailCompose, MailEventDraft, MailFile, MailHelp, MailLabel, MailMessage, MailOut,
   MailOutState, MailPage, MailRequest, MailRow, MailSort, MailTaskDraft, MailThread, MailUpload, MailView,

@@ -116,7 +116,7 @@ test("Home can't send the reply he has since rewritten in Mail, and sends the ne
   const done = await reply(NEW, { saved: (await row()).saved_reply.version });
   assert.deepEqual([done.sent, replies()], [[item], [NEW]]);
   assert.equal(mine.drafts.size, 0);
-  assert.deepEqual(said("mail.replied"), [{ type: "mail.replied", account: work, thread: "a", draft }]);
+  assert.deepEqual(said("mail.replied"), [{ type: "mail.replied", account: work, thread: "a", draft, key: "compose-1" }]);
   assert.equal((await row())?.saved_reply, undefined);
 });
 
@@ -128,11 +128,111 @@ test("a Home from before saved replies sends one only when it is what he saved",
   assert.deepEqual(replies(), [NEW]);
 });
 
-test("words he keeps on Home over the reply in Mail send, and that draft stays", async (t) => {
-  const { row, save, reply, replies, mine, said } = await both(t);
-  await save(NEW);
+test("the reply in Mail he turns down on Home is gone from Gmail and Mail once the other one goes", async (t) => {
+  const { row, save, reply, replies, mine, said, say, compose } = await both(t);
+  const draft = await save(NEW);
   await reply("Call me first.", { over: (await row()).saved_reply.version });
-  assert.deepEqual([replies(), mine.drafts.size, said("mail.replied")], [["Call me first."], 1, [{ type: "mail.replied", account: work, thread: "a" }]]);
+  assert.deepEqual([replies(), mine.drafts.size, said("mail.replied")], [["Call me first."], 0, [{ type: "mail.replied", account: work, thread: "a", draft, key: "compose-1" }]]);
+  assert.match((await say({ type: "mail.send", compose: compose(NEW, { draft }), hold: 0 })).error, /another reply/);
+  assert.match((await say({ type: "mail.draft.save", compose: compose(NEW, { draft }) })).error, /another reply/);
+  assert.deepEqual([(await say({ type: "mail.outbox", writing: ["compose-1", draft, "compose-9"] })).over, replies(), mine.drafts.size], [["compose-1", draft], ["Call me first."], 0]);
+});
+
+test("a draft he turned down stays hidden and can't be sent while Gmail won't delete it, and goes when it will", async (t) => {
+  const { row, save, reply, mine, say, compose, composio, settle } = await both(t);
+  const draft = await save(NEW);
+  composio.fault = (tool) => tool === "GMAIL_DELETE_DRAFT" ? { status: 500 } : undefined;
+  await reply("Call me first.", { over: (await row()).saved_reply.version });
+  const read = async () => (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+  const before = await read();
+  assert.deepEqual([mine.drafts.size, before.messages.some((one: any) => one.draft !== undefined), before.labels.includes("DRAFT"), before.saved], [1, false, false, undefined]);
+  assert.match((await say({ type: "mail.send", compose: compose(NEW, { draft }), hold: 0 })).error, /another reply/);
+  composio.fault = undefined;
+  await read();
+  await settle();
+  assert.equal(mine.drafts.size, 0);
+});
+
+test("what he writes after turning a draft down is a new draft", async (t) => {
+  const { row, save, reply, mine } = await both(t);
+  const draft = await save(NEW);
+  await reply("Call me first.", { over: (await row()).saved_reply.version });
+  const next = await save("One more thing.", { draft });
+  assert.notEqual(next, draft);
+  assert.deepEqual([[...mine.drafts.keys()], (await row())?.draft], [[next], "One more thing."]);
+});
+
+test("a draft he turned down keeps the words he has since changed in Gmail, and one with files stays", async (t) => {
+  const changed = await both(t);
+  const draft = await changed.save(NEW);
+  const over = (await changed.row()).saved_reply.version;
+  changed.mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: `${NEW} Really.`, thread_id: "a", recipient_email: "dana@acme.example" });
+  await changed.reply("Call me first.", { over });
+  assert.deepEqual([changed.mine.drafts.size, changed.said("mail.replied")[0].draft], [1, undefined]);
+  const filed = await both(t);
+  const kept = await filed.save(NEW, { files: [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 1 }] });
+  await filed.reply("Call me first.", { over: (await filed.row()).saved_reply.version });
+  assert.equal(filed.mine.drafts.size, 1);
+  const shown = (await filed.say({ type: "mail.thread", account: work, thread: "a" })).thread.messages.find((one: any) => one.draft !== undefined);
+  assert.equal(shown?.draft, kept);
+});
+
+test("a save that builds on an older version is refused with the newer words, and the next one replaces them", async (t) => {
+  const { row, say, compose, mine } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  assert.equal(first.version, (await row()).saved_reply.version);
+  const refused = await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2" }), base: 0 });
+  assert.deepEqual([refused.changed, refused.draft], [{ version: first.version, text: OLD }, first.draft]);
+  assert.equal((await row()).draft, OLD);
+  const chosen = await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2" }), base: first.version });
+  assert.deepEqual([chosen.draft, chosen.changed, mine.drafts.size, (await row()).draft], [first.draft, undefined, 1, NEW]);
+});
+
+test("a reply he picks over one written in Gmail replaces it", async (t) => {
+  const { say, compose, mine } = await both(t);
+  mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: "Written in Gmail" });
+  const { saved } = (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+  const refused = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  assert.deepEqual([refused.changed, mine.drafts.size], [{ version: saved }, 1]);
+  await say({ type: "mail.draft.save", compose: compose(NEW), base: saved });
+  assert.deepEqual(mine.messages.filter((one) => one.labels.includes("DRAFT")).map((one) => one.text), [NEW]);
+});
+
+test("what Home sent of the message open in Mail can't go from Mail as well, whatever it says by then", async (t) => {
+  const { row, save, say, compose, replies, mine } = await both(t);
+  await save(NEW);
+  await say({ type: "feed.send", replies: [{ item: (await row()).id, text: NEW, saved: (await row()).saved_reply.version, key: "compose-1" }] });
+  assert.deepEqual((await say({ type: "mail.outbox", keys: ["compose-1", "compose-2"] })).spent, ["compose-1"]);
+  await say({ type: "mail.send", compose: compose(`${NEW} And more.`), hold: 0 });
+  assert.deepEqual([replies(), mine.messages.filter((one) => one.labels.includes("SENT")).length], [[NEW], 1]);
+});
+
+test("a reply that went from Chat takes the same words, and an agent's draft, with it, and leaves another he began", async (t) => {
+  const chat = (text: string) => ({ tool: "GMAIL_REPLY_TO_THREAD", account: { app: "gmail", id: "ca_work" }, arguments: { thread_id: "a", recipient_email: "dana@acme.example", message_body: text } });
+  for (const [text, left] of [[NEW, 0], ["Call me first.", 1]] as const) {
+    const { save, inside, mine, settle, said, row } = await both(t);
+    await save(NEW);
+    await inside.mailSentBy("owner", chat(text));
+    await settle();
+    assert.deepEqual([mine.drafts.size, said("mail.replied").length, (await row()).draft], [left, 1 - left, left ? NEW : OLD]);
+  }
+  const { inside, mine, settle, compose, row } = await both(t);
+  await inside.mailDeskFor("owner").saveForAgent(work, compose(NEW), []);
+  assert.deepEqual([mine.drafts.size, (await row()).draft], [1, NEW]);
+  await inside.mailSentBy("owner", chat("Call me first."));
+  await settle();
+  assert.equal(mine.drafts.size, 0);
+});
+
+test("an agent's draft is the conversation's one draft, and never takes the place of his own", async (t) => {
+  const { inside, mine, save, row, compose } = await both(t);
+  const desk = inside.mailDeskFor("owner");
+  await desk.saveForAgent(work, compose(OLD, { key: "one" }), []);
+  await desk.saveForAgent(work, compose(NEW, { key: "two" }), [OLD]);
+  assert.deepEqual([mine.drafts.size, (await row()).draft], [1, NEW]);
+  await save("Mine.", { draft: [...mine.drafts.keys()][0] });
+  await assert.rejects(desk.saveForAgent(work, compose(OLD, { key: "three" }), ["Mine."]), /already begun/);
+  assert.deepEqual([mine.drafts.size, (await row()).draft], [1, "Mine."]);
 });
 
 test("while Mail is saving, the older reply can't go from Home", async (t) => {
@@ -311,12 +411,12 @@ test("what he saves while Home deletes the draft it sent goes in a new one", asy
   assert.deepEqual([[...mine.drafts.keys()], mine.messages.find((one) => one.labels.includes("DRAFT"))?.text], [[newer], NEW]);
 });
 
-test("Mail hears its draft is gone only when Gmail deleted it", async (t) => {
+test("Mail hears the draft Home sent is over, also when Gmail won't delete it", async (t) => {
   const { save, row, reply, mine, composio, said } = await both(t);
   await save(NEW);
   composio.fault = (tool) => tool === "GMAIL_DELETE_DRAFT" ? { status: 400 } : undefined;
   await reply(NEW, { saved: (await row()).saved_reply.version });
-  assert.deepEqual([mine.drafts.size, said("mail.replied")], [1, [{ type: "mail.replied", account: work, thread: "a" }]]);
+  assert.deepEqual([mine.drafts.size, said("mail.replied")], [1, [{ type: "mail.replied", account: work, thread: "a", draft: [...mine.drafts.keys()][0], key: "compose-1" }]]);
 });
 
 test("one reply sent from both screens goes once", async (t) => {
@@ -509,7 +609,7 @@ test("a draft given someone else or a file in Gmail stays when Home sends the wo
   assert.deepEqual([mine.drafts.size, said("mail.replied")[0].draft], [1, undefined]);
 });
 
-test("what he keeps on Home over a reply leaves its draft, also when an earlier send of that one was unclear", async (t) => {
+test("what he keeps on Home over a reply takes its draft, also when an earlier send of that one was unclear", async (t) => {
   const { save, row, reply, mine, composio, out } = await both(t);
   await save(NEW);
   const saved = (await row()).saved_reply.version;
@@ -519,7 +619,7 @@ test("what he keeps on Home over a reply leaves its draft, also when an earlier 
   assert.ok((await reply("Call me instead", { over: saved })).failed[0].maybe_sent);
   composio.fault = undefined;
   assert.equal((await reply("Call me instead", { over: saved })).sent.length, 1);
-  assert.deepEqual([out(), mine.drafts.size], [["Call me instead"], 1]);
+  assert.deepEqual([out(), mine.drafts.size], [["Call me instead"], 0]);
 });
 
 test("a Home from before saved replies can't send one he has since changed in Gmail, but can answer beside a draft begun there", async (t) => {
@@ -705,4 +805,122 @@ test("a late press from Mail that couldn't be checked is checked again when he r
     await mailed();
     assert.deepEqual(out(), [OLD]);
   }
+});
+
+test("a draft he discards in one window goes from the others", async (t) => {
+  const { save, say, said, compose } = await both(t);
+  const draft = await save(OLD);
+  await say({ type: "mail.draft.discard", draft, account: work });
+  assert.deepEqual(said("mail.replied").at(-1), { type: "mail.replied", account: work, thread: "a", draft, key: "compose-1" });
+  assert.equal((await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2" }), base: 0 })).type, "mail.draft");
+});
+
+test("Home sends what he wrote although Gmail never took it as a draft", async (t) => {
+  const { save, row, say, item, composio, replies } = await both(t);
+  const send = async (seen: Record<string, unknown>) => (await say({ type: "feed.send", replies: [{ item, text: NEW, ...seen }] }));
+  composio.fault = (tool) => /DRAFT/.test(tool) ? { status: 400 } : undefined;
+  await save(NEW);
+  composio.fault = undefined;
+  const { version } = (await row()).saved_reply;
+  assert.deepEqual((await send({ saved: version, edited: true, key: "compose-9" })).sent, []);
+  assert.deepEqual((await send({ saved: version, edited: true, key: "compose-1" })).sent, [item]);
+  assert.deepEqual(replies(), [NEW]);
+});
+
+const draftsOf = (mine: FakeMailbox) => mine.messages.filter((one) => one.labels.includes("DRAFT")).map((one) => one.text).sort();
+
+test("a reply Home couldn't show him stays when an older Home sends another without asking", async (t) => {
+  const { save, row, reply, replies, mine } = await both(t);
+  await save(NEW, { cc: ["bob@acme.example"] });
+  const { draft, saved_reply } = await row();
+  assert.equal(draft, undefined);
+  await reply("Call me first.", { over: saved_reply.version });
+  assert.deepEqual([replies(), draftsOf(mine)], [["Call me first."], [NEW]]);
+});
+
+test("of the drafts he wrote in Gmail, only a single one to the same person goes when he keeps another", async (t) => {
+  for (const [others, left] of [[["dana@acme.example"], []], [["lawyer@law.example"], ["Draft 0"]], [["dana@acme.example", "lawyer@law.example"], ["Draft 0", "Draft 1"]]]) {
+    const { row, say, compose, mine, settle } = await both(t);
+    others.forEach((recipient_email, i) => mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email, body: `Draft ${i}` }));
+    await say({ type: "mail.thread", account: work, thread: "a" });
+    await say({ type: "mail.draft.save", compose: compose(NEW), base: (await row()).saved_reply.version });
+    await settle();
+    assert.deepEqual(draftsOf(mine), [...left, NEW].sort());
+  }
+});
+
+test("a reply that may have gone isn't sent again from her next email, also once he has changed it and changed it back", async (t) => {
+  for (const between of [[], ["Something else", NEW]]) {
+    const { save, row, say, composio, asksAgain, replies, item } = await both(t);
+    await save(NEW);
+    composio.fault = unclear("lost");
+    const send = async (id: string, text: string) => say({ type: "feed.send", replies: [{ item: id, text, key: "compose-1", over: (await row())?.saved_reply?.version, seen: [] }] });
+    assert.ok((await send(item, NEW)).failed[0].maybe_sent);
+    composio.fault = undefined;
+    for (const text of between) await save(text);
+    const next = await asksAgain(Date.now());
+    assert.ok((await send(next.id, NEW)).failed[0].maybe_sent);
+    assert.deepEqual(replies(), [NEW]);
+    assert.deepEqual((await send(next.id, "Yes, still sure.")).sent, [next.id]);
+  }
+});
+
+test("the reply he turned down goes from Gmail although saving the one he kept failed at first", async (t) => {
+  const { say, compose, mine, composio, settle, row } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  composio.fault = (tool) => /CREATE_EMAIL_DRAFT|UPDATE_DRAFT/.test(tool) ? { status: 500 } : undefined;
+  const keep = { type: "mail.draft.save", compose: compose(NEW, { key: "compose-2" }), base: first.version };
+  assert.equal((await say(keep)).type, "error");
+  const { draft, saved_reply } = await row();
+  assert.deepEqual([draft, saved_reply.version, saved_reply.key], [OLD, first.version, "compose-1"]);
+  composio.fault = undefined;
+  assert.equal((await say(keep)).type, "mail.draft");
+  await settle();
+  assert.deepEqual(draftsOf(mine), [NEW]);
+});
+
+test("a draft he discarded can't be sent or saved from a window that was away", async (t) => {
+  const { save, say, compose, mine } = await both(t);
+  const draft = await save(NEW);
+  await say({ type: "mail.draft.discard", account: work, draft });
+  assert.deepEqual((await say({ type: "mail.outbox", writing: ["compose-1", draft] })).over, ["compose-1", draft]);
+  for (const type of ["mail.send", "mail.draft.save"]) assert.match((await say({ type, compose: compose(NEW, { draft }), hold: 0 })).error, /You discarded this reply/);
+  assert.equal((await say({ type: "mail.draft.save", compose: compose("Something else", { draft }) })).type, "mail.draft");
+  assert.deepEqual(draftsOf(mine), ["Something else"]);
+});
+
+test("a message on its way can be sent again although the draft it was saved in was thrown away", async (t) => {
+  const { save, say, compose, composio, sent, out, mailed } = await both(t);
+  const draft = await save(NEW);
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+  await say({ type: "mail.send", compose: compose(NEW), hold: 0 });
+  await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((it: any) => it.state === "failed")));
+  await say({ type: "mail.draft.discard", account: work, draft });
+  composio.fault = undefined;
+  await say({ type: "mail.send", compose: compose(NEW), hold: 0 });
+  await mailed();
+  assert.deepEqual(out(), [NEW]);
+});
+
+test("sending an older copy leaves the newer words another window saved in the same draft", async (t) => {
+  const { say, compose, mine, settle, mailed, said, out } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const newer = await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2", draft: first.draft }), base: first.version });
+  await say({ type: "mail.send", compose: compose(OLD, { draft: first.draft, base: first.version }), hold: 0 });
+  await mailed();
+  await settle();
+  assert.deepEqual([out(), draftsOf(mine), said("mail.replied")], [[OLD], [NEW], []]);
+  await say({ type: "mail.send", compose: compose("And one more thing", { key: "compose-3", draft: first.draft, base: newer.version }), hold: 0 });
+  await mailed("compose-3");
+  await settle();
+  assert.deepEqual(draftsOf(mine), []);
+});
+
+test("a reply he turned down doesn't go from a Home that hasn't heard", async (t) => {
+  const { save, row, reply, say, replies, asksAgain } = await both(t);
+  await save(NEW);
+  await reply("Call me first.", { over: (await row()).saved_reply.version });
+  const next = await asksAgain(Date.now());
+  assert.match((await say({ type: "feed.send", replies: [{ item: next.id, text: NEW, seen: [], key: "compose-1" }] })).failed[0].error, /another reply/);
+  assert.deepEqual(replies(), ["Call me first."]);
 });

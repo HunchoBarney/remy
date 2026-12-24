@@ -738,6 +738,27 @@ describe("writing", () => {
     expect(t.desk.snapshot().composers).toEqual({})
   })
 
+  it("saves an email he closed offline once the connection is back, and lists it in Drafts", async () => {
+    const t = setup(["work"])
+    await vi.advanceTimersByTimeAsync(500)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "work", address: "me@example.com", labels: [] }] })
+    t.page(t.last("mail.list").id, "work", [], 0)
+    await flush()
+    const key = t.desk.write({ to: "ana@example.com", subject: "Lunch", text: "Are you free on Friday?" })!
+    t.sync({ connection: "offline" })
+    t.desk.close(key)
+    await flush()
+    expect(t.count("mail.draft.save")).toBe(0)
+    t.sync({ connection: "online" })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(t.count("mail.draft.save")).toBe(1)
+    expect(t.last("mail.draft.save").compose).toMatchObject({ to: ["ana@example.com"], text: "Are you free on Friday?" })
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    expect(t.desk.snapshot().composers).toEqual({})
+    expect(t.last("mail.list").view).toEqual({ label: "DRAFT" })
+  })
+
   it("throws an empty reply away without saving it", async () => {
     const t = await reply()
     t.desk.close(t.key)

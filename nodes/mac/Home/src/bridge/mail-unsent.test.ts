@@ -229,6 +229,7 @@ it("opens one he took back again when only the brain's answer was lost, now or o
     expect(Object.values(composers()).map(({ key, text }) => [key === "k1", text])).toEqual(asked === "still going" ? [] : [[false, words.text]])
     expect(desk.snapshot().outbox.map(({ key }) => key)).toEqual(asked === "still going" ? ["k1"] : [])
     if (asked === "still going") expect(open().composers()).toEqual({})
+    desk.dispose()
   }
 })
 

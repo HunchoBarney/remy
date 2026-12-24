@@ -1,0 +1,302 @@
+import { written, composeOf, newKey, onlyDraft, replySubject, sameAddress, uploading } from "@/lib/mail-compose"
+import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
+import type { Composer } from "./mail-unsent"
+import type { FeedItem } from "./types"
+
+type Saved = Extract<MailAnswer, { type: "mail.draft" }>
+interface Saving { account: string; next?: MailCompose; running: Promise<string | undefined> }
+
+/** What this needs of the rest of Mail. */
+interface Desk {
+  composers(): Record<string, Composer>
+  composer(key: string, change: Partial<Composer> | Composer | null): void
+  online(): boolean
+  /** Whether the brain keeps one reply for each conversation. */
+  one(): boolean
+  /** Whether Gmail's copy of this one is still being looked for, since the window last closed. */
+  checking(key: string): boolean
+  /** He has pressed Send on this one here. */
+  sent(key: string): boolean
+  save(compose: MailCompose, base?: number): Promise<Saved>
+  discard(account: string, draft: string): void
+  held(account: string, thread: string): MailThread | undefined
+  reread(account: string, thread: string): void
+  /** Gmail has a message he closed. */
+  closed(composer: Composer): void
+  /** Gmail didn't take one he closed. */
+  lost(composer: Composer): void
+}
+
+/** How long after his last change a message is saved. */
+const AUTOSAVE = 1_500
+/** How long until one Gmail didn't take is tried again, each time. */
+const AGAIN = [5_000, 30_000, 120_000, 600_000]
+/** How often one Gmail said no to is tried before it waits for the next connection. */
+const REFUSED = 3
+
+/** Whether a message is just words to one person: only those can take another reply's place as they are. */
+const plain = ({ to, cc, bcc, files, kept }: Composer) => to.length === 1 && !cc.length && !bcc.length && !files?.length && !kept
+
+/** Whether a message goes to just the person Home would send this item's reply to, so both can show it. */
+export const forItem = (composer: Composer, item: FeedItem) => plain(composer) && sameAddress(composer.to[0], item.from?.handle ?? "")
+
+export const replyFor = (composers: Record<string, Composer>, account?: string, thread?: string) =>
+  Object.values(composers).find((one) => !one.card && (one.kind === "reply" || one.kind === "all") && one.thread === thread && one.account === account)
+
+/**
+ * The messages he's writing, saved to Gmail as he goes wherever he writes them. A conversation has one reply, which
+ * Home and Mail both show: a version saved somewhere else takes its place, unless he has changed it here since. Then he picks.
+ */
+export class MailDrafts {
+  private saves = new Map<string, Saving>()
+  private timers = new Map<string, { of: Composer; timer: ReturnType<typeof setTimeout> }>()
+  /** Those Gmail didn't take, with what they said. */
+  private failed = new Map<string, { times: number; text: string; refused: number }>()
+  /** Drafts on their way out of Gmail. A save waits for them, so it isn't taken for a second reply. */
+  private leaving = new Set<Promise<unknown>>()
+  /** The version each conversation was last read again for. */
+  private asked = new Map<string, number>()
+  private items: FeedItem[] = []
+  /** What each draft saved from here carries, so more can be added to it. */
+  readonly files = new Map<string, MailUpload[]>()
+
+  constructor(private desk: Desk) {}
+
+  /** Home is closing. */
+  dispose() {
+    this.clear()
+    this.follow = () => {}
+  }
+
+  clear() {
+    for (const { timer } of this.timers.values()) clearTimeout(timer)
+    for (const map of [this.timers, this.saves, this.failed, this.asked, this.files]) map.clear()
+    this.items = []
+  }
+
+  saving(key: string) { return this.saves.get(key) }
+
+  /** The reply to a conversation, also one still on its way to Gmail after he closed it. */
+  find(account?: string, thread?: string) { return replyFor(this.desk.composers(), account, thread) }
+
+  /** Whether Home can show this one as the reply to an item. */
+  fits(composer: Composer, item: FeedItem) { return forItem(composer, item) }
+
+  /** Called on every change: what he has changed is saved once he pauses. */
+  follow() {
+    const composers = this.desk.composers()
+    for (const [key, { of, timer }] of this.timers) if (composers[key] !== of || !this.desk.online()) {
+      clearTimeout(timer)
+      this.timers.delete(key)
+    }
+    for (const composer of Object.values(composers)) {
+      const { key, text } = composer
+      if (this.timers.has(key) || !this.due(composer)) continue
+      const failed = this.failed.get(key)
+      const again = failed?.text === text ? failed : undefined
+      if (again && again.refused >= REFUSED) continue
+      const timer = setTimeout(() => {
+        this.timers.delete(key)
+        this.desk.composer(key, { touched: false })
+        void this.save(composeOf(composer))
+      }, again ? AGAIN[Math.min(again.times, AGAIN.length) - 1] : AUTOSAVE)
+      this.timers.set(key, { of: composer, timer })
+    }
+  }
+
+  private due(composer: Composer) {
+    const { key, touched, drafting, other, pressed, shut } = composer
+    return this.desk.online() && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !(shut && uploading(composer))
+  }
+
+  /** The connection is back: what Gmail didn't get is saved now. */
+  again() {
+    for (const { timer } of this.timers.values()) clearTimeout(timer)
+    this.timers.clear()
+    this.failed.clear()
+    this.follow()
+  }
+
+  /** Saves a message to Gmail. One save at a time for each, and only the latest words wait their turn. */
+  save(compose: MailCompose): Promise<string | undefined> {
+    const held = this.saves.get(compose.key)
+    if (held) {
+      held.next = compose
+      return held.running
+    }
+    const entry: Saving = { account: compose.account, running: Promise.resolve(undefined) }
+    this.desk.composer(compose.key, { saved: "saving" })
+    this.saves.set(compose.key, entry)
+    entry.running = this.run(compose, entry).catch(() => undefined)
+    return entry.running
+  }
+
+  private async run(compose: MailCompose, entry: Saving) {
+    const { key } = compose
+    let draft = compose.draft
+    let next: MailCompose | undefined = compose
+    while (next && !this.desk.sent(key)) {
+      entry.next = undefined
+      try {
+        if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
+        // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
+        const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
+        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, old ? undefined : this.desk.composers()[key]?.base)
+        if (answer.changed) {
+          const { version, text } = answer.changed, now = this.desk.composers()[key]
+          this.saves.delete(key)
+          this.desk.composer(key, { other: { version, ...(text !== undefined && now && plain(now) && { text }), ...(answer.draft && { draft: answer.draft }) }, saved: undefined, touched: true, shut: undefined })
+          return
+        }
+        draft = answer.draft || (old ? undefined : draft)
+        if (old && old !== draft) this.desk.discard(next.account, old)
+        if (next.account !== entry.account) {
+          if (draft) this.desk.discard(next.account, draft)
+          draft = undefined
+        } else {
+          if (draft) this.files.set(draft, next.files ?? [])
+          this.failed.delete(key)
+          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
+        }
+      } catch (error) {
+        if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
+        this.saves.delete(key)
+        this.missed(key, next.text, error as Error & { kind?: string })
+        throw error
+      }
+      next = entry.next
+    }
+    this.saves.delete(key)
+    const now = this.desk.composers()[key]
+    if (now?.shut && !now.touched && !now.other) this.desk.closed(now)
+    else this.follow()
+    return draft
+  }
+
+  private missed(key: string, text: string, { kind, message }: Error & { kind?: string }) {
+    const composer = this.desk.composers()[key]
+    // He sent it, or another in its place, somewhere this window hadn't heard of.
+    if (Object.values(OVER_ERROR).includes(message)) return composer && this.end(composer, composer.touched === true || composer.text !== text)
+    const was = this.failed.get(key)
+    const { times, refused } = was?.text === text ? was : { times: 0, refused: 0 }
+    this.failed.set(key, { times: times + 1, text, refused: refused + Number(kind === "answer") })
+    this.desk.composer(key, { saved: "failed", touched: true })
+    const now = this.desk.composers()[key]
+    if (now?.shut && !times) this.desk.lost(now)
+  }
+
+  /** A draft on its way out of Gmail. */
+  leave(going: Promise<unknown>) {
+    this.leaving.add(going)
+    void going.finally(() => this.leaving.delete(going))
+  }
+
+  /** What Home now says of the replies he has begun: one saved later somewhere else takes the place of what's here, or he picks. */
+  home(items: FeedItem[]) {
+    this.items = items
+    if (this.desk.one()) for (const item of items) this.newer(item)
+  }
+
+  private newer(item: FeedItem) {
+    const { app, connection_key: account, saved_reply: saved, draft } = item
+    if (app !== "gmail" || !account || !saved) return
+    const { version, thread, key } = saved
+    const composer = this.find(account, thread)
+    if (!composer) return this.reread(account, thread, version)
+    if (composer.base === undefined || composer.base >= version || composer.pressed || composer.other?.version === version || this.saves.has(composer.key)) return
+    if (key === composer.key || draft?.trim() === composer.text.trim()) return this.desk.composer(composer.key, { base: version })
+    const fits = draft && forItem(composer, item)
+    if (composer.touched) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }) } })
+    if (fits) return this.desk.composer(composer.key, { text: draft, base: version })
+    this.desk.composer(composer.key, null)
+    this.reread(account, thread, version)
+  }
+
+  private reread(account: string, thread: string, version: number) {
+    const held = this.desk.held(account, thread), at = account + ":" + thread
+    if (!held || (held.saved ?? 0) >= version || (this.asked.get(at) ?? 0) >= version) return
+    this.asked.set(at, version)
+    this.desk.reread(account, thread)
+  }
+
+  private itemOf(thread: MailThread) {
+    return this.items.filter((item) => item.app === "gmail" && item.connection_key === thread.account && item.conversation === thread.id && item.draft)
+  }
+
+  /** What Remy has ready on Home for a conversation he hasn't answered. */
+  suggested(account: string, id: string) {
+    return this.items.find((item) => item.app === "gmail" && item.connection_key === account && item.conversation === id && item.draft && !item.saved_reply)?.draft
+  }
+
+  /** The reply he has begun there, when Home knows of a later one than this read of the conversation has. */
+  begun(thread: MailThread): Partial<Composer> | undefined {
+    const item = this.itemOf(thread).find(({ saved_reply: saved }) => saved && saved.version > (thread.saved ?? 0))
+    const draft = onlyDraft(thread)
+    return item && { to: [item.from?.handle ?? ""], cc: [], kind: "reply", text: item.draft, base: item.saved_reply!.version, saved: "saved", ...(draft && { draft }) }
+  }
+
+  /** He writes a reply on Home: it is the one Mail has too. Answers with nothing when Home can't show that one. */
+  fromHome(item: FeedItem, text: string, base = 0): string | undefined {
+    const { connection_key: account, conversation: thread, from } = item
+    const held = this.find(account, thread)
+    if (!account || !thread || !from?.handle || (held && !forItem(held, item))) return
+    const key = held?.key ?? newKey()
+    const read = this.desk.held(account, thread)
+    const draft = base > 0 && read?.saved === base ? onlyDraft(read) : undefined
+    this.desk.composer(key, held ? { text, touched: true, shut: undefined } : {
+      key, kind: "reply", account, to: [from.handle], cc: [], bcc: [], subject: replySubject(read?.subject ?? item.title), text, thread, base, draft, touched: true, ...(item.seen && { shown: item.seen }),
+    })
+    if (!held) this.newer(item)
+    return key
+  }
+
+  /** He picked between this and the one saved somewhere else. That holds everywhere. */
+  settle(key: string, keep: boolean) {
+    const composer = this.desk.composers()[key]
+    if (!composer?.other) return
+    const { version, text, draft } = composer.other
+    const base = version ?? composer.base
+    if (keep) return this.desk.composer(key, { other: undefined, base, touched: true })
+    if (text !== undefined) return this.desk.composer(key, { other: undefined, base, text, touched: version === undefined, saved: version === undefined ? undefined : "saved", ...(draft && { draft }) })
+    this.desk.composer(key, null)
+    if (composer.thread) this.desk.reread(composer.account, composer.thread)
+  }
+
+  /** Home is about to send this one: nothing of it is saved from here on. Answers with it, unless he has to pick first. */
+  async press(key: string) {
+    const saving = this.saves.get(key)
+    if (saving) {
+      saving.next = undefined
+      await saving.running
+    }
+    const composer = this.desk.composers()[key]
+    if (!composer || composer.other) return
+    this.desk.composer(key, { pressed: "same", touched: false })
+    return composer
+  }
+
+  /** It didn't go from Home, so he can go on with it. */
+  release(key: string) {
+    if (!this.desk.composers()[key]?.pressed) return
+    this.desk.composer(key, { pressed: undefined })
+    this.desk.composer(key, { touched: true })
+  }
+
+  /** Home sent this one. */
+  went(key: string) {
+    const composer = this.desk.composers()[key]
+    if (composer) this.end(composer, composer.pressed === "changed")
+  }
+
+  /** These were sent, or another reply was in their place. What he has written since stays, as a new message. */
+  over(which: (composer: Composer) => boolean) {
+    for (const composer of Object.values(this.desk.composers())) {
+      const { key, touched, pressed } = composer
+      if (which(composer)) this.end(composer, pressed === "changed" || (touched === true && pressed !== "same") || this.saves.has(key))
+    }
+  }
+
+  private end({ key, base }: Composer, newer: boolean) {
+    this.desk.composer(key, newer ? { draft: undefined, saved: undefined, touched: true, other: undefined, ...(base !== undefined && { base: 0 }), pressed: "changed" } : null)
+  }
+}

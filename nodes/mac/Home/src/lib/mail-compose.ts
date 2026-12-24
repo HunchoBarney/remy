@@ -45,6 +45,21 @@ export const forwardSubject = (subject: string) => /^\s*fwd?\s*:/i.test(subject)
 
 export const newKey = () => crypto.randomUUID()
 
+/** The draft in a conversation, when there is just one: only then is it surely the reply its `saved` is about. */
+export const onlyDraft = ({ messages }: MailThread) => {
+  const drafts = messages.filter((message) => message.draft !== undefined)
+  return drafts.length === 1 ? drafts[0].draft || undefined : undefined
+}
+
+/** A message with the addresses he had typed but not yet entered. */
+export function withTyped(composer: Composer): Composer {
+  const { typing, to, cc, bcc } = composer
+  const more = (had: string[], text = "") => readAddresses(text).found.filter((email) => !had.some((one) => sameAddress(one, email)))
+  const found = { to: more(to, typing?.to), cc: more(cc, typing?.cc), bcc: more(bcc, typing?.bcc) }
+  if (!found.to.length && !found.cc.length && !found.bcc.length) return composer
+  return { ...composer, to: [...to, ...found.to], cc: [...cc, ...found.cc], bcc: [...bcc, ...found.bcc], typing: undefined, touched: true }
+}
+
 /** Gmail's limit for everything attached to one message. */
 export const FILES_MAX = 20 * 1024 * 1024
 const uploaded = (composer: Composer): MailUpload[] => (composer.files ?? []).flatMap(({ key, name, mime, size }) => key ? [{ key, name, mime, size }] : [])
@@ -54,7 +69,7 @@ export const uploading = (composer: Composer) => (composer.files ?? []).some((fi
 export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
-  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }),
+  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
   ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
 })
 
