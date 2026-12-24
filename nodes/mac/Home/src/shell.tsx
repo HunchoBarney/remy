@@ -24,6 +24,7 @@ import { inboxItems } from "@/lib/inbox"
 import { useMailFallback } from "@/lib/mail-fallback"
 import type { SettingsSection } from "@/views/settings"
 import { HomeDither } from "@/components/home-dither"
+import { pick } from "@/lib/cursor"
 import { useDither } from "@/lib/dither"
 import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
@@ -364,9 +365,7 @@ export function Shell({ native }: { native: boolean }) {
 
   const run = (fn: () => void) => {
     if (client.state.homeGeneration !== homeGeneration) return
-    setPalette(false)
-    setQuery("")
-    fn()
+    pick(() => { setPalette(false); setQuery("") }, fn, () => viewSlot.current)
   }
   const needle = query.trim().toLowerCase()
   const matches = (text?: string) => text?.toLowerCase().includes(needle)
@@ -418,7 +417,8 @@ export function Shell({ native }: { native: boolean }) {
             <div
               key={view}
               ref={slot}
-              className={cn("group/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "mail" ? "overflow-hidden" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
+              data-page
+              className={cn("group/view absolute inset-0 outline-none", view === "chat" ? "flex flex-col" : view === "mail" ? "overflow-hidden" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               <ViewBoundary onRetry={holdFocus} onLoaded={landFocus}>
               {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}

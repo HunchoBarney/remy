@@ -1,0 +1,178 @@
+// @vitest-environment happy-dom
+import { act, StrictMode, useState } from "react"
+import { flushSync } from "react-dom"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it } from "vitest"
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { DetailCard } from "@/components/detail-card"
+import { pick, toPage } from "./cursor"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+// happy-dom cancels Web Animations by rejecting their promise, which Motion leaves unhandled; let Motion animate in JS instead.
+delete (Element.prototype as Partial<Element>).animate
+
+let unmount = () => {}
+afterEach(() => unmount())
+
+let show: (open: boolean) => void, keep: (box: boolean) => void
+function Page({ alert }: { alert: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [box, setBox] = useState(true)
+  show = setOpen
+  keep = setBox
+  return (
+    <main data-page>
+      {box && <textarea />}
+      <input />
+      {alert
+        ? <AlertDialog open={open} onOpenChange={setOpen}><AlertDialogContent aria-describedby={undefined}><AlertDialogTitle>Sure?</AlertDialogTitle><AlertDialogCancel>No</AlertDialogCancel></AlertDialogContent></AlertDialog>
+        : <Dialog open={open} onOpenChange={setOpen}><DialogContent aria-describedby={undefined}><DialogTitle>Search</DialogTitle><button>Yes</button></DialogContent></Dialog>}
+      <Dialog><DialogTrigger>Add</DialogTrigger><DialogContent aria-describedby={undefined}><DialogTitle>Add one</DialogTitle></DialogContent></Dialog>
+    </main>
+  )
+}
+
+const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+async function mount(alert = false) {
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<StrictMode><Page alert={alert} /></StrictMode>))
+  const box = el.querySelector("textarea")!
+  box.focus()
+  return { el, box, page: el.querySelector("main")!, input: el.querySelector("input")! }
+}
+const dialog = () => document.querySelector("[role=dialog], [role=alertdialog]")
+const escape = async () => {
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) })
+  await settle()
+}
+
+it.each([false, true])("puts the cursor back where it was when a dialog nothing on the page opened closes (asks first: %s)", async (alert) => {
+  const { box } = await mount(alert)
+  await act(async () => show(true))
+  await settle()
+  expect(dialog()!.contains(document.activeElement)).toBe(true)
+  await escape()
+  expect(dialog()).toBeNull()
+  expect(document.activeElement).toBe(box)
+})
+
+it("puts it on the page when where it was has gone", async () => {
+  const { page } = await mount()
+  await act(async () => show(true))
+  await settle()
+  await act(async () => keep(false))
+  await escape()
+  expect(document.activeElement).toBe(page)
+})
+
+it("lets the page hold it only until he clicks or moves on, so a click on blank space still scrolls", async () => {
+  const { page, input } = await mount()
+  expect(page.hasAttribute("tabindex")).toBe(false)
+  toPage()
+  expect(document.activeElement).toBe(page)
+  input.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+  expect(page.hasAttribute("tabindex")).toBe(false)
+  toPage()
+  input.focus()
+  expect(page.hasAttribute("tabindex")).toBe(false)
+})
+
+it("leaves it where something else took it", async () => {
+  const { input } = await mount()
+  await act(async () => show(true))
+  await settle()
+  await act(async () => { flushSync(() => show(false)); input.focus() })
+  await settle()
+  expect(document.activeElement).toBe(input)
+})
+
+it("goes back to the button a dialog has of its own", async () => {
+  const { el } = await mount()
+  const add = [...el.querySelectorAll("button")].find((button) => button.textContent === "Add")!
+  add.focus()
+  await act(async () => add.click())
+  await settle()
+  expect(dialog()!.contains(document.activeElement)).toBe(true)
+  await escape()
+  expect(document.activeElement).toBe(add)
+})
+
+it("moves it to the page a pick opened, and back where it was when the pick opened nothing", async () => {
+  const { box, page } = await mount()
+  let at = "home"
+  await act(async () => show(true))
+  await settle()
+  await act(async () => pick(() => show(false), () => {}, () => at))
+  await settle()
+  expect(document.activeElement).toBe(box)
+  await act(async () => show(true))
+  await settle()
+  await act(async () => pick(() => show(false), () => { at = "notes" }, () => at))
+  await settle()
+  expect(document.activeElement).toBe(page)
+})
+
+let card: (id: string | undefined) => void, column: (name: string) => void, chat: (on: boolean) => void
+function Board() {
+  const [id, setId] = useState<string>()
+  const [at, setAt] = useState("todo")
+  const [box, setBox] = useState(false)
+  card = setId
+  column = setAt
+  chat = setBox
+  return (
+    <main data-page>
+      <button key={at} data-morph="issue-1">Issue 1</button>
+      {box && <textarea autoFocus />}
+      {/* Its card, once closed, no longer knows which issue it showed. */}
+      {id
+        ? <DetailCard open onOpenChange={() => setId(undefined)} container={null} layoutId={"issue-" + id} title={"Issue " + id} />
+        : <DetailCard open={false} onOpenChange={() => {}} container={null} layoutId="issue-none" title="" />}
+      <Dialog open={at === "searching"}><DialogContent aria-describedby={undefined}><DialogTitle>Search</DialogTitle></DialogContent></Dialog>
+    </main>
+  )
+}
+async function board() {
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<StrictMode><Board /></StrictMode>))
+  el.querySelector("button")!.focus()
+  await act(async () => card("1"))
+  await settle()
+  expect(document.activeElement!.matches("[data-detail-card]")).toBe(true)
+  return el
+}
+
+it("goes to a card's row where the row is now, when the one that opened it has gone", async () => {
+  const el = await board()
+  await act(async () => column("doing"))
+  await escape()
+  expect(document.activeElement).toBe(el.querySelector("[data-morph=issue-1]"))
+})
+
+it("goes to the card a pick changed, not the page behind it", async () => {
+  await board()
+  let place = "1"
+  await act(async () => column("searching"))
+  await settle()
+  await act(async () => pick(() => column("todo"), () => { place = "2"; card("2") }, () => place))
+  await settle()
+  expect(document.activeElement!.matches("[data-detail-card]")).toBe(true)
+  expect(document.activeElement!.textContent).toContain("Issue 2")
+})
+
+it("stays on the open card when the page a pick opened has a box that takes the cursor", async () => {
+  const el = await board()
+  let place = "home"
+  await act(async () => column("searching"))
+  await settle()
+  await act(async () => pick(() => column("todo"), () => { place = "chat"; chat(true) }, () => place, () => el.querySelector("textarea")!.focus()))
+  await settle()
+  expect(document.activeElement!.matches("[data-detail-card]")).toBe(true)
+  await escape()
+  expect(document.activeElement!.closest("[data-page]")).not.toBeNull()
+})

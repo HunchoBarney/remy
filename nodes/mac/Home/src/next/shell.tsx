@@ -17,6 +17,7 @@ import { InPlace } from "@/components/in-place"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { toPage } from "@/lib/cursor"
 import { useDither } from "@/lib/dither"
 import { MAIL_EVENT } from "@/lib/mail"
 import { viewRoom } from "@/lib/room"
@@ -69,6 +70,13 @@ const showsCalls = ({ area, page, id }: Place) => page === "chat" || (area === "
 const ownBox = (work: Work, place: Place) => {
   const { area, page, id } = place
   return area === "code" ? boxAt(work, place) : page === "chat" && id ? "thread:" + id : area !== "home" ? undefined : page === "new" ? "new" : page ? undefined : "home"
+}
+
+/** Puts the cursor on the page he picked in search: in its own box, or on the page itself. */
+const land = (work: Work, place: Place) => {
+  const box = ownBox(work, place)
+  toPage()
+  if (box) focusAsk(box)
 }
 
 const SIDE = 236
@@ -149,6 +157,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     focusAsk(box)
     return true
   }, [client, route, store])
+  const beside = useRef<HTMLElement>(null)
   useStoppedHere(codeClient)
   useNativeViews(native, route, place, Boolean(mail))
   const { link, confirms } = useRemyState()
@@ -283,7 +292,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           <motion.div inert={!sideOpen} style={{ x: sideX }} className={cn("pointer-events-auto h-full", narrow && "rounded-r-xl bg-background", narrow && sideOpen && "shadow-xl")}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><InPlace><div className="h-full">{sides[a]}</div></InPlace></Activity>)}</motion.div>
           </div>
         </div>
-        <main className="relative min-w-0 flex-1 [clip-path:inset(0_0_0_-236px)]">
+        <main className="relative min-w-0 flex-1 outline-none [clip-path:inset(0_0_0_-236px)]" data-page>
           <motion.div style={{ x: pageX }} className="absolute inset-0">
           {visited.map((a) => (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
@@ -296,12 +305,12 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           ))}
           </motion.div>
         </main>
-        {panel && <Dock route={route} about={about} close={() => setDock(false)} />}
+        {panel && <Dock ref={beside} route={route} about={about} close={() => setDock(false)} />}
       </div>
       <DetailHost container={root} go={go} uber prep />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
-      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (!toBox()) setDock(true) }} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
+      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
     </div>
     </FaceOnce>
   )

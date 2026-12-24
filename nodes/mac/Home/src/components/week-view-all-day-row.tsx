@@ -13,6 +13,7 @@ import {
 import { AllDayEventItem } from "./calendar-event-item";
 import { useCalendarPopoverBoundary } from "./calendar-popover-context";
 import { AllDayEventDraft } from "./event-draft";
+import { TIME_AXIS_WIDTH } from "./week-view-time-axis";
 import type {
   CalendarEvent,
   EventItemPopoverProps,
@@ -52,7 +53,7 @@ export function WeekViewAllDayRow({
   visibleCount,
   dayColumnWidth,
   highlightedDate,
-  timeAxisWidth,
+  timeAxisWidth = TIME_AXIS_WIDTH,
   className,
 }: WeekViewAllDayRowProps) {
   const allEventRows = calculateAllDayEventRows(allDayEvents, days);
@@ -119,10 +120,8 @@ export function WeekViewAllDayRow({
     >
       {/* All-day label, as wide as the time axis below it */}
       <div
-        className="border-border text-muted-foreground flex w-16 flex-shrink-0 items-start justify-end border-r px-2 py-2 text-xxs"
-        style={
-          timeAxisWidth === undefined ? undefined : { width: timeAxisWidth }
-        }
+        className="border-border text-muted-foreground flex flex-shrink-0 items-start justify-end border-r px-2 py-2 text-xxs"
+        style={{ width: timeAxisWidth }}
       >
         All-day
       </div>

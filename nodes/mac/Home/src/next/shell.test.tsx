@@ -108,6 +108,42 @@ it("goes on with his latest chat from Ask Remy, and adds no second box where one
   expect(beside().getAttribute("aria-label")).toBe("Ask Remy")
 }, 30_000)
 
+it("gives the cursor back after search, or to what he picked in it", async () => {
+  const { el, route, pass, press } = await open()
+  const search = async (row?: string) => {
+    await press("k")
+    await pass(300)
+    expect(document.activeElement).toBe(document.querySelector("[cmdk-input]"))
+    if (row) await act(async () => document.querySelector<HTMLElement>(`[cmdk-item][data-value="${row}"]`)!.click())
+    else await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) })
+    await pass(500)
+    expect(document.querySelector("[cmdk-input]")).toBeNull()
+  }
+  const page = el.querySelector("main")
+  const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+  box.focus()
+  await search()
+  expect(document.activeElement).toBe(box)
+  await search("Toggle appearance dark light")
+  expect(document.activeElement).toBe(box)
+
+  await search("go Bots")
+  expect(route.read().area).toBe("bots")
+  expect(document.activeElement).toBe(page)
+  await search("Ask Remy about this")
+  const beside = el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  expect(document.activeElement).toBe(beside)
+  beside.blur()
+  await search("Ask Remy about this")
+  expect(document.activeElement).toBe(beside)
+  await search("Issues list")
+  expect(route.read().area).toBe("code")
+  expect(document.activeElement).toBe(page)
+  await search("New chat task")
+  expect(route.read()).toMatchObject({ area: "home", page: "new" })
+  expect(document.activeElement).toBe(el.querySelector('[data-shell="home"] textarea'))
+}, 30_000)
+
 it("leaves words typed in the panel in front of him when his chats arrive after them", async () => {
   const { el, source, pass, press, route } = await open()
   const all = source.read().threads
