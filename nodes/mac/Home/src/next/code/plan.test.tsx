@@ -178,7 +178,7 @@ it("shows what each started piece does and what blocks the rest, once, and start
   const pieces = [piece("a", { state: "failed", reason: "Tests failed.", thread: "ta" }), piece("b", { state: "going", thread: "tb" }), piece("c", { after: ["a", "b"], state: "blocked", reason: "“Task a” failed." }), piece("d", { after: ["b"], state: "waiting" })]
   const { el, rows, press, sent, all } = await open({ plans: [plan({ state: "started", pieces, thread: "wrote" })], threads: [task("wrote", { title: "Plan: Launch it", state: "done", run: undefined }), task("ta", { title: "Task a", state: "failed", run: undefined }), task("tb", { title: "Task b", step: "Reading" })] })
   await act(async () => all("button", "Tasks4")[0].click())
-  expect(rows()).toEqual(["Task bRemy", "Task aTests failed.Remy", "Task c“Task a” failed.RemyStart anyway", "Task dAfter RemyRemy"])
+  expect(rows()).toEqual(["Task bRemy", "Task aTests failed.Remy", "Task c“Task a” failed.RemyStart anyway", "Task dAfter Task bRemy"])
   expect(el.textContent).toContain("0 of 4 done")
   expect(document.querySelectorAll("article")).toHaveLength(0)
   expect(el.textContent).not.toContain("Plan: Launch it")
