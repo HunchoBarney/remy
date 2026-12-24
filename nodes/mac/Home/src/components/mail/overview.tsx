@@ -58,7 +58,7 @@ function Part({ title, limit, children, onAll }: { title: string; limit: number;
 
 const said = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ")
 
-/** Beside the list while nothing is open: what's waiting on him, the drafts he left, and what Remy or somebody else has for him. */
+/** Beside the list while nothing is open: what's waiting on him, what Remy or somebody else has for him, and the drafts he left. Drafts are read after the list, so they come last and push nothing down. */
 export function Overview() {
   const desk = useDesk()
   const home = useRemyState()
@@ -91,7 +91,6 @@ export function Overview() {
       {words && <p className="px-3 text-[17px] leading-[24px] font-medium text-pretty">{words}</p>}
       {mail.confirms.length > 0 && <div className="space-y-2 px-3">{mail.confirms.map((confirm) => <ConfirmCard key={confirm.id} confirm={confirm} />)}</div>}
       <Part title="Needs you" limit={SHOWN + stuck.length}>{[...stuck.map((out) => <Unsent key={out.key} out={out} />), ...needs.all.map((row) => conversation(row))]}</Part>
-      <Part title="Drafts" limit={FEW} onAll={drafts.more ? () => desk.open({ label: "DRAFT" }, mailbox) : undefined}>{drafts.rows.map((row) => conversation(row, true))}</Part>
       <Part title="From Remy" limit={FEW}>{offers.map(({ offer, row }) => {
         const from = offer.source?.find((one) => !one.from.you)?.from.name
         return <Line key={offer.id} name={from ?? "Remy"} title={offer.title} text={said(from, offer.detail)} detail={{ kind: "suggestion", id: offer.id }} onOpen={row && (() => desk.go(row))} />
@@ -101,6 +100,7 @@ export function Overview() {
         return <Line key={item.id} name={item.from?.name ?? item.title} title={item.title} text={said(item.from?.name, item.snippet)} side={when(item.at, now)} detail={{ kind: "feed", id: item.id }} onOpen={row && (() => desk.go(row))} />
       })}</Part>
       <Part title="Outlook" limit={FEW}>{mail.others.map((item) => <Line key={item.id} name={item.from?.name ?? item.title} title={item.title} text={said(item.from?.name, item.ask ?? item.snippet)} side={when(item.at, now)} detail={{ kind: "feed", id: item.id }} />)}</Part>
+      <Part title="Drafts" limit={FEW} onAll={drafts.more ? () => desk.open({ label: "DRAFT" }, mailbox) : undefined}>{drafts.rows.map((row) => conversation(row, true))}</Part>
     </div>
   )
 }

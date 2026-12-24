@@ -27,7 +27,7 @@ function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, l
       <button type="button" onClick={onOpen} aria-current={active ? "page" : undefined} title={title ?? label} aria-label={count ? `${label}, ${count}${total ? "" : " unread"}` : label}
         onDragOver={(e) => { if (able) { e.preventDefault(); setOver(true) } }} onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); setOver(false); if (able) onDrop(carried); dragging.set([]) }}
-        className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/60",
+        className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
           active ? cn("font-medium text-sidebar-foreground", !quiet && "bg-sidebar-accent") : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60",
           broken && "pr-20", carried.length > 0 && !able && "opacity-40", over && "bg-blue/15 shadow-[inset_0_0_0_1.5px_var(--ring)]")}
         style={depth ? { paddingLeft: 12 + depth * 14 } : undefined}>
@@ -80,7 +80,7 @@ function Labels({ account, branches, depth = 0 }: { account: MailAccount; branch
           onDrop={label && ((rows) => moveTo(desk, label.id, rows))} takes={(row) => row.account === account.key}
           lead={branch.inside.length > 0 && (
             <button type="button" aria-label={(shut ? "Show labels in " : "Hide labels in ") + leaf(branch.name)} aria-expanded={!shut} onClick={flip} className="absolute top-[7px] grid size-4 place-items-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" style={{ left: -3 + depth * 14 }}>
-              <ChevronRight className={cn("size-3 transition-transform duration-150", !shut && "rotate-90")} />
+              <ChevronRight className={cn("size-3 transition-transform", !shut && "rotate-90")} />
             </button>
           )} />
         {!shut && branch.inside.length > 0 && <Labels account={account} branches={branch.inside} depth={depth + 1} />}
@@ -145,8 +145,8 @@ export function MailSide({ kept }: { kept?: boolean }) {
       {folder(inbox)}
       {sorted("reply", sorting.find(({ id }) => id === "reply")?.count)}
       {[sent, draft, all].map(folder)}
-      <button type="button" aria-expanded={open} onClick={flip} className="mt-1 flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] text-muted-foreground outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
-        <ChevronRight aria-hidden className={cn("size-4 shrink-0 transition-transform duration-150", open && "rotate-90")} strokeWidth={1.75} />More
+      <button type="button" aria-expanded={open} onClick={flip} className="mt-1 flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
+        <ChevronRight aria-hidden className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")} strokeWidth={1.75} />More
       </button>
       {open && (
         <>

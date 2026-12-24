@@ -50,7 +50,7 @@ export function DidRow({ did, route }: { did: Did; route: Route }) {
   const more = Boolean(did.why || links.length)
   const wrong = did.undone || !did.state || did.state === "done" ? undefined : did.state === "failed" ? "Failed" : "Not confirmed"
   return (
-    <div className="group @container/did rounded-row transition-colors duration-100 hover:bg-muted/60">
+    <div className="group @container/did rounded-row transition-colors hover:bg-muted/60">
       <div className="flex items-start gap-2.5 px-2 py-1.5">
         <Who did={did} />
         <button disabled={!more} aria-expanded={more ? open : undefined} onClick={() => setOpen(!open)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
@@ -115,7 +115,7 @@ export function DidView({ route }: { route: Route }) {
     <div className="h-full overflow-y-auto px-6 pb-10">
       <div className="mx-auto max-w-[720px]">
         <div role="tablist" aria-label="Who" className="mb-3 flex flex-wrap gap-1">
-          {[{ id: "", name: "Everyone" }, ...agents].map((a) => <button key={a.id} role="tab" aria-selected={who === a.id} onClick={() => setWho(a.id)} className="flex h-7 items-center gap-1.5 rounded-full px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-foreground/[0.07] aria-selected:text-foreground">{"face" in a && <BotFace agent={a} size={16} />}{a.name}</button>)}
+          {[{ id: "", name: "Everyone" }, ...agents].map((a) => <button key={a.id} role="tab" aria-selected={who === a.id} onClick={() => setWho(a.id)} className="flex h-[24px] items-center gap-1.5 rounded-full px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-foreground/[0.07] aria-selected:text-foreground">{"face" in a && <BotFace agent={a} size={16} />}{a.name}</button>)}
         </div>
         {days.map((day) => <section key={day} aria-label={day} className="mb-5"><h3 className="mb-0.5 px-2 text-small font-semibold text-muted-foreground">{day}</h3>{list.filter((d) => dayLabel(d.at, now) === day).map((d) => <DidRow key={d.id} did={d} route={route} />)}</section>)}
         {!list.length && !work.moreDid && <p className="px-2 text-body text-muted-foreground">Nothing yet</p>}

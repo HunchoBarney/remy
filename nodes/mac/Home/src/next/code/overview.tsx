@@ -74,7 +74,7 @@ function Projects() {
           const selected = (project?.id ?? "") === p.id
           const busy = p.id && work.threads.some((t) => t.project === p.id && live(t.state))
           return (
-            <button key={p.id} ref={selected ? selectedTab : undefined} aria-current={selected || undefined} className={cn("flex h-9 max-w-[min(100%,224px)] shrink-0 items-center gap-2 rounded-xl border px-3 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", selected ? "bg-card shadow-xs" : "border-transparent text-muted-foreground hover:bg-card/60")} onClick={() => projectChoice.set(p.id)}>
+            <button key={p.id} ref={selected ? selectedTab : undefined} aria-current={selected || undefined} className={cn("flex h-9 max-w-[min(100%,224px)] shrink-0 items-center gap-2 rounded-xl border px-3 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", selected ? "bg-card shadow-xs" : "border-transparent text-muted-foreground hover:bg-muted/70")} onClick={() => projectChoice.set(p.id)}>
               {p.id ? <Folder className="size-4 shrink-0 fill-current/15" /> : <Layers className="size-4" />}
               <span className="truncate">{p.name}</span>
               {busy && <span className="size-1.5 shrink-0 rounded-full bg-blue-500" />}
@@ -216,7 +216,7 @@ function Next({ route }: { route: Route }) {
         const bot = agentOf(work, i.assignee) ?? taker(work, i.project)
         const held = blocked(work, i)
         return (
-          <div key={i.id} className="flex h-10 items-center gap-2.5 px-3 transition-colors duration-100 hover:bg-muted/60">
+          <div key={i.id} className="flex h-10 items-center gap-2.5 px-3 transition-colors hover:bg-muted/60">
             <Priority level={i.priority} /><IssueGlyph state={i.state} />
             <button className="min-w-0 flex-1 truncate rounded text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => route.go({ area: "code", page: "issues", id: i.id })}>{i.title}</button>
             {held ? <span className="text-small text-muted-foreground">Blocked</span> : bot && <Button size="xs" variant="pill" className="rounded-full pl-1" onClick={() => void run({ type: "issue.update", issue: i.id, patch: { assignee: bot.id, state: "doing" } })}><Face agent={bot} size={15} /> Start</Button>}

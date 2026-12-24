@@ -44,7 +44,7 @@ export function CloseMicrophone() {
   const client = useClient()
   if (!useTalking()) return null
   return (
-    <Button size="icon-xs" variant="ghost" aria-label="Close microphone" title="Close microphone" onClick={() => client.send({ type: "voice.stop" }, "composer")} className="shrink-0 rounded-full bg-coral/12 text-coral hover:bg-coral/16 active:scale-[0.94]">
+    <Button size="icon-xs" variant="ghost" aria-label="Close microphone" title="Close microphone" onClick={() => client.send({ type: "voice.stop" }, "composer")} className="shrink-0 rounded-full bg-coral/12 text-coral hover:bg-coral/16">
       <MicOff />
     </Button>
   )
@@ -54,7 +54,7 @@ function PauseButton() {
   const client = useClient()
   const { paused } = useRemyState()
   return (
-    <Button size="icon-xs" variant="ghost" aria-label={paused ? "Resume Remy" : "Pause Remy"} aria-pressed={paused} title={paused ? "Resume Remy" : "Pause Remy"} onClick={() => client.send({ type: "pause", on: !paused }, "pause")} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.94]">
+    <Button size="icon-xs" variant="ghost" aria-label={paused ? "Resume Remy" : "Pause Remy"} aria-pressed={paused} title={paused ? "Resume Remy" : "Pause Remy"} onClick={() => client.send({ type: "pause", on: !paused }, "pause")} className="shrink-0 rounded-full text-muted-foreground">
       {paused ? <Play className="fill-current" /> : <Pause className="fill-current" />}
     </Button>
   )
@@ -69,7 +69,7 @@ export function StatusMark() {
     <div className="flex flex-col items-center gap-1 py-1">
       <Tooltip>
         <TooltipTrigger asChild>
-          <span tabIndex={0} className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/60"><RemyCharacter state={state} level={voice.level} size={24} className={cn("transition-opacity duration-200", paused && "opacity-50")} label={label} /></span>
+          <span tabIndex={0} className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/60"><RemyCharacter state={state} level={voice.level} size={24} className={cn("transition-opacity", paused && "opacity-50")} label={label} /></span>
         </TooltipTrigger>
         <TooltipContent side="right" sideOffset={10}>{label}</TooltipContent>
       </Tooltip>
@@ -91,7 +91,7 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
   return (
     <div className="rounded-xl px-2 py-1.5">
       <div className="flex items-center gap-2">
-        <RemyCharacter state={state} level={voice.level} size={24} className={cn("shrink-0 transition-opacity duration-200", paused && "opacity-50")} label={label} />
+        <RemyCharacter state={state} level={voice.level} size={24} className={cn("shrink-0 transition-opacity", paused && "opacity-50")} label={label} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-[12px] font-medium" aria-live="polite">{label}</p>
           <p className="truncate text-[11px] text-muted-foreground">MacBook Pro</p>

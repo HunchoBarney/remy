@@ -73,7 +73,7 @@
     "nodes/mac/Home/src/components/month-view-day-cell.tsx MonthViewDayCell": 306,
     "nodes/mac/Home/src/components/month-view-event-bar.tsx MonthViewEventBar": 169,
     "nodes/mac/Home/src/components/month-view.tsx MonthView": 387,
-    "nodes/mac/Home/src/components/needs-you.tsx ActionQueue": 154,
+    "nodes/mac/Home/src/components/needs-you.tsx ActionQueue": 153,
     "nodes/mac/Home/src/components/plan-sheet.tsx PlanSheet": 158,
     "nodes/mac/Home/src/components/quick-event.tsx EventDraft": 151,
     "nodes/mac/Home/src/components/scheduling-provider.tsx SchedulingProvider": 174,
@@ -126,7 +126,7 @@
     "home": {
       "await-thenable": 1,
       "exhaustive-deps": 27,
-      "linter-off": 18,
+      "linter-off": 17,
       "no-cycle": 4,
       "no-empty": 12,
       "no-floating-promises": 2,
