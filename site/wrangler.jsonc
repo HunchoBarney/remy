@@ -1,0 +1,59 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "remy-website",
+  "compatibility_date": "2026-02-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "src/server.ts",
+  "assets": {
+    "directory": "./dist/client",
+    "html_handling": "drop-trailing-slash",
+  },
+  "workers_dev": true,
+  "preview_urls": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      // Request logs only; the waitlist route never logs an email address.
+      "invocation_logs": true,
+    },
+  },
+
+  // Per-IP throttle for the waitlist. `period` must be exactly 10 or 60.
+  "ratelimits": [
+    {
+      "name": "WAITLIST_RATE_LIMIT",
+      "namespace_id": "1001",
+      "simple": { "limit": 5, "period": 60 },
+    },
+    {
+      "name": "RESERVATIONS_RATE_LIMIT",
+      "namespace_id": "1002",
+      "simple": { "limit": 10, "period": 60 },
+    },
+  ],
+
+  // The beta waitlist (free tier). Schema: migrations/. Apply with
+  // pnpm wrangler d1 migrations apply remy-waitlist --remote
+  "d1_databases": [
+    {
+      "binding": "WAITLIST_DB",
+      "database_name": "remy-waitlist",
+      "database_id": "b8a86af1-da66-4492-b598-7d178cd392fd",
+      "migrations_dir": "migrations",
+    },
+    {
+      "binding": "RESERVATIONS_DB",
+      "database_name": "remy-reservations",
+      "database_id": "4b44bb3e-4dff-4ff1-a27d-77b3373e5c5a",
+      "migrations_dir": "reservation-migrations",
+    },
+  ],
+
+  // The domain (Cloudflare zone heyremy.net). `wrangler deploy` attaches both
+  // hostnames and creates their DNS records.
+  "routes": [
+    { "pattern": "heyremy.net", "custom_domain": true },
+    { "pattern": "www.heyremy.net", "custom_domain": true },
+  ],
+}

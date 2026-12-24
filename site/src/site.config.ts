@@ -1,0 +1,77 @@
+/**
+ * The one file to edit for identity. Everything below feeds the header,
+ * footer, sitemap, page metadata, legal pages and the support address.
+ */
+
+/** The domain Remy lives on (Cloudflare zone heyremy.net, bought 2026-11-25).
+ * Every email address and legal page follows it. */
+export const DOMAIN = "heyremy.net";
+
+/** The legal party named in the privacy policy and terms. There is no
+ * company yet, so Remy is operated by its owner in person. */
+export const COMPANY = "Karanvir Kang";
+
+/** Canonical URLs, the sitemap and social tags use the domain. */
+const servedAt = `https://${DOMAIN}`;
+
+export const siteConfig = {
+  name: "Remy",
+  tagline: "Say it. Remy does it.",
+  description:
+    "Say “Hey Remy” and your Mac does the work, and Remy keeps track of what’s due, what you’re waiting on and what you promised, so nothing slips.",
+  /** No trailing slash. Used for canonical URLs, the sitemap and social tags. */
+  url: servedAt,
+  domain: DOMAIN,
+  company: COMPANY,
+  supportEmail: `support@${DOMAIN}`,
+  privacyEmail: `privacy@${DOMAIN}`,
+  /** Public Turnstile site key for the waitlist (the secret is a Worker
+   * secret). VITE_TURNSTILE_SITE_KEY overrides it. */
+  turnstileSiteKey: "0x4AAAAAAGMNt_rJpQ_5t-5Y",
+  /** The minimum macOS version, from Info.plist LSMinimumSystemVersion. */
+  macOS: "macOS 26 Tahoe",
+  /** The beta build. The URL always redirects to the newest DMG in the
+   * Sparkle appcast (JARA-102). Set `ready` once it serves a real DMG. */
+  download: {
+    url: "https://updates.heyremy.net/Remy.dmg",
+    ready: false,
+  },
+  /** The Windows beta installer (REMA-1, path confirmed by JARA-102), from
+   * the same bucket as the DMG. Set `ready` once it serves a real build. */
+  windowsDownload: {
+    url: "https://updates.heyremy.net/RemySetup.exe",
+    ready: false,
+  },
+  nav: [
+    { label: "Features", href: "/features" },
+    { label: "Pricing", href: "/pricing" },
+    { label: "FAQ", href: "/faq" },
+    { label: "Support", href: "/support" },
+  ],
+  footer: [
+    {
+      title: "Remy",
+      links: [
+        { label: "Features", href: "/features" },
+        { label: "Pricing", href: "/pricing" },
+        { label: "Download", href: "/download" },
+      ],
+    },
+    {
+      title: "Help",
+      links: [
+        { label: "FAQ", href: "/faq" },
+        { label: "What's included", href: "/whats-included" },
+        { label: "Support", href: "/support" },
+      ],
+    },
+    {
+      title: "Legal",
+      links: [
+        { label: "Privacy", href: "/privacy" },
+        { label: "Terms", href: "/terms" },
+        { label: "Acceptable use", href: "/acceptable-use" },
+      ],
+    },
+  ],
+} as const;
