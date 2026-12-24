@@ -671,7 +671,7 @@ export function EventDetailPanel<
       <EventDetailGroup name="who">
         {isHome ? <EventDetailGuests guests={isHome.guests(event.id)} /> : <EventDetailParticipants event={event} onEventChange={onEventChange} />}
         {conferencingSection}
-        <EventDetailLocation event={event} onEventChange={onEventChange} />
+        <EventDetailLocation event={event} onEventChange={onEventChange} onPreview={onTitlePreview} />
         {event.leaveBy && (
           <div className="mx-3 mt-1 flex items-center gap-2 rounded-lg bg-event-blue-bg px-2.5 py-1.5 text-sm text-event-blue-strong" role="note">
             <Car className="size-4 shrink-0" aria-hidden />
@@ -699,6 +699,7 @@ export function EventDetailPanel<
         <EventDetailDescription
           event={event}
           onEventChange={!isHome || onTitlePreview || canEditEventDescription(event.calendarId ?? "") ? onEventChange : undefined}
+          onPreview={onTitlePreview}
         />
       </EventDetailGroup>
 

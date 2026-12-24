@@ -24,6 +24,7 @@ import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
 import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
+import { useWords } from "@/hooks/use-words"
 
 const NO_DAYS: Date[] = []
 const NO_EVENT_COLORS = [] as const
@@ -123,8 +124,13 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   const offline = useCallback((event: object) => connection !== "online" && !((event as { calendarId?: string }).calendarId ?? fallback).startsWith("mac:"), [connection, fallback])
   const home = `${homeGeneration}:${settings?.epoch}`
   // An event drawn offline, waiting in the New event dialog for him to add
-  const [drawn, setDrawn] = useState<{ id: string; home: string; event: NewEvent }>()
-  const waiting = drawn?.home === home ? drawn : undefined
+  const [drawn, setDrawn] = useWords<{ id: string; event: NewEvent; home?: string; typing?: object }>("event:drawn")
+  const [, setTyped] = useWords("event:drawn:typed")
+  // One he is still typing on the grid is only in the dialog if the page went before he was done
+  const [here] = useState({})
+  const waiting = drawn && drawn.typing !== here && (!drawn.home || drawn.home === home) ? drawn : undefined
+  const put = () => { setDrawn(undefined); setTyped(undefined) }
+  const drawnEvent = (e: DetailedCalendarEvent) => ({ ...draftEvent(e, fallback), calendar: e.calendarId ?? (calendars.length ? fallback : ""), title: e.title.trim() })
   const [range, setRange] = useState<{ start: Date; end: Date }>()
   useEffect(() => {
     if (!range) return
@@ -168,14 +174,20 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onVisibleRangeChange={setRange}
         takeDraft={(e: DetailedCalendarEvent) => {
           if (!offline(e)) return false
-          const calendar = e.calendarId ?? (calendars.length ? fallback : "")
-          setDrawn({ id: e.id, home, event: { ...draftEvent(e, fallback), calendar, title: e.title.trim() } })
+          const event = drawnEvent(e)
+          setTyped(undefined)
+          setDrawn({ id: e.id, home, event }, { id: e.id, event })
           return true
+        }}
+        onDraftEdit={(e: DetailedCalendarEvent | null) => {
+          if (!e) return client.words.get<{ typing?: object }>("event:drawn")?.typing === here ? put() : undefined
+          const event = drawnEvent(e)
+          setDrawn({ id: e.id, event, typing: here }, { id: e.id, event })
         }}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete, offline, guests }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline, guests, words: client.words }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />
@@ -183,8 +195,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           </div>
         </HomeEventDetails.Provider>
       </CalendarProvider>
-      <Dialog open={!!waiting} onOpenChange={(open) => { if (!open) setDrawn(undefined) }}>
-        {waiting && <EventDraft key={waiting.id} drawn={waiting.event} close={() => setDrawn(undefined)} />}
+      <Dialog open={!!waiting} onOpenChange={(open) => { if (!open) put() }}>
+        {waiting && <EventDraft key={waiting.id} place="event:drawn:typed" drawn={waiting.event} close={put} />}
       </Dialog>
     </SidebarProvider>
   )

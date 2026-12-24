@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
+import { Words } from "@/bridge/words"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import type { Entry } from "./model"
@@ -272,6 +273,22 @@ it("sends the words he changed with his yes, and keeps them when the email was a
   expect(h.error).toHaveBeenCalledWith("That was already answered.")
   expect(h.core.store.need("request", other.id).details[1].value).toBe("Hello")
   await vi.waitFor(() => expect(h.read().requests).toMatchObject([{ id: other.id, edited: "Hello Mike", closed: "Approved without your changes" }]))
+})
+
+it("keeps the words he changed when he says yes while Remy is offline", async () => {
+  const h = await open(), words = new Words("home-a")
+  await h.connect()
+  const run = h.runOf(await h.start("Answer Mike"))
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.core.change((work) => work.ask({ run: run.id, kind: "approval", title: "Reply to Mike", yes: "Send", details: [{ label: "To", value: "mike@b.example" }, { label: "Message", value: "Hello" }], mail: { edit: "Message" } } as never))
+  await vi.waitFor(() => expect(h.read().requests).toHaveLength(1))
+  const [asked] = h.read().requests, store = new WorkStore(h.source, () => {}, undefined, () => words)
+  store.edit(asked, "Hello Mike")
+  h.drop()
+  await store.run({ type: "request.answer", request: asked.id, yes: true, text: "Hello Mike" })
+  // By the next time he opens Remy it's over.
+  const later = new WorkStore({ ...h.source, read: () => ({ ...h.read(), requests: [] }) } as never, () => {}, undefined, () => new Words("home-a"))
+  expect(later.read().requests).toMatchObject([{ id: asked.id, edited: "Hello Mike" }])
 })
 
 it("starts the bot he gives an issue to, and leaves the issue alone when the bot can't start", async () => {
@@ -1375,6 +1392,49 @@ it("takes each of his own changes on top of the one still on its way", async () 
   await settle()
   expect(h.bot()).toMatchObject({ paused: true, schedule: { minute: 500, days: [1] } })
   expect(h.error).not.toHaveBeenCalled()
+})
+
+it("keeps a to-do with no time on its day when he travels, and a reminder at its moment", async () => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  const h = await open()
+  await h.connect([CORE, "core.reminders.v1"])
+  const day = (month: number, date: number, ...time: number[]) => new Date(2027, month, date, ...(time.length ? time : [23, 59, 59]) as [number]).getTime()
+  const { id } = (await h.store.run({ type: "issue.create", title: "Pay rent", patch: { due: day(2, 9) } }))!
+  const shown = () => h.read().issues.find((i) => i.id === id)!
+  const five = day(2, 9, 17)
+  await h.store.run({ type: "issue.remind", issue: id!, at: five })
+  await settle()
+  expect(shown()).toMatchObject({ due: day(2, 9), remind_at: five })
+  expect(h.core.store.need("issue", id!).due_day).toBe("2027-03-09")
+  vi.stubEnv("TZ", "America/New_York")
+  h.elsewhere({ op: "issue.update", issue: id, set: { priority: "high" } })
+  await settle()
+  expect(shown().due).toBe(day(2, 9))
+  expect(new Date(shown().remind_at!).getHours()).toBe(20)
+  await h.store.run({ type: "issue.update", issue: id!, patch: { due: day(2, 10, 9) } })
+  await settle()
+  expect(h.core.store.need("issue", id!)).toMatchObject({ due: day(2, 10, 9) })
+  expect(h.core.store.need("issue", id!).due_day).toBeUndefined()
+  await h.store.run({ type: "issue.update", issue: id!, patch: { due: undefined } })
+  await settle()
+  expect(shown().due).toBeUndefined()
+})
+
+it("doesn't write over a reminder that got another time elsewhere, and asks an older brain for none", async () => {
+  const h = await open()
+  await h.connect()
+  const { id } = (await h.store.run({ type: "issue.create", title: "Pay rent", patch: { due: new Date(2027, 2, 9, 23, 59, 59).getTime() } }))!
+  expect(h.core.store.need("issue", id!)).not.toHaveProperty("due_day")
+  await h.store.run({ type: "issue.remind", issue: id!, at: 5 })
+  expect(h.error).toHaveBeenLastCalledWith("Remy can’t remind you right now.")
+  h.drop()
+  await h.connect([CORE, "core.reminders.v1"])
+  await h.store.run({ type: "issue.remind", issue: id!, at: 1000 })
+  h.elsewhere({ op: "issue.remind", issue: id, at: 3000, was: 1000 })
+  await h.store.run({ type: "issue.remind", issue: id!, at: 2000, was: 1000 })
+  await settle()
+  expect(h.core.store.need("issue", id!).remind_at).toBe(3000)
+  expect(h.read().issues.find((i) => i.id === id)!.remind_at).toBe(3000)
 })
 
 it("runs a bot now once, and keeps a deleted one only to name it", async () => {

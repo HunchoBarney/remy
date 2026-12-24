@@ -20,16 +20,13 @@ const AUTOSAVE = 1_500
 /** Remy's line under a reply: pressed as it is he drafts one, or he's told what it should say. */
 function RemyLine({ composer }: { composer: Composer }) {
   const desk = useDesk()
-  const [note, setNote] = useState("")
-  const ask = async () => {
-    setNote("")
-    if ((await desk.draftReply(composer.key, note)) === false) setNote((now) => now || note)
-  }
+  const { key, note = "" } = composer
+  const ask = async () => { if ((await desk.draftReply(key, note)) !== false) desk.composer(key, { note: undefined }) }
   if (composer.drafting) return <div role="status" className="flex h-7 min-w-0 flex-1 items-center gap-2 px-1.5"><RemyMark size={16} /><TextShimmer as="span" className="text-small">Drafting</TextShimmer></div>
   return (
     <div className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-full bg-foreground/[0.05] pr-0.5 pl-2 focus-within:bg-foreground/[0.08]">
       <RemyMark size={16} blink={false} className="shrink-0" />
-      <input aria-label="What Remy’s draft should say" placeholder="Draft with Remy" value={note} onChange={(e) => setNote(e.target.value)} className="h-full min-w-0 flex-1 bg-transparent text-small outline-none placeholder:text-muted-foreground"
+      <input aria-label="What Remy’s draft should say" placeholder="Draft with Remy" value={note} onChange={(e) => desk.composer(key, { note: e.target.value || undefined })} className="h-full min-w-0 flex-1 bg-transparent text-small outline-none placeholder:text-muted-foreground"
         onKeyDown={(e) => { if (e.key === "Enter" && !e.metaKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask() } }} />
       <Button size="icon-xs" variant="ghost" aria-label="Draft" className="rounded-full text-muted-foreground" onClick={() => void ask()}><ArrowUp /></Button>
     </div>
@@ -71,6 +68,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const from = accounts.find((account) => account.key === composer.account)
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
+  const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   const able = ready(composer) && online
 
   useLayoutEffect(() => {
@@ -135,12 +133,12 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }}
       onDrop={(e) => { if (!takes || !carriesFiles(e.dataTransfer)) return; e.preventDefault(); setOver(false); desk.attach(key, [...e.dataTransfer.files]) }}
       className={cn("flex flex-col", over && (card ? "rounded-xl shadow-[0_0_0_2px_var(--ring)]" : "ring-2 ring-ring"), !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
-      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} autoFocus={!composer.to.length}>
+      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} {...half("to")} autoFocus={!composer.to.length}>
         {!copies && <button type="button" className="h-6 shrink-0 rounded px-1 text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => setCopies(true)}>Cc Bcc</button>}
         {!card && <Button size="icon-xs" variant="ghost" aria-label="Close reply" className="-mr-1.5 rounded-full text-muted-foreground" onClick={onClose}><X /></Button>}
       </Recipients>
-      {copies && <Recipients ref={cc} label="Cc" value={composer.cc} onChange={(cc) => edit({ cc })} />}
-      {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} />}
+      {copies && <Recipients ref={cc} label="Cc" value={composer.cc} onChange={(cc) => edit({ cc })} {...half("cc")} />}
+      {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} {...half("bcc")} />}
       {!reply && (
         <>
           {accounts.length > 1 && (

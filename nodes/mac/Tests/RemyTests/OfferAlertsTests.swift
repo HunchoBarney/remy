@@ -180,6 +180,22 @@ struct OfferAlertsTests {
         #expect(harness.said == ["asked"])
     }
 
+    @Test func hisOwnRemindersDontFollowTheSwitchForOffersAndAskOnceMoreARunWhenMacOSHasNoAnswer() async {
+        let (alerts, harness) = make()
+        alerts.settings.notify = false
+        #expect(!(await alerts.allowed({ true })))
+        #expect(await alerts.allowed({ true }, always: true))
+        alerts.settings.defaults.set(true, forKey: OfferAlertSettings.askedKey)
+        alerts.authorizationStatus = { .notDetermined }
+        alerts.requestAuthorization = {
+            harness.said.append("asked")
+            return false
+        }
+        #expect(!(await alerts.allowed({ true }, always: true)))
+        #expect(!(await alerts.allowed({ true }, always: true)))
+        #expect(harness.said == ["asked"])
+    }
+
     @Test func remySpeaksAtMostThreeTimesADayAndOnlyWhenTheBrainAsks() async {
         let (alerts, harness) = make()
         alerts.fromBrain(Self.frame("a", speak: false))

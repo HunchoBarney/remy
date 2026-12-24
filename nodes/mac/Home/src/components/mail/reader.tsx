@@ -115,7 +115,7 @@ function Remy({ thread, onIssue, onGive }: { thread: MailThread } & MailHandOff)
           {summary.asks.length > 0 && <ul aria-label="Asked of you" className="mt-2 space-y-1 font-medium">{summary.asks.map((one) => <li key={one} className="flex gap-1.5"><CornerUpLeft aria-hidden className="mt-0.5 size-3.5 shrink-0 text-[#2F5BD3] dark:text-[#9DB8FF]" />{one}</li>)}</ul>}
         </section>
       )}
-      {event && <Suspense><EventCard event={event} onClose={() => setEvent(undefined)} /></Suspense>}
+      {event && <Suspense><EventCard place={"event:mail:" + key} event={event} onClose={() => setEvent(undefined)} /></Suspense>}
     </div>
   )
 }

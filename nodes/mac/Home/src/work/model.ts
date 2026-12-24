@@ -150,7 +150,10 @@ export interface Issue {
   parent?: string
   blocked_by?: string[]
   threads: string[]
+  /** With no time, the last second of its day where he is now. */
   due?: number
+  /** When he is reminded of it. From then on it asks, until it is done or has another time. */
+  remind_at?: number
   at: number
   /** Where a personal to-do lives, such as todoist. Its own app stays the owner. */
   source?: string
@@ -243,6 +246,8 @@ export interface Work {
   joined?: string
   /** He can send one message to several tasks. Left out where the brain doesn't offer it. */
   tells?: boolean
+  /** He can be reminded of a to-do. Left out where the brain doesn't offer it. */
+  reminds?: boolean
   /** The last of those, newest first. */
   told?: Told[]
   /** Everyone he saved in Remy. Left out where the brain can't keep them. */
@@ -304,13 +309,15 @@ export type Command =
   /** `text`, only with a yes: the words to send instead of the ones he was asked about. */
   | { type: "request.answer"; request: string; yes: boolean; text?: string }
   | { type: "request.answer"; request: string; answers: Record<string, string[]> }
-  | { type: "issue.create"; title: string; patch?: IssuePatch }
+  | { type: "issue.create"; title: string; patch?: IssuePatch; key?: string }
   /** `was` is the words he started from: a change made to them meanwhile is never written over. */
   | { type: "issue.update"; issue: string; patch: IssuePatch; was?: Pick<IssuePatch, "title" | "body"> }
   /** `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "issue.delete"; issue: string; undone?: Promise<boolean> }
-  | { type: "issue.comment"; issue: string; text: string }
-  | { type: "agent.create"; agent: NewAgent }
+  | { type: "issue.comment"; issue: string; text: string; key?: string }
+  /** Reminds him at `at`, or no more without it. `was` is the reminder he answered, so one with a new time from elsewhere stays. */
+  | { type: "issue.remind"; issue: string; at?: number; was?: number }
+  | { type: "agent.create"; agent: NewAgent; key?: string }
   /** `was` is what he started from, for words he was typing. */
   | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">>; was?: Partial<Omit<Agent, "id">> }
   /** One run now. `id` answers with its thread, or with the question it asks first. */

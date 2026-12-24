@@ -1,5 +1,6 @@
 import AppKit
 import RemyCode
+import SystemConfiguration
 import WebKit
 
 @MainActor
@@ -57,6 +58,15 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     }
     /// The person's GitHub connection, through the Brain. Without it GitHub reads unavailable.
     var github: (any GitHubTokens)?
+    /// The Brain's coding work for this Mac, which needs no Code page.
+    var brain: BrainRunner? {
+        didSet { brain?.arrived = { [weak self] _ in self?.serveBrain() } }
+    }
+    /// What the helper is told of this Mac for the Brain's work. Publishing and merging each have a hidden default of their own, both off.
+    static func terms(_ defaults: UserDefaults = .standard) -> BrainRunner.Terms {
+        .init(name: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
+              publish: defaults.bool(forKey: "code.publish"), merge: defaults.bool(forKey: "code.merge"))
+    }
     /// What the open document was last sent, so the harness sends only what changed since.
     private var sent: (any CodePayload)?
 
@@ -84,6 +94,17 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         announce()
     }
 
+    /// Opens Code for the account the Brain has work for, without a page. Another account's sessions must confirm they
+    /// stopped first; while a page is open the window sees to that. Kept ones make room once nothing of theirs runs.
+    private func serveBrain() {
+        guard let account = brain?.serving, closing == nil, !sealed, !terminalRunning, harness() else { return }
+        if sessions == nil {
+            do { try open(account) } catch { systemCodeLog(.refused(command: "work", reason: "unavailable")) }
+        } else if self.account != account {
+            if page == nil { retire() }
+        } else if kept, !tasksRunning, let sessions { recover(sessions) }
+    }
+
     private func open(_ account: UUID) throws {
         let generation = UUID()
         let directory = try directory()
@@ -108,7 +129,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             let link = HelperLink { try CodeHelper(executable: executable, baseDirectory: base, allowedRoots: [copies], harness: place) }
             let browse: @Sendable (URL) async -> Void = { @MainActor url in _ = NSWorkspace.shared.open(url) }
             if place != nil {
-                let harness = try HarnessSessions(directory: directory, account: account, link: link, github: github,
+                let harness = try HarnessSessions(directory: directory, account: account, link: link, github: github, brain: brain,
                                                   pick: pick, open: browse)
                 pumpTerminals(harness)
                 sessions = harness
@@ -159,7 +180,10 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     func seal() { sealed = true }
-    func unseal() { sealed = false }
+    func unseal() {
+        sealed = false
+        serveBrain()
+    }
 
     private func pump(_ sessions: some CodeServing) {
         Task { [weak self] in
@@ -168,6 +192,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 if self.sessions === sessions {
                     self.tasksRunning = !update.working.isEmpty
                     self.tasks = update.working
+                    if self.kept, !self.tasksRunning { self.serveBrain() }
                 }
                 // A reply may have carried this state already.
                 guard self.sessions === sessions, let page = self.page, Self.trusted(page.url), self.admits,
@@ -333,6 +358,8 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             if self.page != nil, !self.sealed, !self.terminalRunning {
                 do {
                     try self.open(account)
+                    // Theirs count from the start again.
+                    self.sent = nil
                     self.attachment = UUID()
                     self.announce()
                 } catch {
@@ -341,6 +368,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 }
             } else {
                 self.account = nil
+                self.serveBrain()
             }
             return stopped
         }
@@ -367,6 +395,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 }
             }
             self?.closing = nil
+            if self?.sessions == nil || self?.account == self?.brain?.serving { self?.serveBrain() }
             return stopped && ended
         }
     }

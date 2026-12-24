@@ -1,7 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowUp, CircleDot, Cloud, Folder, GitBranch, Monitor, Square, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
 import { useClient } from "@/state"
@@ -13,21 +12,22 @@ import { TalkButton } from "./talk"
 
 type Sent = Extract<Command, { type: "thread.start" | "thread.say" }>
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
-type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true }
+type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** The words of a press on its way. */ going?: Kept }
 const EMPTY: Kept = { text: "" }
+const said = (kept: Kept) => Boolean(kept.text || kept.agent || kept.project !== undefined || kept.issue || kept.runner)
+/** What the box opens with next time: words still on their way are back in it, ahead of any he has typed since, and none are sent until he presses. */
+function reopened({ pressed: _, going, ...now }: Kept): Kept | undefined {
+  const kept = !going ? now : now.text ? { ...going, sent: undefined, text: going.text + "\n" + now.text } : going
+  return said(kept) ? kept : undefined
+}
 /** Unsent words by where they were typed, so moving around never loses them and two boxes for one chat hold the same ones. Another home starts with none. */
-const drafts = homeCache(() => {
-  const all = new Map<string, Kept>()
-  const listeners = new Set<() => void>()
-  return {
-    get: (place: string) => all.get(place) ?? EMPTY,
-    set: (place: string, kept: Kept) => {
-      if (kept.text || kept.agent || kept.project !== undefined || kept.issue || kept.runner) all.set(place, kept)
-      else all.delete(place)
-      listeners.forEach((l) => l())
-    },
-    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
-  }
+const drafts = ({ words }: RemyClient) => ({
+  get: (place: string) => words.get<Kept>("ask:" + place) ?? EMPTY,
+  set: (place: string, kept: Kept) => {
+    const now = { ...kept, going: "going" in kept ? kept.going : words.get<Kept>("ask:" + place)?.going }
+    words.set("ask:" + place, said(now) || now.going ? now : undefined, reopened(now))
+  },
+  subscribe: words.subscribe,
 })
 /** Whether words wait in the box at `place`. */
 export const typed = (client: RemyClient, place: string) => Boolean(drafts(client).get(place).text)
@@ -69,7 +69,8 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const work = useWork()
   const run = useRun()
   const store = useStore()
-  const kept = drafts(useClient())
+  const client = useClient()
+  const kept = useMemo(() => drafts(client), [client])
   const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
   const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
   const [sending, setSending] = useState(false)
@@ -135,13 +136,15 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     const key = crypto.randomUUID()
     const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
     setSending(true)
-    setDraft({ text: "" })
+    setDraft({ text: "", going: { ...draft, pressed: undefined, going: undefined, sent: command } })
     const answer = await run(command)
     setSending(false)
+    setDraft((now) => ({ ...now, going: undefined }))
     if (!answer) {
       // One held back here says nothing about an earlier press of it that got no answer.
       const failure = store.failure(command)
-      return setDraft((now) => (now.text ? now : { ...draft, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }))
+      const back: Kept = { ...draft, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }
+      return setDraft((now) => (now.text ? { ...back, sent: undefined, text: back.text + "\n" + now.text } : back))
     }
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
   }

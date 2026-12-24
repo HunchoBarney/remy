@@ -11,6 +11,7 @@ struct Wiring {
     /// With a place, the coding harness runs instead of the private copies, as `code.harness` does in the app.
     var harness: HarnessPlace?
     var github: (any GitHubTokens)?
+    var brain: BrainRunner?
 
     func open(
         pick: @escaping CodeSessions.PickFolder, confirm: @escaping CodeSessions.Confirm,
@@ -27,7 +28,7 @@ struct Wiring {
             try CodeHelper(executable: helper, baseDirectory: base, allowedRoots: [copies], harness: harness)
         }
         if harness != nil {
-            return try HarnessSessions(directory: directory, account: account, link: link, github: github,
+            return try HarnessSessions(directory: directory, account: account, link: link, github: github, brain: brain,
                                        pick: pick, open: openURL)
         }
         #if EDITING_OPTION

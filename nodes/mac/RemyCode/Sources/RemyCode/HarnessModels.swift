@@ -83,6 +83,8 @@ struct HarnessRecord: Decodable, Equatable, Sendable {
     var commandId: String?
     /// Messages waiting to run. A turn waiting for its place is the first.
     var queue: [HarnessQueued]?
+    /// The Brain's conversation it is in, when the Brain began it.
+    var core: String?
 }
 
 struct HarnessItem: Decodable, Equatable, Sendable {

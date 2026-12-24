@@ -188,6 +188,7 @@ extension HarnessSessions {
             snapshot.folders.removeAll { $0.id == folder.id }
             snapshot.threads.removeAll { $0.folderId == folder.id }
             publish()
+            await takeWork()
         case .openRepository(let id, let path):
             guard let folder = snapshot.folders.first(where: { $0.id == id }), folder.problem?.repositories?.contains(path) == true
             else { throw CodeError.stale }
@@ -363,6 +364,7 @@ extension HarnessSessions {
             // It may have been on its way out, idle.
             if !(await open.isOpen) { helper = try? await engine() }
             publish()
+            await takeWork()
         }
         if snapshot.codex == .starting { follow(await helper?.auth ?? HelperAuth(state: .unavailable)) }
     }
@@ -390,6 +392,7 @@ extension HarnessSessions {
         if helper === already { await openProject(folder.id, on: helper) }
         if !known { await relist(on: helper) }
         publish()
+        await takeWork()
     }
 
     // MARK: turns

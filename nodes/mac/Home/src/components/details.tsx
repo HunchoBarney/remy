@@ -35,6 +35,7 @@ import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
 import { teachable, teachMail } from "./teach-mail"
 import { TVSetup } from "./tv-setup"
+import { useWords } from "@/hooks/use-words"
 
 const CallDetail = later(() => import("./call-detail").then((m) => m.CallDetail))
 
@@ -252,7 +253,8 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
   const detail = useDetail()
   const { apps, calendar, errors, writing, stale, homeGeneration } = useRemyState()
   const k = suggestionKinds[s.kind]
-  const [text, setText] = useState(s.draft?.text ?? "")
+  const [typed, setTyped] = useWords<string>("suggestion:" + s.id)
+  const text = typed ?? s.draft?.text ?? ""
   const target = `suggestion-${s.id}`
   const mail = s.mail_actions !== undefined
   const sendOffer = !mail && s.offer?.label === "Send" && Boolean(s.draft)
@@ -260,6 +262,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
     if (!s.offer || client.state.homeGeneration !== homeGeneration || client.state.writing[target]) return
     const reply = await client.write({ type: "suggestion.act", suggestion: s.id, action: "accept", draft: s.draft ? text.trim() : undefined }, target, "suggestions", 120_000)
     if (!reply || client.state.homeGeneration !== homeGeneration) return
+    setTyped(undefined)
     closeDetail(detail)
     toast(sendOffer ? "Send requested" : s.offer.label)
   }
@@ -349,7 +352,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
           </Group>
         </div>
       )}
-      {!mail && s.draft && <fieldset disabled={writing[target]} className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></fieldset>}
+      {!mail && s.draft && <fieldset disabled={writing[target]} className="mt-5"><DraftBox draft={s.draft} text={text} onText={(next) => setTyped(next === s.draft?.text ? undefined : next)} /></fieldset>}
       <InlineError message={sendOffer && errors[target] ? `Send not confirmed. ${errors[target]}` : errors[target]} onDismiss={() => client.clearError(target)} />
       {s.items && (
         <ul className="-mx-3 mt-1">

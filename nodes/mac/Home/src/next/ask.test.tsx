@@ -19,7 +19,7 @@ import { addDevice, Route } from "./route"
 let root: Root | undefined
 let source: MockWork
 beforeEach(() => { source = new MockWork("live") })
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose() })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); source.dispose() })
 
 async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Partial<Work> = {}) {
   let tell = () => {}

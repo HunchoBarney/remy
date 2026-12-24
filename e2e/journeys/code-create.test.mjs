@@ -1,0 +1,165 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { after, before, test } from "node:test"
+import { person } from "../lib/person.mjs"
+import { startRig } from "../rig.mjs"
+
+const ANSWER = /is a small HTTP service that stores short notes/
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+let rig, me
+
+const until = async (what, look, limit = 30_000) => {
+  for (const started = Date.now(); Date.now() - started < limit; await new Promise((done) => setTimeout(done, 50))) { const found = await look(); if (found) return found }
+  assert.fail(what + " did not happen within " + limit / 1000 + " s")
+}
+const get = (query) => rig.mac.ask({ type: "core.get", query })
+const change = (command) => rig.mac.ask({ type: "core.change", key: randomUUID(), command })
+/** A conversation as the Brain has it. */
+const thread = async (id) => {
+  const read = await get({ op: "read", kind: "thread", id })
+  return { ...read.changes.find(({ kind }) => kind === "thread").object, runs: read.changes.filter(({ kind }) => kind === "run").map(({ object }) => object),
+    said: read.events.flatMap(({ body }) => body.type === "message" ? [body.from + ": " + body.text] : []) }
+}
+const ended = (id, state, limit) => until("the task being " + state, async () => { const one = await thread(id); return one.state === state && one }, limit)
+const working = (words) => until("Codex working on “" + words + "”", () => rig.mac.code.codexFrames().some(({ direction, frame }) => direction === "in" && frame.method === "turn/start" && JSON.stringify(frame.params).includes(words)))
+/** How often Codex was given exactly these words. */
+const given = (words) => rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start" && JSON.stringify(frame.params.input).includes(words)).length
+const main = () => me.page.getByRole("main")
+const start = async (words) => {
+  await me.go("Create")
+  await main().getByRole("textbox").first().fill(words)
+  await me.page.keyboard.press("Enter")
+  return until("“" + words + "” being kept", async () => (await get({ op: "list", kind: "thread" })).changes.find(({ object }) => object.title === words)?.object.id)
+}
+const onThisMac = async () => { await me.go("Create"); await main().getByRole("button", { name: "On this Mac" }).click() }
+const listed = (words) => me.page.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: new RegExp("^" + words) })
+const task = () => me.page.getByRole("region", { name: "Coding task" })
+/** What changed in the tasks' own folders. */
+const changed = () => git(rig.panel.folder, "worktree", "list", "--porcelain").match(/^worktree .*/gm).slice(1).map((line) => git(line.slice(9), "diff")).join("\n")
+const goOffline = async () => { rig.mac.setOnline(false); await until("the Mac being offline", () => !rig.mac.features) }
+const goOnline = async () => { rig.mac.setOnline(true); await until("the Mac being online", () => rig.mac.features) }
+const codexStopped = () => until("Codex being stopped", () => { const turns = rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "out" && frame.method === "turn/completed"); return turns.at(-1)?.frame.params.turn.status === "interrupted" })
+
+before(async () => {
+  rig = await startRig({ core: true, code: { signedIn: true, harness: true, slowSeconds: 6 } })
+  git(rig.panel.folder, "remote", "set-url", "origin", "https://github.com/rig-person/notes-api.git")
+  me = await person(rig, { width: 1263, height: 686, dark: true })
+})
+after(async () => { await me?.close(); await rig?.stop() })
+
+test("he opens a project on this Mac, and Create can use it", async () => {
+  await onThisMac()
+  await me.page.getByRole("button", { name: /^Choose (folder|project)/ }).first().click()
+  const menu = me.page.getByRole("button", { name: "Choose folder…" })
+  if (await menu.isVisible().catch(() => false)) await menu.click()
+  await until("the Mac offering the folder", () => rig.mac.frames.some(({ to, message }) => to === "brain" && message.type === "runner.hello" && message.folders?.some(({ repo }) => repo === "rig-person/notes-api")))
+})
+
+test("a task for an issue, begun in Create, changes files on this Mac and says there where it came from", async () => {
+  const words = "Fix src/config.ts so an empty port is refused"
+  const before_ = [git(rig.panel.folder, "status", "--short"), git(rig.panel.folder, "rev-parse", "HEAD")]
+  const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.name === "notes-api").object.id
+  const { made: issue } = await change({ op: "issue.create", issue: { title: "Empty port", project } })
+  const mac = (await get({ op: "open" })).changes.find(({ kind, object }) => kind === "runner" && object.id !== "brain").object
+  const { made } = await change({ op: "thread.create", issue, runner: mac.id, text: words })
+  const done = await ended(made, "done")
+  assert.match(done.said.join("\n"), /I changed `src\/config\.ts`[^]*is a small HTTP service that stores short notes/)
+  assert.match(changed(), /^\+\/\/ .*NOTES-1: Empty port/m)
+  assert.deepEqual([git(rig.panel.folder, "status", "--short"), git(rig.panel.folder, "rev-parse", "HEAD")], before_, "his own folder changed")
+  await onThisMac()
+  await listed("Empty port").click()
+  await task().getByRole("log").getByText(ANSWER).waitFor()
+  await me.shot("create-on-this-mac")
+  await task().getByRole("button", { name: /^Open in Create, Remy, / }).click()
+  await main().getByRole("log", { name: "Conversation" }).getByText("is a small HTTP service").first().waitFor()
+  await me.shot("create-conversation")
+})
+
+test("he writes a task in Create, and a follow-up reaches the same task on this Mac", async () => {
+  const id = await start("Describe the seed script")
+  await ended(id, "done")
+  await me.page.getByRole("button", { name: /Describe the seed script/ }).first().click()
+  await main().getByRole("textbox").first().fill("Now describe the router")
+  await me.page.keyboard.press("Enter")
+  await until("the second answer", async () => { const one = await thread(id); return one.state === "done" && one.said.some((line) => /Earlier you asked: "Describe the seed script"/.test(line)) })
+  await onThisMac()
+  await listed("Describe the seed script").waitFor()
+  assert.equal(await listed("Describe the seed script").count(), 1)
+})
+
+test("a task goes on while the connection is lost, and Create has its answer once afterwards", async () => {
+  const id = await start("Explain the store slowly")
+  await working("Explain the store slowly")
+  await goOffline()
+  await until("Codex finishing", () => rig.mac.code.codexFrames().at(-1)?.frame?.method === "turn/completed")
+  await goOnline()
+  const { said } = await ended(id, "done")
+  assert.equal(said.filter((line) => ANSWER.test(line)).length, 1)
+  assert.equal(given("Explain the store slowly"), 1)
+})
+
+test("a task goes on by itself after the coding helper dies", async () => {
+  const id = await start("Explain the config slowly")
+  await working("Explain the config slowly")
+  await rig.mac.code.kill("helper")
+  const { runs } = await ended(id, "done", 60_000)
+  assert.equal(runs.length, 1)
+  assert.equal(given("Explain the config slowly"), 1, "his words went to Codex twice")
+})
+
+test("Stop in Create ends the work on this Mac", async () => {
+  const id = await start("Explain the parser slowly")
+  await working("Explain the parser slowly")
+  await me.page.getByRole("button", { name: /Explain the parser slowly/ }).first().click()
+  await main().getByRole("button", { name: "Stop", exact: true }).click()
+  await ended(id, "stopped", 10_000)
+  await codexStopped()
+})
+
+test("Stop on this Mac ends the work in Create", async () => {
+  const id = await start("Explain the server slowly")
+  await working("Explain the server slowly")
+  await onThisMac()
+  await listed("Explain the server slowly").click()
+  await task().getByRole("button", { name: "Stop", exact: true }).click()
+  await ended(id, "stopped", 10_000)
+  await codexStopped()
+})
+
+test("a Stop pressed while this Mac's helper is down ends the work before it can go on", async () => {
+  const id = await start("Explain the schema slowly")
+  await working("Explain the schema slowly")
+  const turns = () => rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start").length
+  const had = turns()
+  await Promise.all([rig.mac.code.kill("helper"), change({ op: "run.stop", thread: id })])
+  await ended(id, "stopped")
+  await new Promise((done) => setTimeout(done, 3_000))
+  assert.equal(turns(), had, "Codex went on with stopped work")
+})
+
+test("a Stop pressed on this Mac while its helper is down ends the work in Create before it can go on", async () => {
+  const id = await start("Explain the logger slowly")
+  await working("Explain the logger slowly")
+  await onThisMac()
+  await listed("Explain the logger slowly").click()
+  const stop = task().getByRole("button", { name: "Stop", exact: true })
+  await stop.waitFor()
+  const turns = () => rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start").length
+  const had = turns()
+  await rig.mac.code.kill("helper")
+  await stop.click()
+  await ended(id, "stopped")
+  await new Promise((done) => setTimeout(done, 3_000))
+  assert.equal(turns(), had, "Codex went on with stopped work")
+})
+
+test("after quitting, a new task still reaches this Mac without its page being opened", async () => {
+  await rig.restart()
+  await me.reopen()
+  await until("the Mac being online", () => rig.mac.features)
+  const id = await start("Describe the changelog")
+  await ended(id, "done")
+})
+
+test("nothing in the page broke", () => assert.deepEqual(me.errors, []))

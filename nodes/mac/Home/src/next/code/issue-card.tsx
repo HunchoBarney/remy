@@ -1,13 +1,14 @@
-import { useEffect, useReducer, useState, type KeyboardEvent } from "react"
+import { useEffect, useState, type KeyboardEvent } from "react"
 import { ArrowUpRight, ChevronRight, Folder, Play, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { useWords } from "@/hooks/use-words"
 import { ago, dayLabel, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import type { IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
 import { isTask } from "@/work/from-core"
@@ -26,9 +27,9 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const run = useRun()
   const client = useClient()
   const now = useMinute()
-  const [text, setText, sendText] = useLine(id)
-  const [sub, setSub, sendSub] = useLine(id)
-  const { source, drafts } = useStore()
+  const [text, setText, sendText] = useLine("comment:" + id)
+  const [sub, setSub, sendSub] = useLine("smaller:" + id)
+  const { source } = useStore()
   useEffect(() => (id ? source.open(id) : undefined), [source, id])
   const issue = work.issues.find((i) => i.id === id)
   const close = onClose ?? (() => { const { id: _, ...page } = route.read(); route.go(page) })
@@ -73,15 +74,16 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   }
   return (
     <DetailCard open onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + issue.id} eyebrow={<>{issue.key || "To-do"}{project && <> · {project.name}</>}</>}
-      title={own ? <Words key={issue.id} label="title" value={issue.title} kept={{ in: drafts, at: issue.id + ":title" }} onSave={(text, was) => rewrite("title", text, was)} /> : issue.title}
+      title={own ? <Words key={issue.id} label="title" value={issue.title} place={"issue:" + issue.id + ":title"} onSave={(text, was) => rewrite("title", text, was)} /> : issue.title}
       aside={<>
         <Group title="Status"><Pick label="Move to" value={issue.state} choices={movesOf(issue)} onPick={(s) => set({ state: s as IssueState })}><button className={field}><IssueGlyph state={issue.state} /> {stateLabel(issue.state)}</button></Pick></Group>
         {own && <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>}
         {own ? <Group title="Priority"><Pick label="Priority" value={String(issue.priority)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}><button className={field}><Priority level={issue.priority} /> {priorities[issue.priority]}</button></Pick></Group>
           : issue.priority > 0 && <Group title="Priority"><span className="flex h-7 items-center gap-2 text-body"><Priority level={issue.priority} /> {priorities[issue.priority]}</span></Group>}
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
-        {todo ? <Group title="Due"><DueDate key={issue.id} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
+        {todo ? <Group title="Due"><DueDate key={issue.id} place={"issue:" + issue.id + ":due"} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
           : issue.due && <Group title="Due"><span className="text-body">{own ? dayLabel(issue.due, now) : taskDeadline(issue.due, !hasTime(issue.due), now)!.label}</span></Group>}
+        {own && work.reminds && !closed(issue) && <Group title="Reminder"><DueDate key={issue.id} place={"issue:" + issue.id + ":remind"} remind due={issue.remind_at} from={issue.due} now={now} onSave={async (at) => Boolean(await run({ type: "issue.remind", issue: issue.id, at }))} />{issue.remind_at !== undefined && <NotificationsOff />}</Group>}
         {from && <Group title="From">{issue.url?.startsWith("https://")
           ? <button className={field} onClick={() => client.send({ type: "open", target: issue.url! })}><AppMark slug={from} className="size-3.5" /> <span className="truncate">Open in {appTitle(from)}</span> <ArrowUpRight className="size-3.5 shrink-0 text-faint" /></button>
           : <span className="flex h-7 items-center gap-2 text-body"><AppMark slug={from} className="size-3.5" /> {appTitle(from)}</span>}</Group>}
@@ -91,7 +93,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         {own && <button className={cn(field, "text-muted-foreground")} onClick={remove}><Trash2 className="size-3.5" /> Remove {noun}</button>}
       </>}>
       {own
-        ? <Words key={issue.id} label="description" long value={issue.body ?? ""} disabled={issue.partial} kept={{ in: drafts, at: issue.id + ":body" }} onSave={(text, was) => rewrite("body", text, was)} />
+        ? <Words key={issue.id} label="description" long value={issue.body ?? ""} disabled={issue.partial} place={"issue:" + issue.id + ":body"} onSave={(text, was) => rewrite("body", text, was)} />
         : <p className={cn("text-body leading-5 whitespace-pre-wrap text-pretty", !issue.body && "text-muted-foreground")}>{issue.body ?? "No description"}</p>}
       {(result || startable) && <div className="mt-3 flex flex-wrap gap-2">
         {result && <Button size="sm" className="rounded-full px-3.5" onClick={() => route.go(threadPlace(result))}>See the result</Button>}
@@ -111,13 +113,13 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
       </section>}
       <section aria-label="Smaller issues" className="mt-5">
         {children.map((c) => <button key={c.id} onClick={() => route.go(issuePlace(c))} className="-mx-2 flex h-8 w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={c.state} /><span className="text-small text-muted-foreground tabular">{c.key}</span><span className="min-w-0 flex-1 truncate">{c.title}</span><Face agent={agentOf(work, c.assignee)} size={18} /></button>)}
-        {issue.project && <form className="flex h-8 items-center gap-2.5" onSubmit={(e) => { e.preventDefault(); void sendSub((title) => run({ type: "issue.create", title, patch: { parent: issue.id, project: issue.project } })) }}>
+        {issue.project && <form className="flex h-8 items-center gap-2.5" onSubmit={(e) => { e.preventDefault(); void sendSub((title, key) => run({ type: "issue.create", key, title, patch: { parent: issue.id, project: issue.project } })) }}>
           <Plus className="size-4 text-faint" /><input aria-label="Add a smaller issue" placeholder="Add a smaller issue" value={sub} onChange={(e) => setSub(e.target.value)} className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" />
         </form>}
       </section>
       {own && <section aria-label="Comments" className="mt-5 border-t pt-4">
         {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <span className="grid size-5 place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.name ?? nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
-        <form onSubmit={(e) => { e.preventDefault(); void sendText((text) => run({ type: "issue.comment", issue: issue.id, text })) }}>
+        <form onSubmit={(e) => { e.preventDefault(); void sendText((text, key) => run({ type: "issue.comment", key, issue: issue.id, text })) }}>
           <input aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
       </section>}
@@ -125,16 +127,26 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   )
 }
 
-/** His to-do's day, and a time if he gives it one. Nothing is written unless he changes a field and saves. */
-function DueDate({ due, now, onSave }: { due?: number; now: number; onSave: (due: number | undefined) => Promise<boolean> }) {
-  const [edit, setEdit] = useState<{ date: string; time: string; was: { date: string; time: string } }>()
+/** Why a reminder would only show on Home, and the way to change it. */
+function NotificationsOff() {
+  const client = useClient()
+  if (!useRemyState().settings?.notifications_off) return null
+  return <p className="text-small text-pretty text-muted-foreground">Notifications are off for Remy. <button type="button" className="rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => client.send({ type: "permission.request", app: "Notifications" }, "settings")}>Turn on…</button></p>
+}
+
+/** His to-do's day, and a time if he gives it one. With `remind` it is when to remind him, which has a time and is still to come, and starts from `from`. Nothing is written unless he changes a field and saves. */
+function DueDate({ place, due, now, remind, from, onSave }: { place: string; due?: number; now: number; remind?: boolean; from?: number; onSave: (due: number | undefined) => Promise<boolean> }) {
+  const [edit, setEdit] = useWords<{ date: string; time: string; was: { date: string; time: string } }>(place)
   const [saving, setSaving] = useState(false)
   const said = due === undefined ? undefined : taskDeadline(due, !hasTime(due), now)!.label
+  const words = remind ? { add: "Remind me", change: "Change reminder, ", date: "Reminder date", time: "Reminder time", remove: "Remove reminder" } : { add: "Add a date", change: "Change due date, ", date: "Due date", time: "Due time, optional", remove: "Remove date" }
   const open = () => {
-    const was = due === undefined ? { date: "", time: "" } : { date: isoDay(new Date(due)), time: hasTime(due) ? new Date(due).toTimeString().slice(0, 5) : "" }
-    setEdit({ ...was, was })
+    const fields = (at: number) => ({ date: isoDay(new Date(at)), time: hasTime(at) ? new Date(at).toTimeString().slice(0, 5) : "" })
+    const was = due === undefined ? { date: "", time: "" } : fields(due)
+    const start = from === undefined ? undefined : { ...fields(from), time: fields(from).time || "09:00" }
+    setEdit({ ...(remind && due === undefined ? start && dueAt(start.date, start.time) > now ? start : fields(new Date(now).setMinutes(60, 0, 0)) : was), was })
   }
-  if (!edit) return <button type="button" aria-label={said ? "Change due date, " + said : "Add a date"} className={cn(field, !said && "text-muted-foreground")} onClick={open}>{said ?? "Add a date"}</button>
+  if (!edit) return <button type="button" aria-label={said ? words.change + said : words.add} className={cn(field, !said && "text-muted-foreground")} onClick={open}>{said ?? words.add}</button>
   // What he typed stays here until it is taken.
   const save = async (next: number | undefined) => {
     if (saving) return
@@ -142,43 +154,38 @@ function DueDate({ due, now, onSave }: { due?: number; now: number; onSave: (due
     if (await onSave(next)) setEdit(undefined)
     setSaving(false)
   }
+  const past = remind && Boolean(edit.date && edit.time) && dueAt(edit.date, edit.time) <= now
   const submit = () => {
+    if (past) return
     if (edit.date === edit.was.date && edit.time === edit.was.time) setEdit(undefined)
     else if (edit.date) void save(dueAt(edit.date, edit.time))
   }
   return (
     <form data-keeps-escape className="space-y-1.5" onKeyDown={(e) => { if (e.key === "Escape") setEdit(undefined) }} onSubmit={(e) => { e.preventDefault(); submit() }}>
-      <Input type="date" aria-label="Due date" autoFocus required min="1970-01-02" max="9999-12-31" readOnly={saving} value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} />
-      <Input type="time" aria-label="Due time, optional" readOnly={saving} value={edit.time} onChange={(e) => setEdit({ ...edit, time: e.target.value })} />
+      <Input type="date" aria-label={words.date} autoFocus required min="1970-01-02" max="9999-12-31" readOnly={saving} value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} />
+      <Input type="time" aria-label={words.time} required={remind} readOnly={saving} value={edit.time} onChange={(e) => setEdit({ ...edit, time: e.target.value })} />
+      {past && <p role="status" className="text-small text-muted-foreground">That time has passed.</p>}
       <span className="flex flex-wrap gap-1.5">
-        <Button type="submit" size="xs" disabled={saving} className="rounded-full px-3">Save</Button>
-        {due !== undefined && <Button type="button" size="xs" variant="ghost" disabled={saving} className="rounded-full px-3" onClick={() => void save(undefined)}>Remove date</Button>}
+        <Button type="submit" size="xs" disabled={saving || past} className="rounded-full px-3">Save</Button>
+        {due !== undefined && <Button type="button" size="xs" variant="ghost" disabled={saving} className="rounded-full px-3" onClick={() => void save(undefined)}>{words.remove}</Button>}
         <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
       </span>
     </form>
   )
 }
 
-/** Words he presses to change, an issue's or a bot's name. One that changed elsewhere meanwhile is shown to him before his can replace it. With `kept`, what he typed and didn't save is still there when the field comes back. */
-export function Words({ label, value, long, disabled, kept, onSave }: { label: string; value: string; long?: boolean; disabled?: boolean; kept?: { in: Map<string, Draft>; at: string }; onSave: (text: string, was: string) => Promise<boolean> }) {
-  const [own] = useState(() => new Map<string, Draft>())
-  const drafts = kept?.in ?? own, at = kept?.at ?? ""
-  const [, redraw] = useReducer((n: number) => n + 1, 0)
+/** Words he presses to change, an issue's or a bot's name. One that changed elsewhere meanwhile is shown to him before his can replace it. What he typed and didn't save is still at `place` when the field comes back. */
+export function Words({ place, label, value, long, disabled, onSave }: { place: string; label: string; value: string; long?: boolean; disabled?: boolean; onSave: (text: string, was: string) => Promise<boolean> }) {
+  const { words } = useClient()
+  const [kept, setEdit] = useWords<Draft>(place)
+  const [found] = useState(kept)
   /** Only a field he just opened takes the typing. */
   const [pressed, setPressed] = useState(false)
   // As the field comes back, a draft that says nothing new is dropped.
-  useState(() => {
-    const left = drafts.get(at)
-    if (left && !left.sending && (disabled ? [left.was] : [left.was, value]).some((same) => same.trim() === left.text.trim())) drafts.delete(at)
-  })
-  const edit = drafts.get(at)
-  const setEdit = (next?: Draft) => {
-    if (next) drafts.set(at, next)
-    else drafts.delete(at)
-    redraw()
-  }
+  const same = Boolean(kept) && kept === found && !kept!.sending && (disabled ? [kept!.was] : [kept!.was, value]).some((words) => words.trim() === kept!.text.trim())
+  useEffect(() => { if (same) setEdit(undefined) }, [same, setEdit])
+  const edit = same ? undefined : kept
   const sending = edit?.sending
-  useEffect(() => { void sending?.then(redraw) }, [sending])
   if (!edit) return (
     <button type="button" aria-label={"Edit " + label} disabled={disabled} onClick={() => { setPressed(true); setEdit({ text: value, was: value }) }}
       className={cn("-mx-1.5 block w-[calc(100%+12px)] rounded-md px-1.5 text-left whitespace-pre-wrap wrap-anywhere outline-none enabled:hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50", long && "py-0.5 text-body leading-5", long && !value && "text-muted-foreground")}>
@@ -194,13 +201,10 @@ export function Words({ label, value, long, disabled, kept, onSave }: { label: s
     if (text === value || (!long && !text)) return setEdit(undefined)
     const sent: Draft = { ...edit }, over = changed ? value : edit.was
     sent.sending = onSave(text, over).then((taken) => {
-      if (drafts.get(at) === sent) {
-        if (taken) drafts.delete(at)
-        else drafts.set(at, { text: edit.text, was: over })
-      }
+      if (words.get(place) === sent) setEdit(taken ? undefined : { text: edit.text, was: over })
       return taken
     })
-    setEdit(sent)
+    setEdit(sent, { text: edit.text, was: over })
   }
   const props = {
     "aria-label": long ? "Description" : label.charAt(0).toUpperCase() + label.slice(1), autoFocus: pressed, value: edit.text, readOnly: saving,

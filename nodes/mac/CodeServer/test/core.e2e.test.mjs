@@ -100,6 +100,7 @@ const setUp = async ({ env = {}, hub = false, local = hub, tools, publish = hub,
     const { projectId } = await helper.ok("project.open", { path: run.repo });
     mac.opened = projectId;
     mac.helper = helper;
+    await mac.unlinked?.(helper);
     mac.swift = link(helper, core.url, [projectId], { publish: mac.publish, merge: mac.merge, access: () => mac.access() });
     return helper;
   };
@@ -418,6 +419,68 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.equal(mac.times("That's all."), 2);
     assert.equal(mac.times("Not this one."), 1);
     assert.equal(goingOn(), 2);
+  });
+
+  test("a Stop pressed here while the helper is down ends the run before the next one hears from the Brain", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const stops = mac.thread(LONG);
+    const goes = mac.thread(`${LONG} This one too.`);
+    await mac.working(stops);
+    await mac.working(goes, 2);
+    const { branch } = core.get("thread", stops).workspace;
+    const { threadId } = (await mac.tasks()).find((one) => one.branch === branch);
+    await mac.kill();
+    const answers = [];
+    mac.unlinked = async (helper) => {
+      answers.push(await helper.ok("runner.stop", { threadId }, 30_000));
+      // Again, and for a task that is nobody's.
+      answers.push(await helper.ok("runner.stop", { threadId }, 30_000), await helper.ok("runner.stop", { threadId: "gone" }));
+    };
+    await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` });
+    assert.deepEqual(answers, [{ stopped: true }, { stopped: true }, { stopped: true }]);
+    assert.equal((await core.ended(mac.first(stops))).state, "stopped");
+    // With "Go on.", or his words again when it was killed before T3 said that their turn began.
+    const goingOn = () => mac.begun().filter((text) => text.startsWith("<remy_note>")).length;
+    await core.wait("the other one goes on", () => goingOn() === 1);
+    await steady(() => mac.given().length);
+    assert.equal(goingOn(), 1);
+    assert.equal(core.runs(goes)[0].state, "running");
+    mac.send(stops, SIMPLE);
+    assert.equal((await core.ended(core.runs(stops)[1].id)).state, "done", "what he writes later goes on");
+  });
+
+  test("Stop everything ends every run a new helper still has, and nothing goes on", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const both = [mac.thread(LONG), mac.thread(`${LONG} This one too.`)];
+    await mac.working(both[0]);
+    await mac.working(both[1], 2);
+    await mac.kill();
+    let answer;
+    mac.unlinked = async (helper) => (answer = await helper.ok("runner.stop", {}, 30_000));
+    await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` });
+    assert.deepEqual(answer, { stopped: true });
+    for (const thread of both) assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    await steady(() => mac.given().length);
+    assert.equal(mac.begun().length, 2);
+    mac.send(both[0], SIMPLE);
+    assert.equal((await core.ended(core.runs(both[0])[1].id)).state, "done", "what he writes later goes on");
+  });
+
+  test("words for a task whose project he removed here are refused, and go on once it is open again", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = mac.thread(SIMPLE);
+    await core.ended(mac.first(thread));
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [] });
+    mac.send(thread, `${SIMPLE} Again.`);
+    const { state, reason } = await core.ended(core.runs(thread)[1].id);
+    assert.deepEqual({ state, reason }, { state: "failed", reason: "This task's project isn't open in Remy on this computer any more." });
+    assert.equal(mac.times("Again."), 0);
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [mac.opened] });
+    mac.send(thread, `${SIMPLE} Once more.`);
+    assert.equal((await core.ended(core.runs(thread)[2].id)).state, "done");
   });
 
   test("a run that was only on disk when its helper was killed begins once", async () => {

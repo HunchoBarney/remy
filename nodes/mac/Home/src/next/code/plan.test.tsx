@@ -18,7 +18,7 @@ delete (Element.prototype as Partial<Element>).animate
 let root: Root | undefined
 let source: MockWork
 beforeEach(() => { source = new MockWork("live") })
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; projectChoice.set(""); source.dispose() })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; projectChoice.set(""); localStorage.clear(); delete window.remyHomeKey; source.dispose() })
 
 const piece = (id: string, more: Partial<PlanPiece> = {}): PlanPiece => ({ id, title: "Task " + id, text: "Do " + id, agent: "remy", runner: "brain", after: [], ...more })
 const plan = (more: Partial<Plan> = {}): Plan => ({ id: "pln", at: 1, title: "Launch it", goal: "Launch it", project: "remy", state: "ready", pieces: [piece("a"), piece("b"), piece("c", { after: ["a", "b"] })], ...more })
@@ -193,4 +193,29 @@ it("isn't offered by a brain that can't", async () => {
   expect(button("Plan a goal")).toBeUndefined()
   await now({ plans: [] })
   expect(button("Plan a goal")).toBeDefined()
+})
+
+it("brings back a goal and changes to a plan he hadn't sent when the window closed", async () => {
+  window.remyHomeKey = "home-a"
+  const again = async (change: Partial<Work>) => { act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose(); source = new MockWork("live"); return open(change) }
+  const first = await open({})
+  await first.press("Plan a goal")
+  await first.type(first.all("textarea", "Goal")[0], "Launch it")
+  first.run.mockReturnValueOnce(new Promise(() => {}))
+  await first.press("Make a plan")
+  const next = await again({})
+  expect(next.all<HTMLTextAreaElement>("textarea", "Goal")[0].value).toBe("Launch it")
+  expect(next.sent()).toEqual([])
+  await next.press("Try again")
+  expect(next.sent()).toEqual(first.sent())
+  const plans = [plan({ id: "other" }), plan()]
+  const third = await again({ plans })
+  expect(third.all("textarea", "Goal")).toEqual([])
+  const collapsed = [...document.querySelectorAll<HTMLButtonElement>("button[aria-expanded=false]")][0]
+  await act(async () => collapsed.click())
+  await third.type(third.all("input", "Task").at(-1)!, "Say it better")
+  const last = await again({ plans })
+  expect(last.all<HTMLInputElement>("input", "Task").at(-1)!.value).toBe("Say it better")
+  expect(last.sent()).toEqual([])
+  expect(last.button("Save changes")).toBeTruthy()
 })

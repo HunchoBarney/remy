@@ -1,4 +1,3 @@
-import { useState } from "react"
 import { Car, Check, Layers, Search, Video } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -17,6 +16,7 @@ import { SourceIcon } from "./source-icon"
 import { InlineError } from "./inline-error"
 import { useNextEvent } from "./next-up"
 import type { OwnToDo } from "@/views/home"
+import { useWords } from "@/hooks/use-words"
 
 const MIN = 60_000
 const span = (a: number, b: number) => {
@@ -36,7 +36,7 @@ function Heading({ children, action }: { children: string; action?: React.ReactN
 export function CalendarRail({ todos, todosLoading }: { todos?: OwnToDo[]; todosLoading?: boolean }) {
   const client = useClient()
   const { tasks, connection, loaded, errors, writing, settings } = useRemyState()
-  const [ask, setAsk] = useState("")
+  const [ask = "", setAsk] = useWords<string>("find-time")
   const schedule = useNextEvent()
   const { ready, now, sources } = schedule
   const next = ready || connection === "offline" ? schedule.event : undefined
@@ -73,7 +73,7 @@ export function CalendarRail({ todos, todosLoading }: { todos?: OwnToDo[]; todos
     if (!ask.trim() || connection !== "online") return
     client.ask(`Find a time for ${ask.trim()}`)
     toast("Finding a time")
-    setAsk("")
+    setAsk(undefined)
   }
   return (
     <div className="-mx-1 flex flex-col gap-5 pb-4">
@@ -166,7 +166,7 @@ export function CalendarRail({ todos, todosLoading }: { todos?: OwnToDo[]; todos
           </PopoverTrigger>
           <PopoverContent align="start" className="w-72 p-3">
             <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); find() }}>
-              <Input autoFocus value={ask} onChange={(e) => setAsk(e.target.value)} placeholder="30 min with Jordan this week" className="h-8 text-body" />
+              <Input autoFocus value={ask} onChange={(e) => setAsk(e.target.value || undefined)} placeholder="30 min with Jordan this week" className="h-8 text-body" />
               <Button type="submit" size="sm" className="rounded-full px-3" disabled={!ask.trim() || connection !== "online"}>Find</Button>
             </form>
             {connection !== "online" && <p role="status" className="mt-2 text-small text-muted-foreground">Offline. Find needs a connection.</p>}

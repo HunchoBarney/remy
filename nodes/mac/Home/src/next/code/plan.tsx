@@ -1,9 +1,9 @@
 import { ArrowUp, Check, ChevronDown, CircleAlert, Clock, Cloud, Folder, ListTree, Monitor, Plus, RotateCw, Square, User, X } from "lucide-react"
-import { useReducer, useState, type ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Textarea } from "@/components/ui/textarea"
-import { homeCache } from "@/lib/home-cache"
+import { useWords } from "@/hooks/use-words"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { coderFor, codes, takes } from "@/work/from-core"
@@ -18,19 +18,20 @@ import { PickTask, warn, type Several } from "./several"
 type Create = Extract<Command, { type: "plan.create" }>
 interface Goal { on: boolean; text: string; project?: string; sending?: boolean; /** A press the brain didn't answer, so sending it again is the same press. */ sent?: Create }
 const none: Goal = { on: false, text: "" }
-const goals = homeCache(() => new Map<string, Goal>())
 
 const count = (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`
 const nameOf = (work: Work, piece: PlanDraftPiece) => (work.agents.find((a) => a.id === piece.agent) ?? work.gone?.find((a) => a.id === piece.agent))?.name ?? "Someone"
 
-/** The goal he is typing in this view, kept while he looks elsewhere. */
+/** The goal he is typing in this view, kept until it is sent. */
 export function useGoal(view: string) {
   const work = useWork()
   const store = useStore()
-  const kept = goals(useClient())
-  const [, redraw] = useReducer((n: number) => n + 1, 0)
-  const it = kept.get(view) ?? none
-  const set = (patch: Partial<Goal>) => { kept.set(view, { ...(kept.get(view) ?? none), ...patch }); redraw() }
+  const { words } = useClient()
+  const [it = none] = useWords<Goal>("goal:" + view)
+  const set = (patch: Partial<Goal>) => {
+    const now = { ...(words.get<Goal>("goal:" + view) ?? none), ...patch }
+    words.set("goal:" + view, now.on || now.text ? now : undefined, now.text ? { ...now, sending: undefined } : undefined)
+  }
   return {
     ...it, offered: Boolean(work.plans),
     start: () => set({ on: true }),
@@ -139,14 +140,23 @@ function misplaced(work: Work, piece: PlanDraftPiece, project: string) {
   return !coder ? "Choose a computer" : takes(coder, work.projects.find((p) => p.id === project)) ? undefined : coder.name + " doesn’t have this project"
 }
 
+/** Words in a field that aren't saved, by piece and field, and what was there when he began. */
+type Typed = Record<string, { text: string; was: string }>
+const untyped: Typed = {}
+
 /** The plan before it starts, his to change. */
 export function PlanDraft({ plan, open: first, name, onStarted }: { plan: Plan; open: boolean; onStarted: () => void; /** Its project, where more than one is in view. */ name?: string }) {
   const work = useWork()
   const run = useRun()
-  const [open, setOpen] = useState(first)
+  const { words } = useClient()
+  const place = "plan:" + plan.id
+  const [typed = untyped] = useWords<Typed>(place)
+  const setTyped = (change: Typed | ((now: Typed) => Typed)) => {
+    const next = typeof change === "function" ? change(words.get<Typed>(place) ?? untyped) : change
+    words.set(place, Object.keys(next).length ? next : undefined)
+  }
+  const [open, setOpen] = useState(first || typed !== untyped)
   const [starting, setStarting] = useState(false)
-  /** Words in a field that aren't saved, by piece and field, and what was there when he began. */
-  const [typed, setTyped] = useState<Record<string, { text: string; was: string }>>({})
   const [different, write, send] = useLine(plan.id)
   const [more, writeMore, sendMore] = useLine("more:" + plan.id)
   const drafting = plan.state === "drafting"
