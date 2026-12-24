@@ -29,7 +29,7 @@ if (process.env.NODE_TEST_CONTEXT) afterEach(async (journey) => {
 /** Someone at the Mac: one window with Home in it, and their browser for sign-ins. */
 export async function person(rig, { width = 1080, height = 720, shots = join(repo, "e2e/shots"), dark = false, headless = true } = {}) {
   const { chromium } = createRequire(join(repo, "nodes/mac/Home/package.json"))("playwright")
-  const browser = await chromium.launch({ headless, executablePath: CHROMES.find((path) => path && existsSync(path)), args: ["--no-sandbox", "--use-gl=swiftshader", "--enable-unsafe-swiftshader"] })
+  const browser = await chromium.launch({ headless, executablePath: CHROMES.find((path) => path && existsSync(path)), args: ["--host-resolver-rules=MAP api.prod.whoop.com ~NOTFOUND", "--no-sandbox", "--use-gl=swiftshader", "--enable-unsafe-swiftshader"] })
   const context = await browser.newContext({ viewport: { width, height }, timezoneId: rig.mac.timeZone, colorScheme: dark ? "dark" : "light", deviceScaleFactor: 1 })
   if (offset) await context.addInitScript(shiftDate, offset)
   const errors = []

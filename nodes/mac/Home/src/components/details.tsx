@@ -35,6 +35,7 @@ import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
 import { teachable, teachMail } from "./teach-mail"
 import { TVSetup } from "./tv-setup"
+import { WhoopCard } from "./whoop"
 import { useWords } from "@/hooks/use-words"
 
 const CallDetail = later(() => import("./call-detail").then((m) => m.CallDetail))
@@ -630,6 +631,7 @@ export function DetailHost({ container, go, uber, prep }: { container: HTMLEleme
   const open = current !== null && !gone
   if (!detail) return null
   if (detail.kind === "tv") return <TvCard container={container} open={open} />
+  if (detail.kind === "whoop") return <WhoopCard container={container} open={open} />
   if (detail.kind === "call") return <CallDetail key={detail.id} id={detail.id} container={container} open={open} />
   if (detail.kind === "feed") return item ? <Thread key={detail.id} item={item as FeedItem} container={container} open={open} caret={detail.caret} /> : null
   if (detail.kind === "suggestion") return item ? <SuggestionDetail key={detail.id} s={item as Suggestion} container={container} open={open} go={go} /> : null

@@ -6,7 +6,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const html = (body) => "<!doctype html><meta charset=utf-8><title>Sign in</title><body style='font:16px system-ui;max-width:420px;margin:80px auto;line-height:1.5'>" + body
 
 /** `file`: where the accounts and everything in them are kept, so a rig started again on the same folder finds them as they were left. */
-export async function makeServices({ model, phone, file, now = Date.now(), mailbox, log = () => {} }) {
+export async function makeServices({ model, phone, whoop, file, now = Date.now(), mailbox, log = () => {} }) {
   const kept = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined
   now = kept?.now ?? now
   const { world, CATALOG } = await makeWorld(now, mailbox)
@@ -276,6 +276,11 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
     if (url.hostname === "backend.composio.dev") { [status, reply] = await composio(request.method, url.pathname.replace("/api/v3.1", ""), url.searchParams, body); changed() }
     else if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") [status, reply] = await model.respond(body, state)
     else if (url.hostname === "api.met.no") reply = forecast(url)
+    else if (whoop && url.hostname === "api.prod.whoop.com") {
+      const answer = await whoop.answer(request, text)
+      log(request.method + " " + target + " " + answer.status)
+      return new Response(answer.body, answer)
+    }
     else if (phone && url.hostname.endsWith(".twilio.com")) [status, reply] = await phone.twilio.api(request, text)
     else { status = 503; reply = { error: { message: "The rig has no stand-in for " + url.hostname } } }
     log(request.method + " " + target + " " + status + " " + (Date.now() - started) + "ms")

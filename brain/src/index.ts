@@ -1808,12 +1808,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Whether `ws` is the owner's Mac, on a proven device key and still signed in here. */
   private gitHubMac(ws: WebSocket): boolean {
-    return this.gitHub(attached(ws).home) !== undefined && this.provenMac(ws);
+    return this.gitHub(attached(ws).home) !== undefined && !attached(ws).appOnly && this.provenMac(ws);
   }
 
   private provenMac(ws: WebSocket): boolean {
-    const { kind, keyed, node, appOnly } = attached(ws);
-    return kind === "mac" && keyed === true && !!node && !appOnly && !this.wiped && !(ws.readyState >= 2)
+    const { kind, keyed, node } = attached(ws);
+    return kind === "mac" && keyed === true && !!node && !this.wiped && !(ws.readyState >= 2)
       && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && this.ctx.getWebSockets().includes(ws);
   }
 

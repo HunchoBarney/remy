@@ -15,11 +15,12 @@ const { default: worker, Home } = await import("../src/index.ts");
 
 const BASE = "https://brain.example.test";
 const MAC = "a".repeat(64), OTHER = "b".repeat(64);
-const HELLO = { type: "hello", capabilities: [], device: { kind: "mac", name: "Mac" }, tools: [], time_zone: "UTC" };
+/** As his Mac app says hello: it runs in app-only mode. */
+const HELLO = { type: "hello", appOnly: true, capabilities: [], device: { kind: "mac", name: "Mac" }, tools: [], time_zone: "UTC" };
 const KEYS = { WHOOP_CLIENT_ID: "standin-client", WHOOP_CLIENT_SECRET: "standin-client-secret-".repeat(3) };
 const ON = { WHOOP: "on", ...KEYS };
 /** Every number the stand-in's night and recovery hold, as WHOOP or as Remy says them. */
-const READINGS = /441|13860000|5520000|7080000|1980000|91\.4|67\.3|61\.7345|53\.2|"(?:score|hrv|resting|asleep|performance)"/;
+const READINGS = /\b(?:441|13860000|5520000|7080000|1980000|91\.4|67\.3|61\.7345|53\.2)\b|"(?:score|hrv|resting|asleep|performance)"/;
 
 const logged: string[] = [];
 const realFetch = globalThis.fetch;
@@ -113,9 +114,12 @@ test("only the owner's Mac on a proven key is offered WHOOP", async () => {
   const mac = f.connect();
   await f.say(mac, HELLO);
   assert.equal(offered(mac), true);
-  assert.deepEqual(await f.say(mac, { type: "whoop.status" }).then(({ state }) => state), "signed_out");
+  const full = f.connect({ node: "c".repeat(64) });
+  await f.say(full, { ...HELLO, appOnly: false });
+  assert.equal(offered(full), true);
+  assert.equal((await f.say(mac, { type: "whoop.status" })).state, "signed_out");
   await signIn(f, mac);
-  for (const attachment of [{ keyed: false, node: OTHER }, { kind: "ios", node: OTHER }, { appOnly: true, node: OTHER }]) {
+  for (const attachment of [{ keyed: false, node: OTHER }, { kind: "ios", node: OTHER }]) {
     const ws = f.connect(attachment);
     await f.say(ws, { ...HELLO, device: { kind: (attachment as { kind?: string }).kind ?? "mac", name: "Other" } });
     assert.equal(offered(ws), false, JSON.stringify(attachment));
