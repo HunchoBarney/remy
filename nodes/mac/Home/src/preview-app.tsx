@@ -7,6 +7,7 @@ import { contactScenes, withContactFixtures } from "@/bridge/mock-contacts"
 import { withDidFixtures } from "@/bridge/mock-did"
 import { mailScenes, mockMailOffers } from "@/bridge/mock-mail"
 import { phoneScenes, withPhoneFixtures } from "@/bridge/mock-phone"
+import { withWhoopFixtures } from "@/bridge/mock-whoop"
 import { RemyProvider } from "@/state"
 import { Shell } from "@/shell"
 import { NotificationPreview, PreviewBar } from "@/preview"
@@ -55,7 +56,7 @@ function TodayPreview() {
     mock.setMode(mode, mail, scan)
     const scene = params.get("contacts")
     const contacts = withContactFixtures(mock, contactScenes.find(id => id === scene) ?? (mode === "worst" ? "long" : mode === "empty" ? "empty" : "default"))
-    return new RemyClient(withDidFixtures(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites), mode === "empty"))
+    return new RemyClient(withWhoopFixtures(withDidFixtures(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites), mode === "empty"), params.get("whoop") ?? ""))
   }, [epoch])
   const changeHour = (next: string) => {
     setHourState(next)
