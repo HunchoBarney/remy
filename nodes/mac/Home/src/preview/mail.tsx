@@ -97,7 +97,7 @@ function Reading({ mail, now }: { mail: Mail; now: number }) {
         ))}
       </div>
       <div className="shrink-0 px-6 pb-4">
-        <div className="rounded-2xl border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
+        <div data-clear className="rounded-2xl border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
           <div className="flex h-8 items-center gap-1.5 px-3.5 pt-1 text-small text-muted-foreground"><CornerUpLeft className="size-3.5" /> {who}{drafter && text && <span className="ml-auto flex items-center gap-1.5"><Face agent={drafter} size={15} /> {drafter.name}’s draft</span>}</div>
           <textarea ref={box} data-mail-reply aria-label={"Reply to " + who} placeholder="Write a reply" value={text} rows={1} onChange={(e) => { unsent.set(mail.id, e.target.value); setText(e.target.value); setBy("me") }} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) { e.preventDefault(); send() } if (e.key === "Escape") e.currentTarget.blur() }} className="field-sizing-content max-h-48 min-h-9 w-full resize-none bg-transparent px-3.5 py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint" />
           <div className="flex items-center gap-1 px-2 pb-2"><Button size="icon-sm" variant="ghost" aria-label="Attach" className="text-muted-foreground"><Paperclip /></Button><span className="flex-1" />{text && <Button size="sm" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { unsent.delete(mail.id); setText(""); change(mail.id, { draft: undefined }) }}>Discard</Button>}<Button size="sm" className="rounded-full px-3.5" disabled={!text.trim()} onClick={send} title="Send (⌘↩)">Send</Button></div>
@@ -168,7 +168,7 @@ export function MailMain({ active }: { active: () => boolean }) {
     return () => window.removeEventListener("keydown", onKey)
   })
   return (
-    <div className="grid h-full min-h-0 grid-cols-[minmax(280px,36%)_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-[minmax(280px,36%)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
       <div className="flex min-h-0 flex-col">
         <input type="search" aria-label="Search mail" placeholder={"Search " + (boxes[place.box] ? "mail" : "here")} value={query} onChange={(e) => setQuery(e.target.value)} className="mx-3 mb-2 h-8 shrink-0 rounded-lg bg-foreground/[0.05] px-3 text-body outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50" />
         <div role="listbox" aria-label="Conversations" className="min-h-0 flex-1 overflow-y-auto px-2 pb-6">

@@ -99,7 +99,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
     if (now && online && ready(now)) desk.submit(key)
   }
   return (
-    <div ref={box} role="group" aria-label={card ? undefined : "Reply"} data-mail-writer={key}
+    <div ref={box} role="group" aria-label={card ? undefined : "Reply"} data-clear data-mail-writer={key}
       onKeyDown={(e) => {
         if (e.key === "Enter" && e.metaKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); send() }
         else if (e.key === "Escape" && !card && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); onClose() }
