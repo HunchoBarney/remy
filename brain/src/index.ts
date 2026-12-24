@@ -11,6 +11,7 @@ import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCale
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
+import { readYear } from "./calendar-year.ts";
 import { answerInvite, invitePress } from "./invites.ts";
 import type { EventAsk } from "./event-contract.ts";
 import { EventEdits, eventPress, eventWrite, onGoogle, Unconfirmed } from "./event-edit.ts";
@@ -334,7 +335,7 @@ type Inbound =
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
-  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; also?: { from: number; to: number }; open?: true; retry?: true }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; also?: { from: number; to: number }; open?: true; year?: true; retry?: true }
   | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string; seen?: string[] }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "did.get"; id: string; before?: number; agent?: string }
@@ -6050,6 +6051,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (calendarUnavailable) throw new Refusal("Couldn't check Google Calendar on this connection. Try again.");
         const from = Number(message.from);
         const to = Number(message.to);
+        if (message.year === true) {
+          const year = await readYear(this.calendar, { apps, run, google }, from, to, timeZone, message.retry === true);
+          return send({ type: "calendar", id: message.id, from, to, ...year });
+        }
         const checkToday = message.check_today === true;
         // The days he has open are checked with today, and today is then taken from that read when it is among them
         const { also } = message;

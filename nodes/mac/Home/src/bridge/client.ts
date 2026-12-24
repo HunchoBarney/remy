@@ -13,6 +13,7 @@ import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
 import { HomeReplies, keepReplies, typedReplies } from "./home-replies"
 import { MailLoader } from "./mail-loader"
 import { GridRead } from "./grid-read"
+import { isYear, YearRead } from "./year-read"
 import { TodayRead } from "./today-read"
 import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
@@ -116,6 +117,8 @@ export interface RemyState {
   calendar: { from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; loading: boolean; checkedAt?: number; incomplete?: string[]; conflicting?: boolean } | null
   /** `unseen` when it couldn't be read and not all of these days were read before. */
   calendarGrid: (NonNullable<RemyState["calendar"]> & { unseen?: boolean }) | null
+  /** The year open in Calendar. Events from the brain's calendars have only their times. */
+  calendarYear: { from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; loading: boolean; unseen: boolean } | null
   mutes: { app: string; id: string; name: string }[]
   taught: TaughtSender[]
   tasks: { lists: TaskList[]; tasks: Task[] } | null
@@ -201,6 +204,7 @@ const initial: RemyState = {
   catalog: null,
   calendar: null,
   calendarGrid: null,
+  calendarYear: null,
   mutes: [],
   taught: [],
   tasks: null,
@@ -244,6 +248,8 @@ const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", 
 const ANSWER_MS = 15_000
 /** How long a snoozed row can be brought back before the brain is told. */
 const SNOOZE_UNDO_MS = 6_000
+/** A busy year takes the brain several pages. */
+const YEAR_ANSWER_MS = 45_000
 /** How long Connect waits for an app's sign-in page. The brain asks the app service several things first, each allowed 60 s. */
 const CONNECT_ANSWER_MS = 90_000
 /** How long Home waits for a feed the brain said is on its way before it asks again. */
@@ -302,6 +308,17 @@ export class RemyClient {
       this.loadCalendar(from, to, true, false, quiet && "now")
       this.todayRead!.byGrid = true
     },
+  })
+  private readonly year = new YearRead({
+    state: () => this.state,
+    set: (patch) => this.set(patch),
+    send: (message) => this.send({ ...message, id: "year-" + nextId() }, "load-year"),
+    answered: (id) => this.pending.delete(id),
+    stopReading: () => {
+      this.cancelReads("load-year")
+      this.clearError("load-year")
+    },
+    fail: (error) => this.fail("load-year", error),
   })
   state: RemyState = initial
   private listeners = new Set<() => void>()
@@ -496,6 +513,7 @@ export class RemyClient {
     this.appRemovals.clear()
     this.refreshOnSignIn = true
     this.grid.forget()
+    this.year.forget()
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear(true)
@@ -955,6 +973,7 @@ export class RemyClient {
       this.calParts.brain = { calendars: cal.calendars.filter(c => !gone.has(c.id)), events }
     }
     this.grid.remove(c => c.connection_key ? c.connection_key === key : c.source === slug, event => withoutPrep(event, slug))
+    this.year.remove(c => c.connection_key ? c.connection_key === key : c.source === slug)
     const shownGrid = s.calendarGrid
     const gridGone = new Set((shownGrid?.calendars ?? []).filter(c => c.connection_key ? c.connection_key === key : c.source === slug).map(c => c.id))
     const { brain: tasks, mac: local } = this.taskParts
@@ -995,6 +1014,8 @@ export class RemyClient {
     const grid = this.state.calendarGrid
     if (changed) this.grid.changed()
     if (grid) this.browseCalendar(grid.from, grid.to, true, disagree)
+    const year = this.state.calendarYear
+    if (year) this.year.open(year.from, year.to, true, retry)
   }
 
   private cancelReads(...targets: string[]) {
@@ -1333,7 +1354,7 @@ export class RemyClient {
           if (message.type === "apps.connect" && this.state.connection === "online") return this.fail(target, "The sign-in page didn't open in time. Try again in a minute.")
           const next = SENT_WRITES.has(message.type) ? "Check whether it went through before trying again." : "Try again in a minute."
           this.fail(target, this.state.connection !== "online" && !this.state.paused ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
-        }, message.type === "apps.connect" ? CONNECT_ANSWER_MS : ANSWER_MS)
+        }, message.type === "apps.connect" ? CONNECT_ANSWER_MS : target === "load-year" ? YEAR_ANSWER_MS : ANSWER_MS)
       }
     }
     if ((target || this.writes.has(id)) &&
@@ -1367,6 +1388,7 @@ export class RemyClient {
     if (target === "event-again") return this.invites.clear()
     if (target === "load-calendar" && this.todayRead?.quiet) return this.grid.again()
     if (target === "load-grid" && this.todayRead) this.todayRead.gap = ""
+    if (target === "load-year") this.year.stopped()
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -1578,9 +1600,15 @@ export class RemyClient {
     this.send({ type: "calendar.get", id, from, to, check_today: true, ...(quiet === true && grid ? { also: { from: grid.from, to: grid.to } } : {}), ...(retry ? { retry: true as const } : {}) }, "load-calendar")
   }
 
-  browseCalendar(from: number, to: number, refresh = false, uncached = false) { this.grid.open(from, to, refresh, uncached) }
+  browseCalendar(from: number, to: number, refresh = false, uncached = false) {
+    if (isYear(from, to)) this.year.open(from, to, refresh, uncached)
+    else this.grid.open(from, to, refresh, uncached)
+  }
 
-  closeCalendarGrid() { this.grid.close() }
+  closeCalendarGrid() {
+    this.grid.close()
+    this.year.close()
+  }
 
   /** Pages through the whole app catalog; the brain searches and filters it. */
   browse(query: string, category: string, more = false) {
@@ -1724,8 +1752,10 @@ export class RemyClient {
     if (!replay && generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined
     this.edits.answered(message)
-    if (id?.startsWith("grid-")) {
-      this.grid.receive(message, id)
+    if (message.type === "calendar" && !id?.startsWith("year-")) this.year.fold(message)
+    if (id?.startsWith("grid-") || id?.startsWith("year-")) {
+      if (id.startsWith("grid-")) this.grid.receive(message, id)
+      else this.year.receive(message, id)
       if (!this.pending.has(id)) this.requested.delete(id)
       return
     }
@@ -1742,12 +1772,12 @@ export class RemyClient {
       const newerLocalRead = message.part === "mac" && this.macReads.calendar && this.macReads.calendar.order > (this.requested.get(id) ?? 0)
       this.pending.delete(id)
       this.requested.delete(id)
-      if (newerLocalRead && !this.state.calendarGrid) return
+      if (newerLocalRead && !this.state.calendarGrid && !this.state.calendarYear) return
       return this.refreshCalendar()
     }
     if (message.type === "calendar" && !id && message.part === "mac") this.grid.fromMac(message)
     const refresh = message.type === "calendar" && !id && this.state.connection === "online" &&
-      (this.state.calendarGrid || this.state.calendar?.checkedAt || (this.state.calendar && (message.from !== this.state.calendar.from || message.to !== this.state.calendar.to)))
+      (this.state.calendarGrid || this.state.calendarYear || this.state.calendar?.checkedAt || (this.state.calendar && (message.from !== this.state.calendar.from || message.to !== this.state.calendar.to)))
     if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
       this.forgetSaved()
     }
@@ -1904,6 +1934,8 @@ export class RemyClient {
         this.set({ connection, stale, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         // A read cut off part way shows what he had for these days again
         if (s.connection === "online" && this.state.calendarGrid && !hello) this.browseCalendar(this.state.calendarGrid.from, this.state.calendarGrid.to, true)
+        const year = this.state.calendarYear
+        if (s.connection === "online" && year && !hello) this.year.open(year.from, year.to, true)
         if (hello) {
           this.refreshTasks()
           this.refreshCalendar()

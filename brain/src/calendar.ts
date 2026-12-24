@@ -1,6 +1,7 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
 import { type Check, readPage } from "./calendar-behind.ts";
+import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
@@ -159,19 +160,19 @@ const visibilityId = (id: string) => id.startsWith(GOOGLE_VIEW) ? "googlecalenda
 export type GoogleCalendarRoute = { account: AccountRoute; key: string; run: ScanRead; writable: boolean };
 export const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
 const calendarKey = (app: string, google?: GoogleCalendarRoute) => google && app === "googlecalendar" ? `cal:${app}:${google.writable ? "" : "view:"}${google.key}` : `cal:${app}`;
-const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
+export const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
 export const DAY = 24 * 60 * 60 * 1000;
-/** The window can ask for at most this much calendar at once. */
+/** The window can ask for at most this much calendar at once, except for a year's marks. */
 export const MAX_RANGE = 93 * DAY;
 /** At most this many of an app's calendars are read. */
-const MAX_CALENDARS = 10;
+export const MAX_CALENDARS = 10;
 const CALENDAR_PAGE_SIZE = 50;
 export const EVENT_PAGE_SIZE = 250;
 /** A search reads this many matching events a page and at most this many pages of one list, this many calendars at once, and answers at most this many. */
-const SEARCH_PAGE_SIZE = 2500;
+export const SEARCH_PAGE_SIZE = 2500;
 const SEARCH_CALENDAR_PAGE_SIZE = 250;
 export const SEARCH_PAGES = 4;
-const SEARCH_CALENDARS_AT_ONCE = 4;
+export const SEARCH_CALENDARS_AT_ONCE = 4;
 const SEARCH_RESULTS = 30;
 const MAX_ATTENDEES = 50;
 /** How long accepting an invite may take before its answer goes, then for each call. Together they fit in the time Home waits (ACCEPT_WAIT_MS). */
@@ -681,13 +682,8 @@ export class Calendar {
       return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, retry, checkToday)
         .then(({ rows: found, ...read }) => {
           const check: CalendarRead = checkToday && found.some((event) => event.end <= event.start) ? { ...read, incomplete: true } : read;
-          const address = calendar.account?.toLowerCase();
-          const his = (attendee: Attendee) => Boolean(address && attendee.email?.toLowerCase() === address);
           const events = found.map(({ attendees, ...event }) => {
-            const marked = attendees?.map((attendee) => his(attendee) ? { ...attendee, you: true } : attendee);
-            // On someone else's calendar Google's `self` is its holder, so the list as shown names them, as search does.
-            const holder = calendar.source === "googlecalendar" && !calendar.default && marked?.some((attendee) => attendee.you && !his(attendee));
-            const shown = holder ? marked!.map(({ you: _, ...attendee }) => his(attendee) ? { ...attendee, you: true } : attendee) : marked;
+            const { marked, shown, holder } = guestsOn(calendar, attendees);
             return {
               ...event, calendar: calendar.id,
               ...(marked && route?.writable !== false ? { attendees: marked } : {}),
@@ -739,11 +735,14 @@ export class Calendar {
     const scope = google ? googleScope(google) : "";
     const id = google ? calendar.id.slice(scope.length) : native(calendar.id);
     let page: ReturnType<typeof googleCalendarPage> | undefined;
+    let cut = false, read: Omit<CalEvent, "calendar">[] = [];
     return readPage(this.cache, this.now, `${eventKey(calendar.source, google)}${id}:${from}:${to}`, async (partial) => {
-      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : undefined, partial, Boolean(checkToday));
-      if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end))) partial();
+      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : undefined, () => { cut = true; partial(); }, Boolean(checkToday));
+      if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end))) { cut = true; partial(); }
+      read = events;
       return google ? events.map(({ answer, ...event }) => ({ ...event, ...(answer && calendar.default ? { answer } : {}), id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events.map(({ answer: _, ...event }) => event);
     }, { check: checkToday, retry, onSaved: () => {
+      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, { from, to, events: read.map((event) => markOf(calendar, event)), cut });
       if (!page || !onFresh) return;
       const evidence = new Map<string, CalendarInviteEvidence>();
       for (const row of page.rows) {
@@ -997,7 +996,7 @@ export class Calendar {
     }
   }
 
-  private own(from: number, to: number): CalEvent[] {
+  own(from: number, to: number): CalEvent[] {
     return this.sql.exec("SELECT * FROM remy_events WHERE end_at > ? AND start_at < ? ORDER BY start_at", from, to).toArray().map(ownEvent);
   }
 
