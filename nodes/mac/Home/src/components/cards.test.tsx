@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { MotionConfig } from "motion/react"
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -35,6 +36,15 @@ describe("Home cards (KAR-502)", () => {
     const [holder] = byText(el, reason)
     expect(holder.className).not.toContain("truncate")
     expect(holder.title).toBe(reason)
+  })
+
+  it("moves a run's bar without a transition while Remy's motion is reduced", () => {
+    const card = <RunCard run={{ ...run, step: "Reading", progress: 0.4 }} color="#507EEC" />
+    const { el, render } = mount(<MotionConfig reducedMotion="never">{card}</MotionConfig>)
+    const eased = () => el.querySelector(".origin-left")!.className.includes("transition-transform")
+    expect(eased()).toBe(true)
+    render(<MotionConfig key="reduced" reducedMotion="always">{card}</MotionConfig>)
+    expect(eased()).toBe(false)
   })
 
   it("shows what a waiting run waits for in full", () => {
