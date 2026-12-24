@@ -32,7 +32,9 @@ export function useNextEvent() {
     const tick = () => {
       const time = clock()
       setNow(time)
-      if (client.state.calendar && client.state.calendar.from !== new Date(time).setHours(0, 0, 0, 0)) client.refreshCalendar()
+      const { calendar, connection } = client.state
+      if (calendar && calendar.from !== new Date(time).setHours(0, 0, 0, 0)) client.refreshCalendar()
+      else if (calendar && connection === "online" && document.visibilityState === "visible") client.loadCalendar(calendar.from, calendar.to, true, false, true)
     }
     tick()
     const timer = setInterval(tick, 15_000)

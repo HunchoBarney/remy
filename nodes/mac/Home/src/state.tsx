@@ -31,7 +31,7 @@ export function useClient() {
 /** The app's state. The component redraws when a field it reads changes, not on every change. */
 export function useRemyState(): RemyState {
   const client = useClient()
-  return useFields(client.subscribe, () => client.state)
+  return useFields(client.subscribe, () => client.shown)
 }
 
 /** The logo's four, then the cua-driver cursor palette's amber, mint, violet and cyan: slot n is run n's cursor on the Mac. */

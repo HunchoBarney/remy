@@ -27,8 +27,10 @@ export const fieldsOf = (start: number, end: number, all_day = false): Pick<Even
 /** Google calendars Remy can change guests and repeats on. */
 export const takesGuests = (calendar: Pick<CalendarSource, "source" | "writable"> | undefined, features: string[]) =>
   Boolean(calendar?.writable && calendar.source === "googlecalendar" && features.includes(EVENT_EDIT))
-/** An event a plain save would change behind its guests' backs, or on one date of many. */
-export const isShared = (event: CalEvent) => Boolean(event.repeats || event.answer?.series || (event.guest_list ?? event.attendees)?.some((one) => !one.you))
+/** An older Mac app doesn't say who is on its events, or which ones repeat, so any of them may be shared. */
+export const unsaid = (event: CalEvent) => event.id.startsWith("mac:") && !event.guest_list
+/** An event a plain save would change behind its guests' or its organizer's backs, or on one date of many. */
+export const isShared = (event: CalEvent) => Boolean(unsaid(event) || event.repeats || event.answer || (event.guest_list ?? event.attendees)?.some((one) => !one.you))
 
 /** An event from the calendar, to show while Google is asked for the rest of it. */
 export const asDetails = ({ title, start, end, all_day, place, notes, guest_list, attendees }: CalEvent): EventDetails => ({ title, start, end, all_day, place, notes, guests: guest_list ?? attendees ?? [], can: "nothing" })
@@ -129,6 +131,13 @@ export function startAt(words: EventWords, plan: EventPlan, from: [string, strin
   const next = { ...words, from, ...(Number.isFinite(was.end - was.start) && Number.isFinite(now.start) && { to: fieldsOf(now.start, now.start + was.end - was.start, plan.all_day).to }) }
   if (plan.all_day && [from[0], plan.from[0], plan.to[0]].every(isDay)) next.to = [addDays(from[0], daysBetween(plan.from[0], plan.to[0])), plan.to[1]]
   return words.repeat && from[0] ? { ...next, repeat: follow(words.repeat, plan.from[0], from[0]) } : next
+}
+
+/** The All day switch. An event that ends at midnight isn't on the day that starts then; "24:00" keeps that midnight for switching back. */
+export function switchDay({ from, to }: Pick<EventPlan, "from" | "to">, all_day: boolean, wasAllDay = false): Pick<EventWords, "from" | "to" | "all_day"> {
+  if (all_day) return { all_day, from, to: to[1] === "00:00" && isDay(to[0]) && to[0] > from[0] ? [addDays(to[0], -1), "24:00"] : to }
+  if (wasAllDay) return { all_day, from: [from[0], "09:00"], to: [to[0], "10:00"] }
+  return { all_day, from, to: to[1] === "24:00" ? [isDay(to[0]) ? addDays(to[0], 1) : to[0], "00:00"] : to }
 }
 
 /** Names as a sentence, with the address of anyone who shares a name with another. */

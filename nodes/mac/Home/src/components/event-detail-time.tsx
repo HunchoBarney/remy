@@ -28,6 +28,7 @@ import {
   matchEndTimes,
   matchStartTimes,
 } from "@/lib/time-input";
+import { toHours, toWholeDays } from "@/lib/whole-days";
 import type {
   DetailedCalendarEvent,
   EventDetailSectionProps,
@@ -261,12 +262,12 @@ export function EventDetailAllDay<
 
   const handleAllDayToggle = (checked: boolean) => {
     if (checked) {
-      onEventChange?.({ ...event, isAllDay: true });
+      onEventChange?.(toWholeDays(event));
       return;
     }
 
     if (hasTimeOfDay(event)) {
-      onEventChange?.({ ...event, isAllDay: false });
+      onEventChange?.(toHours(event));
       return;
     }
 

@@ -1,3 +1,4 @@
+import { overAt } from "@/lib/whole-days";
 import { addDays, differenceInCalendarDays } from "date-fns";
 
 import { getChangedEventId, getPastedEventTimes } from "@/lib/event-history";
@@ -63,7 +64,7 @@ export function getVisibleEventIds(
   timeZone?: string,
 ): string[] {
   return expandRecurringEvents(events, range, timeZone)
-    .filter((event) => event.start < range.end && event.end > range.start)
+    .filter((event) => event.start < range.end && overAt(event) > range.start)
     .sort((a, b) => a.start.getTime() - b.start.getTime())
     .map((event) => event.id);
 }

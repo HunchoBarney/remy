@@ -11,6 +11,7 @@ import { feedDetailTarget } from "@/bridge/client"
 import { among, calendarKeys } from "@/bridge/connections"
 import { clock as timeOf, dayLabel, taskDeadline, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
+import { daysLabel } from "@/lib/whole-days"
 import { declined, href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { useKnown } from "@/lib/known"
@@ -71,7 +72,7 @@ function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
   return (
     <div className="space-y-3">
       <div className="flex items-baseline gap-2">
-        <p className={cn("tabular", compact ? "text-body" : "text-lead font-medium")}>{e.all_day ? dayLabel(e.start, now) : `${dayLabel(e.start, now)}, ${timeOf(e.start)} – ${timeOf(e.end)}`}</p>
+        <p className={cn("tabular", compact ? "text-body" : "text-lead font-medium")}>{e.all_day ? daysLabel(e.start, e.end, now) : `${dayLabel(e.start, now)}, ${timeOf(e.start)} – ${timeOf(e.end)}`}</p>
         {!e.all_day && e.start > now && e.start - now < 12 * 3_600_000 && <span className="text-small text-blue tabular">{until(e.start, now)}</span>}
       </div>
       {e.leave_by && e.leave_by > now && (

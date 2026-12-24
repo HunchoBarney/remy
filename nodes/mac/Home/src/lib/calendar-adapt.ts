@@ -2,6 +2,7 @@ import type { AgendaItem, CalEvent, CalendarSource, EventDeletion, NewEvent } fr
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
 import type { RemyState } from "@/bridge/client"
 import { cardRef } from "@/lib/card-apply"
+import { calendarTimes } from "@/lib/whole-days"
 
 type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
 
@@ -97,7 +98,7 @@ export function eventDeletion(event: CalEvent): EventDeletion {
 }
 
 export function draftEvent(event: DetailedCalendarEvent, fallback: string): NewEvent {
-  return { calendar: event.calendarId ?? fallback, title: event.title.trim() || "New event", start: event.start.getTime(), end: event.end.getTime(), all_day: event.isAllDay || undefined, place: event.location || undefined, link: event.conference?.url || undefined, notes: event.description || undefined }
+  return { calendar: event.calendarId ?? fallback, title: event.title.trim() || "New event", ...calendarTimes(event), all_day: event.isAllDay || undefined, place: event.location || undefined, link: event.conference?.url || undefined, notes: event.description || undefined }
 }
 
 export function editEvent(event: DetailedCalendarEvent, before: CalEvent): CalEvent {
