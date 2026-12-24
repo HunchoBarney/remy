@@ -327,6 +327,18 @@ it("shows meetings named after someone, what Remy remembers and what it did for 
   expect(el.textContent!.split("Mike prefers texts")).toHaveLength(2)
 })
 
+it("says this Mac is offline, and doesn't count it as online, while the connection is away", async () => {
+  const { el } = await open(Devices, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }, { id: "phone", kind: "iphone", name: "iPhone", online: true }] })
+  const rows = () => [...el.querySelectorAll("nav button")].map((b) => b.textContent).slice(0, 2)
+  expect(rows()).toEqual(["This MacOnline", "iPhoneOnline"])
+  await act(async () => { push({ type: "connection", state: "offline" } as Inbound); source.setOffline(true) })
+  expect(rows()).toEqual(["This MacOffline", "iPhoneCan't check"])
+  expect(el.querySelector("aside > p")!.textContent).toBe("")
+  act(() => root!.unmount())
+  const { part } = await open(Settings, { type: "settings", settings: { account: { name: "Karanvir Kang", home: "Home", mac: "Mac" }, apps: [] } }, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] }, { type: "connection", state: "offline" })
+  expect(part("This home")).not.toContain("1 of 1 online")
+})
+
 it("counts his devices the same in Settings as in Devices, with the PCs that only code", async () => {
   const devices = { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }, { id: "phone", kind: "iphone", name: "iPhone", online: false }] }
   const list = await open(Devices, { type: "features", types: ["devices.link"] }, devices)
