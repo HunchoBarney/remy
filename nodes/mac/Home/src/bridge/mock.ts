@@ -5,7 +5,7 @@ import { mockMailOffers, mockMailUpdates } from "./mock-mail"
 import { mockOldMail, mockRecentMail } from "./mock-recent"
 import { active } from "./connections"
 import { worstCase } from "./mock-worst"
-import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, MailRow, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, TaughtSender, Turn, Tv, TvPairState } from "./types"
+import type { NewEvent, Mark, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, MailRow, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, TaughtSender, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline" | "worst" | "lists" | "connections"
 /** The connection scan the preview plays after Gmail connects. */
@@ -1107,6 +1107,11 @@ export class MockBrain implements Bridge {
         d.tasks = d.tasks.map((t) => (t.id === message.task ? { ...t, done: message.done } : t))
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 200)
       case "calendar.get":
+        if (message.year) {
+          const { from, to } = message, inside = d.events.filter((e) => e.end > from && e.start < to)
+          const marks = Object.fromEntries(d.calendars.map((c) => [c.id, inside.filter((e) => e.calendar === c.id).map((e): Mark => [e.start, e.end, e.all_day ? 1 : 0])]))
+          return this.emit({ type: "calendar", id: message.id, from, to, calendars: d.calendars, events: [], marks, incomplete: [] }, 320)
+        }
         this.calRange = { from: message.from, to: message.to }
         return this.emitCalendar(message.id, 320, message.check_today)
       case "calendar.show":

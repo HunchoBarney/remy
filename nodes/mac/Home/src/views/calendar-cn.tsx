@@ -97,6 +97,7 @@ function useAskedHour() {
 
 function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
   const { view, monthName, year } = useCalendar()
+  const { calendarYear, connection } = useRemyState()
   const opened = useAskedHour()
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -105,6 +106,7 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
         <h2 className="min-w-0 flex-1 truncate text-base">
           <span className="font-semibold">{monthName} {year}</span>
           <CalendarPeriodLabel className="ml-2 hidden text-xs text-muted-foreground @lg/header:inline" />
+          {calendarYear?.loading && calendarYear.unseen && connection === "online" && <span role="status" className="ml-2 inline-block animate-in text-xs text-muted-foreground duration-200 fill-mode-backwards fade-in-0 delay-300">Loading events…</span>}
         </h2>
         <QuickEvent />
         {filter}

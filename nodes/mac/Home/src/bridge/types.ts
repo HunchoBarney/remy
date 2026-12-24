@@ -100,6 +100,8 @@ export interface CalendarSource { connection_key?: string; id: string; name: str
 export interface Pin { lat: number; lon: number }
 export type Answer = "yes" | "no" | "maybe"
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; guest_list?: CalEvent["attendees"]; /** His answer to someone else's invite, only where Remy can change it. `series`: the event repeats. */ answer?: { status: Answer | "pending"; series?: string }; /** It is one date of a repeating event. */ repeats?: true; lat?: number; lon?: number; prep?: Related[] }
+/** An event in a year: its times, then 1 when it takes whole days, 2 when he declined it, 3 for both. */
+export type Mark = [start: number, end: number, kind?: number]
 /** One event a ⌘K search found, on any day, with its calendar's name and color. */
 export type FoundEvent = CalEvent & { calendar_name: string; color: string; connection_key: string }
 export interface TaskList { connection_key?: string; id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
@@ -241,7 +243,7 @@ export type NodeIn =
   | { type: "activity"; item: ActivityItem }
   | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[]; taught?: TaughtSender[] }
   | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[]; made?: CardMade }
-  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; /** How long ago the oldest of these days was read from its app, in ms. */ age?: number; /** The other days asked for were read again too. */ also_read?: true; deleted?: true }
+  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; /** How long ago the oldest of these days was read from its app, in ms. */ age?: number; /** For a year: when its events are, by calendar. One that couldn't be read is left out. */ marks?: Record<string, Mark[]>; /** For a year: the calendars with only some of their marks, and the apps with only some of their calendars. */ cut?: { calendars: string[]; lists: string[] }; /** The other days asked for were read again too. */ also_read?: true; deleted?: true }
   | { type: "quick"; items: QuickAction[] }
   | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }
@@ -276,7 +278,7 @@ export type BrainOut =
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string; taught?: string }
-  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; /** Other days to read again with these. */ also?: { from: number; to: number }; /** These are the days open in Calendar. */ open?: true; retry?: true }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; /** Other days to read again with these. */ also?: { from: number; to: number }; /** These are the days open in Calendar. */ open?: true; /** Only when each event is, for a year or a part of one. */ year?: true; retry?: true }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }
   | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
