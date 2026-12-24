@@ -9,7 +9,7 @@ import { dayWords, every, nextAt, scheduleWords, weekdays } from "@/lib/schedule
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
 import { Confirm } from "@/views/settings"
-import { childrenOf, closed, live, type Access, type Agent, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
+import { atWork, childrenOf, closed, live, type Access, type Agent, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, statusOf, useMinute } from "./bits"
@@ -82,7 +82,7 @@ function Everyone({ route }: { route: Route }) {
             const kids = thread ? childrenOf(work, thread.id).filter((c) => live(c.state)) : []
             return (
               <li key={a.id} className="group flex items-start gap-4 border-b py-4 first:pt-1 last:border-0">
-                <button onClick={() => route.go({ area: "bots", id: a.id })} aria-label={a.name} className="rounded-2xl outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={a} size={56} className={thread?.state === "running" ? "face-work" : undefined} /></button>
+                <button onClick={() => route.go({ area: "bots", id: a.id })} aria-label={a.name} className="rounded-2xl outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={a} size={56} className={thread && atWork(work, thread) ? "face-work" : undefined} /></button>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">
                     <button onClick={() => route.go({ area: "bots", id: a.id })} className="rounded text-lead font-semibold underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">{a.name}</button>
@@ -296,6 +296,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const did = work.did.filter((d) => d.agent === agent.id)
   const project = work.projects.find((p) => p.id === agent.project)
   const busy = thread?.state === "running" || thread?.state === "queued"
+  const working = thread && atWork(work, thread)
   const bot = agent.kind !== "lead"
   const [starting, setStarting] = useState(false)
   const runNow = async () => { setStarting(true); await run({ type: "agent.run", agent: agent.id }); setStarting(false) }
@@ -304,7 +305,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
     <div className="@container h-full overflow-y-auto px-6 pb-10">
       <div className="mx-auto max-w-[1000px]">
         <header className="flex items-center gap-4 pb-4">
-          <Face agent={agent} size={76} className={busy ? "face-work" : undefined} />
+          <Face agent={agent} size={76} className={working ? "face-work" : undefined} />
           <div className="min-w-0 flex-1">
             <h2 className="text-display font-semibold">{bot ? <Words place={"bot:" + agent.id + ":name"} label="name" value={agent.name} onSave={async (name, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { name }, was: { name: was } }))} /> : agent.name}</h2>
             <p className="text-body text-muted-foreground">{agent.role}</p>
@@ -319,7 +320,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
             <Dot state={thread.state!} />
             <button onClick={() => route.open(thread)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
               <span className="block truncate text-body font-medium">{thread.title}</span>
-              {busy ? <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(thread)!}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{statusOf(thread)}</span>}
+              {working ? <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(thread)!}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{statusOf(thread)}</span>}
             </button>
             {thread.started_at && <Since from={thread.started_at} />}
             {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}

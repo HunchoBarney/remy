@@ -9,6 +9,7 @@ import { MockWork } from "@/work/mock"
 import type { Thread } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Bar } from "./bar"
+import { Bots } from "./bots"
 import { HomeArea } from "./home"
 import { Rail } from "./rail"
 import { Route } from "./route"
@@ -72,4 +73,19 @@ it("lists on Home what is at work, and says of one on an offline computer only t
   expect(rows.map((row) => row.querySelector(".text-body")!.textContent)).toEqual(["Task a", "Task b"])
   expect(rows.map((row) => Boolean(row.querySelector(".face-work")))).toEqual([true, false])
   expect(rows[1].textContent).toMatch(/MacBook is offline$/)
+})
+it("moves a bot's face only while it is at work", () => {
+  const moves = (id: string | undefined, more: Partial<Thread>) => {
+    const route = new Route()
+    act(() => route.go({ area: "bots", id }))
+    const el = show([thread("a", "running", more)], <Bots route={route} container={null} />)
+    expect(el.textContent).toContain("Task a")
+    const on = el.querySelectorAll(".face-work").length
+    act(() => root!.unmount())
+    return on
+  }
+  for (const id of [undefined, "patch"]) {
+    expect(moves(id, {})).toBe(1)
+    expect(moves(id, { lost: true, step: "MacBook is offline" })).toBe(0)
+  }
 })
