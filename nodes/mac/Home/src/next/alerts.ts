@@ -1,8 +1,8 @@
-import { useEffect, useEffectEvent, useRef } from "react"
+import { useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import type { Work } from "@/work/model"
 import { NO_CODER } from "@/work/from-core"
-import { useWork } from "@/work/store"
+import { useStore } from "@/work/store"
 import { nameOf } from "./bits"
 import { addDevice, threadPlace, type Place, type Route } from "./route"
 
@@ -28,9 +28,10 @@ export function news(before: Work, after: Work): Alert[] {
   return alerts
 }
 
-/** The one alert path: once per event, never for what is already on screen. */
-export function useAlerts(route: Route) {
-  const work = useWork()
+/** The one alert path: once per event, never for what is already on screen. It compares all the work on every change, so it is a component of its own, where a redraw costs nothing. */
+export function Alerts({ route }: { route: Route }) {
+  const { subscribe, read } = useStore()
+  const work = useSyncExternalStore(subscribe, read, read)
   const last = useRef(work)
   const tell = useEffectEvent((next: Work) => {
     const before = last.current
@@ -44,4 +45,5 @@ export function useAlerts(route: Route) {
     }
   })
   useEffect(() => { tell(work) }, [work])
+  return null
 }

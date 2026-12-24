@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Brain, CalendarDays, Circle, Mail, NotebookText, Paperclip, Pin, Reply, type LucideIcon } from "lucide-react"
 import { ContactActions, ContactFields } from "@/components/contact-actions"
 import { ContactAvatar } from "@/components/contact-list"
@@ -18,6 +18,7 @@ import { morphId, openDetail, type Detail } from "@/lib/detail"
 import { ago, clock, dayLabel, until } from "@/lib/format"
 import { openMail } from "@/lib/mail"
 import { inMail, isTheirs, mailLines, mailQuery, meetingsWith, mentions, notesAbout, owedBetween, peopleIn, type Owed, type People } from "@/lib/person"
+import { room } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { useNamedGuests, type useDirectory } from "@/components/contact-search"
@@ -93,6 +94,8 @@ function Meeting({ event, person, now }: { event: CalEvent; person: Contact; now
 
 const owedLine = (row: Owed) => <Line key={row.key} app={row.app} icon={row.app ? undefined : Circle} detail={row.detail} title={row.title} text={row.note} at={row.at} late={row.late} />
 
+const personRoom = room(700)
+
 /**
  * `more` is what the new app's shared work says about them, in place of his to-dos from other apps, which that has too.
  * `label` is `person` as People shows them. Mail, meetings, to-dos and notes go by `person`, so a shown name joins nobody.
@@ -118,6 +121,7 @@ export function ContactPage({ person, label, people, data, more, tools, pinned, 
   const { notes } = useNotebook()
   const now = currentTime()
   const box = useRef<HTMLElement>(null)
+  const boxed = useCallback((el: HTMLElement | null) => { box.current = el; return personRoom(el) }, [])
   useLayoutEffect(() => { box.current!.scrollTop = scroll }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const card = person.mac ? person.ids[0].slice(4) : undefined
@@ -180,8 +184,8 @@ export function ContactPage({ person, label, people, data, more, tools, pinned, 
   const goNote = (detail: { id: string } | { fact: string }) => window.dispatchEvent(new CustomEvent("remy:find-note", { detail, cancelable: true }))
 
   return (
-    <section ref={box} aria-label="Contact details" tabIndex={-1} onScroll={e => onScroll(e.currentTarget.scrollTop)} className="@container/person h-full min-h-0 overflow-y-auto pb-10 outline-none [scrollbar-width:thin]">
-      <div className="mx-auto max-w-[560px] @[700px]/person:max-w-[900px]">
+    <section ref={boxed} aria-label="Contact details" tabIndex={-1} onScroll={e => onScroll(e.currentTarget.scrollTop)} className="group/person h-full min-h-0 overflow-y-auto pb-10 outline-none [scrollbar-width:thin]">
+      <div className="mx-auto max-w-[560px] group-data-[room~=700]/person:max-w-[900px]">
         <header className="flex items-start gap-4 px-2.5 pt-1">
           <ContactAvatar person={label} photo={data.photos[photoKey(person) ?? ""]} className="size-16 [&_[data-slot=avatar-fallback]]:text-xl" />
           <div className="min-w-0 flex-1 self-center wrap-anywhere">
@@ -199,7 +203,7 @@ export function ContactPage({ person, label, people, data, more, tools, pinned, 
         <div className="mt-4 px-2.5"><ContactActions person={person} mail={found ?? sent.filter(row => inMail(person, row))} chat={chat} /></div>
         <div className="mt-4 px-2.5"><ContactFields person={person} handles={handles} openPerson={openPerson} /></div>
 
-        <div className="mt-6 grid gap-x-8 gap-y-5 @[700px]/person:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+        <div className="mt-6 grid gap-x-8 gap-y-5 group-data-[room~=700]/person:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-5">
             <Section title="Needs you" rows={owed.needs}>{owedLine}</Section>
             <Section title="You promised" rows={owed.promised}>{owedLine}</Section>
