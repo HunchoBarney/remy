@@ -173,6 +173,8 @@ const HOUR = 3_600_000
 const TIME_PX = 34
 /** The least height of an event's block, however short it is. */
 const LEAST_PX = 22
+/** Today's events in columns. One that starts just before the hours end is drawn a little earlier to fit, so it takes its column from there. */
+const blocksUntil = (timed: CalEvent[], hoursEnd: number) => dayColumns(timed, undefined, (e) => ({ start: Math.min(e.start, hoursEnd - LEAST_PX / HOUR_PX * HOUR), end: e.end }))
 /** How long the hours stay where he scrolled them before they follow now again. */
 const HELD = 15 * 60_000
 
@@ -180,8 +182,8 @@ const HELD = 15 * 60_000
 export function inHours(event: CalEvent | undefined, { calendar, agenda }: Pick<RemyState, "calendar" | "agenda">, now: number) {
   const from = new Date(now).setHours(0, 0, 0, 0), to = new Date(now).setHours(24, 0, 0, 0)
   if (!event || (Math.min(event.end, to) - Math.max(event.start, from)) / HOUR * HOUR_PX - 2 <= TIME_PX || event.start - now > 6 * HOUR) return false
-  const today = timelineEvents(calendar, agenda, from, to)
-  const blocks = dayColumns(today.filter((e) => !e.all_day).sort((a, b) => a.start - b.start))
+  const timed = timelineEvents(calendar, agenda, from, to).filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
+  const blocks = blocksUntil(timed, from + timelineHours(timed, from, now).last * HOUR)
   return blocks.some((b) => b.kind === "event" && b.e.id === event.id && b.columns < 3)
 }
 
@@ -196,7 +198,7 @@ export function timelineHours(timed: Pick<CalEvent, "start" | "end">[], dayStart
   }
 }
 
-/** Today's hours, midnight to midnight at most, with each event placed at its time and a line at now. As in Calendar, an event that began before today or goes on after it is cut square there. */
+/** Today's hours, midnight to midnight at most, with each event placed at its time and a line at now. An event that began before today or goes on after it is cut square there. Calendar keeps such an event in its all-day row instead. */
 export function DayTimeline() {
   const { calendar, agenda, loaded, travel } = useRemyState()
   const scroller = useRef<HTMLDivElement>(null)
@@ -222,7 +224,7 @@ export function DayTimeline() {
     const top = Math.min(y(from), hoursPx - LEAST_PX)
     return { top, height: Math.max(LEAST_PX, y(to) - top - (to > end ? 0 : 2)) }
   }
-  const blocks = dayColumns(timed)
+  const blocks = blocksUntil(timed, start.getTime() + last * HOUR)
   const [more, setMore] = useState<string | null>(null)
   const col = (column: number, columns: number) => ({ left: `calc(44px + (100% - 48px) * ${column / columns})`, width: `calc((100% - 48px) / ${columns} - 2px)` })
   useLayoutEffect(() => {

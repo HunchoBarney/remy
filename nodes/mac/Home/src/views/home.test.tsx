@@ -105,6 +105,18 @@ describe("Home's day timeline (KAR-502)", () => {
     }
   })
 
+  it("puts short events at the end of the hours side by side when one would cover the other", () => {
+    for (const hour of [22, 23]) {
+      const el = mountDay([
+        { id: "one", calendar: "cal", title: "Standup", start: at(hour, 30), end: at(hour, 45) },
+        { id: "two", calendar: "cal", title: "Handover", start: at(hour, 45), end: at(hour + 1) },
+      ])
+      const [one, two] = ["Standup", "Handover"].map((title) => el.querySelector<HTMLElement>(`[aria-label^="${title}"]`)!.style)
+      expect(one.left).not.toBe(two.left)
+      expect(parseFloat(two.top) + parseFloat(two.height)).toBeLessThanOrEqual((hour - 6) * 44)
+    }
+  })
+
   it("says both times of an event that crosses midnight, on either side of it", () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     try {
@@ -145,6 +157,12 @@ describe("Columns for overlapping meetings (KAR-502)", () => {
     const title = [...el.querySelectorAll<HTMLElement>("span")].find((s) => s.textContent === long)!
     expect(title.className).toContain("truncate")
     expect(title.title).toBe(long)
+  })
+
+  it("says the day a folded meeting began when it wasn't today", () => {
+    const el = mountDay(["a", "b", "c", "d"].map((id) => ({ id, calendar: "cal", title: `Shift ${id}`, start: new Date(day).setDate(day.getDate() - 1) + 22 * 3_600_000, end: at(6) })))
+    act(() => el.querySelector<HTMLButtonElement>('[aria-label="2 more meetings"]')!.click())
+    expect([...document.querySelectorAll('[aria-label="More meetings"] [role=button]')].map((r) => r.getAttribute("aria-label"))).toEqual(["Shift c at Yesterday 10:00 PM", "Shift d at Yesterday 10:00 PM"])
   })
 
   it("lists the folded meetings from +3, and keeps that list still under Reduce Motion", () => {
