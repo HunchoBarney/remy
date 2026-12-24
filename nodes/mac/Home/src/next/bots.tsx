@@ -8,13 +8,13 @@ import { ago, clock as timeOf, dayLabel } from "@/lib/format"
 import { dayWords, every, nextAt, scheduleWords, weekdays } from "@/lib/schedule"
 import { room } from "@/lib/room"
 import { cn } from "@/lib/utils"
-import { useRemyState } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { Confirm } from "@/views/settings"
 import { atWork, childrenOf, closed, live, type Access, type Agent, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, statusOf, useMinute } from "./bits"
-import { draftBot } from "./bot-draft"
+import { draftBot, isMail } from "./bot-draft"
 import { Words } from "./code/issue-card"
 import { DidRow } from "./did"
 import { PullIcon } from "./pane"
@@ -361,16 +361,35 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   )
 }
 
+/** Said while a mail bot has no mail account, with the way to get one when he has none. */
+function NoMail({ name }: { name: string }) {
+  const client = useClient()
+  const { connection, connectingApps } = useRemyState()
+  const some = useWork().connections.some((c) => isMail(c) && c.status === "connected")
+  const phase = connectingApps.gmail?.phase
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-small text-muted-foreground">
+      <span className="min-w-0 wrap-anywhere">{name.trim() || "It"} can’t read your mail until it has a mail account.</span>
+      {!some && connection === "online" && <Button size="xs" variant="pill" className="rounded-full" disabled={phase === "opening" || phase === "browser"} onClick={() => client.connectApp("gmail")}><AppMark slug="gmail" /> Connect Gmail</Button>}
+    </div>
+  )
+}
+
 const usual = [every(8 * 60), every(9 * 60, weekdays), every(21 * 60), every(9 * 60, [1])]
 const examples = ["A coding bot that fixes failing tests in remy every night", "A mail bot that files receipts and tells me about anything due", "Watch flight prices to Vancouver every morning"]
+/** What he changed of the draft. An account he took away is null in `access`, so one he connects later still joins. `connections` is every account of a draft kept from before there was `access`. */
+type Edits = Partial<NewAgent> & { access?: Record<string, Access | null> }
 function NewBot({ route, container, open }: { route: Route; container: HTMLElement | null; open: boolean }) {
   const work = useWork()
+  const { loaded } = useRemyState()
   const run = useRun()
   /** `key` is that of a press that didn't go, kept until he changes something, so trying again never makes two. */
-  const [{ text, edits, key } = { text: "", edits: {} }, setTyped] = useWords<{ text: string; edits: Partial<NewAgent>; key?: string }>("new bot")
+  const [{ text, edits, key } = { text: "", edits: {} }, setTyped] = useWords<{ text: string; edits: Edits; key?: string }>("new bot")
   const write = (text: string) => setTyped(text ? { text, edits } : undefined)
   const [busy, setBusy] = useState(false)
-  const bot = text.trim().length > 3 ? { ...draftBot(text, work), ...edits } : undefined
+  const draft = text.trim().length > 3 ? draftBot(text, work) : undefined
+  const { access: allowed, ...changes } = edits
+  const bot = draft && { ...draft, ...changes, connections: Object.fromEntries(Object.entries({ ...(changes.connections ?? draft.connections), ...allowed }).filter((c): c is [string, Access] => c[1] !== null && work.connections.some(({ id }) => id === c[0]))) }
   const place = useAreaPlace(route, "bots")
   const close = () => route.go({ area: "bots", id: place.id })
   const create = async () => {
@@ -382,7 +401,8 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
     setBusy(false)
     if (answer?.id) { setTyped(undefined); route.go({ area: "bots", id: answer.id }) }
   }
-  const change = (patch: Partial<NewAgent>) => setTyped({ text, edits: { ...edits, ...patch } })
+  const change = (patch: Edits) => setTyped({ text, edits: { ...edits, ...patch } })
+  const allow = (id: string, access: Access | null) => change({ access: { ...allowed, [id]: access } })
   return (
     <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim()} onClick={() => void create()}>Create {bot.name}</Button>}>
       <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-[14px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
@@ -394,9 +414,10 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
             <div className="flex flex-wrap gap-1.5 text-small">
               {bot.kind === "code" && <Pick label="Project" value={bot.project} choices={work.projects.map((p) => ({ value: p.id, label: p.name }))} onPick={(project) => change({ project })}><Button size="xs" variant="pill" className="rounded-full"><Folder /> {work.projects.find((p) => p.id === bot.project)?.name ?? "Project"}</Button></Pick>}
               <Pick label="Starts" value={bot.schedule ? scheduleWords(bot.schedule) : ""} choices={[{ value: "", label: "When you ask" }, ...usual.map((s) => ({ value: scheduleWords(s), label: scheduleWords(s) }))]} onPick={(words) => change({ schedule: usual.find((s) => scheduleWords(s) === words) })}><Button size="xs" variant="pill" className="rounded-full"><CalendarClock /> {bot.schedule ? scheduleWords(bot.schedule) : "When you ask"}</Button></Pick>
-              {Object.entries(bot.connections).map(([id, access]) => { const c = work.connections.find((x) => x.id === id)!; return <span key={id} className="btn-pill flex h-6 items-center gap-1.5 rounded-full pr-1 pl-2"><AppMark slug={c.slug} className="size-3.5" /> {c.account}<button className="text-muted-foreground outline-none hover:text-foreground" onClick={() => change({ connections: { ...bot.connections, [id]: access === "act" ? "read" : "act" } })}>· {access === "act" ? "Read and act" : "Read only"}</button><button aria-label={"Remove " + c.account} className="grid size-4 place-items-center rounded-full outline-none hover:bg-muted" onClick={() => { const { [id]: _, ...rest } = bot.connections; change({ connections: rest }) }}><X className="size-3" /></button></span> })}
-              <Pick label="Let it use" choices={work.connections.filter((c) => !bot.connections[c.id]).map((c) => ({ value: c.id, label: c.app, icon: <AppMark slug={c.slug} />, hint: c.account }))} onPick={(id) => change({ connections: { ...bot.connections, [id]: "read" } })}><Button size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground")}><Plus /> Account</Button></Pick>
+              {Object.entries(bot.connections).map(([id, access]) => { const c = work.connections.find((x) => x.id === id)!; return <span key={id} className="btn-pill flex h-6 items-center gap-1.5 rounded-full pr-1 pl-2"><AppMark slug={c.slug} className="size-3.5" /> {c.account}<button className="text-muted-foreground outline-none hover:text-foreground" onClick={() => allow(id, access === "act" ? "read" : "act")}>· {access === "act" ? "Read and act" : "Read only"}</button><button aria-label={"Remove " + c.account} className="grid size-4 place-items-center rounded-full outline-none hover:bg-muted" onClick={() => allow(id, null)}><X className="size-3" /></button></span> })}
+              <Pick label="Let it use" choices={work.connections.filter((c) => !bot.connections[c.id]).map((c) => ({ value: c.id, label: c.app, icon: <AppMark slug={c.slug} />, hint: c.account }))} onPick={(id) => allow(id, "read")}><Button size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground")}><Plus /> Account</Button></Pick>
             </div>
+            {bot.kind === "mail" && loaded.apps && !work.loading && !work.connections.some((c) => isMail(c) && c.status === "connected" && bot.connections[c.id]) && <NoMail name={bot.name} />}
           </div>
         </div>
       )}

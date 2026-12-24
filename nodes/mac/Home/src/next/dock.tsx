@@ -9,6 +9,7 @@ import { Ask, typed } from "./ask"
 import { agentOf, Face, useToday } from "./bits"
 import { areaInfo } from "./nav"
 import { threadPlace, usePlace, type Place, type Route } from "./route"
+import { useStopThread } from "./stop"
 import { useBeside } from "./talk"
 import { Line, Moment, onlyRemy, shown, Working } from "./thread"
 
@@ -54,6 +55,7 @@ export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; rou
   const work = useWork()
   const run = useRun()
   const client = useClient()
+  const stop = useStopThread()
   const place = usePlace(route)
   const key = about ? about.kind + ":" + about.id : "area"
   // Beside something open it is the chat about that, so "this" keeps its meaning; anywhere else, his latest.
@@ -86,7 +88,7 @@ export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; rou
           {offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
         </div>
       )}
-      <div className="shrink-0 p-2.5 pt-1"><Ask key={box} place={box} thread={thread} agent="remy" about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
+      <div className="shrink-0 p-2.5 pt-1"><Ask key={box} place={box} thread={thread} agent="remy" running={shown?.state === "running" || shown?.state === "queued"} onStop={() => { if (thread) void stop(thread) }} about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
     </aside>
   )
 }

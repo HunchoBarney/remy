@@ -100,14 +100,16 @@ export const boxOf = (goal: Goal) => (drafted(goal) ? planBox(goal) : goal.plan 
 export const workers = (goal: Goal) => (goal.plan || alone(goal) ? goal.team : goal.team.filter((t) => t !== goal.lead || t.runner_id || t.branch))
 /** Everything one of them started, which stops with it. */
 export const started = (goal: Goal, id: string): Thread[] => goal.team.filter((t) => t.parent === id && !t.detached).flatMap((t) => [t, ...started(goal, t.id)])
-/** Whether each bot does one thing at a time here, so its name says which work is meant. */
+/** Whether no bot has more than one task here, so its name says which work is meant. Tasks that wait or have ended count too, so nothing changes its name when work ends. */
 export const oneEach = (goal: Goal) => {
-  const busy = workers(goal).filter((t) => live(t.state))
-  return alone(goal) || (Boolean(goal.plan) && new Set(busy.map((t) => t.agent)).size === busy.length)
+  const { plan, team } = goal
+  if (!plan) return alone(goal)
+  const bots = [...team.map((t) => t.agent), ...plan.pieces.filter((p) => !team.some((t) => t.id === p.thread)).map((p) => p.agent)]
+  return new Set(bots).size === bots.length
 }
 /** What one of them is called there: the bot, where that says which work is meant, or its task. The lead's task is the goal itself, so it goes by its bot. */
 export const agentName = (work: Work, goal: Goal, thread: Thread) => (thread === goal.lead || oneEach(goal) ? agentOf(work, thread.agent)?.name ?? "Someone" : thread.title)
-/** One line each. In a plan where every bot has its own work the line is the bot; where one bot does several things at once it is the task. */
+/** One line each. In a plan where every bot has its own work the line is the bot; where one bot has several it is the task, and a bot that only waits has a line for the first it will do. */
 export function agentRows(work: Work, goal: Goal): AgentRow[] {
   const { plan, asks } = goal, team = workers(goal)
   const byBot = oneEach(goal)
@@ -118,10 +120,12 @@ export function agentRows(work: Work, goal: Goal): AgentRow[] {
     const look: Look = thread.state === "needs_you" || asks.some((r) => r.thread === thread.id && !r.closed) ? "asks" : going(thread) || helpers ? "works" : thread.state === "failed" ? "failed" : "rests"
     const says = thread.stopping ? "Stopping" : helpers ? `Waiting for ${helpers} ${helpers === 1 ? "helper" : "helpers"}`
       : thread.step ?? (thread.state === "queued" ? "Waiting to start" : thread.state === "running" ? "Thinking" : thread.result ?? (thread.state && thread.state !== "done" ? stateWords[thread.state] : ""))
-    return { id: byBot ? thread.agent : thread.id, thread, name: agentName(work, goal, thread), look, group: look === "failed" ? "rests" : look, says, since: live(thread.state) ? thread.started_at : helpers ? undefined : thread.at }
+    return { id: byBot ? thread.agent : plan?.pieces.find((p) => p.thread === thread.id)?.id ?? thread.id, thread, name: agentName(work, goal, thread), look, group: look === "failed" ? "rests" : look, says, since: live(thread.state) ? thread.started_at : helpers ? undefined : thread.at }
   }).sort((a, b) => (a.group !== b.group ? rank[a.group] - rank[b.group] : a.group === "rests" ? (b.since ?? 0) - (a.since ?? 0) : (a.since ?? 9e15) - (b.since ?? 9e15)))
-  const next = (plan?.pieces ?? []).filter((p, i, all) => (p.state === "waiting" || p.state === "blocked") && byBot && !rows.some((r) => r.id === p.agent) && all.findIndex((q) => q.agent === p.agent) === i)
-  return [...rows, ...next.map((p): AgentRow => ({ id: p.agent, name: bot(p.agent), says: p.state === "blocked" ? "Can’t start: " + (p.reason ?? p.title) : "Next: " + p.title, group: "rests", look: p.state === "blocked" ? "failed" : "rests" }))]
+  const waits = (plan?.pieces ?? []).filter((p) => p.state === "waiting" && !team.some((t) => t.agent === p.agent))
+  const first = (bot: string) => { const his = waits.filter((p) => p.agent === bot); return his.find((p) => !his.some((q) => p.after.includes(q.id))) }
+  const next = (plan?.pieces ?? []).filter((p) => (p.state === "blocked" && !team.some((t) => t.id === p.thread)) || (p.state === "waiting" && p === first(p.agent)))
+  return [...rows, ...next.map((p): AgentRow => ({ id: byBot ? p.agent : p.id, name: byBot ? bot(p.agent) : p.title, says: p.state === "blocked" ? "Can’t start: " + (p.reason ?? p.title) : byBot ? "Next: " + p.title : "Waiting to start", group: "rests", look: p.state === "blocked" ? "failed" : "rests" }))]
 }
 
 export type Said = { at: number; id: string } & ({ kind: "entry"; entry: Entry } | { kind: "told"; told: Told } | { kind: "event"; what: "Started" | "Finished" | "Couldn’t finish" | "Stopped"; threads: Thread[] })

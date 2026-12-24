@@ -36,6 +36,22 @@ it("keeps what it shows until newer changes are here, but not once the task work
   await act(async () => root.unmount())
 })
 
+it("reads Terminal again when the task does something more", async () => {
+  const source = new MockWork("live"), store = new WorkStore(source), task = source.read().threads[0]
+  let lines = source.entries(task.id), ran = "$ git status", tell = () => {}
+  source.entries = () => lines
+  source.workspace = async () => ({ terminal: ran })
+  const subscribe = source.subscribe
+  source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  await act(async () => root.render(<WorkProvider store={store}><WorkPane thread={task} pane="terminal" show={() => {}} close={() => {}} /></WorkProvider>))
+  expect(el.textContent).toContain("$ git status")
+  await act(async () => { ran += "\n$ npm test"; lines = [...lines]; tell() })
+  expect(el.textContent).toContain("$ npm test")
+  await act(async () => root.unmount())
+})
+
 afterEach(() => { vi.useRealTimers(); document.body.innerHTML = "" })
 
 /** The preview's task with a pull request that can be merged, as its pane shows it. */
