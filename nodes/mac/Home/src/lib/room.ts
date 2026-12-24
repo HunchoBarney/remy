@@ -3,7 +3,8 @@
  * `className="group/view"` gives `group-data-[room~=580]/view:flex` from 580 pixels up. The mark changes only as the
  * width passes one of these. A CSS container query says the same, but WebKit works out the styles of everything in the
  * box again for each new pixel, 10 to 30 ms a frame while a window is resized or a sidebar slides. Make it outside the
- * component, so it stays the same function. Fine for whole screens; a row or a card can keep a container query.
+ * component, so it stays the same function. The built CSS sorts steps as words, so a four-digit one needs a `!` to win
+ * over smaller ones. Fine for whole screens; a row or a card can keep a container query.
  */
 export function room(...steps: number[]) {
   return (el: HTMLElement | null) => {

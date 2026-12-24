@@ -210,7 +210,7 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
   const nobody = !people.all.length
   const loading = nobody && (waiting || (online && !loaded.apps && !errors["load-apps"]) || status === "reading")
   return (
-    <div ref={box} className="grid h-full min-h-0 grid-cols-[minmax(208px,34%)_minmax(0,1fr)] gap-x-3 pr-2 pl-3 group-data-[room~=660]/contacts:grid-cols-[264px_minmax(0,1fr)] group-data-[room~=660]/contacts:gap-x-6 group-data-[room~=800]/contacts:grid-cols-[168px_236px_minmax(0,1fr)] group-data-[room~=800]/contacts:gap-x-3 group-data-[room~=1000]/contacts:grid-cols-[180px_288px_minmax(0,1fr)] group-data-[room~=1000]/contacts:gap-x-6">
+    <div ref={box} className="grid h-full min-h-0 grid-cols-[minmax(208px,34%)_minmax(0,1fr)] gap-x-3 pr-2 pl-3 group-data-[room~=660]/contacts:grid-cols-[264px_minmax(0,1fr)] group-data-[room~=660]/contacts:gap-x-6 group-data-[room~=800]/contacts:grid-cols-[168px_236px_minmax(0,1fr)] group-data-[room~=800]/contacts:gap-x-3 group-data-[room~=1000]/contacts:grid-cols-[180px_288px_minmax(0,1fr)]! group-data-[room~=1000]/contacts:gap-x-6!">
       <div className="hidden min-h-0 flex-col pt-1 group-data-[room~=800]/contacts:flex"><ContactSidebar groups={groups} scope={query ? "all" : scope} go={go} make={make} /></div>
       {nobody && !loading ? <Nobody data={data} make={make} /> : <><section aria-label="Contact directory" onKeyDown={move} className="flex min-h-0 min-w-0 flex-col gap-1">
         <div className="flex shrink-0 items-center gap-1 group-data-[room~=800]/contacts:hidden">
