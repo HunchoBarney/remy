@@ -26,11 +26,14 @@ import { NoteDocument } from "@/views/note-document"
 import { PhoneSettings } from "@/views/phone-settings"
 import { MockWork } from "@/work/mock"
 import { emptyWork, type Request, type Work } from "@/work/model"
-import { WorkProvider, WorkStore, type WorkSource } from "@/work/store"
+import { useWork, WorkProvider, WorkStore, type WorkSource } from "@/work/store"
+vi.mock("@/lib/picture", () => ({ squarePicture: async () => "data:image/jpeg;base64,AAAA" }))
 import { Bots } from "./bots"
 import { CodeOverview } from "./code/overview"
 import { Issues } from "./code/issues"
+import { newContact } from "./contact-edit"
 import { projectChoice } from "./nav"
+import { People } from "./person"
 import { Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -487,4 +490,86 @@ it("keeps a message waiting for Codex while the window closes, and drops one tha
   const last = await page()
   expect(last.field("Task")!.value).toBe("")
   last.away()
+})
+
+/** People, with the contacts he saved handed to it as the window does. */
+function Contacts({ route, source }: { route: Route; source: MockWork }) {
+  const work = useWork(), client = useClient()
+  client.contacts.keep(work.contacts, source.photo)
+  return <People route={route} container={document.body} />
+}
+const people = (start: { page: string; id?: string }, source = new MockWork("live"), run?: typeof source.run) => {
+  if (run) source.run = run
+  return open((route) => <Contacts route={route} source={source} />, (route) => route.go({ area: "contacts", ...start } as Parameters<Route["go"]>[0]), source)
+}
+const waiting = () => new Words("home-a").all("contact:")
+
+it("keeps a new contact, its picture too, until he saves or cancels it", async () => {
+  const page = await people(newContact)
+  await page.type("Name", "Nadia Osei")
+  await page.type("Company", "Harbour Books")
+  await page.type("Email", "nadia@")
+  await page.type("Company", "")
+  const file = document.querySelector<HTMLInputElement>("input[type=file]")!
+  Object.defineProperty(file, "files", { value: [new File(["x"], "nadia.png", { type: "image/png" })], configurable: true })
+  await act(async () => { file.dispatchEvent(new Event("change", { bubbles: true })) })
+  await page.settle()
+  const next = await people(newContact)
+  expect(["Name", "Company", "Email"].map((name) => next.field(name)!.value)).toEqual(["Nadia Osei", "", "nadia@"])
+  expect(next.button("Change picture")).toBeDefined()
+  await next.type("Email", "nadia@example.com")
+  await next.press("Save")
+  await next.settle()
+  expect(next.source.read().contacts!.filter((c) => c.name === "Nadia Osei")).toMatchObject([{ emails: [{ value: "nadia@example.com" }], photo: expect.any(Number) }])
+  expect(waiting()).toEqual([])
+  const again = await people(newContact)
+  expect(again.field("Name")!.value).toBe("")
+  await again.type("Name", "Sam Reyes")
+  await again.press("Cancel")
+  expect(waiting()).toEqual([])
+})
+
+it("keeps what he changed about someone he saved, on that contact only", async () => {
+  const [one, other] = new MockWork("live").read().contacts!
+  const page = await people({ page: "edit", id: one.id })
+  await page.type("Name", "Someone Else")
+  await page.type("Job title", "")
+  expect((await people({ page: "edit", id: other.id })).field("Name")!.value).toBe(other.name)
+  const next = await people({ page: "edit", id: one.id })
+  expect([next.field("Name")!.value, next.field("Job title")!.value]).toEqual(["Someone Else", ""])
+  await next.press("Save")
+  await next.settle()
+  expect(next.source.read().contacts!.find((c) => c.id === one.id)!.name).toBe("Someone Else")
+  expect(waiting()).toEqual([])
+})
+
+it("keeps what he adds to someone he knows only from mail, apart from a new contact", async () => {
+  const add = { ...newContact, id: "email:sam@example.com" }
+  await (await people(add)).type("Name", "Sam Reyes")
+  expect((await people(newContact)).field("Name")!.value).toBe("")
+  expect((await people(add)).field("Name")!.value).toBe("Sam Reyes")
+})
+
+it("adds a contact once, and calls a change saved, when the window closed before the answer", async () => {
+  const pressed: unknown[] = []
+  const lost: MockWork["run"] = (command) => { pressed.push(command); return new Promise(() => {}) }
+  const page = await people(newContact, undefined, lost)
+  await page.type("Name", "Nadia Osei")
+  await page.press("Save")
+  const next = await people(newContact, undefined, lost)
+  expect(pressed).toHaveLength(1)
+  expect(next.field("Name")!.value).toBe("Nadia Osei")
+  await next.press("Save")
+  expect(pressed[1]).toEqual(pressed[0])
+  shut()
+  localStorage.clear()
+
+  const [one] = new MockWork("live").read().contacts!, source = new MockWork("live"), run = source.run
+  const edit = await people({ page: "edit", id: one.id }, source, (command) => { void run(command); return new Promise(() => {}) })
+  await edit.type("Name", "Someone Else")
+  await edit.press("Save")
+  await edit.settle()
+  const later = await people({ page: "edit", id: one.id }, source, run)
+  expect(later.field("Name")!.value).toBe("Someone Else")
+  expect(waiting()).toEqual([])
 })
