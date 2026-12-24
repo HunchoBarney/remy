@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react"
 import { ArrowRight, Check, ChevronRight, CircleAlert, Undo2 } from "lucide-react"
 import { AppIcon } from "@/components/app-icon"
 import { Section } from "@/components/cards"
+import { useDirectory } from "@/components/contact-search"
 import { InlineError } from "@/components/inline-error"
 import { Button } from "@/components/ui/button"
 import { useAway } from "@/lib/away"
+import { emailKey } from "@/lib/contacts"
 import { clock as timeOf, dayLabel } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import type { Did } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentOf, AppMark, BotFace, Face, useMinute } from "./bits"
@@ -34,34 +36,55 @@ const App = ({ app, className }: { app: string; className: string }) => /^[a-z]/
 const appOf = (did: Did) => did.app?.toLowerCase() === "remy" ? undefined : did.app
 
 /** The bot that did it; for Remy, the app he did it in. */
-function Who({ did }: { did: Did }) {
+function Who({ did, wrong }: { did: Did; wrong?: string }) {
   const agent = agentOf(useWork(), did.agent)
   if (did.agent !== "remy") return <Face agent={agent} size={22} className="mt-0.5" />
   const app = appOf(did)
-  return <span className="mt-0.5 grid size-[22px] shrink-0 place-items-center">{app ? <App app={app} className="size-[18px]" /> : <Check className="size-4 text-muted-foreground" aria-hidden />}</span>
+  return <span className="mt-0.5 grid size-[22px] shrink-0 place-items-center">{app ? <App app={app} className="size-[18px]" /> : !wrong && <Check className="size-4 text-muted-foreground" aria-hidden />}</span>
 }
 
-/** One thing done: who, what, for which mail or event, when. The reason is there when he opens it. */
+const ADDRESS = /“[^”]*”|[^\s“”<>(),;:"]+@[\w-]+(?:\.[\w-]+)+/g
+/** A row's line with the people in his contacts by name, and the addresses they stand for. A name someone gave himself keeps his address beside it, and what is quoted is left as it was written. */
+function useNamed(text: string) {
+  const { addresses, cards, contacts } = useDirectory()
+  const macAllowed = useRemyState().settings?.contacts
+  const sent: string[] = []
+  let unknown = false
+  const line = text.replace(ADDRESS, (found) => {
+    if (found.startsWith("“")) return found
+    const key = emailKey(found), name = cards.get(key), called = addresses.get(key)
+    if (name) sent.push(found)
+    else unknown = true
+    return name ?? (called ? `${called} (${found})` : found)
+  })
+  useEffect(() => { if (unknown) contacts.openMac(macAllowed) }, [contacts, macAllowed, unknown])
+  return { line, sent }
+}
+
+/** One thing done: who, what, for which mail, event or task, when. The reason is there when he opens it. */
 export function DidRow({ did, route }: { did: Did; route: Route }) {
   const run = useRun()
   const [open, setOpen] = useState(false)
   const links = useLinks(did, route)
   const app = appOf(did)
-  const more = Boolean(did.why || links.length)
+  const { line, sent } = useNamed(did.text)
+  const about = did.about ?? (did.task && !did.text.includes(did.task) ? did.task : undefined)
+  const more = Boolean(did.why || links.length || sent.length)
   const wrong = did.undone || !did.state || did.state === "done" ? undefined : did.state === "failed" ? "Failed" : "Not confirmed"
   return (
     <div className="group @container/did rounded-row transition-colors hover:bg-muted/60">
       <div className="flex items-start gap-2.5 px-2 py-1.5">
-        <Who did={did} />
+        <Who did={did} wrong={wrong} />
         <button disabled={!more} aria-expanded={more ? open : undefined} onClick={() => setOpen(!open)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-          <span className={cn("line-clamp-2 text-body font-medium text-pretty", did.undone && "text-muted-foreground line-through decoration-faint")}>{wrong && <span className="mr-1.5 inline-flex items-center gap-1 align-bottom text-small text-coral"><CircleAlert className="size-3" aria-hidden />{wrong}</span>}{did.text}</span>
-          {did.about && <span className="flex items-center gap-1.5 text-small text-muted-foreground">{app && did.agent !== "remy" && <App app={app} className="size-3" />}<span className="truncate">{did.about}</span></span>}
+          <span className={cn("line-clamp-2 text-body font-medium text-pretty", did.undone && "text-muted-foreground line-through decoration-faint")}>{wrong && <span className="mr-1.5 inline-flex items-center gap-1 align-bottom text-small text-coral"><CircleAlert className="size-3" aria-hidden />{wrong}</span>}{line}</span>
+          {about && <span className="flex items-center gap-1.5 text-small text-muted-foreground">{app && did.agent !== "remy" && <App app={app} className="size-3" />}<span className="truncate">{about}</span></span>}
         </button>
         <span className={cn("relative shrink-0 text-small text-faint tabular", did.undo && !did.undone && "@max-[420px]/did:group-hover:hidden @max-[420px]/did:group-focus-within:hidden")}>{timeOf(did.at)}</span>
         {did.undo && !did.undone && <Button size="xs" variant="ghost" className="-my-0.5 text-muted-foreground @max-[420px]/did:sr-only @max-[420px]/did:group-hover:not-sr-only @max-[420px]/did:group-focus-within:not-sr-only" onClick={() => void run({ type: "did.undo", did: did.id })}><Undo2 /> Undo</Button>}
       </div>
       {open && more && (
         <div className="pr-3 pb-2 pl-[42px] text-small text-pretty text-muted-foreground">
+          {sent.length > 0 && <span className="block wrap-anywhere">{sent.join(", ")}</span>}
           {did.why}
           {links.length > 0 && <span className="mt-1 flex flex-wrap gap-x-3">{links.map((link) => <button key={link.label} onClick={link.go} className="flex items-center rounded font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{link.label}<ChevronRight className="size-3.5" /></button>)}</span>}
         </div>

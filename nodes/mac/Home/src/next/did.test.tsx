@@ -42,7 +42,7 @@ function mount(node: (route: Route) => ReactNode, did: Did[], more: Partial<Work
   const lines = (name: string) => [...el.querySelectorAll(`section[aria-label="${name}"] .line-clamp-2`)].map((line) => line.textContent)
   const button = (text: string) => [...el.querySelectorAll("button")].find((b) => b.textContent!.trim() === text)
   const press = (text: string) => act(() => button(text)!.click())
-  return { el, route, send, olderDid, lines, button, press }
+  return { client, el, route, send, olderDid, lines, button, press }
 }
 
 it("puts what happened while he was away on top, once, and takes it off after he has looked", () => {
@@ -92,6 +92,45 @@ it("says what failed or isn't confirmed, and opens what a row is about", () => {
   open("Row bot")
   home.press("Open bot")
   expect(home.route.read()).toEqual({ area: "bots", id: bot.id })
+})
+
+it("says which task a row is about, once, and opens that task", () => {
+  const thread = new MockWork("live").read().threads.find((t) => t.project)!
+  const at = Date.now()
+  const { el, press, route } = mount((route) => <DidView route={route} />, [
+    row("failed", at, { text: "Didn't finish what you asked", state: "failed", thread: thread.id, task: "Fix the sidebar" }),
+    row("named", at - 1, { text: "Finished “Fix the sidebar”", thread: thread.id, task: "Fix the sidebar" }),
+    row("mail", at - 2, { about: "Dinner Saturday?", thread: thread.id, task: "Fix the sidebar" }),
+  ])
+  const shown = [...el.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")]
+  expect(shown.map((b) => [...b.children].map((line) => line.textContent))).toEqual([["FailedDidn't finish what you asked", "Fix the sidebar"], ["Finished “Fix the sidebar”"], ["Row mail", "Dinner Saturday?"]])
+  act(() => shown[0].click())
+  press("Open conversation")
+  expect(route.read()).toEqual({ area: "code", page: "chat", id: thread.id })
+})
+
+it("names the people it knows, with the address one press away, and leaves what is quoted alone", () => {
+  const { client, el } = mount((route) => <DidView route={route} />, [
+    row("known", Date.now(), { text: "Sent an email to Dana@Example.com and nobody@example.com" }),
+    row("quoted", Date.now() - 1, { text: "Finished “Write to dana@example.com”" }),
+  ])
+  const lines = () => [...el.querySelectorAll(".line-clamp-2")].map((line) => line.textContent)
+  expect(lines()[0]).toBe("Sent an email to Dana@Example.com and nobody@example.com")
+  act(() => client.contacts.keep([{ id: "dana", name: "Dana Wu", emails: [{ value: "dana@example.com" }], phones: [] }]))
+  expect(lines()).toEqual(["Sent an email to Dana Wu and nobody@example.com", "Finished “Write to dana@example.com”"])
+  act(() => el.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click())
+  expect(el.textContent).toContain("Dana@Example.com")
+})
+
+it("keeps the address beside a name someone gave himself, and never names half an address", () => {
+  const { client, el } = mount((route) => <DidView route={route} />, [
+    row("claimed", Date.now(), { text: "Sent a reply to x@other.example" }),
+    row("half", Date.now() - 1, { text: "Sent a reply to o'brien@example.com" }),
+  ])
+  const people = client.contacts.people.bind(client.contacts)
+  client.contacts.people = (...args) => { const all = people(...args); return { ...all, names: new Map([...all.names, ["x@other.example", "Dana Wu"]]) } }
+  act(() => client.contacts.keep([{ id: "brien", name: "Brien Lee", emails: [{ value: "brien@example.com" }], phones: [] }]))
+  expect([...el.querySelectorAll(".line-clamp-2")].map((line) => line.textContent)).toEqual(["Sent a reply to Dana Wu (x@other.example)", "Sent a reply to o'brien@example.com"])
 })
 
 it("reads further back on its page, and says when it couldn't", () => {

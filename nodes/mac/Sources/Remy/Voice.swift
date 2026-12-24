@@ -79,7 +79,9 @@ final class Voice {
     private let microphone = LiveMicrophone()
     private var wakeWord = VoskWakeWordDetector()
     private let broker: HostedLiveSessions
-    private var session: LiveSession?
+    private var session: LiveSession? {
+        didSet { if (session == nil) != (oldValue == nil) { measure(session != nil) } }
+    }
     struct ArmLifetime {
         private(set) var generation = 0
         private(set) var armed = false
@@ -245,18 +247,24 @@ final class Voice {
                 }
             }
         }
-        meter = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(33))
-                guard let self else { return }
-                self.onLevel?(self.session == nil ? 0 : self.level.withLock { $0 })
-            }
-        }
         guard wakes else { return }
         wakeCheck = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(Self.wakeCheckAfter)) } catch { return }
             guard let self, self.armLifetime.accepts(generation) else { return }
             self.checkWake()
+        }
+    }
+
+    /// Tells the faces how loud he is, only while a conversation is open: nothing shows it between them.
+    private func measure(_ on: Bool) {
+        meter?.cancel()
+        guard on else { onLevel?(0); return }
+        meter = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.onLevel?(self.level.withLock { $0 })
+            }
         }
     }
 
@@ -304,7 +312,6 @@ final class Voice {
         onDisarmed?()
         hearsOnMac = false
         watchdog?.cancel()
-        meter?.cancel()
         wakeCheck?.cancel()
         onMac?.cancel()
         onMac = nil
