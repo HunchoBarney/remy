@@ -115,7 +115,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, callStop, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, startsAnswer, sendBody, sendMailboxes, sendRoles, speaksOfCalls, steeringTask, type StopAction, stopAction, stopRecipient, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, callStop, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, startsAnswer, sendBody, sendMailboxes, sendRoles, speaksOfCalls, steeringTask, type StopAction, stopAction, stopRecipient, stopsEverything, stopsThis, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, HeldReply, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, retrying, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import * as rows from "./did.ts";
 import { APP_TOOLS_CAPABILITY, appTools } from "./app-tools.ts";
@@ -821,8 +821,8 @@ const CALLS_REFUSED = {
 /** A client that lists this in `hello` gets `reply.partial` frames: the answer to a request so far, replaced by its turn. */
 const PARTIALS = "reply.partial.v1";
 const PARTIAL_MS = 100;
-/** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
-const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
+/** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. Words that stop work have their own, so what he asked before never uses up his Stop. */
+const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, stop: { burst: 30, perMinute: 30 }, mail: { burst: 120, perMinute: 240 } };
 /** Every home's runners share this one (src/runner-gate.ts). */
 const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
 /** What he types in PowerShell on a PC, and the script it gets: the runner's setup from GitHub, told which Brain his code is for and leaving his window as it was. */
@@ -3041,6 +3041,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return allowed;
   }
 
+  /** Whether these words tell Remy to stop something: what he is looking at, everything, a call, or work he names. */
+  private stops(text: unknown): boolean {
+    return typeof text === "string" && (stopsThis(text) || stopsEverything(text) || callStop(text) !== undefined || control(text, this.steeringRuns())?.kind === "stop");
+  }
+
   /** Writes to the record of what Remy did. One that can't be written never fails what it is about. `wiping`: also while the home is being removed, since a removal that fails keeps the record. */
   private recorded(write: (record: rows.DidLog) => void, wiping = false): void {
     if (this.wiped && !wiping) return;
@@ -4284,7 +4289,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             break;
           }
         }
-        if (!(await this.allow("request"))) {
+        if (!(await this.allow(ingress.withdrawal || this.stops(message.text) ? "stop" : "request"))) {
           if (receipt) ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           ws.send(JSON.stringify({ type: "reply", id: message.id, text: TOO_FAST, state: "error", ms: 0, actions: [], history: false }));
           break;
