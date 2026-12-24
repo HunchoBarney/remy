@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, test } from "node:test"
+import { after, before, beforeEach, test } from "node:test"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -7,7 +7,7 @@ import { startRig } from "../rig.mjs"
 const DAY = 86_400_000
 const DANA = "dana@acme.co"
 let rig, me, other
-const start = async () => {
+before(async () => {
   rig = await startRig({ connected: ["gmail", "googlecalendar"], next: true })
   const { world, calendars } = rig.services
   const noon = new Date(new Date().toLocaleDateString("en-US", { timeZone: "America/Los_Angeles" }) + " 11:00:00 GMT-0800").getTime()
@@ -23,19 +23,16 @@ const start = async () => {
   me = await person(rig, { width: 1263, height: 686, dark: true })
   me.page.setDefaultTimeout(15_000)
   await me.sees("Design review", 30_000)
-}
-const stop = async () => { await me?.close(); await rig?.stop() }
-before(start)
-after(stop)
+})
+// The tests send more in a row than a person does, and the Brain takes 60 messages at once from a home, then one a second.
+beforeEach(() => rig.cloud.rested(rig.account))
+after(async () => { await me?.close(); await rig?.stop() })
 
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 const patches = () => rig.services.calls.filter(({ tool }) => tool === "GOOGLECALENDAR_PATCH_EVENT").map(({ args }) => args)
 const going = (within) => within.getByRole("radiogroup", { name: "Going?" })
-/** Waits until his answer shows and Google has it: it shows as chosen while it is still on its way. */
-const says = async (within, answer) => {
-  await going(within).getByRole("radio", { name: answer, exact: true, checked: true }).waitFor()
-  await within.locator('[aria-label="Going?"]:not([aria-busy])').waitFor()
-}
+/** The card marks his choice before Google has it, so this waits for the answer to be in. */
+const says = async (within, answer) => { await within.locator("[aria-label='Going?']:not([aria-busy])").getByRole("radio", { name: answer, exact: true, checked: true }).waitFor() }
 const row = (title) => me.page.locator("[data-item]").filter({ hasText: title }).first()
 const needsYou = async () => {
   await me.go("Home")
@@ -144,9 +141,6 @@ test("an answer Google refuses leaves the old one and says so, and one it never 
 })
 
 test("an answer for every date that lands while he searches leaves his search working", async () => {
-  // A window may send 60 messages a minute, and the journeys above have used most of them.
-  await stop()
-  await start()
   const { faults } = rig.services
   const status = me.page.getByRole("dialog").getByRole("status")
   await me.page.keyboard.press("Meta+k")
