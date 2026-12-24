@@ -5,6 +5,7 @@ import { fallbackReady } from "./mail-fallback"
 import { nameOf, who } from "./mail-words"
 
 const DAY = 86_400_000
+const WEEK = 7 * DAY
 /** Never something he has to deal with, whatever their words claim. */
 const NOISE = new Set(["promotion", "newsletter", "outreach"])
 const PLANS = new Set(["travel", "event", "appointment", "invite"])
@@ -21,10 +22,27 @@ const homeKey = (item: FeedItem, row?: HomeMailRow) => {
   return connection ? connection + ":" + messageOf(item.id) : mailKeyOf(item.id)
 }
 
-/** Somebody's mail he hasn't answered. Until Remy has read it, that's any person's; after, only what wants an answer. */
+/**
+ * What Home's read of the same mail says of each email, by mailbox and message. It's what Home counts from, and it hears
+ * of a reply or a put-off wherever he made it, so Mail takes its word over what a list said when it was read.
+ */
+export function verdicts(rows: HomeMailRow[] = []) {
+  return new Map(rows.filter((row) => row.app === "gmail").map((row) => {
+    const done = row.answered || row.dealt
+    const reply: "yes" | "no" | undefined = done || row.reply_expected === false ? "no"
+      : row.needed || (row.reply_expected && row.matters) ? "yes"
+      : row.ask !== undefined ? "no" : row.reply_expected ? "no" : undefined
+    return [row.connection_key + ":" + row.id.split(":")[2], { matters: row.matters, ...(reply && { reply }) }]
+  }))
+}
+
+/** A person's letter that may want an answer, or a question in the subject of anything else, like "Can we move our appointment?". An "Appointment confirmed" or an invoice doesn't. */
+const asks = (row: MailRow) => row.sort?.kind === "person" || row.sort?.kind === "invite" || row.subject.includes("?")
+
+/** Somebody's mail he hasn't answered. Until Remy has read it, that's what a person wrote him this week; after, only what wants an answer. */
 export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
   row.sort?.reply === "yes" ? !quiet(row)
-  : row.sort?.reply === undefined && important(row) && (fallback || fallbackReady(rowKey(row), now))
+  : row.sort?.reply === undefined && important(row) && asks(row) && row.at > now - WEEK && (fallback || fallbackReady(rowKey(row), now))
 
 export const unanswered = (row: MailRow) => unansweredAt(row)
 
@@ -54,8 +72,8 @@ export function coming(row: MailRow, now: number) {
 export function needsHim(rows: MailRow[], now: number, fallback = false) {
   const dated = rows.filter((row) => coming(row, now)).sort((a, b) => a.sort!.due! - b.sort!.due!)
   const soon = dated.filter((row) => row.sort!.due! < now + 3 * DAY)
-  const people = rows.filter((row) => unansweredAt(row, now, fallback) && row.at > now - 7 * DAY && !soon.includes(row))
-  const bills = rows.filter((row) => row.sort?.kind === "bill" && important(row) && row.at > now - 7 * DAY)
+  const people = rows.filter((row) => unansweredAt(row, now, fallback) && row.at > now - WEEK && !soon.includes(row))
+  const bills = rows.filter((row) => row.sort?.kind === "bill" && important(row) && row.at > now - WEEK)
   return { people, dated, all: [...new Set([...soon, ...people, ...dated, ...bills])] }
 }
 

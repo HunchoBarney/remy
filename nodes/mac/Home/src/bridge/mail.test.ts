@@ -181,6 +181,24 @@ describe("what Home has heard since a list was read", () => {
     expect(waiting()).toEqual(["a", "b", "c"])
   })
 
+  it("adds nothing to the number after older mail loads, once Home has listed that mail", async () => {
+    const unread = { kind: "person", matters: true } as const
+    const t = setup(["work"])
+    t.sync({ mail: ["a", "b"].map((id) => told(id, { reply_expected: null })) })
+    const count = () => t.desk.sorting().find((part) => part.id === "reply")?.count ?? 0
+    t.desk.open({ label: "INBOX" })
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: unread })], 0, "older")
+    await flush()
+    await vi.advanceTimersByTimeAsync(MAIL_FALLBACK_MS)
+    expect(count()).toBe(1)
+    t.desk.more()
+    t.page(t.last("mail.list").id, "work", [row("b", 100, { sort: unread }), row("c", 300, { sort: unread })], 0)
+    await flush()
+    expect(count()).toBe(2)
+    await vi.advanceTimersByTimeAsync(MAIL_FALLBACK_MS)
+    expect(count()).toBe(2)
+  })
+
   it("still knows an email is answered once a newer one takes its place in Home's rows", async () => {
     const t = await listed([row("a", 1, { sort: asks })])
     t.sync({ mail: [told("a", { answered: true })] })

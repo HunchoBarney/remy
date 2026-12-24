@@ -39,6 +39,11 @@ export function fallbackReady(key: string, now = clock()) {
   return false
 }
 
+/** Starts the wait of each unjudged email when Home lists it, not when Mail pages back to it, so older mail adds nothing to the number 25 seconds after it loads. */
+export function startWaits(said: Iterable<[key: string, says: { reply?: unknown }]>) {
+  for (const [key, { reply }] of said) if (!reply) fallbackReady(key)
+}
+
 export function subscribeMailFallback(listener: () => void) {
   listeners.add(listener)
   return () => { listeners.delete(listener) }

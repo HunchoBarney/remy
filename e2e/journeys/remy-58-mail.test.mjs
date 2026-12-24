@@ -7,6 +7,10 @@ import { startRig } from "../rig.mjs"
 const ROOM = { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" }
 const NAMES = ["Dana Wu", "Jordan Lee", "Marcus Bell", "Mom", "Priya Shah"]
 const ALL = [...NAMES, "Greg Hollis", "Lena Ortiz", "Theo Park"].sort()
+/** Older mail nobody has judged, on pages that load once Needs reply is open. None of it waits for an answer. */
+const OLDER = ["Dr. Amari's office", "Maya Chen", "Sam Ortiz"]
+/** Longer than an email waits for Remy's judgment (MAIL_FALLBACK_MS). */
+const GRACE = 27_000
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 const eventually = async (read, expected, wait = 30_000) => {
   for (const until = Date.now() + wait; Date.now() < until; await settle(200)) if (JSON.stringify(await read()) === JSON.stringify(expected)) break
@@ -17,6 +21,10 @@ const conversations = (me) => me.page.locator("[aria-label=Conversations] [role=
 const badge = (me) => me.page.evaluate(() => Number.parseInt(document.querySelector("nav[aria-label=Areas] button[aria-label=Mail]")?.getAttribute("aria-description") ?? "0"))
 const mailRows = (rig) => rig.mac.pageFrames.findLast(({ to, message }) => to === "page" && Array.isArray(message.mail))?.message.mail
 const mailLoaded = (rig) => Boolean(mailRows(rig)?.some((row) => row.app === "gmail" && row.reply_expected === null))
+const pagedIn = (rig) => {
+  const names = new Set(rig.mac.pageFrames.flatMap(({ to, message }) => to === "page" && message.type === "mail.page" ? message.page?.rows ?? [] : []).flatMap((row) => row.people.map((one) => one.name)))
+  return OLDER.filter((name) => names.has(name))
+}
 const needsReply = async (me) => {
   await me.go("Mail")
   const reply = button(/^Needs reply/, me.page)
@@ -55,6 +63,11 @@ for (const [how, options, wait, expected, setup] of [
     assert.deepEqual(namesIn(before.text, ALL), [])
     await eventually(() => badge(me), expected.length, wait)
     await eventually(() => needsReply(me), expected, wait)
+    if (expected === ALL) {
+      await eventually(() => pagedIn(rig), OLDER)
+      for (const until = Date.now() + GRACE; Date.now() < until; await settle(500)) assert.equal(await badge(me), expected.length, "The number moved after older mail loaded")
+      assert.deepEqual(await needsReply(me), expected)
+    }
     const after = await homeNeeds(me)
     assert.deepEqual(namesIn(after.text, ALL), expected)
     assert.equal(after.count, before.count + expected.length, `Home's Needs you count went from ${before.count} to ${after.count}`)
