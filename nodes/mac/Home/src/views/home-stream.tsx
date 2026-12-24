@@ -11,6 +11,7 @@ import { PressRow } from "@/components/press-row"
 import { later } from "@/components/later"
 import { Proactive, ScanStatus } from "@/components/proactive"
 import { Fresh, StaleLine } from "@/components/stale"
+import type { Held } from "@/components/held"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { usePhone } from "@/hooks/use-phone"
@@ -85,15 +86,17 @@ function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
 }
 
 /** `reminders` is what he asked to be told now, above everything else. `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `done` is what the caller says was finished. */
-export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, decisions, decided, working, done: finished, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
+export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, decisions, decided, working, done: finished, held, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; held?: Held | null; judged?: boolean }) {
   const client = useClient()
   const state = useRemyState()
-  const { runs, features, writing, errors } = state
+  const { runs, features, writing, errors, loaded, connection } = state
   const { on: hasPhone } = usePhone()
   const [allNeeds, setAllNeeds] = useState(false)
   const live = runs.filter(r => r.state === "running" || r.state === "waiting")
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
   const own = working !== undefined
+  /** Nothing is known yet of what comes first, so the rest waits for it instead of being pushed down by it. */
+  const first = own && (held?.state === "reading" && !held.room || connection !== "offline" && (!loaded.feed && !errors["load-feed"] || !loaded.apps && !errors["load-apps"]))
   /** Offers only to draft a reply that Needs you already shows drafted. */
   const drafted = new Set(own ? inboxItems(state, judged).feed.filter((item) => item.draft).map((item) => "gmail.next:" + item.id) : [])
   const slot = (section: CodeSlot["section"]) => CodeHome && !own ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
@@ -105,10 +108,11 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, dec
         {reminders}
         <Checks />
         <ScanStatus />
-        <StaleLine parts={["apps"]} />
+        {!own && <StaleLine parts={["apps"]} />}
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
-        <StaleLine parts={["feed"]} />
+        {!own && <StaleLine parts={["feed"]} />}
         <Fresh parts={["feed"]}><NeedsYou stream judged={judged} decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} decided={decided} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} seeAll={own ? "See all" : undefined} /></Fresh>
+        {!first && <>
         <div className="px-3 empty:hidden"><CalendarOffer home /></div>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} judged={judged} /></Fresh>
         <Fresh parts={["suggestions"]}><ComingUp /></Fresh>
@@ -126,10 +130,11 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, dec
             </div>
           </Section>
         )}
-        <StaleLine parts={["suggestions"]} />
+        {!own && <StaleLine parts={["suggestions"]} />}
         <Fresh parts={["suggestions"]}><Proactive ready={ready} skip={(s) => dated(s) || drafted.has(s.id) && Boolean(s.mail_actions?.every((a) => a.kind === "draft_reply"))} limit={1} onChat={() => go("chat")} /></Fresh>
         <Fresh parts={["feed"]}><WaitingOn go={go} link={!own} /></Fresh>
         {finished}
+        </>}
       </div>
     </>
   )
