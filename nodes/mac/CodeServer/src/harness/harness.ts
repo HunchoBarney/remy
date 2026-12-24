@@ -921,7 +921,7 @@ export class Harness {
   }
 
   /** A turn begins, ahead of any queue, so how the last one ended no longer describes the task. */
-  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: readonly string[] | undefined; mode: TurnMode; model: string; effort: string | undefined }, commandId?: string) {
+  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: readonly string[] | undefined; mode: TurnMode; model: string; effort: string | undefined; carries?: string }, commandId?: string) {
     const task = this.state.task(threadId);
     if (!task) return;
     const { outcome: _, effort: __, ...kept } = task;
@@ -931,6 +931,12 @@ export class Harness {
     // Without a prompt the engine has the message already, now for this turn.
     const sent = kept.sent && { sent: kept.sent.map((message) => (prompt === undefined && message.messageId === messageId ? { ...message, from: [...(message.from ?? []), message.turnId], turnId: change.turnId } : message)) };
     this.state.saveTask({ ...kept, ...sent, ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() }, { commandId, turnId: change.turnId });
+  }
+
+  /** He stopped the words that this run of the Brain's left. */
+  dropLeft(threadId: string, carries: string) {
+    const task = this.state.task(threadId);
+    if (task) this.state.saveTask({ ...task, carries });
   }
 
   task(threadId: string): Task | undefined {

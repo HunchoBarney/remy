@@ -88,6 +88,8 @@ export interface Saved {
   readonly cut?: boolean;
   /** It ended because Remy closed. These words of his never reached the agent, and go with the next run there. */
   readonly left?: readonly string[] | undefined;
+  /** The turns that the first of those had, one each. */
+  readonly leftTurns?: readonly string[];
   /** The turns those waited for in the task, which may still have them. */
   readonly taken?: readonly string[];
   /** What the agent was writing when this was last saved. */

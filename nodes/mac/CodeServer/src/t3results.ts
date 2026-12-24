@@ -54,3 +54,12 @@ export const isUnknownThread = (error: unknown, threadId: string): boolean => {
   const { detail, message, cause } = error as { detail?: unknown; message?: unknown; cause?: unknown };
   return detail === expected || message === expected || isUnknownThread(cause, threadId);
 };
+
+/** The link to T3 broke, so it may have done what it was asked or not. */
+export const isUnanswered = (error: unknown) => tagOf(error) === "RpcClientError";
+
+export const tagOf = (error: unknown) =>
+  typeof error === "object" && error !== null && "_tag" in error ? String((error as { _tag: unknown })._tag) : error instanceof Error ? error.name : "error";
+
+export const messageOf = (error: unknown) =>
+  typeof error === "object" && error !== null && "message" in error ? String((error as { message: unknown }).message) : "";

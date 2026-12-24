@@ -617,6 +617,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       await sleep(5_000);
       const { status, queue } = await helper.thread(threadId);
       assert.deepEqual([status, queue.map(({ text }) => text)], ["failed", ["Next."]]);
+      assert.deepEqual(helper.events("turn.waits").map(({ params }) => params), [{ turnId: params.turnId, threadId, text: "Next." }, { ...queue[0], threadId }]);
       await sleep(3_000);
       assert.equal(helper.events("turn.thread").length, 3);
       if (reopened) {

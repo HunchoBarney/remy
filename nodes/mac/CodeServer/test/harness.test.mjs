@@ -281,6 +281,136 @@ describe("on a full disk", () => {
       assert.deepEqual([sent, state.task("task").queue.map(({ text }) => text)], [["Next."], ["Go on."]]);
     }));
 
+  test("stop everything takes what waits in any task, listed or not", () =>
+    full({ outcome: "stopped", queue: [{ turnId: "held", text: "Held." }] }, async ({ adapter, state, events, saved }) => {
+      state.saveTask({ ...state.task("task"), threadId: "hidden", projectId: "off the list", queue: [{ turnId: "a", text: "A." }, { turnId: "b", text: "B." }] });
+      const stop = (params) => adapter.harnessRequest(adapter.harness, "runner.stop", params);
+      assert.deepEqual((await stop({ threadId: "task" })).result, { stopped: true });
+      assert.equal(state.task("task").queue.length, 1, "a Stop of one task holds what waits there");
+      assert.deepEqual((await stop({})).result, { stopped: true });
+      for (const id of ["task", "hidden"]) assert.deepEqual([state.task(id).queue, saved().task(id).queue], [[], []]);
+      const told = events.map((line) => (typeof line === "string" ? JSON.parse(line) : line)).filter(({ event }) => event === "turn.finished");
+      assert.deepEqual(told.map(({ params }) => params.turnId).sort(), ["a", "b", "held"]);
+    }));
+
+  const told = (events, name) => events.map((line) => (typeof line === "string" ? JSON.parse(line) : line)).filter(({ event }) => event === name).map(({ params }) => params);
+
+  test("stop everything also ends what works in a task Swift doesn't list, and says when it couldn't", () =>
+    full({ turnId: "now", outcome: undefined }, async ({ adapter }) => {
+      const stopped = [];
+      let ends = false;
+      adapter.activeByThread.set("task", { threadId: "task", turnId: "now", sent: true, running: true });
+      Object.assign(adapter, { stopTurn: async ({ turnId }) => (stopped.push(turnId), ends) });
+      const stop = async () => (await adapter.harnessRequest(adapter.harness, "runner.stop", {})).result;
+      assert.deepEqual([await stop(), stopped], [{ stopped: false }, ["now"]]);
+      ends = true;
+      assert.deepEqual([await stop(), stopped], [{ stopped: true }, ["now", "now"]]);
+    }));
+
+  test("stop everything answers no in time when the engine says nothing", (t) =>
+    full({ outcome: "stopped", queue: [{ turnId: "held", text: "Held." }] }, async ({ adapter, state }) => {
+      adapter.isOver = () => new Promise(() => {});
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      let answer;
+      const asked = adapter.harnessRequest(adapter.harness, "runner.stop", {}).then(({ result }) => (answer = result));
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      assert.deepEqual([answer, state.task("task").queue], [undefined, []]);
+      t.mock.timers.tick(10_000);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      assert.deepEqual(answer, { stopped: false });
+      await asked;
+    }));
+
+  test("Swift hears of each waiting message that went with a Stop", () =>
+    full({ outcome: "stopped", queue: [{ turnId: "a", text: "A." }, { turnId: "b", text: "B." }] }, async ({ adapter, events }) => {
+      adapter.isOver = async () => true;
+      assert.equal((await adapter.threadStop(adapter.harness, { threadId: "task" })).stopped, true);
+      assert.deepEqual(told(events, "turn.finished").map(({ turnId, outcome }) => [turnId, outcome]), [["a", "stopped"], ["b", "stopped"]]);
+    }));
+
+  test("a message the helper has isn't refused while the engine can't be asked about it", () =>
+    full({ sent: [{ messageId: "m", turnId: "done", text: "Steer.", commandId: "Steer." }] }, async ({ adapter, state }) => {
+      adapter.adopt = async () => { throw new Error("no engine"); };
+      const unsettled = ({ code, extra }) => code === "unavailable" && extra.reason === "unsettled";
+      await assert.rejects(say(adapter, "Steer.", "steer"), unsettled);
+      assert.equal(state.task("task").sent[0].over, undefined);
+      await assert.rejects(say(adapter, "Another.", "steer"), (error) => !unsettled({ extra: {}, ...error }));
+    }));
+
+  test("what he says to a run of the Brain's while its engine dies runs once, also when nobody can say yet what became of it", () =>
+    full({ commandId: "core:run_x", turnId: "one", outcome: undefined }, async ({ adapter, state, root, sent }) => {
+      const journal = Journal.create(join(root, "base", "harness", "runs"), "run_x", { runId: "run_x", engine: "codex", title: "A", prompt: "A", access: "read", repo: "a/b" });
+      journal.add("state", { state: "running" });
+      journal.save({ started: true, said: [{ key: "k", text: "And this." }] });
+      const begin = (turn) => {
+        adapter.activeByThread.set("task", turn);
+        adapter.turns.set(turn.turnId, turn);
+        Object.assign(turn, { runId: `run-${turn.turnId}`, begun: Promise.resolve() });
+      };
+      const turn = adapter.newTurn("task", root, "readOnly", "one", "first");
+      begin(turn);
+      // The engine goes over that message, and the next one takes a moment to be there.
+      let asked = 0;
+      adapter.call = async (go) => {
+        if (turn.running) turn.finish("crashed");
+        else if (asked > 1) return go({});
+        throw new Error("no engine");
+      };
+      adapter.conversation = async () => {
+        if (++asked === 1) throw new Error("no engine");
+        return { runs: [], messages: [], turnItems: [], providerTurns: [] };
+      };
+      adapter.follow = (one) => setTimeout(() => one.finish("completed"), 20);
+      const { core } = adapter;
+      adapter.offered = new Set(["p"]);
+      try {
+        core.ready = true;
+        core.add(journal);
+        core.kickAll();
+        for (const end = Date.now() + 5_000; !journal.ended && Date.now() < end; ) await new Promise((done) => setTimeout(done, 5));
+        assert.deepEqual([sent.filter((text) => text.endsWith("And this.")).length, state.task("task").sent, journal.saved.state], [1, undefined, "done"]);
+      } finally {
+        core.shut();
+      }
+    }));
+
+  test("a message put back that can't begin yet is answered as waiting, so he doesn't send it again", () =>
+    full({ sent: [{ messageId: "m", turnId: "done", text: "Go on.", commandId: "Go on." }] }, async ({ adapter, state, sent, saved }) => {
+      // The helper before this one had it and gave no answer, and he signed out since.
+      adapter.adopt = async (at) => {
+        const { sent: _, ...task } = at.state.task("task");
+        at.state.saveTask({ ...task, sent: [], queue: [] });
+        at.queue("task", { turnId: "again", text: "Go on." }, "Go on.");
+        return "waits";
+      };
+      const choose = adapter.modelSelection;
+      adapter.modelSelection = async () => { throw Object.assign(new Error("Sign in."), { code: "authRequired" }); };
+      const { result, after } = await say(adapter, "Go on.", "steer");
+      assert.deepEqual([result.turnId, after, saved().task("task").queue.map(({ turnId }) => turnId)], ["again", undefined, ["again"]]);
+      await assert.rejects(say(adapter, "Another.", "steer"), { code: "authRequired" });
+      adapter.adopt = async () => "waits";
+      adapter.modelSelection = choose;
+      const again = await say(adapter, "Go on.", "steer");
+      assert.equal(again.result.turnId, "again");
+      again.after();
+      for (const end = Date.now() + 5_000; sent.length === 0 && Date.now() < end; ) await new Promise((done) => setTimeout(done, 5));
+      assert.deepEqual([sent, state.task("task").queue], [["Go on."], []]);
+    }));
+
+  test("Swift hears which turn a held message has now, so he sees it and doesn't send it again", () =>
+    full({ queue: [{ turnId: "later", text: "Later." }] }, async ({ adapter, state, events, fills }) => {
+      const begun = await say(adapter, "Go on.", "steer");
+      const turn = adapter.turns.get(begun.result.turnId);
+      fills();
+      begun.after();
+      assert.equal(await turn.finished, "failed");
+      const held = state.task("task").queue[0];
+      assert.equal(held.text, "Go on.");
+      const told = events.map((line) => (typeof line === "string" ? JSON.parse(line) : line)).filter(({ event }) => ["turn.waits", "turn.finished"].includes(event));
+      assert.deepEqual(told.map(({ event, params }) => [event, params.turnId, params.text]), [["turn.waits", held.turnId, "Go on."], ["turn.finished", turn.turnId, undefined]]);
+      assert.equal(told[0].params.threadId, "task");
+    }));
+
   test("his Stop still stops the task", () =>
     full({ turnId: "now", outcome: undefined, queue: [{ turnId: "now", text: "Now." }] }, async ({ adapter, state, fills }) => {
       const stopped = [];
