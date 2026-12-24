@@ -2284,3 +2284,20 @@ it("writes a name only over the one he saw, and over anything else that changed"
   await settle()
   expect([h.read().projects, h.read().threads, h.core.store.all("thread")]).toEqual([[], [], []])
 })
+
+it("shows what he said and answered elsewhere when he opens a conversation he left, also offline", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login"), run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const leave = h.source.open(id)
+  let ask!: Request
+  h.core.change((work) => { ask = work.ask({ kind: "approval", title: "Publish it", thread: id, run: run.id } as Request) })
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "request"]))
+  leave()
+  await h.store.run({ type: "request.answer", request: ask.id, yes: true })
+  await h.store.run({ type: "thread.say", thread: id, text: "Use the new form" })
+  h.drop()
+  h.source.open(id)
+  expect(said(h.source.entries(id))).toEqual(["Fix the login", "request", "You said yes: Publish it", "Use the new form"])
+})
