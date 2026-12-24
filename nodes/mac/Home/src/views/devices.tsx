@@ -365,7 +365,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
         <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline ? "Offline" : !seen || listError ? "" : onlineWords(seen, coders)}</p>
-        <nav aria-label="Your devices" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+        <nav aria-label="Your devices" className="-m-1 min-h-0 flex-1 p-1 space-y-0.5 overflow-y-auto">
           {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
           {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
           {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => show(e.id)} />)}
