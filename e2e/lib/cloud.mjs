@@ -74,6 +74,8 @@ export async function holdAddress() {
     caller.pipe(cloud).pipe(caller)
   })
   await new Promise((done, failed) => server.once("error", failed).listen(0, "127.0.0.1", done))
+  // A rig that fails to start has nothing to stop, and must still let its process end.
+  server.unref()
   return {
     url: "http://127.0.0.1:" + server.address().port,
     leadTo: (url) => { port = Number(new URL(url).port) },
