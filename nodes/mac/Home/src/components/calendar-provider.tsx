@@ -643,20 +643,19 @@ function resolveSeriesScope(
 }
 
 /**
- * Moves `date` by `amount` periods of the given view: days, months, years, the
+ * Moves `date` by `amount` periods of the given view: days, years, the
  * agenda's `AGENDA_DAYS`, or the week view's step (`numberOfDays` below a
  * week, a week otherwise). With weekends hidden, the day steps count
  * weekdays: the day after Friday is Monday.
  */
 function shiftPeriod(
   date: Date,
-  view: ViewType,
+  view: Exclude<ViewType, "month">,
   amount: number,
   numberOfDays: number,
   showWeekends: boolean,
 ): Date {
   if (view === "day") return addShownDays(date, amount, showWeekends);
-  if (view === "month") return addMonths(startOfMonth(date), amount);
   if (view === "year") return addYears(date, amount);
   if (view === "agenda") return addDays(date, amount * AGENDA_DAYS);
   const step = getWeekViewStepDays(numberOfDays);
@@ -673,7 +672,7 @@ function shiftPeriod(
  */
 function getAgendaStartFrom(
   date: Date,
-  view: ViewType,
+  view: Exclude<ViewType, "month">,
   numberOfDays: number,
   now: Date,
   showWeekends: boolean,
@@ -694,11 +693,15 @@ function getYearViewExitDate(yearStart: Date, now: Date): Date {
 
 /**
  * Day a switch out of month view lands on: today when the month on screen
- * contains it, the month's first day otherwise
+ * contains it, the month's first day that isn't hidden otherwise
  */
-function getMonthViewExitDate(month: Date, now: Date): Date {
+function getMonthViewExitDate(
+  month: Date,
+  now: Date,
+  showWeekends: boolean,
+): Date {
   if (isSameMonth(month, now)) return startOfDay(now);
-  return startOfMonth(month);
+  return getFirstShownDay(startOfMonth(month), showWeekends);
 }
 
 /**
@@ -1155,10 +1158,15 @@ function CalendarStateProvider({
    * that keeps its own type can undo it. Read and cleared by the next report.
    */
   const pendingSwitchRef = React.useRef<ViewSwitchSnapshot | null>(null);
-  /** Date to go back to from month view, and the first day it opened on */
-  const leftForMonthRef = React.useRef<{ opened: number; date: Date } | null>(
-    null,
-  );
+  /**
+   * Date to go back to from month view while it shows `month`. `layout` is
+   * the view he left, which goes back to that very day.
+   */
+  const leftForMonthRef = React.useRef<{
+    month: Date;
+    date: Date;
+    layout?: string;
+  } | null>(null);
   /** Whether the controlled-view mismatch warning was already logged */
   const hasWarnedViewConflictRef = React.useRef(false);
   /** The mounted view's latest report, or `null` while no view has reported */
@@ -2619,7 +2627,7 @@ function CalendarStateProvider({
         showWeekends,
       );
       if (view === "month") {
-        leftForMonthRef.current = { opened: start.getTime(), date };
+        leftForMonthRef.current = { month: date, date };
       }
       setCurrentDate(start);
     },
@@ -2698,6 +2706,8 @@ function CalendarStateProvider({
       pendingSwitchRef.current = { view, numberOfDays, date: currentDate };
       setView(newView);
       const now = getZonedNow(displayTimeZone);
+      const layoutOf = (shown: ViewType) =>
+        [shown, numberOfDays, weekStartsOn, showWeekends].join();
       if (newView === "day") {
         setCurrentDate(getFirstShownDay(startOfDay(now), showWeekends));
         return;
@@ -2705,7 +2715,11 @@ function CalendarStateProvider({
       if (newView === "agenda") {
         setCurrentDate(
           view === "month"
-            ? getMonthViewExitDate(displayMonth ?? currentDate, now)
+            ? getMonthViewExitDate(
+                displayMonth ?? currentDate,
+                now,
+                showWeekends,
+              )
             : getAgendaStartFrom(
                 currentDate,
                 view,
@@ -2727,12 +2741,18 @@ function CalendarStateProvider({
       if (view === "year") {
         date = getYearViewExitDate(currentDate, now);
       } else if (view === "month") {
-        // Back to the week he came from, unless he moved to another
+        // Back to the days he came from, unless he moved to another month
+        const month = displayMonth ?? currentDate;
         const left = leftForMonthRef.current;
-        date =
-          left?.opened === currentDate.getTime()
-            ? left.date
-            : getMonthViewExitDate(displayMonth ?? currentDate, now);
+        if (left && isSameMonth(left.month, month)) {
+          if (left.layout === layoutOf(newView)) {
+            setCurrentDate(left.date);
+            return;
+          }
+          date = left.date;
+        } else {
+          date = getMonthViewExitDate(month, now, showWeekends);
+        }
       } else if (newView === "month") {
         // The month today is in while today is on screen, else the title's
         const isOnToday =
@@ -2759,7 +2779,7 @@ function CalendarStateProvider({
         leftForMonthRef.current =
           view === "year"
             ? null
-            : { opened: start.getTime(), date: currentDate };
+            : { month: date, date: currentDate, layout: layoutOf(view) };
       }
       setCurrentDate(start);
     },

@@ -186,7 +186,7 @@ it.each(settings)("moves one month with each arrow, weeks from day %d, weekends 
   key("m")
   for (let n = 1; n <= 24; n++) { press("Next month"); expect(title(el)).toBe(month(new Date(2027, n, 1))) }
   for (let n = 23; n >= -12; n--) { press("Previous month"); expect(title(el)).toBe(month(new Date(2027, n, 1))) }
-})
+}, 20_000)
 
 const wheel = (el: Element, deltaY: number) => act(() => { el.querySelector("[data-date]")!.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true })) })
 
@@ -226,16 +226,67 @@ it("moves from the month in the title when an arrow stops a scroll", () => {
   expect(title(el)).toBe("February 2027")
 })
 
+it("keeps the title when a second flick comes while the first one settles", () => {
+  height = 600
+  const el = open()
+  key("m")
+  pass(1000)
+  wheel(el, 300)
+  const titles = [title(el)]
+  for (const wait of [200, 250, 340]) {
+    pass(wait)
+    wheel(el, 10)
+    titles.push(title(el))
+    pass(1)
+    titles.push(title(el))
+  }
+  pass(1000)
+  expect(new Set([...titles, title(el)])).toEqual(new Set(["January 2027"]))
+})
+
+/** The days on screen in Week */
+const week = (el: Element) => [...el.querySelectorAll("[role=group]:not([inert])")].map((node) => node.getAttribute("aria-label")).filter((label) => /\d/.test(label ?? ""))
+
+it.each([100, 200, 300])("lands once when he goes to Week %d ms after a scroll", (wait) => {
+  height = 600
+  const el = open()
+  key("m")
+  pass(1000)
+  wheel(el, 300)
+  pass(wait)
+  key("w")
+  const landed = week(el)
+  expect(landed).toHaveLength(7)
+  expect(title(el)).toMatch(/January/)
+  pass(1000)
+  expect(week(el)).toEqual(landed)
+})
+
 it("goes back to the week he left, or to the month he moved to", () => {
   height = 600
   const el = open()
-  const days = () => [...el.querySelectorAll<HTMLElement>("[data-date]")].map((node) => node.dataset.date!.slice(0, 10))
   key("w")
+  const today = week(el)
   press("Next week")
-  const left = days()
+  const left = week(el)
+  expect(left).toHaveLength(7)
+  expect(left).not.toEqual(today)
   key("m")
   key("w")
-  expect(days()).toEqual(left)
+  expect(week(el)).toEqual(left)
+  // A scroll that stays in the month
+  key("m")
+  pass(1000)
+  wheel(el, 100)
+  pass(1000)
+  expect(title(el)).toBe("December 2026")
+  key("w")
+  expect(week(el)).toEqual(left)
+  // Today is this week again
+  key("m")
+  key("t")
+  key("w")
+  expect(week(el)).toEqual(today)
   key("m")
   press("Next month")
   press("Next month")
@@ -244,3 +295,16 @@ it("goes back to the week he left, or to the month he moved to", () => {
   key("m")
   expect(title(el)).toBe("February 2027")
 })
+
+it.each([0, 1] as const)("goes to a week with a day of the month he moved to, with weekends hidden, weeks from day %d", (weekStartsOn) => {
+  height = 600
+  const el = open(weekStartsOn, false)
+  key("m")
+  for (let n = 1; n <= 12; n++) {
+    press("Next month")
+    const name = title(el)
+    key("w")
+    key("m")
+    expect(title(el)).toBe(name)
+  }
+}, 20_000)

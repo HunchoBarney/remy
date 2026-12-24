@@ -58,7 +58,10 @@ export function useVerticalScroll({
 
   const snapAndNavigate = useCallback(
     (offset: number) => {
-      if (rowHeight <= 0) return;
+      if (rowHeight <= 0) {
+        accumulatedDelta.current = 0;
+        return;
+      }
 
       const rowsDelta = Math.round(offset / rowHeight);
 
@@ -74,7 +77,9 @@ export function useVerticalScroll({
       if (rowsDelta === 0) {
         setIsAnimating(true);
         setScrollOffset(0);
+        accumulatedDelta.current = 0;
         snapTimer.current = setTimeout(() => {
+          snapTimer.current = null;
           setIsAnimating(false);
           setIsScrolling(false);
         }, SNAP_ANIMATION_MS);
@@ -85,8 +90,10 @@ export function useVerticalScroll({
       const targetOffset = rowsDelta * rowHeight;
       setIsAnimating(true);
       setScrollOffset(targetOffset);
+      accumulatedDelta.current = targetOffset;
 
       snapTimer.current = setTimeout(() => {
+        snapTimer.current = null;
         onNavigateRef.current(-rowsDelta);
         setScrollOffset(0);
         setIsAnimating(false);
@@ -107,6 +114,14 @@ export function useVerticalScroll({
     setIsScrolling(false);
     setIsAnimating(false);
   }, []);
+
+  // A view that has closed must not move the date
+  useEffect(
+    () => () => {
+      if (snapTimer.current) clearTimeout(snapTimer.current);
+    },
+    [],
+  );
 
   // Programmatic slide animation for button/keyboard navigation
   const triggerSlideAnimation = useCallback(
@@ -144,6 +159,13 @@ export function useVerticalScroll({
 
       setIsScrolling(true);
 
+      // A second flick goes on from the row the first one is settling on
+      if (snapTimer.current) {
+        clearTimeout(snapTimer.current);
+        snapTimer.current = null;
+        setIsAnimating(false);
+      }
+
       // Negate deltaY: scroll down (positive deltaY) = move calendar up = navigate forward
       accumulatedDelta.current += -e.deltaY;
       setScrollOffset(accumulatedDelta.current);
@@ -155,7 +177,6 @@ export function useVerticalScroll({
 
       scrollEndTimer.current = setTimeout(() => {
         snapAndNavigate(accumulatedDelta.current);
-        accumulatedDelta.current = 0;
       }, SCROLL_END_DEBOUNCE_MS);
     };
 
