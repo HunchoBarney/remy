@@ -156,6 +156,46 @@ test("a Stop pressed on this Mac while its helper is down ends the work in Creat
   assert.equal(turns(), had, "Codex went on with stopped work")
 })
 
+const offline = async () => { await goOffline(); await me.page.getByText("Can't reach Remy's servers").waitFor() }
+const turnsStarted = () => rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start").length
+
+test("Stop in Create ends the work on this Mac while the link is down, and it stays stopped after", async () => {
+  const id = await start("Explain the queue slowly")
+  await working("Explain the queue slowly")
+  await me.page.getByRole("button", { name: /Explain the queue slowly/ }).first().click()
+  await offline()
+  await main().getByRole("button", { name: "Stop", exact: true }).click()
+  await me.sees("Stopped “Explain the queue slowly”.")
+  await me.shot("create-stopped-link-down")
+  await codexStopped()
+  const had = turnsStarted()
+  await goOnline()
+  const { runs } = await ended(id, "stopped")
+  assert.equal(runs.length, 1)
+  await new Promise((done) => setTimeout(done, 3_000))
+  assert.equal((await thread(id)).state, "stopped")
+  assert.equal(turnsStarted(), had, "stopped work began again")
+
+  await main().getByRole("textbox").first().fill("Now describe the queue")
+  await me.page.keyboard.press("Enter")
+  const again = await ended(id, "done")
+  assert.deepEqual(again.runs.map(({ state }) => state).sort(), ["done", "stopped"], "the old Stop reached the new work")
+})
+
+test("Stop everything ends the work on this Mac while the link is down, and says so", async () => {
+  const words = ["Explain the cache slowly", "Explain the index slowly"], ids = []
+  for (const one of words) { ids.push(await start(one)); await working(one) }
+  await offline()
+  await me.page.keyboard.press("Meta+.")
+  await me.sees("Stopped everything Remy was doing")
+  await me.shot("create-stopped-everything-link-down")
+  const had = turnsStarted()
+  await goOnline()
+  for (const id of ids) assert.equal((await ended(id, "stopped")).runs.length, 1)
+  await new Promise((done) => setTimeout(done, 3_000))
+  assert.equal(turnsStarted(), had, "stopped work began again")
+})
+
 test("after quitting, a new task still reaches this Mac without its page being opened", async () => {
   await rig.restart()
   await me.reopen()

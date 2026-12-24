@@ -1,0 +1,143 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { toast } from "sonner"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { codeClient, type CodeSnapshot, type CodeThread } from "@/bridge/code"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { mountCode, task, type Mounted } from "@/views/code/harness-mount"
+import { MockWork } from "@/work/mock"
+import type { Answer, Command, Thread, Work } from "@/work/model"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { CodeHere } from "./code/here"
+import { Create } from "./code/goal/page"
+import { Route, type Place } from "./route"
+import { NextShell } from "./shell"
+import { ThreadView } from "./thread"
+
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
+vi.mock("@/lib/dither", () => ({ useDither: () => false }))
+vi.mock("@/components/details", () => ({ DetailHost: () => null }))
+vi.mock("@/views/home", () => ({ Home: () => null }))
+delete (Element.prototype as Partial<Element>).animate
+Element.prototype.scrollIntoView = () => {}
+
+let view: Mounted | undefined, source: MockWork
+beforeEach(() => { vi.clearAllMocks(); source = new MockWork("live") })
+afterEach(() => { view?.unmount(); view = undefined; source.dispose(); localStorage.clear(); delete (window as { webkit?: unknown }).webkit })
+
+const thread = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: "Task " + id, agent: "patch", at: 1, state: "running", project: "remy", run: "run-" + id, runner: "MacBook", ...more })
+const onMac = (id: string, status: CodeThread["status"] = "running"): CodeThread => ({ ...task, id: "mac-" + id, title: "Task " + id, core: id, status, turnId: "turn-" + id })
+const until = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check() }, 5000)
+const said = () => vi.mocked(toast).mock.calls.map(([words]) => words)
+const warned = () => vi.mocked(toast.error).mock.calls.map(([words]) => words)
+
+/** What the page has once the link is down. `answer` is what a Stop to Remy's servers comes back with. */
+function work(threads: Thread[], { answer = { unreached: true }, offline = true }: { answer?: Answer; offline?: boolean } = {}) {
+  const plans: Work["plans"] = [{ id: "pln", at: 1, title: "Launch it", goal: "Launch it", project: "remy", state: "started", pieces: threads.map((t) => ({ id: t.id, title: t.title, text: t.title, agent: t.agent, runner: "brain", after: [], state: "going", thread: t.id })) }]
+  const shown: Work = { ...source.read(), requests: [], threads, plans, told: [], offline }
+  vi.spyOn(source, "read").mockImplementation(() => shown)
+  vi.spyOn(source, "run").mockImplementation(async (command: Command) => (command.type === "stop" ? answer : {}))
+  return new WorkStore(source)
+}
+async function open(threads: Thread[], tasks: CodeThread[], { place = { area: "code", page: "goal", id: "pln" }, chat, ...rest }: { place?: Place; chat?: string; answer?: Answer; offline?: boolean } = {}) {
+  const store = work(threads, rest), route = new Route(place)
+  const remy = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  await act(async () => {
+    view = mountCode((client) => <TooltipProvider><RemyProvider client={remy}><WorkProvider store={store}><CodeHere value={client}>{chat ? <ThreadView id={chat} route={route} /> : <Create route={route} />}</CodeHere></WorkProvider></RemyProvider></TooltipProvider>, { threads: tasks })
+  })
+  const mac = view!
+  mac.on("stop", ({ threadId }) => { mac.change({ status: "interrupted" }, threadId) })
+  const stops = () => mac.asked().flatMap((c) => (c.type === "stop" ? [c.threadId] : []))
+  return { ...mac, stops }
+}
+
+it("stops a task on this Mac from Create while the link is down", async () => {
+  const { click, stops } = await open([thread("a")], [onMac("a")])
+  await click("Stop")
+  await until(() => expect(said()).toEqual(["Stopped “Task a”."]))
+  expect(stops()).toEqual(["mac-a"])
+  expect(warned()).toEqual([])
+})
+
+it("stops a goal's work on this Mac, with what it started, and names what runs elsewhere", async () => {
+  const { click, stops } = await open([thread("a"), thread("b", { runner: "Studio PC" }), thread("c", { runner: undefined }), thread("h", { parent: "a", agent: "juno" })], [onMac("a"), onMac("h"), onMac("other")])
+  await click("Stop all")
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Stopped “Task a” and “Task h” on this Mac. Couldn’t stop “Task b” on Studio PC and “Task c”, because Remy isn’t connected. Try again once it is."]))
+  expect(stops().sort()).toEqual(["mac-a", "mac-h"])
+  expect(said()).toEqual([])
+})
+
+it("lets him press Stop again when the first one may not have got to this Mac", async () => {
+  const { click, stops } = await open([thread("a", { stopping: true, run: undefined })], [onMac("a")])
+  await click("Stop")
+  await until(() => expect(stops()).toEqual(["mac-a"]))
+})
+
+it("stops here what the servers took a Stop for just before the link went", async () => {
+  const { click, stops } = await open([thread("a")], [onMac("a")], { chat: "a", answer: { unconfirmed: ["a"] } })
+  await click("Stop")
+  await until(() => expect(said()).toEqual(["Stopped “Task a”."]))
+  expect(stops()).toEqual(["mac-a"])
+  expect(warned()).toEqual([])
+})
+
+it("says so when this Mac doesn't confirm, and when a task was over already", async () => {
+  const { click, on } = await open([thread("a"), thread("b")], [onMac("a"), onMac("b", "completed")])
+  on("stop", () => { throw new Error("Action not confirmed. Check Code.") })
+  await click("Stop all")
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["“Task b” had already ended. Couldn’t confirm “Task a” stopped on this Mac. Try again."]))
+})
+
+it("doesn't call a task stopped whose next message the servers still hold", async () => {
+  const { click, stops } = await open([thread("a", { state: "queued", run: undefined })], [onMac("a", "completed")])
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Couldn’t stop “Task a”, because Remy isn’t connected. Try again once it is."]))
+  expect(stops()).toEqual([])
+})
+
+it("leaves a Stop to the servers while they answer", async () => {
+  const { click, stops } = await open([thread("a")], [onMac("a")], { answer: { unconfirmed: [] }, offline: false })
+  await click("Stop")
+  expect(source.run).toHaveBeenCalledWith({ type: "stop", thread: "a" })
+  expect([stops(), said(), warned()]).toEqual([[], [], []])
+})
+
+async function everything(threads: Thread[], tasks: CodeThread[], { answer, rejection, chat }: { answer?: Answer; rejection?: string; chat?: string } = {}) {
+  let now = tasks, revision = codeClient.getSnapshot().revision + 1
+  const post = async ({ command }: { command: { type: string } }): Promise<CodeSnapshot & { rejection?: string }> => {
+    if (command.type === "stopAll" && !rejection) now = now.map((t) => ({ ...t, status: "interrupted" as const }))
+    return { revision: ++revision, codex: "ready", claude: "missing", modes: ["ask"], folders: [], harness: true, threads: now, ...(command.type === "stopAll" && rejection && { rejection }) }
+  }
+  Object.assign(window, { webkit: { messageHandlers: { remyCode: { postMessage: post } } } })
+  const store = work(threads, { answer }), remy = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  Object.assign(remy.state, { connection: "offline" })
+  if (chat) Object.assign(remy.state, { runs: [{ id: "chat", title: chat, app: "", device: "Mac", state: "running" }] })
+  vi.spyOn(remy, "stopRun").mockResolvedValue(true as never)
+  await act(async () => { view = mountCode(() => <TooltipProvider><RemyProvider client={remy}><WorkProvider store={store}><NextShell native={false} route={new Route()} /></WorkProvider></RemyProvider></TooltipProvider>) })
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true })) })
+  await vi.waitFor(() => expect(said().length + warned().length).toBe(1), 8000)
+}
+
+it("just says it stopped everything when all of it ran on this Mac, though the link is down", async () => {
+  await everything([thread("a"), thread("b", { state: "queued" })], [onMac("a"), onMac("b", "starting")])
+  expect(said()).toEqual(["Stopped everything Remy was doing"])
+})
+
+it("names only what may still be running when it stops everything with the link down", async () => {
+  await everything([thread("a"), thread("b", { runner: "Studio PC" }), thread("c", { state: "done", runner: undefined })], [onMac("a")])
+  expect(warned()).toEqual(["Couldn’t stop “Task b” on Studio PC, because Remy isn’t connected. Try again once it is."])
+})
+
+it("believes this Mac over a Stop the servers couldn't confirm before the link went", async () => {
+  await everything([thread("a")], [onMac("a")], { answer: { unconfirmed: ["a"] } })
+  expect(said()).toEqual(["Stopped everything Remy was doing"])
+})
+
+it("names the task on this Mac that didn't stop, and the request the servers still have", async () => {
+  await everything([thread("a")], [onMac("a", "stopping")], { rejection: "Action not confirmed. Check Code.", chat: "Book a table" })
+  expect(warned()).toEqual(["Couldn’t stop “Book a table”, because Remy isn’t connected. Try again once it is. The coding task “Task a” may still be running. Open Code to check."])
+}, 10_000)

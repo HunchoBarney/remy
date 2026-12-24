@@ -1,6 +1,7 @@
 import type { toast } from "sonner"
-import type { LocalCode } from "@/bridge/code"
+import type { CodeClient, CodeThread, LocalCode } from "@/bridge/code"
 import type { RemyClient } from "@/bridge/client"
+import { live, type Thread, type Work } from "@/work/model"
 
 /** How long a stopped request may take to end before he is told it hasn't. */
 const STOP_MS = 5_000
@@ -17,25 +18,83 @@ function stillRunning(client: RemyClient) {
   })
 }
 
+const active = ({ status }: CodeThread) => ["starting", "running", "waiting", "stopping"].includes(status)
+const quoted = (title: string) => `“${title}”`
+const list = (names: string[]) => new Intl.ListFormat("en").format(names)
+const unreached = (names: string[]) => `Couldn’t stop ${list(names)}, because Remy isn’t connected. Try again once it is.`
+/** A conversation he can't reach, and the computer it is on once it was sent to one. */
+const away = (thread: Thread) => quoted(thread.title) + (thread.runner && !waits(thread) ? " on " + thread.runner : "")
+/** Remy's servers still hold it, so no computer has it yet. */
+const waits = (thread: Thread) => thread.state === "queued" && !thread.run && !thread.stopping
+
+/** Which of these conversations this Mac has as a task, and which only Remy's servers can stop. */
+async function split(threads: Thread[], code: CodeClient) {
+  await code.send({ type: "refresh" }).catch(() => {})
+  const here: { thread: Thread; task: CodeThread }[] = [], elsewhere: Thread[] = []
+  for (const thread of threads) {
+    const tasks = code.getSnapshot().threads.filter((task) => task.core === thread.id), task = tasks.find(active) ?? tasks[0]
+    if (task && (active(task) || !waits(thread))) here.push({ thread, task })
+    else elsewhere.push(thread)
+  }
+  return { here, elsewhere }
+}
+
+/** These conversations and what they started, as far as it is still going. */
+function family(work: Work, ids: string[]) {
+  const all = new Set(ids)
+  for (const id of all) for (const child of work.threads) if (child.parent === id && !child.detached) all.add(child.id)
+  return work.threads.filter((thread) => all.has(thread.id) && live(thread.state))
+}
+
+/** Remy's servers can't be reached: stops what runs on this Mac by the Mac's own Stop, and says what stopped and what couldn't be. */
+export async function stopHere(say: typeof toast, work: Work, code: CodeClient, ids: string[]) {
+  const { here, elsewhere } = await split(family(work, ids), code)
+  const ends = await Promise.all(here.map(async ({ thread, task }) => {
+    if (!active(task)) return { thread, end: "over" }
+    await code.send({ type: "stop", threadId: task.id }).catch(() => {})
+    const now = code.getSnapshot().threads.find(({ id }) => id === task.id)
+    return { thread, end: now && active(now) ? "unsure" : now?.status === "completed" ? "over" : "stopped" }
+  }))
+  const names = (end: string) => ends.flatMap((one) => (one.end === end ? [quoted(one.thread.title)] : []))
+  const [stopped, over, unsure] = [names("stopped"), names("over"), names("unsure")]
+  const bad = unsure.length + elsewhere.length > 0
+  const said = [
+    stopped.length && `Stopped ${stopped.length > 3 ? stopped.length + " tasks" : list(stopped)}${bad ? " on this Mac" : ""}.`,
+    over.length && `${over.length > 3 ? over.length + " tasks" : list(over)} had already ended.`,
+    unsure.length && `Couldn’t confirm ${list(unsure)} stopped on this Mac. Try again.`,
+    elsewhere.length && unreached(elsewhere.map(away)),
+  ].filter(Boolean).join(" ")
+  if (bad) say.error(said)
+  else if (said) say(said)
+}
+
+/** What Stop everything couldn't stop of the work the servers know. */
+export type Left = { /** Didn't confirm in time. */ unsure: string[]; /** The servers can't be reached to stop it. */ away: string[] }
+/** The rest, once this Mac's own tasks were asked to stop. */
+export const leftElsewhere = async (work: Work, code: CodeClient): Promise<Left> =>
+  ({ unsure: [], away: (await split(work.threads.filter((thread) => live(thread.state)), code)).elsewhere.map(away) })
+
 /**
  * Says everything stopped only when Remy's own work and every coding task confirmed it. Loaded when it's first needed,
- * and handed what it uses, so none of it is in what Home loads to open. `shared` names the conversations that didn't
- * confirm, or is undefined when he was already told that none of them could be stopped.
+ * and handed what it uses, so none of it is in what Home loads to open. `shared` is what is left of the conversations,
+ * or undefined when he was already told that none of them could be stopped.
  */
-export async function sayStopped(say: typeof toast, client: RemyClient, code: LocalCode, stopped: Promise<PromiseSettledResult<unknown>[]>, shared?: Promise<string[] | undefined>) {
+export async function sayStopped(say: typeof toast, client: RemyClient, code: LocalCode, stopped: Promise<PromiseSettledResult<unknown>[]>, shared?: Promise<Left | undefined>) {
   // A paused Remy has already stopped its own work and closed its connection.
   const reachable = client.state.paused || client.state.connection === "online"
   const ending = stillRunning(client)
   const [runs, tasks] = await stopped
-  const going = shared ? await shared : []
-  const passed = runs.status === "fulfilled" && runs.value && reachable
-  const names = [...(passed ? await ending : []), ...(going ?? [])]
+  const going = shared ? await shared : { unsure: [], away: [] }
+  const passed = runs.status === "fulfilled" && runs.value && (reachable || shared)
+  const still = passed ? await ending : []
+  const names = [...(reachable ? still : []), ...(going?.unsure ?? [])], far = [...(reachable ? [] : still), ...(going?.away ?? [])]
   const left: string[] = names.length ? [`Couldn’t confirm ${names.join(", ")} stopped.`] : []
+  if (far.length) left.push(unreached(far))
   if (runs.status === "rejected" || !runs.value) left.push("Remy didn’t confirm its own work stopped. Try again.")
-  else if (!reachable) left.push("Remy is offline, so it can’t confirm its own work stopped. Try again once it’s back.")
+  else if (!reachable && !shared) left.push("Remy is offline, so it can’t confirm its own work stopped. Try again once it’s back.")
   // Where Code isn't on this Mac there are no coding tasks to stop.
   if (tasks.status === "rejected" && code.connected()) {
-    const running = code.getSnapshot().threads.filter(({ status }) => ["starting", "running", "waiting", "stopping"].includes(status))
+    const running = code.getSnapshot().threads.filter(active)
     left.push(`${running.length === 1 ? `The coding task “${running[0].title}”` : running.length ? `${running.length} coding tasks` : "A coding task"} may still be running. Open Code to check.`)
   }
   if (left.length) say.error(left.join(" "))

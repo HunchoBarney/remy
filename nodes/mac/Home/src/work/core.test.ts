@@ -583,6 +583,38 @@ it("waits for Stop to be confirmed, and names what wasn't in time", async () => 
   expect(await late).toEqual({ unconfirmed: [stuck] })
 })
 
+it("gives up a Stop the brain didn't get before the link went, and never sends it later", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Long job")
+  h.core.change((work) => work.moveRun(h.runOf(id).id, "running"))
+  h.hold()
+  const stopping = h.store.run({ type: "stop", thread: id })
+  h.take()
+  h.drop()
+  expect(await stopping).toEqual({ unreached: true })
+  expect(await h.store.run({ type: "stop", thread: id })).toEqual({ unreached: true })
+  h.release()
+  const before = h.mac.sent.length
+  await h.connect()
+  await vi.waitFor(() => expect(h.read().offline).toBe(false))
+  await settle()
+  expect(h.mac.sent.slice(before).filter((m) => m.type === "core.change")).toEqual([])
+  expect(h.runOf(id).stopping).toBeFalsy()
+  expect(h.error).not.toHaveBeenCalled()
+})
+
+it("says within seconds that a Stop got no answer", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Long job")
+  vi.useFakeTimers()
+  h.mac.deaf = true
+  const stopping = h.store.run({ type: "stop", thread: id })
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(await stopping).toEqual({ unreached: true })
+})
+
 it("doesn't call work stopped that it hasn't heard of yet, or that belongs to the home he left", async () => {
   const h = await open()
   await h.connect()

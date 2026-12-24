@@ -183,8 +183,13 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
 
   const stop = useCallback(() => {
     const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
-    const shared = run({ type: "stop" }).then((answer) => answer && unstopped(store.read(), answer))
-    import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
+    const shared = run({ type: "stop" })
+    import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared.then(async (answer) => {
+      if (!answer) return undefined
+      if (!answer.unreached && !store.read().offline) return { unsure: unstopped(store.read(), answer), away: [] }
+      await stopped
+      return m.leftElsewhere(store.read(), codeClient)
+    }))).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
   }, [client, run, store])
 
   useEffect(() => {

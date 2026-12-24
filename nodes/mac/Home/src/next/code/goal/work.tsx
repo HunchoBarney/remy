@@ -148,7 +148,7 @@ function Agent({ goal, thread, name, tab: asked, route }: { goal: Goal; thread: 
         <h2 className="max-w-1/2 shrink-0 truncate text-body font-semibold" title={name}>{name}</h2>
         <span className="min-w-0 flex-1 truncate text-body text-foreground/70" title={thread.title}>{name !== thread.title && !solo && thread.title}</span>
         <span className="goal-time"><Since from={(on && thread.started_at) || thread.at} /></span>
-        {(on || under > 0) && !solo && <Stop count={under + Number(on)} all={false} ask={under ? `Stop ${on ? "it and " : ""}its ${under === 1 ? "helper" : under + " helpers"}?` : undefined} disabled={work.offline} stopping={thread.stopping} stop={() => stop(thread.id)} />}
+        {(on || under > 0) && !solo && <Stop count={under + Number(on)} all={false} ask={under ? `Stop ${on ? "it and " : ""}its ${under === 1 ? "helper" : under + " helpers"}?` : undefined} stopping={!work.offline && thread.stopping} stop={() => stop(thread.id)} />}
       </header>
       <div className="shrink-0 px-2"><Tabs label={name} on={tab} pick={show} tabs={[{ tab: "live" as Tab, label: "Work" }, ...panes.filter((p) => hasPane(thread, here, p.pane)).map((p) => ({ tab: p.pane as Tab, label: p.label }))]} /></div>
       {tab === "live" ? (

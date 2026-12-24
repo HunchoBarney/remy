@@ -317,8 +317,13 @@ export class CoreSource implements WorkSource {
       case "plan.delete": await this.change({ op: "plan.delete", plan: command.plan }); return {}
       case "pull.merge": await this.change({ op: "pull.merge", thread: command.thread, url: command.url }); return {}
       case "stop": {
-        const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
-        const left = await this.stopped(unconfirmed)
+        const { home } = this
+        const reply = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true }, undefined, STOP_MS).catch((error) => {
+          if (error instanceof Refused && (!error.code || error.code === "unsent") && this.home === home) return undefined
+          throw error
+        })
+        if (!reply) return { unreached: true }
+        const left = await this.stopped(reply.unconfirmed ?? [])
         return { unconfirmed: [...new Set(left.map((run) => copy.get("run", run)?.thread ?? run))] }
       }
       case "request.answer": await this.change({ op: "request.answer", request: command.request, ...("yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }) }); return {}
@@ -622,7 +627,8 @@ export class CoreSource implements WorkSource {
         this.lives.clear()
         clearTimeout(this.timers.get("retry"))
         this.drop(({ message }) => message.type === "runners.remove", UNSURE)
-        this.drop(({ message }) => message.type !== "core.change", OFFLINE)
+        // Sent again later, a Stop could reach work that began after he pressed it.
+        this.drop(({ message }) => message.type !== "core.change" || message.command.op === "run.stop", OFFLINE)
       }
     }
     this.changed()
@@ -830,17 +836,17 @@ export class CoreSource implements WorkSource {
   }
 
   private get = (query: CoreQuery) => this.ask({ type: "core.get", query })
-  private async change(command: CoreCommand, key: string = uuid()) {
+  private async change(command: CoreCommand, key: string = uuid(), limit?: number) {
     if (!this.loaded) throw new Refused(OFFLINE, "unsent")
-    const reply = await this.ask({ type: "core.change", key, command: JSON.parse(JSON.stringify(command)) as CoreCommand })
+    const reply = await this.ask({ type: "core.change", key, command: JSON.parse(JSON.stringify(command)) as CoreCommand }, limit)
     this.take(reply)
     return reply
   }
-  private ask<S extends Sent>(sent: S) {
+  private ask<S extends Sent>(sent: S, limit = ANSWER_MS) {
     if (!this.ready) return Promise.reject(new Refused(OFFLINE, "unsent"))
     return new Promise<Answered<S>>((done, fail) => {
       const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
-      const timer = setTimeout(() => { this.waiting.delete(message.id); fail(new Refused(UNSURE)) }, ANSWER_MS)
+      const timer = setTimeout(() => { this.waiting.delete(message.id); fail(new Refused(UNSURE)) }, limit)
       this.waiting.set(message.id, { message, done, fail, timer })
       this.post(message)
     })
