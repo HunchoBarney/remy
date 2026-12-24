@@ -5,10 +5,23 @@ import { createServer } from "node:http"
 import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { extname, join } from "node:path"
-import { after, describe, it } from "node:test"
+import { after, before, describe, it } from "node:test"
 import { fileURLToPath } from "node:url"
 import { chromium, webkit } from "playwright"
 import { build } from "vite"
+
+/** What is being done now, to name if the run has to be stopped: when nothing has finished for 2 minutes, or after 12. It takes 5 to 7 on GitHub. */
+const doing = new Set(["building the page and starting the browsers"])
+const stop = (why) => {
+  console.error(`Stopped: ${why}. Still on: ${[...doing].join("; ")}`)
+  process.exit(1)
+}
+const quiet = setTimeout(stop, 2 * 60_000, "nothing has finished for 2 minutes")
+const whole = setTimeout(stop, 12 * 60_000, "12 minutes have passed")
+const during = async (what, run) => {
+  doing.add(what)
+  try { return await run() } finally { doing.delete(what); quiet.refresh() }
+}
 
 const home = fileURLToPath(new URL("..", import.meta.url))
 const dist = await mkdtemp(join(tmpdir(), "remy-overlays-"))
@@ -23,21 +36,24 @@ const url = `http://127.0.0.1:${server.address().port}/browser/overlays.html`
 
 const engines = Object.entries({ chromium, webkit }).filter(([name]) => (process.env.ENGINES ?? "chromium,webkit").split(",").includes(name))
 const browsers = Object.fromEntries(await Promise.all(engines.map(async ([name, engine]) => [name, await engine.launch()])))
+doing.clear()
 after(async () => {
-  await Promise.all(Object.values(browsers).map((browser) => browser.close()))
+  await during("closing the browsers", () => Promise.all(Object.values(browsers).map((browser) => browser.close())))
   server.close()
   await rm(dist, { recursive: true, force: true })
+  clearTimeout(quiet)
+  clearTimeout(whole)
 })
 
 const kinds = ["menu", "picker", "dialog", "sheet", "confirm", "card"]
 /** The buttons and boxes in the order Tab reaches them. */
 const order = ["Note", ...["a", "b"].flatMap((row) => kinds.map((kind) => kind + "-" + row)), "Box"]
 
-/** `slow` keeps what is closing in view for this long (ms). `held` keeps what it does once it has left the page back for this long. */
-async function person(engine, { reduced = false, slow = 0, held = 0 } = {}) {
+/** `slow` keeps what is closing in view for this long (ms). `held` keeps what it does once it has left the page back for this long. `limit` is how long to wait for each thing, well past the seconds WebKit can go without drawing on a busy Linux machine (see `drawOnce`). */
+async function person(engine, { reduced = false, slow = 0, held = 0, limit = 15_000 } = {}) {
   const context = await browsers[engine].newContext({ reducedMotion: reduced ? "reduce" : "no-preference", viewport: { width: 1263, height: 686 } })
   const page = await context.newPage()
-  page.setDefaultTimeout(5000)
+  page.setDefaultTimeout(limit)
   if (held) await page.addInitScript((held) => {
     const real = window.setTimeout
     window.setTimeout = (run, wait, ...rest) => real(run, !wait && /defaultPrevented/.test(String(run)) ? held : wait, ...rest)
@@ -64,7 +80,7 @@ async function person(engine, { reduced = false, slow = 0, held = 0 } = {}) {
     }),
     async until(what, want, note) {
       let got
-      for (const end = Date.now() + 4000; Date.now() < end; await page.waitForTimeout(15)) {
+      for (const end = Date.now() + limit; Date.now() < end; await page.waitForTimeout(15)) {
         got = await what()
         if (JSON.stringify(got) === JSON.stringify(want)) return
       }
@@ -85,10 +101,10 @@ const cases = []
 const check = (name, how, run) => {
   for (const engine of Object.keys(browsers)) for (const reduced of how.reduced ?? [false, true]) {
     const full = `${engine}${reduced ? ", less motion" : ""}: ${name}`
-    if (!only || only.every((word) => full.includes(word))) cases.push([full, async () => {
+    if (!only || only.every((word) => full.includes(word))) cases.push([full, () => during(full, async () => {
       const me = await person(engine, { ...how, reduced })
       try { await run(me) } finally { await me.page.context().close() }
-    }])
+    })])
   }
 }
 
@@ -281,6 +297,23 @@ for (const kind of kinds) check(`a ${kind} closes on an Escape pressed while it 
   await me.until(me.open, [])
 })
 
+/**
+ * Opens and closes one of each before the tests. On Linux, WebKit draws without a graphics card, and the first time it draws
+ * something new it first compiles how to, which takes seconds on a busy machine. Nothing fades meanwhile, so what is closing
+ * stays on the page. Mesa keeps what it compiled in ~/.cache, which leaves the tests' own pages little to wait for.
+ */
+async function drawOnce(engine) {
+  const me = await person(engine, { limit: 60_000 })
+  for (const kind of kinds) await during(`${engine}: drawing a ${kind} for the first time`, async () => {
+    await me.press(kind + "-a")
+    await me.opens(kind + "-a")
+    await me.key("Escape")
+    await me.until(me.there, [], `the ${kind} leaves the page`)
+  })
+  await me.page.context().close()
+}
+
 describe("the cursor and what opens over the page", { concurrency: Number(process.env.JOBS ?? 6) }, () => {
+  before(() => Promise.all(Object.keys(browsers).map(drawOnce)))
   for (const [name, run] of cases) it(name, { timeout: 40_000 }, run)
 })

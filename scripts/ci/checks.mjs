@@ -48,7 +48,8 @@ export const checks = {
       ...["alert-dialog", "button", "dialog", "dropdown-menu", "popover", "sheet"].map((name) => `src/components/ui/${name}.tsx`),
       ...["cursor", "detail", "motion", "utils"].map((name) => `src/lib/${name}.ts`)].map((path) => "nodes/mac/Home/" + path),
     cwd: "nodes/mac/Home/browser", node: NODE, uses: ["home"], cores: 4,
-    steps: [["npx playwright install ${CI:+--with-deps} chromium webkit"], ["node --test overlays.mjs"]],
+    // GitHub's machines also need the system's packages. A download there can stop for good, so each has a limit; apt runs as root, and only root can stop it.
+    steps: [['${CI:+sudo env "PATH=$PATH" timeout -k 5 180 npx playwright install-deps chromium webkit}'], ["${CI:+timeout -k 5 180} npx playwright install chromium webkit"], ["node --test overlays.mjs"]],
   },
   journeys: {
     // The real Brain, jarvis-keys and Home together, used as a person would, with stand-ins for everything outside.
