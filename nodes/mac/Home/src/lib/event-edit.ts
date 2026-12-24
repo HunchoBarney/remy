@@ -126,8 +126,8 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
 /** A new start keeps the event as long as it was, and a repeat he chose goes with it. */
 export function startAt(words: EventWords, plan: EventPlan, from: [string, string]): EventWords {
   const was = timesOf(plan), now = timesOf({ ...plan, from })
-  const next = { ...words, from, ...(Number.isFinite(was.end) && Number.isFinite(now.start) && { to: fieldsOf(now.start, now.start + was.end - was.start, plan.all_day).to }) }
-  if (plan.all_day && Number.isFinite(now.start) && Number.isFinite(was.start)) next.to = [addDays(from[0], Math.round((Date.parse(plan.to[0]) - Date.parse(plan.from[0])) / 86_400_000)), plan.to[1]]
+  const next = { ...words, from, ...(Number.isFinite(was.end - was.start) && Number.isFinite(now.start) && { to: fieldsOf(now.start, now.start + was.end - was.start, plan.all_day).to }) }
+  if (plan.all_day && [from[0], plan.from[0], plan.to[0]].every(isDay)) next.to = [addDays(from[0], daysBetween(plan.from[0], plan.to[0])), plan.to[1]]
   return words.repeat && from[0] ? { ...next, repeat: follow(words.repeat, plan.from[0], from[0]) } : next
 }
 
