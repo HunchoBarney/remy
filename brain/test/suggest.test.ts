@@ -236,6 +236,16 @@ test("KAR-381: the brief says when two of today's events overlap", () => {
   assert.equal(brief([], [events[2], ...noise], undefined, NOW, TZ).suggestion.items![0].why, "At 6 pm");
 });
 
+test("the brief leaves out a meeting he said no to", () => {
+  const event = { calendar: "work", app: "googlecalendar", start: at("2026-11-25T18:00:00"), end: at("2026-11-25T19:00:00") }, me = { name: "Me", you: true };
+  const events = [
+    { ...event, id: "e1", title: "Vendor pitch", answer: { status: "no" as const } },
+    { ...event, id: "e2", title: "Old sync", attendees: [{ ...me, status: "no" as const }] },
+    { ...event, id: "e3", title: "Team lunch", attendees: [{ name: "Dana", you: true, status: "no" as const }], guest_list: [{ name: "Dana", status: "no" as const }, { ...me, status: "yes" as const }] },
+  ];
+  assert.deepEqual(brief([], events, undefined, NOW, TZ).suggestion.items!.map(({ title, why }) => [title, why]), [["Team lunch", "At 6 pm"]]);
+});
+
 test("KAR-381: review and due nudges offer the next step, built only from a checked link or issue key so a title can't steer the request", () => {
   const items: FeedItem[] = [
     { ...ITEMS[2] },
