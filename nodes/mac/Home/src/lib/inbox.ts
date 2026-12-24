@@ -1,6 +1,7 @@
 import type { RemyState } from "@/bridge/client"
 import type { FeedItem, MailRow } from "@/bridge/types"
 import { clock } from "@/lib/clock"
+import { rsvpTarget } from "@/lib/invite"
 import { mailNeedsHim } from "@/lib/mail-needs"
 
 export const reviewMail = (item: FeedItem) => item.kind === "reply" && (item.app === "gmail" || item.app === "outlook")
@@ -11,7 +12,7 @@ export const answerable = (item: FeedItem | MailRow) => item.kind === "reply" &&
   && (!("mail_kind" in item) || (item.can_reply === true && !item.answered))
 
 /** An invite leaves on the press, and comes back only if its answer didn't go. */
-const answering = (item: FeedItem, { writing }: RemyState) => item.kind === "invite" && Boolean(writing[`feed-${item.id}`])
+const answering = (item: FeedItem, { writing }: RemyState) => item.kind === "invite" && (Boolean(writing[`feed-${item.id}`]) || Boolean(writing[rsvpTarget(item.id)]))
 
 /** Someone else owes the next step. What he promised is his own to do. */
 export const theirs = (item: FeedItem) => item.kind === "waiting"

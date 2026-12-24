@@ -116,8 +116,8 @@ export function Working({ thread, lead, helpers }: { thread: Thread; lead: boole
   )
 }
 
-const names = { changes: "Changes", tests: "Tests", terminal: "Terminal", pull: "Pull request" } as const
-const paneOf = { Changes: "changes", Tests: "tests", Terminal: "terminal", "Pull request": "pull" } as const
+export const names = { changes: "Changes", tests: "Tests", terminal: "Terminal", pull: "Pull request" } as const
+export const paneOf = { Changes: "changes", Tests: "tests", Terminal: "terminal", "Pull request": "pull" } as const
 
 export function ThreadView({ id, route }: { id: string; route: Route }) {
   const work = useWork()

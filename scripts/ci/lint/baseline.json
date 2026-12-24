@@ -127,7 +127,7 @@
       "await-thenable": 1,
       "exhaustive-deps": 27,
       "linter-off": 17,
-      "no-cycle": 4,
+      "no-cycle": 2,
       "no-empty": 12,
       "no-floating-promises": 2,
       "no-misused-promises": 4,

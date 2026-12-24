@@ -12,7 +12,7 @@ import { useWork } from "@/work/store"
 import { live } from "@/work/model"
 import { agentOf, Dot, Face, Since } from "./bits"
 import { useRequestCards } from "./request"
-import { threadPlace, type Route } from "./route"
+import { threadPlace, usePlace, type Route } from "./route"
 import { OpenMicrophone } from "./talk"
 import { useState } from "react"
 import { ordered } from "./side"
@@ -74,14 +74,20 @@ function Broken() {
   )
 }
 
+/** Create lists its own work, so there the bar has only the Stop. */
+function StopAll({ stop }: { stop: () => void }) {
+  if (!useWork().threads.some((t) => t.state === "running" || t.state === "queued")) return null
+  return <button className={pill} title="Stop everything (⌘.)" onClick={stop}><Square className="size-2.5 fill-current" /> Stop everything</button>
+}
+
 export function Bar({ route, search, stop, dock, setDock }: { route: Route; search: () => void; stop: () => void; dock: boolean; setDock: (on: boolean) => void }) {
+  const create = usePlace(route).area === "code"
   return (
     <div className="flex items-center gap-1.5">
       <OpenMicrophone route={route} />
       <button onClick={search} className={cn(pill, "font-normal text-muted-foreground")}><Search className="size-3.5" /> <span className="max-[860px]:hidden">Search</span> <Kbd>⌘K</Kbd></button>
       <Broken />
-      <Working route={route} stop={stop} />
-      <Needs route={route} />
+      {create ? <StopAll stop={stop} /> : <><Working route={route} stop={stop} /><Needs route={route} /></>}
       <button onClick={() => setDock(!dock)} aria-pressed={dock} title="Remy (⌘J)" className={cn(pill, "pl-1.5 aria-pressed:bg-foreground aria-pressed:text-background")}><RemyMark size={18} blink={false} talk /> Ask Remy</button>
     </div>
   )
