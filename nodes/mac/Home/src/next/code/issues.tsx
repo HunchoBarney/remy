@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Bell, Calendar, Columns3, List, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { afterPress } from "@/lib/after-press"
 import { cn } from "@/lib/utils"
 import { dayLabel, whenOf } from "@/lib/format"
 import { quickTodo } from "@/lib/quick-todo"
@@ -142,6 +143,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   const into = project?.id ?? work.projects[0]?.id
   const [title, setTitle, sendTitle] = useLine(todos ? "new to-do" : "new issue:" + into)
   const [adding, setAdding] = useState(Boolean(title.trim()))
+  const box = useRef<HTMLInputElement>(null)
   const issues = useMemo(() => matching(work.issues, show, project?.id, todos), [work.issues, show, project, todos])
   const at = Math.max(0, issues.findIndex((i) => i.id === cursor))
   const current = issues[at]
@@ -178,12 +180,12 @@ export function Issues({ route, container, todos }: { route: Route; container: H
         <span className="flex-1" />
         {!todos && <ProjectPick />}
         <Button size="icon-sm" variant="ghost" aria-label={board ? "List" : "Board"} title={(board ? "List" : "Board") + " (B)"} onClick={() => boardChoice.set(!board)}>{board ? <List /> : <Columns3 />}</Button>
-        <Button size="sm" variant="pill" className="rounded-full" title={(todos ? "New to-do" : "New issue") + " (C)"} onClick={() => setAdding(true)}><Plus /> {todos ? "New to-do" : "New issue"}</Button>
+        <Button size="sm" variant="pill" className="rounded-full" title={(todos ? "New to-do" : "New issue") + " (C)"} onClick={() => { setAdding(true); box.current?.focus() }}><Plus /> {todos ? "New to-do" : "New issue"}</Button>
       </div>
       {(adding || title.trim()) && (todos || !work.loading) && (
         <form className="mx-4 mb-2 flex h-10 shrink-0 items-center gap-2.5 rounded-card border bg-card px-3 focus-within:ring-2 focus-within:ring-ring/40" onSubmit={(e) => { e.preventDefault(); void create() }}>
           <IssueGlyph state="todo" />
-          <input autoFocus aria-label={todos ? "New to-do" : "New issue"} placeholder={todos ? "New to-do" : "New issue in " + (project ?? work.projects[0])?.name} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setTitle(""); setAdding(false) } }} onBlur={() => { if (!title.trim()) setAdding(false) }} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
+          <input ref={box} autoFocus aria-label={todos ? "New to-do" : "New issue"} placeholder={todos ? "New to-do" : "New issue in " + (project ?? work.projects[0])?.name} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setTitle(""); setAdding(false) } }} onBlur={(e) => { if (!title.trim()) afterPress(e.currentTarget, () => setAdding(false)) }} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
           <Button size="xs" disabled={!title.trim()} className="rounded-full px-3">Add</Button>
         </form>
       )}

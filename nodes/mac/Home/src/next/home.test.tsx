@@ -443,6 +443,35 @@ it("gives a new to-do the day and time its line ends with", async () => {
   expect(work.read().issues.map(({ title, due }) => [title, due])).toEqual([["Pay Greg back", tomorrow.setHours(17, 0, 0, 0)]])
 })
 
+it("keeps the box for a new to-do in place until a press beside it has landed", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  await work.run({ type: "issue.create", title: "Buy stamps" })
+  const el = await open("todos", work)
+  const add = [...el.querySelectorAll("button")].find((b) => b.textContent!.trim() === "New to-do")!
+  const box = () => el.querySelector<HTMLInputElement>('input[aria-label="New to-do"]')
+  const row = () => el.querySelector<HTMLElement>("[role=option]")!
+  const pointer = (on: HTMLElement, type: string) => act(async () => { on.dispatchEvent(new Event(type, { bubbles: true })) })
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  await act(async () => { add.click() })
+  box()!.focus()
+  await pointer(add, "pointerdown")
+  await act(async () => box()!.blur())
+  await pointer(add, "pointerup")
+  await act(async () => { add.click() })
+  await settle()
+  expect(document.activeElement).toBe(box())
+
+  await pointer(row(), "pointerdown")
+  await act(async () => box()!.blur())
+  expect(box()).not.toBeNull()
+  await pointer(row(), "pointerup")
+  await act(async () => { row().click() })
+  await settle()
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Buy stamps")
+  expect(box()).toBeNull()
+})
+
 it("saves a to-do's date as its field first shows it, which is today", async () => {
   const work = new MockWork("empty")
   work.delay = 0
