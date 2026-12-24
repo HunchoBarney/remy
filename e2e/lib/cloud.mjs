@@ -150,6 +150,11 @@ export async function startCloud({ dir, outbound, address, log = () => {}, brain
     const { HOME } = await mf.getBindings("brain")
     await HOME.get(HOME.idFromName(home)).rested()
   }
+  /** What a home saved of his calendars and to-dos becomes this much older, as if he had last looked that long ago. */
+  const aged = async (home, ms) => {
+    const { HOME } = await mf.getBindings("brain")
+    await HOME.get(HOME.idFromName(home)).aged(ms)
+  }
   const via = (name) => async (path, { method = "GET", headers = {}, body } = {}) => {
     const reply = await workers[name].fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     const text = await reply.text()
@@ -157,5 +162,5 @@ export async function startCloud({ dir, outbound, address, log = () => {}, brain
     try { json = JSON.parse(text) } catch {}
     return { status: reply.status, json, text }
   }
-  return { url: address.url, keys: via("keys"), admin: via("admin"), crash, rested, stop: async () => { address.close(); await mf.dispose() }, require }
+  return { url: address.url, keys: via("keys"), admin: via("admin"), crash, rested, aged, stop: async () => { address.close(); await mf.dispose() }, require }
 }

@@ -223,11 +223,37 @@ test("calendar.get checks today's calendar list and events afresh only on explic
     const caughtUp = sent.pop();
     assert.deepEqual(caughtUp.events, fresh.events);
     assert.ok(!("behind" in caughtUp));
-    assert.equal(fake.executed.length, 8);
+    assert.equal(fake.executed.length, 5);
     changed = false;
     await say({ ...request, id: "again", check_today: true });
     assert.deepEqual(sent.pop(), { ...first, id: "again", incomplete: [], behind: true, calendars: first.calendars.map((c: object) => ({ ...c, manual: true })) });
-    assert.equal(fake.executed.length, 10);
+    assert.equal(fake.executed.length, 7);
+  });
+});
+
+test("checking today reads the days he has open with it, once when today is among them", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const fake = composio({ GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] }, GOOGLECALENDAR_EVENTS_LIST: EVENTS }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const check = { type: "calendar.get", from: NOW, to: NOW + 2 * DAY, check_today: true };
+    const read = () => fake.executed.splice(0).filter((call) => call.tool_slug === "GOOGLECALENDAR_EVENTS_LIST").length;
+    await say({ ...check, id: "alone" });
+    const alone = sent.pop();
+    assert.ok(!("also_read" in alone));
+    assert.equal(read(), 1);
+    await say({ ...check, id: "week", also: { from: NOW - DAY, to: NOW + 6 * DAY } });
+    const week = sent.pop();
+    assert.deepEqual([week.also_read, week.from, week.to, week.incomplete], [true, NOW, NOW + 2 * DAY, []]);
+    assert.deepEqual(week.events, alone.events);
+    assert.equal(read(), 1);
+    t.mock.timers.setTime(NOW + 15 * 60_000);
+    await say({ ...check, id: "later", also: { from: NOW + 7 * DAY, to: NOW + 14 * DAY } });
+    assert.equal(sent.pop().also_read, true);
+    assert.equal(read(), 2);
+    await say({ ...check, id: "wrong", also: { from: "x" } });
+    const wrong = sent.pop();
+    assert.ok(wrong.type === "calendar" && !("also_read" in wrong));
   });
 });
 

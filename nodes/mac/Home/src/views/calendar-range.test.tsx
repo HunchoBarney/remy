@@ -1,0 +1,203 @@
+// @vitest-environment happy-dom
+import { MotionConfig } from "motion/react"
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
+import { DetailHost } from "@/components/details"
+import { useNextEvent } from "@/components/next-up"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { openDetail } from "@/lib/detail"
+import { RemyProvider } from "@/state"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() }) }))
+
+const MIN = 60_000
+const at = (day: number, hour = 0) => new Date(2026, 11, day, hour).getTime()
+const work = { id: "work", name: "Studio", source: "googlecalendar", writable: true, shown: true, color: "#507EEC" }
+const event = (title: string, start: number): CalEvent => ({ id: title, calendar: work.id, title, start, end: start + 60 * MIN })
+const kickoff = event("Kickoff", at(28, 10)), closed = event("School closed", at(29, 9)), standup = event("Standup", at(22, 15))
+const THIS = [at(20), at(27)] as const, NEXT = [at(27), at(34)] as const, MONTH = [at(1), at(35)] as const
+
+const cleanup: (() => void)[] = []
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(at(22, 11)) })
+afterEach(() => { cleanup.splice(0).forEach(fn => fn()); vi.useRealTimers(); vi.restoreAllMocks() })
+
+const Tick = () => <output>{useNextEvent().event?.title}</output>
+
+/** Home with a Brain that answers from `google`, as today's does; `older` leaves out what only it says. */
+function home({ older = false } = {}) {
+  const sent: Outbound[] = []
+  let receive!: (m: Inbound) => void
+  const client = new RemyClient({ send: m => sent.push(m), subscribe: fn => { receive = fn; return () => {} } })
+  client.start()
+  const push = (message: Inbound) => act(() => receive(message))
+  push({ type: "connection", state: "online" })
+  const reads = () => sent.filter(m => m.type === "calendar.get")
+  let told = 0
+  /** Answers what was asked since the last answer, with these events and age. */
+  const answer = (events: CalEvent[], age = 0) => {
+    for (let next; (next = reads()[told]); told++) {
+      const { id, from, to, check_today, also } = next, checked_at = Date.now() - (check_today ? 0 : age)
+      push({ type: "calendar", id, from, to, calendars: [work], events: events.filter(e => e.start < to && e.end > from), checks: [{ slug: "googlecalendar", status: "ok", checked_at }],
+        ...(check_today && { incomplete: [] }), ...(!older && { age: Date.now() - checked_at, ...(also && { also_read: true as const }) }) })
+    }
+  }
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  act(() => root.render(<TooltipProvider><MotionConfig reducedMotion="always"><RemyProvider client={client}><Tick /><DetailHost container={document.body} go={() => {}} /></RemyProvider></MotionConfig></TooltipProvider>))
+  cleanup.push(() => { openDetail(null); act(() => root.unmount()); el.remove(); client.dispose() })
+  answer([standup])
+  const go = (days: readonly [number, number]) => { act(() => client.closeCalendarGrid()); act(() => client.browseCalendar(...days)) }
+  const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+  const asked = () => reads().slice(told)
+  const titles = () => client.state.calendarGrid?.events.map(e => e.title)
+  return { client, push, answer, go, pass, asked, titles, el }
+}
+
+it.each([false, true])("reads a week he stays on again when what was saved of it is old, with an older Brain too (%s)", older => {
+  const { go, answer, pass, asked, titles } = home({ older })
+  go(NEXT)
+  expect(asked()[0]).not.toHaveProperty("check_today")
+  answer([kickoff], 16 * MIN)
+  expect(titles()).toEqual(["Kickoff"])
+  pass(900)
+  expect(asked()).toEqual([])
+  pass(200)
+  expect(asked()).toMatchObject([{ from: NEXT[0], to: NEXT[1], check_today: true }])
+  expect(titles()).toEqual(["Kickoff"])
+  answer([kickoff, closed])
+  expect(titles()).toEqual(["Kickoff", "School closed"])
+  pass(MIN)
+  expect(asked()).toEqual([])
+})
+
+it("doesn't read again days read a few minutes ago, ones he pages past, or ones he can't see until he can", () => {
+  const { client, go, answer, pass, asked } = home()
+  go(NEXT)
+  answer([kickoff], 4 * MIN)
+  pass(5000)
+  expect(asked()).toEqual([])
+  for (let week = 0; week < 10; week++) {
+    go([at(34 + 7 * week), at(41 + 7 * week)])
+    answer([], 30 * MIN)
+    pass(600)
+  }
+  act(() => client.closeCalendarGrid())
+  pass(5000)
+  expect(asked()).toEqual([])
+  const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  go(NEXT)
+  answer([kickoff], 30 * MIN)
+  pass(5000)
+  expect(asked()).toEqual([])
+  seen.mockReturnValue("visible")
+  act(() => client.grid.stay())
+  pass(1000)
+  expect(asked()).toHaveLength(1)
+})
+
+it("shows a week he has seen at once when he comes back to it, and draws nothing again when it hasn't changed", () => {
+  const { client, go, answer, pass, titles } = home()
+  go(NEXT)
+  answer([kickoff])
+  go(THIS)
+  answer([standup])
+  go(NEXT)
+  expect(titles()).toEqual(["Kickoff"])
+  const { events, calendars } = client.state.calendarGrid!
+  answer([kickoff], 20 * MIN)
+  pass(1000)
+  answer([kickoff])
+  expect(client.state.calendarGrid!.events).toBe(events)
+  expect(client.state.calendarGrid!.calendars).toBe(calendars)
+  go(MONTH)
+  expect(titles()).toEqual([])
+})
+
+it("catches a week he leaves open up with today's own check, asked for together", () => {
+  const { go, answer, pass, asked, titles } = home()
+  go(NEXT)
+  answer([kickoff])
+  pass(14 * MIN)
+  expect(asked()).toEqual([])
+  pass(MIN + 1000)
+  expect(asked()).toMatchObject([{ from: at(22), check_today: true, also: { from: NEXT[0], to: NEXT[1] } }])
+  answer([standup, kickoff, closed])
+  expect(titles()).toEqual(["Kickoff", "School closed"])
+  pass(MIN)
+  expect(asked()).toEqual([])
+})
+
+it("reads a week he leaves open itself when today's check failed", () => {
+  const { go, answer, pass, push, asked, titles } = home()
+  go(NEXT)
+  answer([kickoff])
+  pass(15 * MIN + 1000)
+  push({ type: "error", id: asked()[0].id, error: "Google Calendar didn't answer." })
+  expect(asked()[1]).toMatchObject({ from: NEXT[0], to: NEXT[1], check_today: true })
+  expect(titles()).toEqual(["Kickoff"])
+})
+
+it("asks an older Brain for the open week right after today's check", () => {
+  const { client, go, answer, pass, asked, titles } = home({ older: true })
+  go(NEXT)
+  answer([kickoff])
+  pass(15 * MIN + 1000)
+  expect(asked()).toHaveLength(1)
+  answer([standup, kickoff, closed])
+  expect(client.state.calendarGrid!.loading).toBe(false)
+  expect(titles()).toEqual(["Kickoff", "School closed"])
+})
+
+it("keeps the saved events and says so when the fresh read fails, and reads nothing offline", () => {
+  const { client, go, answer, pass, push, asked, titles } = home()
+  go(NEXT)
+  answer([kickoff], 16 * MIN)
+  pass(1000)
+  push({ type: "error", id: asked()[0].id, error: "Google Calendar didn't answer." })
+  expect(titles()).toEqual(["Kickoff"])
+  expect(client.state.errors["load-grid"]).toBe("Google Calendar didn't answer.")
+  const count = asked().length
+  pass(5 * MIN)
+  expect(asked()).toHaveLength(count)
+  push({ type: "connection", state: "offline" })
+  const offline = asked().length
+  act(() => client.grid.stay())
+  pass(MIN)
+  expect(asked()).toHaveLength(offline)
+  expect(titles()).toEqual(["Kickoff"])
+})
+
+it("corrects the left column when the week shows that a meeting of today was cancelled", () => {
+  const { client, go, answer, pass, asked, el } = home()
+  expect(el.querySelector("output")!.textContent).toBe("Standup")
+  go(THIS)
+  answer([standup])
+  pass(6 * MIN)
+  go(THIS)
+  answer([standup], 6 * MIN)
+  pass(1000)
+  expect(asked()).toMatchObject([{ from: THIS[0], check_today: true }])
+  answer([])
+  expect(client.state.calendar!.events).toEqual([])
+  expect(client.state.calendarGrid!.events).toEqual([])
+  expect(el.querySelector("output")!.textContent).toBe("")
+  pass(MIN)
+  expect(asked()).toEqual([])
+})
+
+it("warns on an event's card about one on the days open in Calendar, once and at its new time", () => {
+  const { client, go, answer } = home()
+  const found = { ...event("Dentist", at(29, 9)), calendar_name: "Studio", color: work.color, connection_key: "k" }
+  act(() => client.searchEvents("dentist"))
+  act(() => { client.state = { ...client.state, foundEvents: [found] } })
+  go(NEXT)
+  answer([kickoff, closed])
+  act(() => openDetail({ kind: "event", id: found.id, searched: { found: true } }))
+  expect(document.querySelector("[role=dialog]")!.textContent!.match(/Overlaps School closed/g)).toHaveLength(1)
+})

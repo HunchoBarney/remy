@@ -62,13 +62,13 @@ function More({ children }: { children: React.ReactNode }) {
   )
 }
 
-const overlaps = (e: CalEvent, events: CalEvent[]) => events.filter((o) => o.id !== e.id && !declined(o) && !o.all_day && !e.all_day && o.start < e.end && o.end > e.start)
+const overlaps = (e: CalEvent, events: CalEvent[]) => events.filter((o, i) => events.findIndex((same) => same.id === o.id) === i && o.id !== e.id && !declined(o) && !o.all_day && !e.all_day && o.start < e.end && o.end > e.start)
 
 /** When, where, who and what clashes, for one event. Shared by the event card and a suggestion about an event. */
 function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
-  const { calendar } = useRemyState()
+  const { calendar, calendarGrid } = useRemyState()
   const now = clock()
-  const clashes = declined(e) ? [] : overlaps(e, calendar?.events ?? [])
+  const clashes = declined(e) ? [] : overlaps(e, [calendarGrid, calendar].flatMap((c) => c?.events ?? []))
   return (
     <div className="space-y-3">
       <div className="flex items-baseline gap-2">

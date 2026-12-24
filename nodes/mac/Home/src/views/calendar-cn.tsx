@@ -26,6 +26,7 @@ import { type EventWords, fieldsOf, isShared, takesGuests, wordsPlace } from "@/
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
 import { useEventChanges } from "@/hooks/use-event-changes"
+import { onShown } from "@/hooks/use-awake"
 import { useWords } from "@/hooks/use-words"
 import { calendarTimes, gridTimes } from "@/lib/whole-days"
 import { takenBack } from "@/next/undo"
@@ -141,6 +142,10 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     client.browseCalendar(range.start.getTime(), range.end.getTime())
     return () => client.closeCalendarGrid()
   }, [client, range, settings?.epoch])
+  useEffect(() => {
+    const stop = onShown((shown) => { if (shown) client.grid.stay() })
+    return () => { stop() }
+  }, [client])
   const byId = useMemo(() => new Map(events.map((e) => [calendarEventKey(e), e])), [events])
   const infos: CalendarInfo[] = useMemo(() => calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account })), [calendars])
   const mapped: DetailedCalendarEvent[] = useMemo(() => {
