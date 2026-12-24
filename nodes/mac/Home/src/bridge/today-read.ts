@@ -44,7 +44,7 @@ export class TodayRead {
   /**
    * `quiet`: he keeps what the last read said until this one is done, and for good if it fails. `gap` is what the grid was last
    * loaded again to close, handed on from read to read. One still there isn't asked for again: the Brain reads at most 93 days,
-   * so Year may never show today.
+   * so a longer range may never show today.
    */
   constructor(readonly id: string, readonly quiet: boolean, public gap = "") {}
 

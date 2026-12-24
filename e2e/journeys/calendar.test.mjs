@@ -93,6 +93,37 @@ test("a meeting someone adds to next week shows when he comes back to it, in the
   await me.go("Calendar")
 })
 
+test("Year marks every day with events in the year he looks at, and coming back to it reads Google no more", async () => {
+  const { page } = me, year = today().slice(0, 4)
+  add("dentist", "Dentist", Date.parse(year + "-01-05T18:00:00Z"))
+  google.add({ id: "camp", summary: "Camp", start: { date: year + "-07-10" }, end: { date: year + "-07-13" } })
+  const on = (date) => page.locator(`[data-remy-calendar] table button[data-date="${date}"]`).getAttribute("aria-label")
+  // Reads of the week, today and what is ahead, up to 14 days each, may still be landing
+  const reads = () => rig.services.calls.filter(({ tool, args }) => tool === "GOOGLECALENDAR_EVENTS_LIST" && Date.parse(args.timeMax) - Date.parse(args.timeMin) > 20 * 24 * HOUR).length
+  const view = async (key, heading) => { await page.getByRole("region", { name: "Calendar grid" }).focus(); await page.keyboard.press(key); await heading.waitFor() }
+  const months = page.getByRole("grid", { name: "July " + year }), week = page.getByRole("button", { name: /^Next week$/i }).first()
+  const before = reads()
+  await view("y", months)
+  await until("January has its dot", async () => /1 event$/.test(await on(year + "-01-05")))
+  for (const date of ["-07-10", "-07-11", "-07-12"]) assert.match(await on(year + date), /1 event$/)
+  for (const date of ["-07-09", "-07-13"]) assert.doesNotMatch(await on(year + date), /event/)
+  assert.match(await on(day(tuesday())), /event/)
+  assert.equal(await page.getByText("Loading events…").count(), 0)
+  await me.shot("calendar-year")
+  const once = reads()
+  assert.ok(once - before <= 4, "a year is read in two parts of each calendar, not " + (once - before) + " reads")
+  await view("w", week)
+  await page.waitForTimeout(1_500)
+  const since = reads()
+  await view("y", months)
+  await until("January has its dot again", async () => /1 event$/.test(await on(year + "-01-05")))
+  await page.waitForTimeout(1_500)
+  assert.equal(reads(), since)
+  await view("w", week)
+  google.rows.delete("dentist")
+  google.rows.delete("camp")
+})
+
 test("deleting his own event takes it away at once, and Google hears of it only once Undo is over", async () => {
   const { page } = me
   const press = async () => { await inGrid("Morning swim").click({ button: "right" }); await page.getByText("Delete", { exact: true }).click(); await inGrid("Morning swim").waitFor({ state: "detached" }) }
