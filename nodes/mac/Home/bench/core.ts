@@ -9,7 +9,8 @@ const MIN = 60_000
 const titles = ["Fix the login redirect on slow networks", "Add a retry to the calendar sync", "Write the release notes for 0.3", "Move the settings page to the new form", "Find why the export is empty on Windows", "Make the search find attachments", "Tidy the onboarding copy", "Speed up the first paint of the inbox"]
 const steps = ["Reading src/bridge/client.ts", "Running the tests", "Editing src/views/settings.tsx", "Searching for callers", "Checking types", "Writing a test for the empty case", "Looking at the last failure", "Committing the change"]
 
-export function benchCore(send: (message: Inbound) => void, working = 24) {
+/** `goal`: one goal with so many agents at work on it is what moves, in place of the projects' own bots. */
+export function benchCore(send: (message: Inbound) => void, goal = 0, working = goal ? 4 : 24) {
   const now = Date.now()
   let revision = 1
   const row = (id: string, ago: number) => ({ id, revision: ++revision, created_at: now - ago, updated_at: now - ago })
@@ -32,6 +33,12 @@ export function benchCore(send: (message: Inbound) => void, working = 24) {
     runs.push({ ...row("run_" + i, ago), thread: "thr_" + i, agent, title: titles[i % titles.length], state: live ? "running" : "done", runner: chat ? "brain" : "rnr_pc", root: "run_" + i, depth: 0, access: "write", ...(live && { sent: true as const }), started_at: now - ago, ...(!live && { ended_at: now - ago + 8 * MIN }), usage: { input: 90_000 + i * 700, output: 4_000 + i * 90, session: "s" + i }, ...(live && i % 6 > 2 && { parent: "run_" + (i - (i % 6)) }) })
     if (!chat) results.push({ ...row("res_" + i, ago), kind: "diff", title: "Changes", run: "run_" + i, thread: "thr_" + i, full: true, stats: { files: 4, added: 120 + i, removed: 30 } })
     if (!chat && i % 2) results.push({ ...row("pul_" + i, ago), kind: "pull_request", title: titles[i % titles.length], url: "https://github.com/example/remy/pull/" + (100 + i), run: "run_" + i, thread: "thr_" + i, pull_request: { state: live || i % 4 === 1 ? "open" : "merged", checks: "passing" } })
+  }
+  const first = goal ? threads.length + 1 : 0
+  for (let i = threads.length, lead = i; goal && i <= lead + goal; i++) {
+    const own = i > lead, agent = own ? "agt_" + (i % 9) : "remy", ago = 20 * MIN - i
+    threads.push({ ...row("thr_" + i, ago), title: own ? titles[i % titles.length] + " " + i : "Get everything ready for the release", agent, project: "prj_0", workspace: { runner: "rnr_pc", id: "run_" + i, repo: "example/remy", branch: "work/" + i, base: "main" }, runner: "rnr_pc", ...(own && { parent: "thr_" + lead }), state: "running", active: 1, last_at: now - ago })
+    runs.push({ ...row("run_" + i, ago), thread: "thr_" + i, agent, title: threads[i].title, state: "running", runner: "rnr_pc", root: "run_" + lead, depth: own ? 1 : 0, access: "write", sent: true, started_at: now - ago, usage: { input: 90_000 + i * 700, output: 4_000 + i * 90, session: "s" + i }, ...(own && { parent: "run_" + lead }) })
   }
   const issues: CoreObjects["issue"][] = Array.from({ length: 140 }, (_, i) => ({ ...row("REMY-" + (i + 1), i * 50 * MIN), title: titles[i % titles.length], excerpt: "What to do, and how to know it is done.", body_at: now, state: (["todo", "in_progress", "in_review", "backlog", "done"] as const)[i % 5], priority: (["none", "low", "medium", "high", "urgent"] as const)[i % 5], labels: i % 3 ? ["app"] : [], project: "prj_" + (i % 3), blocked_by: [], ready: i % 5 === 0, links: [] }))
   const requests: CoreObjects["request"][] = Array.from({ length: 3 }, (_, i) => ({ ...row("req_" + i, i * MIN), kind: "approval", title: "Merge the change to the login page", details: [{ label: "Pull request", value: "#" + (101 + i) }], yes: "Merge", state: "open", run: "run_" + i, thread: "thr_" + i, agent: "agt_" + i }))
@@ -67,7 +74,7 @@ export function benchCore(send: (message: Inbound) => void, working = 24) {
     working,
     /** One working bot says what it does now. Every fifth time its run and thread also move, as they do when it writes something down. */
     tick() {
-      const i = ++n % working
+      const i = first + ++n % (goal || working)
       push({ type: "core.live", log: "thr_" + i, run: "run_" + i, step: steps[n % steps.length] })
       if (n % 5) return
       const at = Date.now()

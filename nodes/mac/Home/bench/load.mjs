@@ -240,7 +240,18 @@ const use = {
     const box = page.locator("[data-shell=code] textarea").first()
     return { type: await measure("type", () => Promise.all([typing(page, box)(), stream(page, 6000, "bench.core.tick()")]), 0) }
   },
+  // One goal with 40 agents at work on it, ten steps a second between them, and his words to them meanwhile.
+  "use-next-goal": async (page, measure) => {
+    await openGoal(page)
+    return { working: await measure("working", () => stream(page, 6000, "bench.core.tick()"), 0) }
+  },
+  "use-next-goal-type": async (page, measure) => {
+    await openGoal(page)
+    const box = page.locator("[data-shell=code] textarea").first()
+    return { type: await measure("type", () => Promise.all([typing(page, box)(), stream(page, 6000, "bench.core.tick()")]), 0) }
+  },
 }
+const openGoal = async (page) => { await nav(page, "Create"); await page.getByText("Get everything ready for the release").first().click(); await page.waitForTimeout(2000) }
 const openChat = async (page) => { await nav(page, "Home"); await page.locator("aside, nav, [aria-label=Home]").getByText(/ 160$/).first().click(); await page.waitForTimeout(1500) }
 Object.assign(scenarios, use)
 
@@ -255,7 +266,7 @@ async function run(engine, browserType, name) {
     page.on("pageerror", (e) => errors.push(e.message))
     const cdp = engine === "chromium" ? await context.newCDPSession(page) : null
     if (cdp) await cdp.send("Performance.enable")
-    await page.addInitScript((flag("no-dither") || name === "idle-still" ? 'localStorage.setItem("remy.dither", "off");\n' : "") + (name === "idle-still" ? "window.__benchStill = true;\n" : "") + (name in use ? "window.__benchMail = true;\n" : "") + (name.startsWith("use-next") ? "window.__benchCore = true;\nlocalStorage.setItem('remy.core', 'on');\n" : "") + feelJs + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
+    await page.addInitScript((flag("no-dither") || name === "idle-still" ? 'localStorage.setItem("remy.dither", "off");\n' : "") + (name === "idle-still" ? "window.__benchStill = true;\n" : "") + (name in use ? "window.__benchMail = true;\n" : "") + (name.startsWith("use-next") ? "window.__benchCore = true;\nlocalStorage.setItem('remy.core', 'on');\n" : "") + (name.startsWith("use-next-goal") ? "window.__benchGoal = 40;\n" : "") + feelJs + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
     await page.goto(origin + "/index.html")
     await page.waitForTimeout(settleMs)
     const metrics = async () => cdp ? Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value])) : {}

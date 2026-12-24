@@ -100,9 +100,9 @@ export const onlyRemy = (thread?: Thread, entries?: readonly Entry[]) => (!threa
 export const shown = (entries: Entry[] | undefined, work: Work) => entries?.filter((e) => e.kind !== "request" || work.requests.some((r) => r.id === e.request))
 
 /** When what follows was said, where the conversation starts or picks up again. */
-export function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
+export const Moment = memo(function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
   return before === undefined || apart(before, at) ? <p className="text-center text-meta text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
-}
+})
 
 /** What it is doing now, in its place in the conversation. */
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
