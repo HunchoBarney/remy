@@ -73,3 +73,26 @@ it("never ends a drag elsewhere in the window", async () => {
   document.removeEventListener("pointerup", ended)
   expect(ended).not.toHaveBeenCalled()
 })
+
+it("lets later notices go when he clicked elsewhere in between", async () => {
+  const removing = toast("Removing", { duration: Infinity })
+  await wait(100)
+  await fire(list(), "pointerdown")
+  toast.dismiss(removing)
+  await wait(500)
+  await fire(page, "pointerdown")
+  await fire(page, "pointerup")
+  toast("Later")
+  await wait(4800)
+  expect(up()).toEqual([])
+})
+
+it("tells only Sonner, so nothing else takes it for the end of a press", async () => {
+  const heard = vi.fn()
+  for (const type of ["pointerup", "dragend"]) document.addEventListener(type, heard)
+  toast("One"); toast("Two")
+  await wait(100)
+  await fire(page, "mouseover")
+  for (const type of ["pointerup", "dragend"]) document.removeEventListener(type, heard)
+  expect(heard).not.toHaveBeenCalled()
+})
