@@ -64,9 +64,9 @@ it("offers it on Calendar only while there's no calendar at all", () => {
   expect(view.button("Connect Google Calendar")).toBeUndefined()
 })
 
-it("has one button for adding an app when the list above brings its own", () => {
+it("has one button for adding an app, whether or not bots can be given accounts", () => {
   const add = () => [...document.querySelectorAll("button")].filter(b => /^(Add|Connect) an app/.test(b.textContent!.trim())).length
-  open(<SettingsView section="apps" apps={<button>Connect an app</button>} />, [gmail])
+  open(<SettingsView section="apps" uses={() => <p>Who may use it</p>} />, [gmail])
   expect(add()).toBe(1)
   roots.pop()!()
   open(<SettingsView section="apps" />, [gmail])

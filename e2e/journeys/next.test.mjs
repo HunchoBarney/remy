@@ -182,6 +182,64 @@ test("in the new app a to-do due today is in Calendar and within reach on Home, 
   } finally { await me.close() }
 })
 
+test("in the new app three notices at once leave every to-do within reach, in To-dos and on Home", async (t) => {
+  const own = await startRig({ connected: ["gmail", "googlecalendar"], next: true })
+  t.after(() => own.stop())
+  const me = await person(own, { height: 686 })
+  const card = me.page.getByRole("dialog")
+  const notices = me.page.locator("[data-sonner-toast]")
+  const rows = me.page.getByRole("listbox", { name: "To-dos" }).getByRole("option")
+  /** Every one of these he can't press, each scrolled as far into view as it goes. */
+  const covered = (buttons) => buttons.evaluateAll((all) => all.filter((button) => {
+    button.scrollIntoView({ block: "center", behavior: "instant" })
+    const box = button.getBoundingClientRect()
+    return !button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+  }).map((button) => button.closest("[role=option], li").innerText))
+  try {
+    await me.sees("Design review", 20_000)
+    const today = await me.page.evaluate(() => new Date().toLocaleDateString("en-CA"))
+    for (let n = 1; n <= 20; n++) {
+      const said = await own.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "issue.create", issue: { title: "Pack box " + n, assignee: "me", due_day: today } } })
+      assert.ok(said.made, said.error)
+    }
+    await me.go("Tasks")
+    await rows.filter({ hasText: "Pack box" }).nth(19).waitFor()
+    // Undo stays for 6 seconds, which is too short to look at every row on a busy machine.
+    await me.page.evaluate(() => { const real = window.setTimeout; window.setTimeout = (run, ms, ...rest) => real(run, ms === 6000 ? 600_000 : ms, ...rest) })
+    for (let n = 1; n <= 3; n++) {
+      await rows.filter({ hasText: "Pack box" }).first().click()
+      await card.getByRole("button", { name: "Remove to-do" }).click()
+      await card.waitFor({ state: "detached" })
+      await notices.nth(n - 1).waitFor()
+    }
+    await settle(1_000)
+    assert.equal(await notices.count(), 3)
+    assert.deepEqual(await covered(rows.getByRole("button", { name: "Move" })), [], "covered in To-dos")
+    await me.page.mouse.move(5, 5)
+    for (let n = await rows.count(); n > 0; n--) await me.page.keyboard.press("ArrowDown")
+    await settle(500)
+    assert.equal(await rows.last().getAttribute("aria-selected"), "true")
+    assert.ok(await rows.last().evaluate((row) => { const box = row.getBoundingClientRect(); return [0.1, 0.5, 0.9].every((at) => row.contains(document.elementFromPoint(box.x + box.width * at, box.y + box.height / 2))) }), "the arrow keys left the last to-do covered")
+    const last = rows.last(), title = (await last.innerText()).match(/Pack box \d+/)[0]
+    await last.getByRole("button", { name: "Move" }).click()
+    await me.page.getByRole("dialog", { name: "Move to" }).getByRole("option", { name: "Done" }).click()
+    await rows.filter({ hasText: new RegExp(title + "\\b") }).waitFor({ state: "detached" })
+
+    await me.go("Home")
+    await me.page.getByRole("navigation", { name: "Home" }).getByRole("button", { name: "Today" }).click()
+    await me.page.setViewportSize({ width: 900, height: 686 })
+    const ticks = me.page.locator(".day-todos").getByRole("button", { name: /^Complete Pack box/ })
+    await ticks.first().waitFor()
+    await settle(1_000)
+    assert.equal(await notices.count(), 3)
+    assert.deepEqual(await covered(ticks), [], "covered on Home")
+    const edge = async (one, side) => { const box = await one.boundingBox(); return side === "left" ? box.x : box.x + box.width }
+    const list = await edge(me.page.locator(".day-todos"), "left")
+    for (const one of await notices.all()) assert.ok(await edge(one, "right") <= list, "a notice lies over his to-dos on Home")
+    assert.deepEqual(me.errors, [])
+  } finally { await me.close() }
+})
+
 test("in the new app a reminder due today is on Home and in Calendar with three overdue ones ahead of it", async (t) => {
   const own = await startRig({ connected: ["gmail", "googlecalendar"], next: true })
   t.after(() => own.stop())

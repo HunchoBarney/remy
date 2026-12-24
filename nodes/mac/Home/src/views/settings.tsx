@@ -13,7 +13,7 @@ import { RemyMark } from "@/components/remy-mark"
 import { Switch } from "@/components/ui/switch"
 import { AppBrowser } from "@/components/app-browser"
 import { useWhoopApp } from "@/components/whoop"
-import { AppConnections, taughtIn } from "@/components/connection-notice"
+import { AppConnections, taughtIn, type Uses } from "@/components/connection-notice"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
 import type { SettingKey, Settings, SuggestionKind } from "@/bridge/types"
@@ -276,7 +276,7 @@ function Permissions() {
   )
 }
 
-function Apps({ addedAbove }: { /** The list above has the button for adding an app. */ addedAbove?: boolean }) {
+function Apps({ uses }: { uses?: Uses }) {
   const client = useClient()
   const { apps, mutes, taught, connection } = useRemyState()
   const lessons = taughtIn(taught, apps)
@@ -286,10 +286,10 @@ function Apps({ addedAbove }: { /** The list above has the button for adding an 
     <>
       <Group title="Connected apps">
         {!adding && personal?.row}
-        <AppConnections others={!adding && !!personal?.row} />
-        {!addedAbove && <div className="px-3.5 py-2.5">
-          <Button size="sm" variant="pill" className="rounded-full px-3" disabled={connection !== "online"} onClick={() => setAdding(true)}>Add an app…</Button>
-        </div>}
+        <AppConnections others={!adding && !!personal?.row} uses={uses} />
+        <div className="px-3.5 py-2.5">
+          <Button size="sm" variant="pill" className="rounded-full px-3" disabled={connection !== "online"} onClick={() => setAdding(true)}>{uses ? "Connect an app" : "Add an app…"}</Button>
+        </div>
       </Group>
       <AppBrowser open={adding} onOpenChange={setAdding} personal={personal} />
       {mutes.length > 0 && (
@@ -557,7 +557,7 @@ function About() {
   )
 }
 
-export function SettingsView({ go, section, apps, glance }: { go?: (view: View) => void; section?: SettingsSection; /** Shown above the app list: every account once, and which bots may use it. */ apps?: ReactNode; /** Shown on Account: how the home stands. With it, Settings uses a wide window. */ glance?: (pick: (section: SettingsSection) => void) => ReactNode }) {
+export function SettingsView({ go, section, uses, glance }: { go?: (view: View) => void; section?: SettingsSection; /** Which bots may use an account. With it, each account has one button to manage it. */ uses?: Uses; /** Shown on Account: how the home stands. With it, Settings uses a wide window. */ glance?: (pick: (section: SettingsSection) => void) => ReactNode }) {
   const client = useClient()
   const { settings, errors, features, appOnly } = useRemyState()
   const [selected, setCurrent] = useState<SettingsSection>(section ?? "account")
@@ -609,7 +609,7 @@ export function SettingsView({ go, section, apps, glance }: { go?: (view: View) 
           </header>
           <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
           {errors.settings && <div className="h-4" />}
-          {current === "apps" ? <div className={cn(apps && "@[940px]:grid @[940px]:grid-cols-2 @[940px]:items-start @[940px]:gap-6")}>{apps && <div className="mb-6 @[940px]:mt-8">{apps}</div>}<div className="min-w-0"><Apps addedAbove={!!apps} /></div></div> : !settings ? (
+          {current === "apps" ? <div className={cn(uses && "max-w-[720px]")}><Apps uses={uses} /></div> : !settings ? (
             <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[16px]" />)}</div>
           ) : (
             <div className={cn(glance && (halves.has(current) ? "@[940px]:columns-2 @[940px]:gap-6 [&>*]:break-inside-avoid" : "max-w-[720px]"))}>

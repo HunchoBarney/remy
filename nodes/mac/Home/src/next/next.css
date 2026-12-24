@@ -23,6 +23,13 @@
 /* Home keeps the full band. Areas that are read closely get a shorter, quieter one in their own colours. */
 [data-shell="next"]:not([data-area="home"]) .home-dither-band { height: 220px; opacity: 0.7; mask-image: linear-gradient(#000 50px, transparent 214px); -webkit-mask-image: linear-gradient(#000 50px, transparent 214px); }
 
+/* Notices sit in the middle of the window, and beside his day on Home where the middle would cover it: half a notice, its gap and his day from the right edge. */
+@media (min-width: 680px) {
+  :root:has([data-shell="next"][data-area="home"] [data-day="right"]) [data-sonner-toaster][data-x-position="center"] { left: min(50%, 100% - 492px); }
+}
+/* A menu he opens is over the notices, never under one. */
+body:has(> [data-radix-popper-content-wrapper]) [data-sonner-toaster] { z-index: 50; }
+
 /* Options to choose from: one under another in the Dock, and side by side, row by row, where there is room. */
 .shortlist { container: shortlist / inline-size; }
 .shortlist-grid { display: grid; gap: 14px; padding: 8px 12px 12px; }

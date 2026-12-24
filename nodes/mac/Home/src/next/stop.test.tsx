@@ -155,7 +155,7 @@ it("leaves a Stop to the servers while they answer", async () => {
   expect([stops(), said(), warned()]).toEqual([[], [], []])
 })
 
-async function everything(threads: Thread[], tasks: CodeThread[], { rejection, chat, ...rest }: { answer?: Answer; offline?: boolean; loading?: boolean; rejection?: string; chat?: string } = {}) {
+async function everything(threads: Thread[], tasks: CodeThread[], { rejection, chat, ends, listed = true, ...rest }: { answer?: Answer; offline?: boolean; loading?: boolean; rejection?: string; chat?: string; /** The chat ends as soon as he presses. */ ends?: boolean; /** This Mac's tasks got to the page before he pressed. */ listed?: boolean } = {}) {
   let now = tasks, revision = codeClient.getSnapshot().revision + 1
   const post = async ({ command }: { command: { type: string } }): Promise<CodeSnapshot & { rejection?: string }> => {
     if (command.type === "stopAll" && !rejection) now = now.map((t) => ({ ...t, status: "interrupted" as const }))
@@ -165,8 +165,9 @@ async function everything(threads: Thread[], tasks: CodeThread[], { rejection, c
   const store = work(threads, rest), remy = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
   Object.assign(remy.state, { connection: "offline" })
   if (chat) Object.assign(remy.state, { runs: [{ id: "chat", title: chat, app: "", device: "Mac", state: "running" }] })
-  vi.spyOn(remy, "stopRun").mockResolvedValue(true as never)
+  vi.spyOn(remy, "stopRun").mockImplementation((async () => { if (ends) Object.assign(remy.state, { runs: [] }); return true }) as never)
   await act(async () => { view = mountCode(() => <TooltipProvider><RemyProvider client={remy}><WorkProvider store={store}><NextShell native={false} route={new Route()} /></WorkProvider></RemyProvider></TooltipProvider>) })
+  if (!listed) vi.spyOn(codeClient, "getSnapshot").mockReturnValueOnce({ ...codeClient.getSnapshot(), revision: -1, threads: [] })
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true })) })
   await vi.waitFor(() => expect(said().length + warned().length).toBe(1), 8000)
 }
@@ -174,6 +175,38 @@ async function everything(threads: Thread[], tasks: CodeThread[], { rejection, c
 it("just says it stopped everything when all of it ran on this Mac, though the link is down", async () => {
   await everything([thread("a"), thread("b", { state: "queued" })], [onMac("a"), onMac("b", "starting")])
   expect(said()).toEqual(["Stopped everything Remy was doing"])
+})
+
+it("doesn't claim it stopped anything when nothing was running and the link is down", async () => {
+  await everything([thread("a", { state: "done" })], [onMac("a", "completed")])
+  expect(said()).toEqual(["Nothing is running on this Mac"])
+  expect(warned()).toEqual([])
+})
+
+it("doesn't claim it stopped a task that had already ended here, when the servers never heard", async () => {
+  await everything([thread("a")], [onMac("a", "completed")])
+  expect(said()).toEqual(["Nothing is running on this Mac"])
+  expect(warned()).toEqual([])
+})
+
+it("says it stopped everything when a finished task's tests were still running", async () => {
+  await everything([], [{ ...onMac("a", "completed"), tests: { runId: "t", state: "running" } }])
+  expect(said()).toEqual(["Stopped everything Remy was doing"])
+})
+
+it("says it stopped everything when Remy was answering in Chat as he pressed", async () => {
+  await everything([], [], { chat: "Book a table", ends: true })
+  expect(said()).toEqual(["Stopped everything Remy was doing"])
+})
+
+it("doesn't say nothing is running before this Mac's tasks are known", async () => {
+  await everything([], [onMac("a")], { listed: false })
+  expect(said()).toEqual(["Stopped everything Remy was doing"])
+})
+
+it("doesn't claim it stopped anything when nothing was running and the servers didn't answer", async () => {
+  await everything([], [], { offline: false })
+  expect(said()).toEqual(["Nothing is running on this Mac"])
 })
 
 it("names only what may still be running when it stops everything with the link down", async () => {
