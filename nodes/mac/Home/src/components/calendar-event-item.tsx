@@ -95,8 +95,11 @@ function computeOverrideStyle(
 }
 
 const RESIZE_HOTZONE_PX = 8;
-/** An event drawn shorter than this only moves; its details change its end */
-const MIN_RESIZE_HEIGHT_PX = 22;
+/**
+ * An event drawn shorter than this only moves; its details change its end.
+ * 45 minutes are 36px at the usual zoom
+ */
+const MIN_RESIZE_HEIGHT_PX = 37;
 
 /**
  * The edge a press `offsetY` below the top of an event `height` tall

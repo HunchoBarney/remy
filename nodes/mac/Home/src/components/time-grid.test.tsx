@@ -79,6 +79,10 @@ it.each([
   ["half-hour event pressed 5 px below its top", "18:00", 5, 24],
   ["half-hour event pressed in its middle", "18:00", 12, 24],
   ["half-hour event pressed 5 px above its bottom", "18:00", -5, 24],
+  ["half-hour event pressed 2 px below its top", "18:00", 2, 24],
+  ["half-hour event pressed at its bottom", "18:00", -1, 24],
+  ["45-minute event pressed at its top", "18:15", 1, 36],
+  ["45-minute event pressed at its bottom", "18:15", -1, 36],
   ["15-minute event pressed at its top", "17:45", 1, 20],
   ["15-minute event pressed at its bottom", "17:45", -1, 20],
   ["45-minute event pressed 9 px below its top", "18:15", 9, 36],
@@ -90,7 +94,8 @@ it.each([
 it.each([
   ["top of an hour-long event", "18:30", 3, "Wed 4:30 PM to Wed 6:30 PM"],
   ["bottom of an hour-long event", "18:30", -3, "Wed 5:30 PM to Wed 5:45 PM"],
-  ["top of a half-hour event", "18:00", 2, "Wed 4:30 PM to Wed 6:00 PM"],
+  ["top of a 50-minute event", "18:20", 3, "Wed 4:30 PM to Wed 6:20 PM"],
+  ["bottom of a 50-minute event", "18:20", -3, "Wed 5:30 PM to Wed 5:45 PM"],
 ])("stretches the %s, and says so with the cursor", (_, end, into, times) => {
   const drag = draw(at("17:30"), at(end))
   const { cursor, times: saved } = drag(into, into < 0 ? -HOUR * 0.75 : -HOUR)
