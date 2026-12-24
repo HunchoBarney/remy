@@ -101,7 +101,7 @@ it("brings back a refused line once he empties the field over it", async () => {
   mount(<RemyProvider client={home().client}><Probe /></RemyProvider>)
   const write = (text: string) => act(() => line[1](text))
   let answer!: (value: undefined) => void
-  let sending!: Promise<void>
+  let sending!: Promise<unknown>
   write("First")
   act(() => { sending = line[2](() => new Promise(done => { answer = done })) })
   write("Second")
@@ -170,7 +170,7 @@ it("puts a line back when it didn't go out, unless he has started another", asyn
   expect(line[0]).toBe("")
   write("First")
   let answer!: (value: undefined) => void
-  let sending!: Promise<void>
+  let sending!: Promise<unknown>
   act(() => { sending = line[2](() => new Promise(done => { answer = done })) })
   write("Second")
   await act(async () => { answer(undefined); await sending })

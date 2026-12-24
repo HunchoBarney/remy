@@ -34,6 +34,7 @@ function Frame({ label, step, status, children }: { label: string; step: string;
     <div
       ref={card}
       data-live
+      data-clear
       role="group"
       aria-label={label}
       tabIndex={-1}

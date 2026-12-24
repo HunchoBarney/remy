@@ -4,6 +4,7 @@ import { CalendarClock, CalendarDays, Code, Folder, Mail, MonitorSmartphone, Pau
 import { DetailCard } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
+import { sendDraft, type Draft } from "@/lib/draft"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
 import { dayWords, every, nextAt, scheduleWords, weekdays } from "@/lib/schedule"
 import { room } from "@/lib/room"
@@ -188,8 +189,9 @@ function Limits({ agent }: { agent: Agent }) {
 
 /** What he typed and what he started from, until it is saved. One that changed elsewhere meanwhile is shown to him before his can replace it. */
 function useTyped(place: string, value: string, save: (text: string, was: string) => Promise<boolean>) {
-  const [edit, setEdit] = useWords<{ text: string; was: string }>(place)
-  const [saving, setSaving] = useState(false)
+  const { words } = useClient()
+  const [edit, setEdit] = useWords<Draft>(place)
+  const saving = Boolean(edit?.sending)
   const [writing, setWriting] = useState(false)
   // While it is on its way `value` is already his.
   const changed = Boolean(edit) && !saving && value !== edit!.was && value !== edit!.text.trim()
@@ -203,13 +205,12 @@ function useTyped(place: string, value: string, save: (text: string, was: string
     blur: () => setWriting(false),
     type: (text: string) => setEdit({ text, was: edit?.was ?? value }),
     drop: () => setEdit(undefined),
-    save: async (replace = false) => {
+    save: (replace = false) => {
       if (!edit || saving || changed && !replace) return
       const text = edit.text.trim()
       if (!text || text === value || text === edit.was) return setEdit(undefined)
-      setSaving(true)
-      if (await save(text, replace ? value : edit.was)) setEdit(undefined)
-      setSaving(false)
+      const was = replace ? value : edit.was
+      sendDraft(words, place, { text: edit.text, was }, save(text, was))
     },
   }
 }

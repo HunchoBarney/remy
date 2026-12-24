@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react"
 import { useTheme } from "next-themes"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
+import { useNoticePlace } from "@/lib/notice-place"
 
 /**
  * Sonner holds every notice while the pointer is on one or pressing one, and waits to be told it left.
@@ -38,6 +39,7 @@ function useLetGo() {
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
   const notices = useLetGo()
+  const folded = useNoticePlace(notices)
 
   return (
     <Sonner
@@ -75,6 +77,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
         },
       }}
       {...props}
+      expand={props.expand && !folded}
     />
   )
 }

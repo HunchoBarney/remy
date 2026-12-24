@@ -379,6 +379,22 @@ it("goes on with work that was cut off at one press, and shows why it stopped on
   }
 })
 
+it("doesn't offer to go on without the words he is writing", async () => {
+  const log: Entry[] = [{ id: "e1", at: 1, kind: "you", text: "Fix the cart" }]
+  source.entries = () => log
+  const { button } = await open([task("a", { state: "stopped", step: "Remy closed while this was running.", cut: "run-a", run: undefined })], { plans: [] }, { area: "code", page: "chat", id: "a" })
+  const type = (text: string) => act(async () => {
+    const field = document.querySelector("textarea")!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  expect(button("Continue")).toBeDefined()
+  await type("Leave the schema alone")
+  expect(button("Continue")).toBeUndefined()
+  await type("")
+  expect(button("Continue")).toBeDefined()
+})
+
 it("says which helpers stop with an agent before it stops them", async () => {
   const { press, sent, el, route } = await open([...team(), task("h1", { parent: "a", agent: "atlas" }), task("h2", { parent: "h1", agent: "pixel" })])
   await act(async () => route.go({ area: "code", page: "chat", id: "a" }))

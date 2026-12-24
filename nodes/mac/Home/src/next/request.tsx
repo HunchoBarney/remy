@@ -88,7 +88,7 @@ export function RequestCard({ request, route, inThread, bare }: { request: Reque
   const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
   const open: ReactNode = !inThread && thread && <Button type="button" size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.open(thread)}>Open</Button>
   return (
-    <article aria-label={request.title} className={cn(!bare && "rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]")}>
+    <article data-clear aria-label={request.title} className={cn(!bare && "rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]")}>
       {!bare && <div className="flex items-center gap-2 text-small text-muted-foreground">
         <BotFace agent={agent} size={18} />
         <span className="font-medium text-foreground">{agent?.name}</span>

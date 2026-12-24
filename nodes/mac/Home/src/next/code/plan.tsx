@@ -9,6 +9,7 @@ import { useClient } from "@/state"
 import { coderFor, codes, takes } from "@/work/from-core"
 import { BRAIN, draftOf, MAX_PIECES, samePieces, stepsOf, type Plan, type PlanDraftPiece, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
+import { useBoxWords } from "../ask"
 import { agentChoices, Pick, useLine } from "../bits"
 import { Repositories } from "./repos"
 
@@ -84,6 +85,8 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
   }
   const [starting, setStarting] = useState(false)
   const [more, writeMore, sendMore] = useLine("more:" + plan.id)
+  /** What he is asking Remy to change in it, beside this. */
+  const [asking] = useBoxWords(place)
   const drafting = plan.state === "drafting"
   const pieces = plan.pieces.map(draftOf)
   const still = drafting || starting || Boolean(work.offline)
@@ -132,6 +135,8 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
     await run({ type: "plan.start", plan: plan.id, pieces })
     setStarting(false)
   }
+  /** Words he meant for the plan come before Start: a task not added yet, or a change not asked for. */
+  const adding = pieces.length < MAX_PIECES && Boolean(more.trim()), waits = Boolean(asking.trim())
   const wrong = pieces.some((p) => misplaced(work, p, plan.project))
   const project = work.projects.find((p) => p.id === plan.project)
   return (
@@ -161,9 +166,10 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         </div>
         {project && !project.repo && pieces.some((p) => misplaced(work, p, project.id) && work.coders.some((c) => c.id === p.runner)) && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
-          <div className="min-w-40 flex-1 text-small text-muted-foreground">{outlook(work, pieces).map((line) => <p key={line}>{line}</p>)}</div>
+          <div className="min-w-40 flex-1 text-small text-muted-foreground">{(waits ? ["Send or clear the change you’re writing first"] : outlook(work, pieces)).map((line) => <p key={line}>{line}</p>)}</div>
           {unsaved ? <Button key="save" size="sm" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
-            : <Button key="start" size="sm" className="rounded-full" disabled={still || wrong} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
+            : adding ? <Button key="add" size="sm" className="rounded-full" disabled={still} onClick={() => void sendMore(add)}>Add this task</Button>
+            : <Button key="start" size="sm" className="rounded-full" disabled={still || wrong || waits} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
         </div>
       </>}
     </>

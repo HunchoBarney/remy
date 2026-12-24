@@ -306,7 +306,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           <motion.div inert={!sideOpen} style={{ x: sideX }} className={cn("pointer-events-auto h-full", narrow && "rounded-r-xl bg-background", narrow && sideOpen && "shadow-xl")}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><InPlace><div className="h-full">{sides[a]}</div></InPlace></Activity>)}</motion.div>
           </div>
         </div>
-        <main className="relative min-w-0 flex-1 outline-none [clip-path:inset(0_0_0_-236px)]" data-page>
+        <main className="relative mb-(--notice-room) min-w-0 flex-1 outline-none [clip-path:inset(0_0_0_-236px)]" data-page>
           <motion.div style={{ x: pageX }} className="absolute inset-0">
           {visited.map((a) => (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>

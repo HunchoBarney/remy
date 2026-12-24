@@ -73,7 +73,7 @@ export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; rou
   useBeside(thread, about, take)
   const box = thread ? "thread:" + thread : "dock:" + key
   return (
-    <aside ref={ref} aria-label="Remy" className="mr-3 mb-3 flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
+    <aside ref={ref} aria-label="Remy" className="mr-3 mb-[calc(var(--notice-room,0px)+12px)] flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
       <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">
         <span className="flex-1 text-body font-semibold">Remy</span>
         {shown && <Button size="icon-xs" variant="ghost" aria-label="Open the conversation" title="Open the conversation" onClick={() => route.go(threadPlace(shown))}><ArrowUpRight /></Button>}
