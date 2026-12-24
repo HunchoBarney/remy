@@ -69,8 +69,8 @@
 .day-decisions section > div:first-child { flex-wrap: wrap; height: auto; min-height: 28px; }
 .day-decisions h2, .day-todos h2 { color: var(--day-ink); font-size: 13px; font-weight: 550; letter-spacing: -.01em; }
 .day-optional:has(> .day-slot:empty, > div > .day-slot:empty), .day-slot:empty { display: none; }
-.day-decisions :is(.bg-card, .bg-secondary, .btn-frost):not(:hover),
-.day-decisions .border.bg-card { background: transparent; box-shadow: none; border-color: transparent; }
+.day-decisions :is(.bg-card, .bg-secondary, .btn-frost):not(:hover, :focus-visible),
+.day-decisions .border.bg-card:not(:focus-visible) { background: transparent; box-shadow: none; border-color: transparent; }
 .day-decisions .day-slot > .border { border: 0; border-radius: 0; }
 .day-decisions .day-slot > .border + .border { border-top: 1px solid var(--day-line); }
 .day-decisions [data-press-row] { padding-inline: 12px; }
