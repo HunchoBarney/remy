@@ -117,6 +117,15 @@ export function firstDay({ days }: Repeat, start: string): string {
   return start;
 }
 
+/** A repeat after one of its dates moved to another day: that day of the week moves with it. */
+export function movedTo(repeat: Repeat, from: string, to: string): Repeat {
+  if (!repeat.days || from === to) return repeat;
+  const days = new Set(repeat.days);
+  days.delete(weekdayOf(from));
+  days.add(weekdayOf(to));
+  return { ...repeat, days: WEEK.filter((one) => days.has(one)) };
+}
+
 const listed = (words: string[]) => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 
 /** "every 2 weeks on Mon and Wed, until Mar 3, 2027". `start` is the day it is read from. */
@@ -128,4 +137,15 @@ export function sayRepeat({ every, interval, days, nth, until, count }: Repeat, 
     : every === "month" ? (nth ? ` on the ${ORDINALS[nth]} ${NAMES[weekdayOf(start)]}` : ` on day ${Number(start.slice(8))}`) : every === "year" ? ` on ${date(start)}` : "";
   const head = every === "week" && !interval && named.join() === "MO,TU,WE,TH,FR" ? "every weekday" : every === "week" && !interval && named.length === 7 ? "every day" : often + on;
   return head + (until ? `, until ${date(until, true)}` : count ? `, ${count} ${count === 1 ? "time" : "times"}` : "");
+}
+
+/** A repeat Remy can't write, in as many words as are sure. */
+export function sayRule(lines: unknown): string {
+  const rule = (Array.isArray(lines) ? lines : []).map(String).find((line) => /^RRULE:/i.test(line))?.slice(6).toUpperCase() ?? "";
+  const part = (key: string) => new RegExp(`(?:^|;)${key}=([^;]+)`).exec(rule)?.[1];
+  const every = (Object.keys(FREQ) as Every[]).find((one) => FREQ[one] === part("FREQ")), interval = Number(part("INTERVAL") ?? 1);
+  if (!every) return "on dates set in Google Calendar";
+  const often = interval > 1 ? `every ${interval} ${every}s` : `every ${every}`, days = part("BYMONTHDAY")?.split(",").map(Number);
+  const plain = days?.every((one) => one > 0) && every === "month" && !part("BYDAY") && !part("BYSETPOS") && !part("BYMONTH");
+  return plain ? `${often} on ${days!.length > 1 ? "days" : "day"} ${listed(days!.map(String))}` : `${often}, on dates set in Google Calendar`;
 }

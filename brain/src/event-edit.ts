@@ -1,7 +1,7 @@
 import { type ActivityItem, ComposioError, unknownOutcome } from "./apps.ts";
 import { activity, type Attendee, type Calendar, type GoogleCalendarRoute, googleEvent, googleScope, instant, list, localDay, nextDay, optional, proof, Refusal, SEARCH_PAGES, startOfDay, text, when } from "./calendar.ts";
 import { feedFailure, googleCalendarPage, googleEventId } from "./feed.ts";
-import { addDays, datesOf, daysBetween, firstDay, nthOf, readRule, type Repeat, repeatOf, sayRepeat, WEEK, weekdayOf, writeRule } from "./repeats.ts";
+import { addDays, datesOf, daysBetween, firstDay, movedTo, nthOf, readRule, type Repeat, repeatOf, sayRepeat, sayRule, WEEK, weekdayOf, writeRule } from "./repeats.ts";
 
 /**
  * One event on his Google Calendar with its guests and how it repeats: reading it, saving a change and deleting it. Google emails
@@ -184,7 +184,7 @@ export class EventEdits {
     return {
       title, start, end, ...(all_day ? { all_day } : {}), ...optional({ place, notes }), can: this.can(google, found),
       guests: people(row).map((one) => ({ name: String(one.displayName || one.email || "Guest"), ...optional({ email: text(one.email), status: ANSWERS[one.responseStatus] }), ...(one.organizer ? { organizer: true } : {}), ...(one.self ? { you: true } : {}) })),
-      ...(master ? { rule: rule(master), ...(repeat ? { repeat, says: sayRepeat(repeat, first) } : {}), scopes: this.scopes(found), ...(odd?.length ? { odd: odd.length } : {}) } : {}),
+      ...(master ? { rule: rule(master), ...(repeat ? { repeat } : {}), says: repeat ? sayRepeat(repeat, first) : sayRule(master.recurrence), scopes: this.scopes(found), ...(odd?.length ? { odd: odd.length } : {}) } : {}),
     };
   }
 
@@ -210,7 +210,7 @@ export class EventEdits {
     if (!found) throw new Refusal("That event has gone; refresh the calendar.");
     const now = googleEvent(found.row, timeZone), { title, start, end, all_day, guests, rule: lines } = press.was!;
     if (now.title !== title || now.start !== start || now.end !== end || Boolean(now.all_day) !== Boolean(all_day) || !same(emails(found.row), guests.map(lower).sort()) || !same(rule(found.master), lines ?? [])) {
-      throw new Refusal(`That event has changed since you opened it, so nothing was ${verb}. Open it again.`);
+      throw new Refusal(`That event has changed since you opened it, so nothing was ${verb}. Check it, then try again.`);
     }
     return found;
   }
@@ -255,7 +255,7 @@ export class EventEdits {
     const moved = all ? daysBetween(date, on) : 0;
     let next = makes ?? (all ? repeat : undefined), from = on;
     if (all) {
-      const swapped = makes ? undefined : next && this.moved(next, date, on);
+      const swapped = makes ? undefined : next && movedTo(next, date, on);
       if (!makes && moved && !next) throw new Refusal("Remy can't move every date of that event to another day. Move this one, or change it in Google Calendar.");
       if (swapped) next = swapped;
       from = !moved || (next?.days && next.days.length > 1 && weekdayOf(first) !== weekdayOf(date)) ? first : addDays(first, moved);
@@ -267,15 +267,6 @@ export class EventEdits {
       if (dates[0] !== from || !dates.includes(on)) throw new Refusal(makes ? "That repeat doesn't fit the first of these events. Open the first one to change it for all of them." : "Remy can't move every date of that event to that day. Move this one, or change it in Google Calendar.");
     }
     return { ...body, ...this.times(from, start, end, day, day ? timeZone : zone, wasDay !== day), ...(next && (makes || moved || wasDay !== day) ? { recurrence: writeRule(next, from, day ? undefined : (one) => startOfDay(nextDay(one), zone) - 1000) } : makes === null ? { recurrence: [] } : {}) };
-  }
-
-  /** A repeat after one of its dates moved to another day: that day of the week moves with it. */
-  private moved(repeat: Repeat, from: string, to: string): Repeat {
-    if (!repeat.days || from === to) return repeat;
-    const days = new Set(repeat.days);
-    days.delete(weekdayOf(from));
-    days.add(weekdayOf(to));
-    return { ...repeat, days: WEEK.filter((one) => days.has(one)) };
   }
 
   /** Google's start and end for an event as long as `start` to `end`, at that time of day, on the day `from`. */
@@ -387,7 +378,7 @@ export class EventEdits {
     const start = change.start ?? startOf(row.start, timeZone), finish = change.end ?? startOf(row.end, timeZone);
     let from = localDay(start, day ? timeZone : zone);
     const { count, ...endless } = repeat!;
-    let goes: Repeat | undefined = next === null ? undefined : next ?? { ...this.moved(endless, date, from), ...(count ? { count: count - index } : {}) };
+    let goes: Repeat | undefined = next === null ? undefined : next ?? { ...movedTo(endless, date, from), ...(count ? { count: count - index } : {}) };
     if (goes) from = firstDay(goes, from);
     if (goes?.nth && !next) goes = { ...goes, nth: nthOf(from) };
     const base = next === null ? row : master!;
