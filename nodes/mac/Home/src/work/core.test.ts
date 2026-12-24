@@ -316,6 +316,34 @@ it("catches up on what it missed, in the lists and in the open conversation", as
   expect(h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "open")).toHaveLength(1)
 })
 
+it("keeps the lines of the conversations he left last, also the older ones he read, and reads only what is new when he is back", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Line 0")
+  const say = (from: number, to: number) => h.core.change((work) => { for (let n = from; n <= to; n++) work.say(id, "Line " + n, "me") })
+  say(1, 119)
+  let leave = h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)?.length).toBeGreaterThan(0))
+  while (h.source.earlier(id)) await h.source.earlier(id)!()
+  expect(said(h.source.entries(id))).toHaveLength(120)
+  leave()
+  await settle()
+  expect(said(h.source.entries(id))).toHaveLength(120)
+  say(120, 121)
+  await settle()
+  h.mac.sent.length = 0
+  leave = h.source.open(id)
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(Array.from({ length: 122 }, (_, n) => "Line " + n)))
+  expect(h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "read")).toEqual([])
+  leave()
+  for (let n = 0; n < 8; n++) {
+    const other = await h.start("Other " + n), away = h.source.open(other)
+    await vi.waitFor(() => expect(said(h.source.entries(other))).toEqual(["Other " + n]))
+    away()
+  }
+  expect(h.source.entries(id)).toBeUndefined()
+})
+
 it("says why a run waits, and goes on with one that was cut off once, however often he presses", async () => {
   const h = await open()
   await h.connect()

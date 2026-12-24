@@ -40,6 +40,8 @@ const RETRY_MS = 2_000
 const STOP_MS = 5_000
 /** Steps and words arrive many times a second; the screen follows ten. */
 const LIVE_MS = 100
+/** How many conversations he left stay as he left them. */
+const LEFT = 8
 const MAX_LOGS = 8
 /** A code is good for ten minutes. Counted here, because this Mac's clock and the brain's can differ. */
 const CODE_MS = 10 * 60_000
@@ -67,6 +69,8 @@ export class CoreSource implements WorkSource {
   private waiting = new Map<string, Waiting>()
   /** The latest edit to each project's repositories, until it ends. */
   private saving = new Map<string, Promise<unknown>>()
+  /** Conversations he left last, the newest at the end. Their lines stay, so he finds his place in one and only what is new is read. */
+  private left = new Set<string>()
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
@@ -259,13 +263,20 @@ export class CoreSource implements WorkSource {
       if (left) return void this.shown.set(log, left)
       this.look(log)
       this.shown.delete(log)
-      this.copy.leave(log)
+      this.part(log)
       this.talks.delete(log)
       this.said.delete(log)
       // Nothing says any more when that message is finished.
       for (const [run, live] of this.lives) if (live.log === log && live.text) this.lives.set(run, { ...live, text: undefined })
       if (this.loaded) void this.watch()
     }
+  }
+
+  private part(log: string) {
+    if (!this.copy.logs.has(log) || !log.startsWith("thr_")) return this.copy.leave(log)
+    this.left.delete(log)
+    this.left.add(log)
+    for (const old of [...this.left].slice(0, -LEFT)) { this.left.delete(old); if (!this.shown.has(old)) this.copy.leave(old) }
   }
 
   earlier = (log: string) => {
@@ -694,6 +705,7 @@ export class CoreSource implements WorkSource {
       this.ended.clear()
       this.bodies.clear()
       this.shown.clear()
+      this.left.clear()
       this.told = undefined
       // Where his words went was the last home's.
       if (this.to !== undefined) (this.to = null, this.aim = uuid())

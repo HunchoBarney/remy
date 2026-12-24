@@ -122,15 +122,9 @@ function Steps({ entry, open }: { entry: Steps; open?: boolean }) {
 export function Follow({ stamp, earlier, className, label, children }: { stamp: unknown; earlier?: () => Promise<unknown>; className?: string; label: string; children: ReactNode }) {
   const list = useRef<HTMLDivElement>(null)
   const near = useRef(true)
-  // Where he was reading. The lines go while he is in another area and are read again when he is back.
-  const at = useRef(0)
   const [below, setBelow] = useState(false)
   const latest = () => { const box = list.current; if (box) box.scrollTop = box.scrollHeight; near.current = true; setBelow(false) }
-  useLayoutEffect(() => {
-    if (near.current) return latest()
-    if (!list.current!.scrollTop) list.current!.scrollTop = at.current
-    setBelow(true)
-  }, [stamp])
+  useLayoutEffect(() => { if (near.current) latest(); else setBelow(true) }, [stamp])
   const back = async () => {
     const box = list.current!, from = box.scrollHeight - box.scrollTop
     near.current = false
@@ -139,7 +133,7 @@ export function Follow({ stamp, earlier, className, label, children }: { stamp: 
   }
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={list} role="log" aria-label={label} tabIndex={0} onScroll={({ currentTarget: b }) => { if (b.scrollHeight <= b.clientHeight) return; at.current = b.scrollTop; near.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40; if (near.current) setBelow(false) }} className={cn("h-full overflow-y-auto outline-none [overflow-anchor:none]", className)}>
+      <div ref={list} role="log" aria-label={label} tabIndex={0} onScroll={({ currentTarget: b }) => { if (!b.clientHeight) return; near.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40; if (near.current) setBelow(false) }} className={cn("h-full overflow-y-auto outline-none [overflow-anchor:none]", className)}>
         {earlier && <button className={cn(quiet, "mx-auto flex text-muted-foreground")} onClick={() => void back()}>Earlier</button>}
         {children}
       </div>

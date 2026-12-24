@@ -440,6 +440,7 @@ if (guard) {
   }
   for (const [name, at] of Object.entries(busyGuard)) for (const r of results["chromium " + name] ?? []) {
     const w = r[at]
+    if (!w.infinite) problems.push(name + ": nothing moves with bots at work, so this measured the wrong screen or nobody shows they work")
     if (w.infinite > budget.busyEndlessAnimations) problems.push(name + ": " + w.infinite + " endless animations at once with bots at work (budget " + budget.busyEndlessAnimations + "): " + w.infiniteNames.join(", "))
   }
   if (problems.length) { console.error("\nResource budget failed:\n- " + problems.join("\n- ")); failed = true }
