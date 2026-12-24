@@ -288,7 +288,6 @@ export function Shell({ native }: { native: boolean }) {
   useEffect(() => { if (!palette) setQuery("") }, [palette])
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
-  // Every "5m ago" and "due in 2h" below is as old as the last redraw.
   useMinute()
 
   useLayoutEffect(() => {

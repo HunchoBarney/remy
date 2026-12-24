@@ -13,7 +13,7 @@ function useClock(read: () => number) {
   }, [shown, read])
   return now
 }
-/** The time, renewed every half minute while the window is on screen. */
+/** The time, renewed every half minute while the window is on screen. Called alone, it redraws a screen so its "5m ago" stays right. */
 export const useMinute = () => useClock(clock)
 const midnight = () => new Date(clock()).setHours(0, 0, 0, 0)
 /** When today began. It changes once a day, so a long page that only names days isn't drawn again every half minute. */
