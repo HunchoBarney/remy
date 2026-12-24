@@ -1,5 +1,5 @@
 import { AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
-import { useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -100,7 +100,7 @@ function NeedsPage({ route }: { route: Route }) {
     return () => clearTimeout(timer)
   }, [reading, late])
   return (
-    <div className="@container/view h-full overflow-y-auto">
+    <div className="h-full overflow-y-auto">
       <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={phone || cards || reading ? <>{phone && <PhoneCards onGone={() => setPhone(false)} />}{(cards || reading) && <div className="px-3">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="mb-2 h-[62px] rounded-row" />)}{cards}</div>}</> : undefined} />
     </div>
   )
@@ -154,9 +154,10 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
 
 export function HomeArea({ route, preview, inbox, container }: { route: Route; preview?: ReactNode; /** Today's Inbox, when the Mail area is his Gmail. */ inbox?: ReactNode; container: HTMLElement | null }) {
   const place = useAreaPlace(route, "home")
+  const openCode = useCallback(() => route.go({ area: "code", page: "local" }), [route])
   if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "new") return <NewChat route={route} />
-  if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code", page: "local" })} /></div>
+  if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={openCode} /></div>
   if (place.page === "inbox" && inbox) return inbox
   if (place.page === "needs") return <NeedsPage route={route} />
   if (place.page === "todos") return <Issues todos route={route} container={container} />

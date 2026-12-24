@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState } from "react"
+import { Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
 import { LiveCalls } from "@/components/live-calls"
 import { Button } from "@/components/ui/button"
@@ -54,7 +54,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   )
 }
 
-export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
+export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
   if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
   if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
@@ -91,7 +91,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
       </div>
     </div>
   )
-}
+})
 
 /** Whether every word in it besides his is Remy's, so nothing has to say whose they are. */
 export const onlyRemy = (thread?: Thread, entries?: readonly Entry[]) => (!thread || thread.agent === "remy") && !entries?.some((e) => "agent" in e && e.agent !== "remy")
@@ -100,9 +100,9 @@ export const onlyRemy = (thread?: Thread, entries?: readonly Entry[]) => (!threa
 export const shown = (entries: Entry[] | undefined, work: Work) => entries?.filter((e) => e.kind !== "request" || work.requests.some((r) => r.id === e.request))
 
 /** When what follows was said, where the conversation starts or picks up again. */
-export function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
+export const Moment = memo(function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
   return before === undefined || apart(before, at) ? <p className="text-center text-meta text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
-}
+})
 
 /** What it is doing now, in its place in the conversation. */
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
@@ -123,7 +123,9 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const work = useWork()
   const stop = useStopThread()
   const entries = useEntries(id)
-  const { source } = useStore()
+  const { source, subscribe } = useStore()
+  const before = () => Boolean(source.earlier?.(id))
+  const more = useSyncExternalStore(subscribe, before, before)
   const thread = work.threads.find((t) => t.id === id)
   const today = useToday()
   const { on, phone } = usePhone()
@@ -147,13 +149,12 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const said = shown(entries, work)?.filter((e) => e.kind !== "request" || !on || !onCard(phone, id))
   const last = said?.at(-1)
-  const earlier = source.earlier?.(id)
   /** Keeps what he is reading where it is while older lines arrive above it. */
   const back = async () => {
     const el = log.current!
     const from = el.scrollHeight - el.scrollTop
     following.current = false
-    await earlier!().catch(() => undefined)
+    await source.earlier?.(id)?.().catch(() => undefined)
     requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - from })
   }
   return (
@@ -183,7 +184,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className={cn("mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4", onlyRemy(thread, entries) && "talk-remy")}>
-                {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
+                {more && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!said ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : said.map((entry, i) => {
                   const before = said[i - 1]
                   const mine = "agent" in entry ? entry.agent : undefined

@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
 import { ArrowUp, CircleDot, Cloud, Folder, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useGrow } from "@/hooks/use-grow"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
 import { useClient } from "@/state"
@@ -118,12 +119,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     const now = kept.get(place)
     if (now.pressed) kept.set(place, { ...now, pressed: undefined })
   }, [kept, place])
-  useLayoutEffect(() => {
-    const el = area.current
-    if (!el) return
-    el.style.height = "auto"
-    el.style.height = Math.min(el.scrollHeight, 180) + "px"
-  }, [draft.text])
+  useGrow(area, draft.text, 180)
 
   const text = draft.text
   const sent = draft.sent?.type === "thread.start" ? draft.sent : undefined
@@ -236,7 +232,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               e.preventDefault()
               if (!e.repeat) void send()
             }}
-            className={cn("block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint", team && "min-h-[72px]")}
+            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint", team && "min-h-[72px]")}
           />
           {!team && buttons}
         </div>

@@ -39,7 +39,7 @@ proto.emit = function (this: MockBrain, message: Inbound, delay?: number) {
   quietly(() => emit.call(this, message, read ? profile.reads[read] ?? profile.mac : delay === undefined || delay < 300 ? profile.mac : delay))
 }
 
-const bench = window as unknown as { __benchNotes?: boolean; __benchBots?: boolean; __benchStill?: boolean; __benchMail?: boolean; __benchCore?: boolean }
+const bench = window as unknown as { __benchNotes?: boolean; __benchBots?: boolean; __benchStill?: boolean; __benchMail?: boolean; __benchCore?: boolean; __benchGoal?: number }
 const deliver = (heard: Inbound) => {
   const message = bench.__benchCore && heard.type === "features" ? { ...heard, types: [...heard.types, "core.v1", ...(profile.whoop ? ["whoop"] : [])] } : heard
   log.push({ t: performance.now(), dir: "in", type: message.type, id: "id" in message ? (message.id as string) : undefined })
@@ -52,7 +52,7 @@ const deliver = (heard: Inbound) => {
 if (bench.__benchStill) brain.data = { ...brain.data, runs: [], confirms: [] }
 const bots: Bridge = bench.__benchBots ? withBotFixtures(brain, false) : brain
 const bridge: Bridge = bench.__benchMail ? withMailDesk(bots, "long") : bots
-const core = bench.__benchCore ? benchCore((message) => setTimeout(() => deliver(message), profile.mac)) : undefined
+const core = bench.__benchCore ? benchCore((message) => setTimeout(() => deliver(message), profile.mac), bench.__benchGoal) : undefined
 bridge.subscribe(deliver)
 
 const notes = bench.__benchNotes ? previewNotes() : undefined

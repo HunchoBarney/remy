@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { memo, type ReactNode } from "react"
 import { ContextMenu } from "radix-ui"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
@@ -30,6 +30,22 @@ function AreaMenu({ area, children }: { area: Area; children: ReactNode }) {
   )
 }
 
+const AreaButton = memo(function AreaButton({ info: { area, label, icon: Icon }, at, current, count, running, route }: { info: AreaInfo; at?: number; current: boolean; count?: number; running?: boolean; route: Route }) {
+  const node = (
+    <button onClick={() => route.enter(area)} aria-current={current ? "page" : undefined} aria-label={label} aria-description={count ? count + " new" : undefined}
+      className="group/area relative flex h-[46px] w-full shrink-0 flex-col items-center justify-center gap-[3px] rounded-xl text-sidebar-foreground/75 outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:text-sidebar-foreground [@media(max-height:600px)]:h-9">
+      {current && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
+      <span className="relative transition-transform group-active/area:scale-90">
+        <Icon className="size-[18px]" strokeWidth={current ? 2.1 : 1.75} />
+        {count ? <span data-passing className="absolute -top-1.5 left-3 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-coral px-[3.5px] text-[9.5px] leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
+          : running && <span data-passing role="img" aria-label="Working" className="work-pulse absolute -top-0.5 -right-1 size-[7px] rounded-full bg-blue shadow-[0_0_0_1.5px_var(--background)]" />}
+      </span>
+      <span className={cn("relative text-[10.5px] leading-3 [@media(max-height:600px)]:hidden", current ? "font-semibold" : "font-medium")}>{label}</span>
+    </button>
+  )
+  return at ? <Tooltip><TooltipTrigger asChild><span className="contents"><AreaMenu area={area}>{node}</AreaMenu></span></TooltipTrigger><TooltipContent side="right">{label}  ⌘{at}</TooltipContent></Tooltip> : node
+})
+
 /** The areas, always in the same place. A dot says work is running there; a number says something there needs him. */
 export function Rail({ route, unread }: { route: Route; unread: Partial<Record<Area, number>> }) {
   const work = useWork()
@@ -40,23 +56,7 @@ export function Rail({ route, unread }: { route: Route; unread: Partial<Record<A
     code: work.threads.some((t) => t.project && t.state === "running"),
     bots: work.threads.some((t) => t.agent !== "remy" && live(t.state)),
   }
-  const button = ({ area, label, icon: Icon }: AreaInfo, key?: number) => {
-    const current = place.area === area
-    const count = unread[area]
-    const node = (
-      <button key={area} onClick={() => route.enter(area)} aria-current={current ? "page" : undefined} aria-label={label} aria-description={count ? count + " new" : undefined}
-        className="group/area relative flex h-[46px] w-full shrink-0 flex-col items-center justify-center gap-[3px] rounded-xl text-sidebar-foreground/75 outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:text-sidebar-foreground [@media(max-height:600px)]:h-9">
-        {current && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
-        <span className="relative transition-transform group-active/area:scale-90">
-          <Icon className="size-[18px]" strokeWidth={current ? 2.1 : 1.75} />
-          {count ? <span data-passing className="absolute -top-1.5 left-3 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-coral px-[3.5px] text-[9.5px] leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
-            : running[area] && <span data-passing role="img" aria-label="Working" className="work-pulse absolute -top-0.5 -right-1 size-[7px] rounded-full bg-blue shadow-[0_0_0_1.5px_var(--background)]" />}
-        </span>
-        <span className={cn("relative text-[10.5px] leading-3 [@media(max-height:600px)]:hidden", current ? "font-semibold" : "font-medium")}>{label}</span>
-      </button>
-    )
-    return key ? <Tooltip key={area}><TooltipTrigger asChild><span className="contents"><AreaMenu area={area}>{node}</AreaMenu></span></TooltipTrigger><TooltipContent side="right">{label}  ⌘{key}</TooltipContent></Tooltip> : node
-  }
+  const button = (info: AreaInfo, at?: number) => <AreaButton key={info.area} {...{ info, at, route }} current={place.area === info.area} count={unread[info.area]} running={running[info.area]} />
   return (
     <nav aria-label="Areas" className="flex shrink-0 flex-col gap-0.5 px-2 pb-3" style={{ width: RAIL }}>
       {shown.map((a, i) => button(a, i + 1))}

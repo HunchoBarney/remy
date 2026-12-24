@@ -92,6 +92,23 @@ it("asks which dates a repeating event's answer is for, and marks only those", a
   expect(statuses()).toEqual(["no", "no", "pending"])
 })
 
+it("takes a new answer straight after the last one, but not the second half of a double press as an invite leaves", async () => {
+  const { press, sent, receive } = home([on(board, { status: "pending" })])
+  await press("Yes")
+  await receive({ type: "event.answered", id: sent()[0].id, event: board, answer: "yes", scope: "one" })
+  now += 200
+  await press("Maybe")
+  expect(sent().map(({ answer }) => answer)).toEqual(["yes", "maybe"])
+  dispose()
+  now += 1000
+  const next = { ...invite, id: "googlecalendar:a1:p:demo", title: "Vendor demo" }
+  const list = home([], { feed: [invite, next], view: <NeedsYou full /> })
+  await list.press("Yes")
+  now += 200
+  await act(async () => [...list.el.querySelectorAll("button")].filter(({ textContent }) => textContent === "Yes").at(-1)!.click())
+  expect(list.sent()).toHaveLength(1)
+})
+
 it("keeps his old answer when a new one fails, and says when Google never confirmed one", async () => {
   const { el, press, chosen, sent, receive } = home([on(board, { status: "maybe" })])
   await press("Yes")

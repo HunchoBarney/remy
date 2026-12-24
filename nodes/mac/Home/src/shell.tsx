@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
 import { motion, useReducedMotionConfig } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { useTheme } from "next-themes"
@@ -27,7 +27,9 @@ import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
 import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { useMinute } from "@/hooks/use-minute"
 import { useClient, useRemyState } from "@/state"
+import { viewRoom } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { codeClient } from "@/bridge/code"
 import { acknowledgeNativeView, keptNavigation } from "@/bridge/native"
@@ -269,6 +271,7 @@ export function Shell({ native }: { native: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null)
   const viewSlot = useRef<HTMLDivElement>(null)
   const listened = useRef(false)
+  const slot = useCallback((el: HTMLDivElement | null) => { viewSlot.current = el; return viewRoom(el) }, [])
   const holdFocus = () => {
     if (!heading.current) return
     heading.current.tabIndex = -1
@@ -286,6 +289,7 @@ export function Shell({ native }: { native: boolean }) {
   useEffect(() => { if (!palette) setQuery("") }, [palette])
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
+  useMinute()
 
   useLayoutEffect(() => {
     sidebar.setPeek(false)
@@ -376,7 +380,7 @@ export function Shell({ native }: { native: boolean }) {
   const threads = needle && stale.feed === undefined ? feed.filter((item) => !(item.kind === "reply" && (item.app === "gmail" || item.app === "outlook"))).filter((item) =>
     matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
   ) : []
-  const openCode = () => setView("code")
+  const openCode = useCallback(() => setView("code"), [])
   const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
   const contacts = nav.find((item) => String(item.view) === "contacts")
 
@@ -413,8 +417,8 @@ export function Shell({ native }: { native: boolean }) {
         <div className="relative min-h-0 flex-1">
             <div
               key={view}
-              ref={viewSlot}
-              className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "mail" ? "overflow-hidden" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
+              ref={slot}
+              className={cn("group/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "mail" ? "overflow-hidden" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               <ViewBoundary onRetry={holdFocus} onLoaded={landFocus}>
               {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
