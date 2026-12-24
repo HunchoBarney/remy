@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { AnimatePresence } from "@/components/in-place"
 import { toast } from "sonner"
 import { MovingRow } from "@/components/moving-row"
@@ -63,9 +63,16 @@ export function useRequestCards(requests: Request[], route: Route, className = "
     setGone(false)
     setFirst(ready)
   }
+  // One that asks again takes the place of the one before it, so he never sees both.
+  const places = useRef(new Map<string, string>()).current
+  const placeOf = (r: Request) => {
+    const place = places.get(r.id) ?? (r.replaces ? places.get(r.replaces) ?? r.replaces : r.id)
+    places.set(r.id, place)
+    return place
+  }
   return gone ? null : (
     <AnimatePresence initial={first} onExitComplete={() => setGone(!requests.length)}>
-      {requests.map((r) => <MovingRow key={r.id}><div className={className}><RequestCard request={r} route={route} /></div></MovingRow>)}
+      {requests.map((r) => <MovingRow key={placeOf(r)}><div className={className}><RequestCard key={r.id} request={r} route={route} /></div></MovingRow>)}
     </AnimatePresence>
   )
 }

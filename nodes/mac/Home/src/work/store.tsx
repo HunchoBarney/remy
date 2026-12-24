@@ -90,7 +90,10 @@ function withEdits(work: Work, edits: Map<string, Edited>, dropped: Set<string>)
   const unsent = closed.filter((r) => r.unsent && !dropped.has(r.id) && !edits.has(r.id) && !closed.some((next) => follows(next, r)))
   if (!edits.size && !unsent.length) return work
   const same = (next: Request) => unsent.find((r) => follows(next, r) && wordsOf(next) === wordsOf(r))
-  const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited, before: same(r)?.closed }))
+  const open = work.requests.map((r) => {
+    const last = same(r)
+    return { ...r, edited: edits.get(r.id)?.edited, before: last?.closed, replaces: last?.id }
+  })
   const left = [...edits.values()].flatMap((kept): Request[] => {
     if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []
     const now = closed.find((r) => r.id === kept.id)

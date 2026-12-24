@@ -57,3 +57,19 @@ it("shows a list he opens as it is, and makes room for a first card that arrives
   await press("Ask")
   expect(shown()).toBeLessThan(1)
 })
+
+it("puts a card that asks again where the one before it was, never both", async () => {
+  function List({ route }: { route: Route }) {
+    const [requests, setRequests] = useState<Request[]>([{ ...asked(), id: "first" }])
+    const cards = useRequestCards(requests, route)
+    return <><button onClick={() => setRequests([{ ...asked(), id: "second", replaces: "first" }])}>Again</button><button onClick={() => setRequests([{ ...asked(), id: "third", replaces: "second" }])}>Once more</button>{cards}</>
+  }
+  const { el, press } = await show((route) => <List route={route} />)
+  const row = el.querySelector("article")!.parentElement!.parentElement!
+  for (const name of ["Again", "Once more"]) {
+    await press(name)
+    expect(el.querySelectorAll("article")).toHaveLength(1)
+    expect(el.querySelector("article")!.parentElement!.parentElement).toBe(row)
+    expect(Number(row.style.opacity)).toBe(1)
+  }
+})
