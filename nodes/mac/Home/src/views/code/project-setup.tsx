@@ -1,8 +1,7 @@
-import { useState } from "react"
 import type { CodeClient } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
-import { useActions, useFolder, useOffline } from "./parts"
+import { useActions, useDraft, useFolder, useOffline } from "./parts"
 import "./harness.css"
 
 /** The commands Remy may run for a project. Saving is his yes to exactly what is written here. */
@@ -25,8 +24,10 @@ function Fields({ client, folderId, close }: { client: CodeClient; folderId: str
   const setup = useFolder(client, folderId)?.setup
   const offline = useOffline(client)
   const actions = useActions(client)
-  const [install, setInstall] = useState(setup?.install ?? setup?.suggestedInstall ?? "")
-  const [test, setTest] = useState(setup?.test ?? setup?.suggestedTest ?? "")
+  const was = { install: setup?.install ?? setup?.suggestedInstall ?? "", test: setup?.test ?? setup?.suggestedTest ?? "" }
+  const [install, setInstall] = useDraft(client, `setup-install:${folderId}`, was.install)
+  const [test, setTest] = useDraft(client, `setup-test:${folderId}`, was.test)
+  const done = () => { setInstall(was.install); setTest(was.test); close() }
   const key = `setup:${folderId}`
   const pending = actions.pending(key)
   const field = (label: string, about: string, value: string, change: (value: string) => void, suggested: boolean) => (
@@ -42,14 +43,14 @@ function Fields({ client, folderId, close }: { client: CodeClient; folderId: str
       const saved = await actions.run(key, {
         type: "saveSetup", folderId, ...(install.trim() && { install: install.trim() }), ...(test.trim() && { test: test.trim() }),
       })
-      if (saved) close()
+      if (saved) done()
     }}>
       <DialogDescription className="sr-only">Commands Remy runs in this project’s tasks</DialogDescription>
       {field("Install", "Gets a new task ready to build and run.", install, setInstall, !setup?.install && !!install && install === setup?.suggestedInstall)}
       {field("Test", "Checks the work.", test, setTest, !setup?.test && !!test && test === setup?.suggestedTest)}
       {actions.error(key) && <p role="alert" className="wrap-anywhere text-destructive">{actions.error(key)}</p>}
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
+        <Button type="button" variant="ghost" onClick={done}>Cancel</Button>
         <Button type="submit" disabled={pending || offline}>{pending ? "Saving…" : "Save commands"}</Button>
       </div>
     </form>

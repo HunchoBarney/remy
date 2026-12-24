@@ -24,9 +24,15 @@ export const useDetail = () => useSyncExternalStore(subscribe, () => current)
 /** The mark a row and its detail card share, so the card grows out of the row and shrinks back into it. */
 export const morphId = (d: NonNullable<Detail>) => `detail-${d.kind}-${d.id}`
 
+/** The row that opens a card. A narrow window hides one of two buttons that open the same card. */
+export function morphRow(id: string) {
+  const rows = [...document.querySelectorAll<HTMLElement>(`[data-morph="${CSS.escape(id)}"]`)]
+  return rows.find((row) => row.getClientRects().length) ?? rows.at(0)
+}
+
 /** Where the row that opens a card sits on screen right now, if it's on screen. */
 export function morphSource(id: string) {
-  const el = document.querySelector(`[data-morph="${CSS.escape(id)}"]`)
+  const el = morphRow(id)
   if (!el) return null
   const r = el.getBoundingClientRect()
   return r.width && r.bottom > 0 && r.top < innerHeight ? r : null

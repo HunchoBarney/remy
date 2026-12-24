@@ -250,6 +250,25 @@ extension HarnessSessions {
         return true
     }
 
+    /// The Brain's tasks go on by themselves, so a new helper hears that he stopped them before it hears from the Brain.
+    func stopSaved(on helper: CodeHelper) async -> Bool {
+        while store.stoppedAll || !store.stopped.isEmpty {
+            let all = store.stoppedAll, threads = all ? store.stopped : Array(store.stopped.prefix(1))
+            let over: Bool
+            do { over = try await helper.stopWork(thread: all ? nil : threads[0]) } catch {
+                _ = await helper.ended()
+                return false
+            }
+            // Also without a yes it is on the helper's disk, and nothing of it goes on.
+            if all { store.heardAll() }
+            for thread in threads {
+                store.heard(thread)
+                if over, let id = byThread[thread], self.thread(id)?.status.active == true { settle(id, .stopped) }
+            }
+        }
+        return true
+    }
+
     // MARK: his words
 
     /// What he said in the turn at hand that a conversation just read doesn't have: the engine gets it only when the turn begins.

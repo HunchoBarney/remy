@@ -86,3 +86,10 @@ export function greeting(now = currentTime()) {
   if (hour < 18) return "Good afternoon"
   return "Good evening"
 }
+
+export const months = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString("en-US", { month: "long" }))
+/** A kept birthday, "1990-04-02" or "--04-02" without its year, in words. */
+export function sayBirthday(birthday = "") {
+  const [, year, month, day] = /^(\d{4}|-)-(\d\d)-(\d\d)$/.exec(birthday) ?? []
+  return month ? months[Number(month) - 1] + " " + Number(day) + (year === "-" ? "" : ", " + year) : ""
+}

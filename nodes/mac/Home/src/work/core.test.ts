@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
+import { Words } from "@/bridge/words"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import type { Entry } from "./model"
@@ -272,6 +273,22 @@ it("sends the words he changed with his yes, and keeps them when the email was a
   expect(h.error).toHaveBeenCalledWith("That was already answered.")
   expect(h.core.store.need("request", other.id).details[1].value).toBe("Hello")
   await vi.waitFor(() => expect(h.read().requests).toMatchObject([{ id: other.id, edited: "Hello Mike", closed: "Approved without your changes" }]))
+})
+
+it("keeps the words he changed when he says yes while Remy is offline", async () => {
+  const h = await open(), words = new Words("home-a")
+  await h.connect()
+  const run = h.runOf(await h.start("Answer Mike"))
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.core.change((work) => work.ask({ run: run.id, kind: "approval", title: "Reply to Mike", yes: "Send", details: [{ label: "To", value: "mike@b.example" }, { label: "Message", value: "Hello" }], mail: { edit: "Message" } } as never))
+  await vi.waitFor(() => expect(h.read().requests).toHaveLength(1))
+  const [asked] = h.read().requests, store = new WorkStore(h.source, () => {}, undefined, () => words)
+  store.edit(asked, "Hello Mike")
+  h.drop()
+  await store.run({ type: "request.answer", request: asked.id, yes: true, text: "Hello Mike" })
+  // By the next time he opens Remy it's over.
+  const later = new WorkStore({ ...h.source, read: () => ({ ...h.read(), requests: [] }) } as never, () => {}, undefined, () => new Words("home-a"))
+  expect(later.read().requests).toMatchObject([{ id: asked.id, edited: "Hello Mike" }])
 })
 
 it("starts the bot he gives an issue to, and leaves the issue alone when the bot can't start", async () => {
@@ -1389,4 +1406,87 @@ it("runs a bot now once, and keeps a deleted one only to name it", async () => {
   expect(h.read().agents.map((a) => a.id)).not.toContain(h.id)
   expect(h.read().gone).toMatchObject([{ id: h.id, name: "Scout", deleted: true }])
   expect(h.read().threads.find((t) => t.id === first!.id)).toMatchObject({ agent: h.id })
+})
+
+const PEOPLE = [CORE, "core.contacts"]
+const contactsOf = (h: Awaited<ReturnType<typeof home>>) => h.core.store.all("contact")
+const addDana = async (h: Awaited<ReturnType<typeof home>>) => (await h.store.run({ type: "contact.create", contact: { name: "Dana", company: "Acme", notes: "Met in May" }, key: crypto.randomUUID() }))!.id!
+/** Presses while the brain's answers are lost, and waits until he is told so. */
+const unheard = async <T>(h: Awaited<ReturnType<typeof home>>, press: () => Promise<T>) => {
+  h.mac.deaf = true
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  const pressed = press()
+  await vi.advanceTimersByTimeAsync(21_000)
+  vi.useRealTimers()
+  h.mac.deaf = false
+  return pressed
+}
+
+it("shows the contacts he saved only where the brain keeps them", async () => {
+  const h = await open()
+  h.elsewhere({ op: "contact.create", contact: { name: "Dana" } })
+  await h.connect()
+  expect(h.read().contacts).toBeUndefined()
+  h.drop()
+  await h.connect(PEOPLE)
+  expect(h.read().contacts).toMatchObject([{ name: "Dana" }])
+})
+
+it("adds a contact once when the first try got no answer, and says so when it is deleted since", async () => {
+  const h = await open()
+  await h.connect(PEOPLE)
+  const create = { type: "contact.create", contact: { name: "Dana" }, key: crypto.randomUUID() } as const
+  expect(await unheard(h, () => h.store.run(create))).toBeUndefined()
+  expect(h.store.failure(create)).toBeUndefined()
+  const [{ id }] = contactsOf(h)
+  expect(await h.store.run(create)).toEqual({ id })
+  expect(contactsOf(h)).toHaveLength(1)
+  h.elsewhere({ op: "contact.delete", contact: id })
+  await settle()
+  const again = { ...create }
+  expect(await h.store.run(again)).toBeUndefined()
+  expect(h.store.failure(again)).toBe("refused")
+  expect(contactsOf(h)).toHaveLength(0)
+})
+
+it("can still bring back a contact when the brain's word that it is deleted never came", async () => {
+  const h = await open()
+  await h.connect(PEOPLE)
+  const id = await addDana(h)
+  const answer = await unheard(h, () => h.store.run({ type: "contact.delete", contact: id }))
+  expect(answer?.unconfirmed).toEqual([id])
+  expect(contactsOf(h)).toHaveLength(0)
+  await h.store.run(answer!.undo!)
+  expect(contactsOf(h)).toMatchObject([{ id, name: "Dana", company: "Acme", notes: "Met in May" }])
+})
+
+it("keeps both when two devices change different fields of a contact, and writes over neither's same field", async () => {
+  const h = await open()
+  await h.connect(PEOPLE)
+  const id = await addDana(h)
+  h.hold()
+  const mine = h.store.run({ type: "contact.update", contact: id, set: { company: "Bolt" }, was: { company: "Acme" } })
+  h.elsewhere({ op: "contact.update", contact: id, set: { notes: "Moved to Oslo" } })
+  h.release()
+  expect(await mine).toBeDefined()
+  expect(contactsOf(h)).toMatchObject([{ company: "Bolt", notes: "Moved to Oslo" }])
+  h.elsewhere({ op: "contact.update", contact: id, set: { company: "Crane" } })
+  await settle()
+  expect(await h.store.run({ type: "contact.update", contact: id, set: { company: "Delta" }, was: { company: "Bolt" } })).toBeUndefined()
+  expect(contactsOf(h)).toMatchObject([{ company: "Crane" }])
+})
+
+it("never takes back another device's change with his own, even when the answer to his came late", async () => {
+  const h = await open()
+  await h.connect(PEOPLE)
+  const id = await addDana(h)
+  h.mac.deaf = true
+  const mine = h.store.run({ type: "contact.update", contact: id, set: { company: "Bolt" }, was: { company: "Acme" } })
+  await settle()
+  h.drop()
+  h.elsewhere({ op: "contact.update", contact: id, set: { company: "Crane" } })
+  await h.connect(PEOPLE)
+  const { undo } = (await mine)!
+  expect(await h.store.run(undo!)).toBeUndefined()
+  expect(contactsOf(h)).toMatchObject([{ company: "Crane" }])
 })

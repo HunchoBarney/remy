@@ -6,6 +6,7 @@ import { stepWords } from "@/lib/tool-words"
 import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { MailLoader } from "./mail-loader"
+import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
 import type { NewerMail, ReplyBase, SourceCheck, TaughtSender } from "./types"
@@ -263,7 +264,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
-  readonly mail = new MailLoader((message) => this.bridge.send(message))
+  readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   state: RemyState = initial
   private listeners = new Set<() => void>()
@@ -343,17 +344,37 @@ export class RemyClient {
   private refreshOnSignIn = false
   /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
   private key = homeKey()
+  /** What he typed and hasn't sent. Another home starts with new ones. */
+  words = new Words(this.key)
   /** The last notice about his spending limit he pressed OK on. */
   private spendingSeen: string | null = null
 
   constructor(private bridge: Bridge) {
-    this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...this.restore() }
+    this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...this.restore(), ...this.typed() }
     if (this.key) {
       try {
         const ids = JSON.parse(localStorage.getItem(`remy.hidden.${this.key}`) ?? "[]")
         if (Array.isArray(ids)) this.state.hiddenNotices = ids.filter(id => typeof id === "string")
         this.spendingSeen = localStorage.getItem(`remy.spending.${this.key}`)
       } catch {}
+    }
+  }
+
+  private typed() {
+    const kept = this.words.all<{ text: string; base?: ReplyBase }>("reply:").filter(([, { text }]) => typeof text === "string")
+    return {
+      replyEdits: Object.fromEntries(kept.map(([id, { text }]) => [id, text])),
+      replyBases: Object.fromEntries(kept.flatMap(([id, { base }]) => base ? [[id, base]] : [])),
+      composerDraft: this.words.get<string>("chat") ?? "",
+    }
+  }
+
+  /** Writes down the replies he is typing on Home as they change. */
+  private keepReplies(was: Pick<RemyState, "replyEdits" | "replyBases">) {
+    const { replyEdits, replyBases } = this.state
+    for (const id of new Set([...Object.keys(was.replyEdits), ...Object.keys(replyEdits)])) {
+      if (was.replyEdits[id] === replyEdits[id] && was.replyBases[id] === replyBases[id]) continue
+      this.words.set("reply:" + id, replyEdits[id] === undefined ? undefined : { text: replyEdits[id], base: replyBases[id] })
     }
   }
 
@@ -449,6 +470,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.words = forgetWords(this.words)
     this.cancelSignIns()
     this.holdMailUpdates()
     this.gmailUnlink = undefined
@@ -993,7 +1015,9 @@ export class RemyClient {
   }
 
   private set(patch: Partial<RemyState>) {
-    this.state = { ...this.state, ...patch }
+    const was = this.state
+    this.state = { ...was, ...patch }
+    if (was.replyEdits !== this.state.replyEdits || was.replyBases !== this.state.replyBases) this.keepReplies(was)
     if (patch.connection || patch.features || patch.apps || patch.settings || patch.mail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
     this.listeners.forEach((listener) => listener())
     this.saveTimer ??= setTimeout(() => {
@@ -1326,6 +1350,7 @@ export class RemyClient {
   setComposerDraft(composerDraft: string) {
     this.beginComposerDraftEdit()
     if (!this.state.composerDraft) this.draftCard = this.onlyCard()
+    this.words.set("chat", composerDraft || undefined)
     this.set({ composerDraft })
   }
 
@@ -1910,6 +1935,11 @@ export class RemyClient {
       }
       case "snapshot.clear":
         return
+      case "home.key":
+        if (message.key === this.words.key) return
+        this.words.keep(message.key)
+        this.mail.again()
+        return this.set(this.typed())
       case "contacts.mac":
       case "contacts.revoked":
         return this.contacts.receive(message)

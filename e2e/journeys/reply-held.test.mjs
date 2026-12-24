@@ -17,6 +17,21 @@ test("in Mail and on Home", async (t) => {
   me.page.setDefaultTimeout(15_000)
   const { outbox } = rig.services
   const replies = () => rig.services.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length
+  const reading = () => me.page.locator("[data-mail-reader]")
+  const show = async (subject) => {
+    await me.go("Mail")
+    await me.page.locator("[aria-label=Conversations] [role=listitem]").filter({ hasText: subject }).first().click()
+  }
+  const comesBackHeld = async (subject, words) => {
+    const before = outbox.length
+    await me.reopen()
+    me.page.setDefaultTimeout(15_000)
+    await show(subject)
+    await reading().getByText(/Priya Shah wrote after you opened this/).first().waitFor({ timeout: 40_000 })
+    await reading().getByText(words).first().waitFor()
+    await new Promise((done) => setTimeout(done, 15_000))
+    assert.equal(outbox.length, before, "it went by itself after the window opened again")
+  }
 
   await t.test("a reply in Mail waits with his words, shows who wrote and what, and one more press sends it", async () => {
     const HIS = "We are in, see you at seven.", NEW = "Wait, please keep PELICAN between us."
@@ -35,11 +50,28 @@ test("in Mail and on Home", async (t) => {
     await me.shot("mail-held")
     assert.deepEqual(outbox, [])
     assert.ok((await reader.innerText()).includes(HIS) || await box.inputValue() === HIS, "his words are gone")
-    await reader.getByRole("button", { name: /^Send/ }).first().click()
+    await comesBackHeld("Dinner Saturday?", HIS)
+    await me.shot("mail-held-reopened")
+    await reading().getByRole("button", { name: /^Send/ }).first().click()
     await until("the second press sent nothing", () => outbox.length, 30_000)
     await me.shot("mail-sent")
     assert.deepEqual(outbox.map(({ to, body, quoted }) => [to, body, quoted]), [["jordan.lee@gmail.com", HIS, NEW]])
     assert.equal(replies(), 1)
+  })
+
+  await t.test("a reply whose window closes right after Send comes back held, and goes on his next press", async () => {
+    outbox.length = 0
+    const HIS = "Go ahead without me.", NEW = "Sorry, make it eight."
+    await show("Dinner Saturday?")
+    await reading().getByRole("button", { name: "Reply", exact: true }).first().click()
+    await reading().locator("[data-mail-writer] textarea").fill(HIS)
+    rig.services.deliver({ from: PRIYA, subject: "Re: Dinner Saturday?", body: NEW, thread: threadOf(rig, JORDAN) })
+    await reading().locator("[data-mail-writer]").getByRole("button", { name: /^Send/ }).first().click()
+    await comesBackHeld("Dinner Saturday?", HIS)
+    await reading().getByText(NEW).first().waitFor()
+    await reading().getByRole("button", { name: /^Send/ }).first().click()
+    await until("his next press sent nothing", () => outbox.length, 30_000)
+    assert.deepEqual(outbox.map(({ body, quoted }) => [body, quoted]), [[HIS, NEW]])
   })
 
   await t.test("a reply on a Home card waits the same way, with the new message on the same card", async () => {
@@ -64,7 +96,7 @@ test("in Mail and on Home", async (t) => {
     assert.deepEqual(outbox.map(({ to, body, quoted }) => [to, body, quoted]), [["dana@acme.co", HIS, NEW]])
     await until("Dana is still waiting", async () => !(await me.page.getByRole("button", { name: /^Dana Wu: .*Contract/ }).count()))
     await me.shot("home-sent")
-    assert.equal(replies(), 2)
+    assert.equal(replies(), 3)
   })
   assert.deepEqual(me.errors, [])
 })

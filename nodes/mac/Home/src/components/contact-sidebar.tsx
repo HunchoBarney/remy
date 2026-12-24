@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react"
-import { AppWindow, BookUser, Building2, Check, ChevronDown, Clock3, Pin, UsersRound } from "lucide-react"
+import { AppWindow, BookUser, Building2, Check, ChevronDown, Clock3, Pin, Plus, SquareUserRound, UsersRound } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AppLogo } from "@/components/app-logo"
@@ -25,7 +25,7 @@ export const inScope = (scope: Scope, person: Contact, pinned: (person: Contact)
 export function groupsOf(people: Contact[], pinned: number, recent: number, apps: ConnectedApp[]): Groups {
   const companies = new Map<string, Group>()
   const sources = new Map<string, Group>()
-  const names = new Map([["mac", "Mac Contacts"], ...apps.map(app => [app.slug, app.name] as const)])
+  const names = new Map([["mac", "Mac Contacts"], ["remy", "Remy"], ...apps.map(app => [app.slug, app.name] as const)])
   for (const person of people) {
     if (person.organization) {
       const key = fold(person.organization)
@@ -48,7 +48,7 @@ export function groupsOf(people: Contact[], pinned: number, recent: number, apps
 export const labelOf = (groups: Groups, scope: Scope) => [...groups.main, ...groups.companies, ...groups.sources].find(group => group.scope === scope)?.label ?? "All"
 
 function Icon({ scope }: { scope: Scope }) {
-  const Glyph = scope === "all" ? UsersRound : scope === "recent" ? Clock3 : scope === "pinned" ? Pin : scope === "app:mac" ? BookUser : scope.startsWith("org:") ? Building2 : AppWindow
+  const Glyph = scope === "all" ? UsersRound : scope === "recent" ? Clock3 : scope === "pinned" ? Pin : scope === "app:mac" ? BookUser : scope === "app:remy" ? SquareUserRound : scope.startsWith("org:") ? Building2 : AppWindow
   if (Glyph === AppWindow) return <AppLogo src={logoOf(scope.slice(4))} name={scope.slice(4)} className="size-4 rounded-[4px]" />
   return <Glyph aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
 }
@@ -72,11 +72,12 @@ function useCompanies(groups: Groups, scope: Scope, all: boolean) {
   }, [groups, scope, all])
 }
 
-export function ContactSidebar({ groups, scope, go }: { groups: Groups; scope: Scope; go: (scope: Scope) => void }) {
+export function ContactSidebar({ groups, scope, go, make }: { groups: Groups; scope: Scope; go: (scope: Scope) => void; make?: () => void }) {
   const [all, setAll] = useState(false)
   const companies = useCompanies(groups, scope, all)
   const head = "mt-4 mb-1 px-2.5 text-meta font-medium text-muted-foreground"
-  return (
+  return (<>
+    {make && <Button variant="pill" title="New contact (⌘N)" data-morph="contact-new" className="mb-2 w-full shrink-0 rounded-full" onClick={make}><Plus /> New contact</Button>}
     <nav aria-label="Contact groups" className="flex min-h-0 flex-col gap-px overflow-y-auto pb-4 [scrollbar-width:none]">
       {groups.main.map(group => <Entry key={group.scope} group={group} active={group.scope === scope} go={go} />)}
       {companies.length > 0 && <h3 className={head}>Companies</h3>}
@@ -85,7 +86,7 @@ export function ContactSidebar({ groups, scope, go }: { groups: Groups; scope: S
       {groups.sources.length > 0 && <h3 className={head}>Sources</h3>}
       {groups.sources.map(group => <Entry key={group.scope} group={group} active={group.scope === scope} go={go} />)}
     </nav>
-  )
+  </>)
 }
 
 /** The same groups as a menu, where there is no room for the sidebar. */
