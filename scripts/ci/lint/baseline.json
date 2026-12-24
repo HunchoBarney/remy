@@ -97,7 +97,7 @@
     "nodes/mac/Home/src/hooks/use-month-event-resize.ts useMonthEventResize": 167,
     "nodes/mac/Home/src/lib/event-utils.ts calculateMonthCellLayout": 168,
     "nodes/mac/Home/src/lib/recurrence.ts getSeriesEditChanges": 237,
-    "nodes/mac/Home/src/next/ask.tsx Ask": 197,
+    "nodes/mac/Home/src/next/ask.tsx Ask": 202,
     "nodes/mac/Home/src/next/code/issue-card.tsx IssueCard": 151,
     "nodes/mac/Home/src/next/shell.tsx NextShell": 174,
     "nodes/mac/Home/src/shell.tsx Shell": 299,
@@ -125,7 +125,7 @@
     },
     "home": {
       "await-thenable": 1,
-      "exhaustive-deps": 27,
+      "exhaustive-deps": 26,
       "linter-off": 17,
       "no-cycle": 2,
       "no-empty": 12,

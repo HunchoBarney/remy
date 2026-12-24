@@ -229,7 +229,7 @@ function NoteResults({ query, select }: { query: string; select: (id: string) =>
   </PaletteGroup>
 }
 
-export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
+export function Shell({ native }: { native: boolean }) {
   const client = useClient()
   const { learning, link, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
   const nav = useNav()
@@ -417,7 +417,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               className={cn("group/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "mail" ? "overflow-hidden" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               <ViewBoundary onRetry={holdFocus} onLoaded={landFocus}>
-              {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
+              {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Suspense><Tasks /></Suspense>}
               {view === "inbox" && <Suspense><InboxView onChat={() => setView("chat")} /></Suspense>}

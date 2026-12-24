@@ -70,6 +70,7 @@ A Mac that says `appOnly: true` gets no device tools. It may offer `app-only.too
 
 - `image` is a base64 PNG with no `data:` prefix.
 - `github.*` messages, offered to the owner's Mac while the Remy GitHub App is on, are in [github-app.md](github-app.md).
+- `whoop.*` messages, offered to the owner's Mac while his WHOOP connection is on, are in [whoop.md](whoop.md).
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
 - A call times out after 30 s, or 5 minutes after its first `asking`. Later `asking` messages for the same call don't extend it again.
 
