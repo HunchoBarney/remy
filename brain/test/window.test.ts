@@ -6379,7 +6379,8 @@ test("an invite retains its source calendar when another calendar in the same ac
 
 /** A home with one unanswered invite, and what Remy sent Google about it. */
 async function invited(t: { after: (done: () => void) => void }, given: { start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
-  const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
+  const now = Date.now();
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
   const event = { summary: "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
   const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; hold?: Promise<void>; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
   const provider = homeReadProvider(async (tool, args) => {
@@ -6399,7 +6400,7 @@ async function invited(t: { after: (done: () => void) => void }, given: { start?
     google.read?.();
     if (google.full && writes.length) return done({ items: [], nextPageToken: "more" });
     const guests = Array.from({ length: 60 }, (_, n) => ({ email: `guest${n}@example.test`, responseStatus: "accepted" }));
-    return done({ items: [{ id: "board", status: "confirmed", summary: event.summary, created: new Date(Date.now() - DAY).toISOString(), start: event.start, end: event.end, organizer: event.organizer,
+    return done({ items: [{ id: "board", status: "confirmed", summary: event.summary, created: new Date(now - DAY).toISOString(), start: event.start, end: event.end, organizer: event.organizer,
       attendees: [...guests, { email: "me@example.test", self: true, responseStatus: event.status }] }] });
   });
   t.after(provider.restore);
