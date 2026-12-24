@@ -124,7 +124,7 @@ export function AddTimeZoneButton() {
           aria-label="Add time zone"
           title="Add time zone"
           className={cn(
-            "absolute top-[7px] left-1.5 z-10 flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground",
+            "absolute top-[7px] left-0.5 z-10 flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground",
             open && "bg-accent text-foreground",
           )}
         >
