@@ -432,10 +432,22 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
   });
 
   const CLOSED = "Remy closed while this was running.";
+  const SAID = "fixture simple ok";
+  /** Codex has written some of its message, and that was a moment ago. */
+  const writes = async (mac) => {
+    await mac.helper.event("turn.delta");
+    await sleep(400);
+  };
+  /** He has what there was of it, once. */
+  const kept = (mac, thread) => {
+    const [text, ...more] = mac.said(thread);
+    assert.deepEqual(more, []);
+    assert.ok(text && text !== SAID && SAID.startsWith(text), `${text}`);
+  };
   const WHILE = {
     "a command runs": { text: LONG },
-    "Codex writes": { text: SIMPLE, env: { FAKE_CODEX_DELTA_MS: "700" }, until: (mac) => mac.helper.event("turn.delta") },
-    "Codex writes, by a power cut": { text: SIMPLE, env: { FAKE_CODEX_DELTA_MS: "700" }, until: (mac) => mac.helper.event("turn.delta"), cut: true },
+    "Codex writes": { text: SIMPLE, env: { FAKE_CODEX_DELTA_MS: "700" }, until: writes },
+    "Codex writes, by a power cut": { text: SIMPLE, env: { FAKE_CODEX_DELTA_MS: "700" }, until: writes, cut: true },
   };
   for (const [what, { text, env, until, cut }] of Object.entries(WHILE)) {
     test(`a run stays stopped when Remy closes while ${what}, says so, and goes on only once he says so`, async () => {
@@ -448,6 +460,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
       await mac.start();
       const { state, reason, cut: resumes } = await core.ended(mac.first(thread));
       assert.deepEqual({ state, reason, resumes }, { state: "stopped", reason: CLOSED, resumes: true });
+      if (until) kept(mac, thread);
       await steady(() => mac.given().length);
       assert.equal(mac.given().length, 1);
       mac.send(thread, "[replay:simple] Go on.");
@@ -458,6 +471,32 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
       assert.equal((await mac.tasks()).length, 1);
     });
   }
+
+  test("the Brain gets a reply while Codex writes it, and he keeps what there was after his Stop or when the helper dies", async () => {
+    const mac = await setUp({ env: { FAKE_CODEX_DELTA_MS: "700" } });
+    const { core } = mac;
+    const whole = mac.thread(SIMPLE);
+    await core.ended(mac.first(whole));
+    const parts = core.heard.filter(({ type, run }) => type === "runner.live" && run === mac.first(whole));
+    assert.ok(parts.length > 1, "it came in parts");
+    assert.ok(SAID.startsWith(parts.reduce((had, { from, text }) => had.slice(0, from) + text, "")));
+    assert.deepEqual(mac.said(whole), [SAID]);
+
+    const stops = mac.thread(`${SIMPLE} Again.`);
+    const begun = (thread) => core.wait("it is being written", () => core.heard.some(({ type, run }) => type === "runner.live" && run === mac.first(thread)));
+    await begun(stops);
+    core.change({ op: "run.stop", run: mac.first(stops) });
+    assert.equal((await core.ended(mac.first(stops))).state, "stopped");
+    kept(mac, stops);
+
+    const dies = mac.thread(`${SIMPLE} More.`);
+    await begun(dies);
+    await sleep(400);
+    await mac.kill();
+    await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` });
+    await later("Codex goes on with it", () => mac.begun().some((text) => text.endsWith("Go on.")));
+    kept(mac, dies);
+  });
 
   test("a run that waits to go on after its helper died stays stopped once Remy closes too", async () => {
     const mac = await setUp();

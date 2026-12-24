@@ -5073,6 +5073,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const ms = Date.now() - started;
     if (ms > 100) console.warn(JSON.stringify({ event: "core_slow", type: message.type, ms }));
     ws.send(JSON.stringify(reply));
+    if (message.type === "core.watch" && reply.type === "core") for (const live of this.core().written(message.logs)) ws.send(JSON.stringify({ type: "core.live", ...live }));
     if (message.type === "core.get" && reply.type === "core" && (message.query.op === "open" || message.query.op === "sync")) {
       for (const live of this.core().agents!.doing()) ws.send(JSON.stringify({ type: "core.live", ...live }));
     }

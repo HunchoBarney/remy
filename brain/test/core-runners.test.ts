@@ -21,7 +21,7 @@ function pair(standIn = new RunnerStandIn(), clock?: () => number, body?: Body) 
   };
   const wire: (() => void)[] = [];
   let up = false, connection = 0;
-  const heard: CoreOutbound[] = [];
+  const heard: CoreOutbound[] = [], logs: string[] = [];
   const devices = {
     online: () => (up ? [MAC] : []),
     send: (_: string, message: RunnerOutbound) => {
@@ -31,9 +31,9 @@ function pair(standIn = new RunnerStandIn(), clock?: () => number, body?: Body) 
       return true;
     },
   };
-  const make = () => new Core(sql, transaction, () => [{ logs: [], send: (message) => void heard.push(message) }], devices, clock, body);
+  const make = () => new Core(sql, transaction, () => [{ logs, send: (message) => void heard.push(message) }], devices, clock, body);
   const it = {
-    core: make(), mac: standIn, heard, wire,
+    core: make(), mac: standIn, heard, logs, wire,
     connect() {
       up = true;
       const on = ++connection;
@@ -1623,4 +1623,69 @@ test("words that cross with the news that the Mac's closing cut a run off carry 
   it.run();
   assert.equal(it.object("run", run).state, "stopped");
   assert.deepEqual(standIn.started.map(({ text }) => text).slice(1), ["Use tabs"]);
+});
+
+/** A window's copy of the message each run is writing, as docs/core-protocol.md says to keep it. */
+const shown = (it: Pair, run: string) => it.heard.reduce<string | undefined>((had, message) => {
+  if (message.type === "core.live" && message.run === run && message.text !== undefined) {
+    const at = message.from ?? had?.length ?? 0;
+    return at > (had?.length ?? 0) ? had : (had ?? "").slice(0, at) + message.text;
+  }
+  return message.type === "core.changed" && message.events.some((event) => event.run === run && event.body.type === "message" && event.body.from !== "me") ? undefined : had;
+}, undefined);
+const live = (it: Pair, run: string, from: number, text: string) => { it.mac.link!({ type: "runner.live", run, from, text }); it.run(); };
+
+test("a window sees a message as it is written, and one that opens halfway gets it from its beginning", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  live(it, run, 0, "It’s in ");
+  assert.equal(it.heard.some(({ type }) => type === "core.live"), false, "nobody shows it yet");
+  it.logs.push(thread);
+  assert.deepEqual(it.core.written([thread]), [{ log: thread, run, text: "It’s in ", from: 0 }]);
+  assert.deepEqual(it.core.written(["thr_other"]), []);
+  for (const one of it.core.written(it.logs)) it.heard.push({ type: "core.live", ...one });
+  live(it, run, 8, "the login");
+  assert.equal(shown(it, run), "It’s in the login");
+  it.change({ op: "thread.send", thread, text: "Hurry" });
+  live(it, run, 17, " form");
+  assert.equal(shown(it, run), "It’s in the login form", "his own words don't end it");
+  const before = it.heard.length;
+  live(it, run, 0, "It’s in the login form");
+  assert.equal(it.heard.length, before, "a device that says it all again changes nothing");
+  live(it, run, 40, "never");
+  assert.equal(shown(it, run), "It’s in the login form", "a part with a gap before it isn't shown");
+  it.mac.report(run, { type: "message", text: "It’s in the login form." });
+  live(it, run, 0, "Now ");
+  assert.equal(shown(it, run), "Now ", "the next message shows after the last one ended, however soon it begins");
+  live(it, run, 0, "");
+  assert.equal(shown(it, run), "");
+  live(it, run, 0, "Done");
+  it.mac.report(run, { type: "message", text: "Done." }, { type: "state", state: "done" });
+  it.run();
+  assert.deepEqual(it.core.written([thread]), []);
+  assert.deepEqual(it.log(thread).flatMap((body) => (body.type === "message" && body.from === "agent" ? [body.text] : [])), ["It’s in the login form.", "Done."]);
+  assert.equal(it.core.store.sql.exec("SELECT count(*) AS n FROM core_events WHERE body LIKE '%It’s in the login form%'").toArray()[0].n, 1, "what is being written is never stored");
+});
+
+test("a Brain that restarts shows a message again once the Mac says all of it", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.logs.push(thread);
+  live(it, run, 0, "It’s in ");
+  it.restart();
+  live(it, run, 8, "the login");
+  assert.deepEqual(it.core.written([thread]), []);
+  live(it, run, 0, "It’s in the login");
+  assert.equal(it.core.written([thread])[0].text, "It’s in the login");
+});
+
+test("what a run had written stays when its Mac is removed or no longer has it", () => {
+  for (const gone of [(it: Pair) => it.core.runners.removed(MAC), (it: Pair) => { it.drop(); it.mac.runs.clear(); it.connect(); it.run(); }]) {
+    const it = online();
+    const { thread, run } = start(it);
+    live(it, run, 0, "It’s in the login");
+    gone(it);
+    assert.equal(it.object("run", run).state, "failed");
+    assert.deepEqual(it.log(thread).slice(-2).map((body) => (body.type === "message" ? body.text : body.type)), ["It’s in the login", "run"]);
+  }
 });

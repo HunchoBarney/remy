@@ -40,7 +40,7 @@ Any of them can answer `error {id, error, code, current?}`. `error` is a sentenc
 The brain also sends, with no `id`:
 
 - `core.changed {revision, changes, events}` to every client after any change. Objects always arrive. Events arrive only for the logs a window watches. Changes within 50 ms of each other travel in one frame, with the newest copy of each object.
-- `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`. A run whose thread a window watches goes first, as Chat does.
+- `core.live {log, run, step?, text?, from?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. `from` is where in that message they begin: whatever a window had from there on goes, and a part that begins after what it has is passed over. Without `from` they go at the end. After `core.watch` a window gets all there is of each message being written in those logs, so one that opens halfway misses nothing. His own `message` ends none. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`. A run whose thread a window watches goes first, as Chat does.
 
 **Notifications.** A device that also lists `core.alerts.v1` gets `core.alerts {open: [{id, thread?, agent?, text, at}]}` when it connects and each time a request is made, answered, withdrawn or expires. It is always everything that waits for him, and may be empty.
 
@@ -115,7 +115,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 | `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
 | `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run. `waiting {reason?}` says what a queued run waits for there. A `stopped` with `cut: true` was cut off because the device closed: it stays stopped until he goes on with it |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
-| `runner.live {run, step?, text?}` | The current step or streaming words. Never stored |
+| `runner.live {run, step?, text?, from?}` | The current step, or words of the message being written and where in it they begin. The brain never stores them, so the device sends all of that message again after `runner.ready`. Only what the agent says to him: never a file, a diff or what a command printed |
 | `runner.part {fetch, text?, next?, error?}` | The answer to `runner.fetch` |
 
 | Brain sends | Meaning |
@@ -131,12 +131,13 @@ What a runner must do:
 1. **Save before sending.** Save a command's id before accepting it and a report before sending it. Give a command seen before the same answer again, and do nothing, also when its run has ended since.
 2. **After `runner.ready`, in this order:** drop reports up to `acked`, accept each of `commands`, send each unanswered `runner.begin`, then the reports that are left. Send no report before `runner.ready`.
 3. **List honestly.** An active run the brain knows and `runs` leaves out ends as failed. An active run the brain doesn't want gets a `stop`.
-4. **Stop completely.** Report `stopped` only when the run's processes are gone. For a run it never heard of, report `stopped` and refuse that run from then on.
-5. **Refuse late messages.** Accept a `message` for a run that ended with an `error`. The brain then starts a new run with it, unless the message has an `instruction`: that was for this run only.
-6. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
+4. **Keep what was written.** When a run ends while its agent writes, for whatever reason, report what there is of that message as `text` before the state. Save it as it grows, so a device that lost its power still has it.
+5. **Stop completely.** Report `stopped` only when the run's processes are gone. For a run it never heard of, report `stopped` and refuse that run from then on.
+6. **Refuse late messages.** Accept a `message` for a run that ended with an `error`. The brain then starts a new run with it, unless the message has an `instruction`: that was for this run only.
+7. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
 
-7. **Merge only what he agreed to.** `merge` is a run that asks first. His yes is for the commit in `details`: when the pull request has another one by then, or is worse than he was told, report `failed` with the reason, and don't ask again. Send a merge once: if its answer gets lost, only look whether it is merged, and say so when that can't be known. `merge` comes again only while the Brain has no report of that run; a runner that lost one it had reported on doesn't get it back, and the run fails.
-8. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed.
+8. **Merge only what he agreed to.** `merge` is a run that asks first. His yes is for the commit in `details`: when the pull request has another one by then, or is worse than he was told, report `failed` with the reason, and don't ask again. Send a merge once: if its answer gets lost, only look whether it is merged, and say so when that can't be known. `merge` comes again only while the Brain has no report of that run; a runner that lost one it had reported on doesn't get it back, and the run fails.
+9. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed.
 
 What the brain does:
 

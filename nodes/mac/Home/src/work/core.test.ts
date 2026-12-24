@@ -37,7 +37,8 @@ interface Core {
   store: Store
   change<T>(run: (work: Work) => T): { value: T; changes: CoreChange[] }
   handle(message: unknown, from: string): CoreOutbound
-  live(step: { log: string; run: string; step?: string; text?: string }): void
+  live(step: { log: string; run: string; step?: string; text?: string; from?: number }): void
+  written(logs: string[]): object[]
 }
 const [load] = Object.values(import.meta.glob<{ Core: new (...args: unknown[]) => Core }>("../../../../../brain/src/core/core.ts"))
 
@@ -70,6 +71,7 @@ async function home() {
         const reply = core.handle(message, "mac")
         if (message.type === "core.watch") window.logs = message.logs
         if (!mac.deaf) queueMicrotask(() => push(reply))
+        if (message.type === "core.watch") for (const live of core.written(message.logs)) queueMicrotask(() => push({ type: "core.live", ...live }))
       }
       if (held) held.push(deliver)
       else deliver()
@@ -134,6 +136,46 @@ it("follows a conversation from his words through the work to the answer", async
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Find the lease", "2 steps", "It’s in Dana’s email from Monday."]))
   expect(h.source.entries(id)![1]).toMatchObject({ items: [{ text: "Searched Gmail", output: "4 found" }, { text: "Read 2 emails" }] })
   expect(h.read().threads[0]).toMatchObject({ state: "done", step: undefined, started_at: undefined })
+})
+
+it("shows a reply while it is written: whole when he opens it halfway, once, and past his own words", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login")
+  const run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const write = (from: number, text: string) => h.core.live({ log: id, run: run.id, from, text })
+  const shows = (...texts: string[]) => vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(texts))
+  write(0, "It’s in ")
+  let leave = h.source.open(id)
+  await shows("Fix the login", "It’s in ")
+  write(8, "the form")
+  h.core.change((work) => work.say(id, "Hurry", "me", run))
+  await shows("Fix the login", "Hurry", "It’s in the form")
+  write(16, ".")
+  await shows("Fix the login", "Hurry", "It’s in the form.")
+
+  leave()
+  await settle()
+  h.core.change((work) => work.say(id, "It’s in the form.", "agent", run))
+  await settle()
+  leave = h.source.open(id)
+  await settle()
+  await shows("Fix the login", "Hurry", "It’s in the form.")
+
+  write(0, "Now ")
+  await shows("Fix the login", "Hurry", "It’s in the form.", "Now ")
+  h.drop()
+  write(4, "it ")
+  await h.connect()
+  await shows("Fix the login", "Hurry", "It’s in the form.", "Now it ")
+  write(7, "works")
+  await shows("Fix the login", "Hurry", "It’s in the form.", "Now it works")
+  write(4, "all works")
+  await shows("Fix the login", "Hurry", "It’s in the form.", "Now all works")
+  h.core.change((work) => { work.say(id, "Now it works.", "agent", run); work.moveRun(run.id, "stopped") })
+  await shows("Fix the login", "Hurry", "It’s in the form.", "Now it works.", "Stopped")
+  leave()
 })
 
 it("loads an issue's own finished work, however far down his conversations it is", async () => {

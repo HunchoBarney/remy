@@ -11,7 +11,7 @@ import { Children } from "../src/harness/children.ts";
 import { ProtocolError } from "../src/protocol.ts";
 
 const cleanup = [];
-after(() => cleanup.forEach((run) => run()));
+after(() => cleanup.reverse().forEach((run) => run()));
 
 const folder = () => {
   const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-core-publish-"));
@@ -503,4 +503,91 @@ test("a run whose agents were cut off is stopped, not done", async () => {
 test("what Codex says about its limit is shown without the engine's own line", () => {
   assert.equal(failedOf("failed", "The provider rate-limited the request and the retry timed out.\nToo many requests. Try again in 20 minutes.", undefined), "Too many requests. Try again in 20 minutes.");
   assert.match(failedOf("failed", "Provider turn failed.", undefined), /^Codex stopped unexpectedly/);
+});
+
+/** A run that works, and what the Brain was sent of the message its agent is writing. */
+const writing = async (root) => {
+  const run = asking(root);
+  await run.ready();
+  Object.assign(run.at, { active: true, sent: true });
+  run.core.launched("task");
+  run.write = (id, text) => run.core.heard("task", "turn.delta", { turnId: "one", id, text });
+  run.live = () => run.sent.filter(({ type }) => type === "runner.live").map(({ from, text }) => [from, text]);
+  run.texts = () => run.told("text").map(({ text }) => text);
+  return run;
+};
+const pause = () => new Promise((done) => setTimeout(done, 400));
+
+test("the Brain gets a message while it is written, a few words at once and each saying where it belongs", async () => {
+  const run = await writing();
+  for (const word of ["It’s ", "in ", "the "]) run.write("m1", word);
+  assert.deepEqual(run.live(), []);
+  await pause();
+  assert.deepEqual(run.live(), [[0, "It’s in the "]]);
+  run.write("m1", "login");
+  await pause();
+  assert.deepEqual(run.live().slice(1), [[12, "login"]]);
+
+  run.core.disconnect();
+  run.write("m1", " form");
+  await pause();
+  assert.equal(run.live().length, 2, "nothing goes out while the link is gone");
+  run.connect();
+  await run.ready();
+  assert.deepEqual(run.live().slice(2), [[0, "It’s in the login form"]], "after that the Brain gets all of it");
+
+  run.core.spoke("task", "m1", "It’s in the login form.");
+  run.write("m1", ".");
+  await pause();
+  assert.equal(run.live().length, 3, "a finished one is told whole, and only once");
+  run.write("m2", "Never");
+  await pause();
+  run.core.spoke("task", "m2", "");
+  assert.deepEqual(run.live().slice(3), [[0, "Never"], [0, ""]], "one that Codex takes back goes");
+  assert.deepEqual(run.texts(), ["It’s in the login form."]);
+
+  const long = `${"a".repeat(15_999)}😀${"b".repeat(60_000)}`;
+  run.write("m3", long);
+  await pause();
+  const parts = run.live().slice(5);
+  assert.ok(parts.every(([, text]) => text.length <= 16_000 && text.isWellFormed()));
+  assert.equal(parts.map(([, text]) => text).join(""), long.slice(0, 64_000));
+  assert.deepEqual(parts.map(([from]) => from), parts.map((_, at) => parts.slice(0, at).reduce((sum, [, text]) => sum + text.length, 0)));
+});
+
+test("only what the agent says to him is shown while it is written, never a file, a diff or what a command printed", async () => {
+  const run = await writing();
+  const secret = "SECRET=1";
+  const heard = (event, params) => run.core.heard("task", event, { turnId: "one", ...params });
+  heard("turn.output", { id: "c1:output", text: secret });
+  heard("turn.diff", { text: secret });
+  heard("turn.correction", { id: "m1", text: secret });
+  run.write("m1", "Done");
+  await pause();
+  assert.deepEqual(run.live(), [[0, "Done"]]);
+  assert.doesNotMatch(JSON.stringify([run.sent, run.saved()]), /SECRET/);
+});
+
+test("what the agent had written of a message stays, whatever ends it", async () => {
+  const finished = (outcome) => (run) => run.core.heard("task", "turn.finished", { turnId: "one", outcome });
+  const ways = { "his Stop": (run) => run.gets(stop), "a Stop of its turn": finished("stopped"), "Codex dying": finished("crashed"), "a failure": finished("failed") };
+  for (const [what, end] of Object.entries(ways)) {
+    const run = await writing();
+    run.write("m1", "It’s in the ");
+    run.write("m2", " ");
+    await end(run);
+    run.core.spoke("task", "m1", "It’s in the login");
+    await tick();
+    assert.deepEqual(run.texts(), ["It’s in the "], what);
+    assert.equal(run.saved().writing, undefined, what);
+  }
+
+  const killed = await writing();
+  killed.write("m1", "It’s in the ");
+  await pause();
+  killed.write("m1", "login");
+  assert.deepEqual(killed.saved().writing, [{ id: "m1", text: "It’s in the " }]);
+  const next = await writing(killed.root);
+  assert.deepEqual(next.texts(), ["It’s in the "], "and the next helper tells it when this one is killed");
+  assert.equal((await writing(killed.root)).texts().length, 1);
 });

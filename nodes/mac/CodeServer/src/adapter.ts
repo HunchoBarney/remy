@@ -11,7 +11,8 @@ import {
 } from "@t3tools/contracts";
 import { join } from "node:path";
 import type { Options } from "./args.ts";
-import { CoreRuns, taskName, type Host, type Pull } from "./core/runs.ts";
+import type { Pull } from "./core/journal.ts";
+import { CoreRuns, taskName, type Host } from "./core/runs.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";
