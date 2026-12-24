@@ -189,6 +189,16 @@ struct HomeLinkTests {
         #expect(!home.isTyped("phone-1"))
     }
 
+    @Test func whoopMessagesReachTheBrain() {
+        var forwarded: [[String: Any]] = []
+        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), forward: { message, _ in forwarded.append(message) },
+                            defaults: defaults)
+        let types = ["whoop.status", "whoop.connect", "whoop.disconnect", "whoop.day"]
+        for type in types { home.window.onMessage?(["type": type, "id": "whoop-1", "removed": true]) }
+        #expect(forwarded.compactMap { $0["type"] as? String } == types)
+        #expect(forwarded.allSatisfy { $0["removed"] as? Bool == true })
+    }
+
     @Test func clearsTheMailOfferMarkerWhenItCannotComplete() throws {
         var failed: (() -> Void)?
         let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent()))) { _, onFailure in failed = onFailure }

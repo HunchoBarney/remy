@@ -11,7 +11,8 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { AppLogo } from "@/components/app-logo"
 import { RemyMark } from "@/components/remy-mark"
 import { Switch } from "@/components/ui/switch"
-import { AppBrowser, type PersonalApp } from "@/components/app-browser"
+import { AppBrowser } from "@/components/app-browser"
+import { useWhoopApp } from "@/components/whoop"
 import { AppConnections, taughtIn } from "@/components/connection-notice"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
@@ -275,10 +276,11 @@ function Permissions() {
   )
 }
 
-function Apps({ personal, addedAbove }: { personal?: PersonalApp; /** The list above has the button for adding an app. */ addedAbove?: boolean }) {
+function Apps({ addedAbove }: { /** The list above has the button for adding an app. */ addedAbove?: boolean }) {
   const client = useClient()
   const { apps, mutes, taught, connection } = useRemyState()
   const lessons = taughtIn(taught, apps)
+  const personal = useWhoopApp()
   const [adding, setAdding] = useState(false)
   return (
     <>
@@ -555,7 +557,7 @@ function About() {
   )
 }
 
-export function SettingsView({ go, section, personal, apps, glance }: { go?: (view: View) => void; section?: SettingsSection; personal?: PersonalApp; /** Shown above the app list: every account once, and which bots may use it. */ apps?: ReactNode; /** Shown on Account: how the home stands. With it, Settings uses a wide window. */ glance?: (pick: (section: SettingsSection) => void) => ReactNode }) {
+export function SettingsView({ go, section, apps, glance }: { go?: (view: View) => void; section?: SettingsSection; /** Shown above the app list: every account once, and which bots may use it. */ apps?: ReactNode; /** Shown on Account: how the home stands. With it, Settings uses a wide window. */ glance?: (pick: (section: SettingsSection) => void) => ReactNode }) {
   const client = useClient()
   const { settings, errors, features, appOnly } = useRemyState()
   const [selected, setCurrent] = useState<SettingsSection>(section ?? "account")
@@ -607,7 +609,7 @@ export function SettingsView({ go, section, personal, apps, glance }: { go?: (vi
           </header>
           <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
           {errors.settings && <div className="h-4" />}
-          {current === "apps" ? <div className={cn(apps && "@[940px]:grid @[940px]:grid-cols-2 @[940px]:items-start @[940px]:gap-6")}>{apps && <div className="mb-6 @[940px]:mt-8">{apps}</div>}<div className="min-w-0"><Apps personal={personal} addedAbove={!!apps} /></div></div> : !settings ? (
+          {current === "apps" ? <div className={cn(apps && "@[940px]:grid @[940px]:grid-cols-2 @[940px]:items-start @[940px]:gap-6")}>{apps && <div className="mb-6 @[940px]:mt-8">{apps}</div>}<div className="min-w-0"><Apps addedAbove={!!apps} /></div></div> : !settings ? (
             <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[16px]" />)}</div>
           ) : (
             <div className={cn(glance && (halves.has(current) ? "@[940px]:columns-2 @[940px]:gap-6 [&>*]:break-inside-avoid" : "max-w-[720px]"))}>

@@ -16,6 +16,7 @@ import { later } from "@/components/later"
 import { needsEmail } from "@/components/needs-you"
 import { HomeStream } from "./home-stream"
 import { WeatherChip } from "@/components/weather"
+import { WhoopDay } from "@/components/whoop"
 import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
 import { useMediaQuery } from "@/hooks/use-media-query"
@@ -309,6 +310,7 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
   const day = (
     <aside aria-label="Your day" className="day-column">
       {dayRight && date}
+      <WhoopDay />
       {!dayRight && <StaleLine parts={["calendar"]} />}
       <Fresh parts={["calendar"]}>
         <div className="day-next">

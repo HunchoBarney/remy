@@ -10,6 +10,7 @@ import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
 import { MailLoader } from "./mail-loader"
 import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
+import { WHOOP_FEATURE, WhoopLink } from "./whoop"
 import { toast } from "sonner"
 import type { NewerMail, ReplyBase, SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
@@ -271,6 +272,7 @@ export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
   readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
+  readonly whoop = new WhoopLink((message) => this.bridge.send(message))
   readonly invites = new InviteAnswers({
     state: () => this.state,
     set: (patch) => this.set(patch),
@@ -505,6 +507,7 @@ export class RemyClient {
     this.contacts.clear(true)
     this.mail.clear()
     this.phone.clear()
+    this.whoop.clear()
     this.mailboxes.clear()
     this.lost.clear()
     this.known.clear()
@@ -683,6 +686,10 @@ export class RemyClient {
     this.historyUpdates = new Set()
     if (this.state.loadingHistory) this.set({ loadingHistory: false })
     this.send({ type: "history.get", limit: 20 }, "load-history")
+  }
+
+  private loadWhoop() {
+    if (this.state.connection === "online" && this.state.features.includes(WHOOP_FEATURE)) this.whoop.load()
   }
 
   private loadPhone() {
@@ -1031,6 +1038,7 @@ export class RemyClient {
     this.mail.clear()
     this.mail.dispose()
     this.phone.clear()
+    this.whoop.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -1747,7 +1755,7 @@ export class RemyClient {
 
   private receive(message: Inbound) {
     if (this.mail.receive(message)) return
-    if (this.phone.receive(message)) return
+    if (this.phone.receive(message) || this.whoop.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     if (message.type === "feed" && message.checks?.some(check => check.status === "ok" && this.lost.has(check.key ?? "")) && ![...this.pending.values()].includes("load-apps")) this.loadApps()
     const gone = this.lost.size && LOST_MAIL.has(message.type) ? new Set([...this.removed, ...this.lost]) : this.removed
@@ -1930,6 +1938,7 @@ export class RemyClient {
             this.refreshTasks()
             this.refreshCalendar()
             this.loadPhone()
+            this.loadWhoop()
             this.send({ type: "weather.get" })
             this.loadDid()
           }
@@ -1943,6 +1952,7 @@ export class RemyClient {
         }
         this.cancelReads("load-devices", "device-link")
         this.phone.disconnected()
+        this.whoop.disconnected()
         this.billingPending.clear()
         for (const [slug, attempt] of Object.entries(s.connectingApps)) {
           if (attempt.phase === "opening") errors[`connect-${slug}`] = "Remy lost its connection before the sign-in page opened. Try again once it's back."
@@ -2115,6 +2125,7 @@ export class RemyClient {
         const scans = !s.features.includes("scan.connect")
         this.set({ features: list(message.types, s.features) })
         if (!s.features.includes(PHONE_FEATURE)) this.loadPhone()
+        if (!s.features.includes(WHOOP_FEATURE)) this.loadWhoop()
         if (this.state.features.includes("billing.test")) this.loadUsage()
         if (scans) this.scanStatus()
         this.loadDid()

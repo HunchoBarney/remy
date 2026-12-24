@@ -1,6 +1,7 @@
 import type { BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
 import type { MailAnswer, MailRequest } from "../../../../../brain/src/mail-contract"
 import type { MailFileIn, MailFileOut } from "@/lib/mail"
+import type { WhoopIn, WhoopOut } from "./whoop"
 export type { Bot, BotAccess, BotDraft, BotRun, BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
 
 export type Via = "voice" | "typed"
@@ -216,6 +217,7 @@ export type BrainIn =
   | { type: "did"; id?: string; items: Did[]; more?: boolean; gone?: string[] }
   | { type: "phone"; id?: string; phone: Phone }
   | { type: "phone.call"; id?: string; call: PhoneCall | PhoneCallDetail }
+  | WhoopIn
 
 export type NodeIn =
   | { type: "contacts.mac"; id: string; status: "ready"; entries: MacContact[] }
@@ -314,6 +316,7 @@ export type BrainOut =
   | { type: "phone.call.delete"; id: string; call: string }
   | { type: "phone.call.reply"; id: string; call: string; question: string; text: string }
   | { type: "phone.request.answer"; id: string; request: string; yes: boolean }
+  | WhoopOut
 
 export type NodeOut =
   | { type: "memory.remember"; id: string; text: string; session: string }

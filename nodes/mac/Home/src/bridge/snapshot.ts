@@ -20,6 +20,8 @@ export const SNAPSHOT_KEY = "remy.home.snapshot"
 export const ROOM_KEY = "remy.home.room"
 /** The new app's bar and areas as they were last drawn, for index.html to show before any code has loaded. */
 export const FRAME_KEY = "remy.home.frame"
+/** The home whose day last had WHOOP's line, for its space; never what the line said. */
+export const WHOOP_LINE_KEY = "remy.home.whoop"
 /** Older than this, a part is too old to be worth showing even as stale. */
 export const SNAPSHOT_MAX_AGE_MS = 3 * 86_400_000
 
@@ -105,7 +107,7 @@ export function writeSnapshot(snapshot: Snapshot) {
 }
 
 export function clearSnapshot() {
-  try { localStorage.removeItem(SNAPSHOT_KEY); localStorage.removeItem(ROOM_KEY); localStorage.removeItem(FRAME_KEY) } catch {}
+  try { localStorage.removeItem(SNAPSHOT_KEY); localStorage.removeItem(ROOM_KEY); localStorage.removeItem(FRAME_KEY); localStorage.removeItem(WHOOP_LINE_KEY) } catch {}
 }
 
 /** The parts this message brings fresh from the brain: a whole list, not a partial push or the Mac's half alone. */
