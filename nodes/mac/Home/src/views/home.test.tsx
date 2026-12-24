@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { CalEvent, Inbound } from "@/bridge/types"
 import { RemyProvider } from "@/state"
@@ -43,6 +43,30 @@ describe("Home's day timeline (KAR-502)", () => {
     expect(hours).toContain("11 PM")
     const flight = el.querySelector<HTMLElement>('[aria-label^="Flight to JFK"]')!
     expect(parseFloat(flight.style.top)).toBeGreaterThan(0)
+  })
+
+  it("keeps the line at now inside the hours it draws, at every hour, also on the days the clocks change", () => {
+    const zone = process.env.TZ
+    process.env.TZ = "America/Los_Angeles"
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      for (const [month, date, length] of [[11, 23, 24], [2, 8, 23], [10, 1, 25]]) {
+        const from = new Date(2026, month, date).getTime()
+        for (let minutes = 0; minutes < length * 60; minutes += 53) {
+          vi.setSystemTime(from + minutes * 60_000)
+          const now = mountDay([]).querySelector(".bg-coral")!.parentElement!, hours = now.parentElement!
+          const top = parseFloat(now.style.top), when = new Date().toString()
+          expect(top, when).toBeGreaterThanOrEqual(0)
+          expect(top + 8, when).toBeLessThanOrEqual(parseFloat(hours.style.height))
+          unmounts.splice(0).forEach((u) => u())
+        }
+      }
+      expect(timelineHours([], new Date(2026, 11, 23).getTime(), new Date(2026, 11, 23, 3, 10).getTime())).toEqual({ first: 3, last: 23 })
+    } finally {
+      vi.useRealTimers()
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
   })
 
   it("keeps a stack of all-day events to one line each in a bounded, scrolling strip", () => {

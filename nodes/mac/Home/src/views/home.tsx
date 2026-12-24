@@ -166,6 +166,8 @@ function useDay() {
 }
 
 const HOUR_PX = 44
+/** How tall the dot on the line at now is. */
+const NOW_PX = 8
 const HOUR = 3_600_000
 /** An event's block taller than this says its time under its name. */
 const TIME_PX = 34
@@ -180,12 +182,14 @@ export function inHours(event: CalEvent | undefined, { calendar, agenda }: Pick<
   return blocks.some((b) => b.kind === "event" && b.e.id === event.id && b.columns < 3)
 }
 
-/** The hours the day timeline spans: 7 AM to 11 PM, widened to the whole hour of any event that starts earlier or ends later. */
-export function timelineHours(timed: Pick<CalEvent, "start" | "end">[], dayStart: number) {
-  const hour = (ms: number) => Math.min(24, Math.max(0, (ms - dayStart) / 3_600_000))
+/** The hours the day timeline spans: 7 AM to 11 PM, widened to the whole hour of now and of any event that starts earlier or ends later. A day the clocks change has 23 or 25 of them. */
+export function timelineHours(timed: Pick<CalEvent, "start" | "end">[], dayStart: number, now?: number) {
+  const length = (new Date(dayStart).setHours(24, 0, 0, 0) - dayStart) / HOUR
+  const hour = (ms: number) => Math.min(length, Math.max(0, (ms - dayStart) / HOUR))
+  const shown = now === undefined ? timed : [...timed, { start: now, end: now }]
   return {
-    first: Math.min(7, ...timed.map((e) => Math.floor(hour(e.start)))),
-    last: Math.max(23, ...timed.map((e) => Math.ceil(hour(e.end)))),
+    first: Math.min(7, ...shown.map((e) => Math.floor(hour(e.start)))),
+    last: Math.max(23, ...shown.map((e) => Math.ceil(hour(e.end)))),
   }
 }
 
@@ -202,7 +206,7 @@ export function DayTimeline() {
   const events = timelineEvents(calendar, agenda, start.getTime(), end)
   const allDay = events.filter((e) => e.all_day)
   const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
-  const { first, last } = timelineHours(timed, start.getTime())
+  const { first, last } = timelineHours(timed, start.getTime(), now)
   const y = (ms: number) => ((ms - start.getTime()) / 3_600_000 - first) * HOUR_PX
   const blocks = dayColumns(timed)
   const [more, setMore] = useState<string | null>(null)
@@ -281,7 +285,7 @@ export function DayTimeline() {
               </PressRow>
             )
           })}
-          <div className="pointer-events-none absolute right-0 left-9 flex items-center" style={{ top: y(now) }} aria-hidden>
+          <div className="pointer-events-none absolute right-0 left-9 flex items-center" style={{ top: Math.min(y(now), (last - first) * HOUR_PX - NOW_PX) }} aria-hidden>
             <span className="size-2 -translate-x-1 rounded-full bg-coral" />
             <span className="h-[1.5px] flex-1 bg-coral" />
           </div>

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
+import { closeSync, fstatSync, openSync, readdirSync, statSync } from "node:fs"
+import { join } from "node:path"
 import { after, before, test } from "node:test"
+import { cache } from "../lib/cloud.mjs"
+import { makeWorld } from "../lib/life.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -34,6 +38,15 @@ test("quitting and opening again keeps the conversation and the sign-in", async 
   await me.reopen()
   await me.go("Chat")
   await me.sees(/Reply to Dana/)
+})
+
+test("a second rig on this checkout leaves alone the file the first may still be reading", async () => {
+  const file = join(cache, "world.mjs"), reading = openSync(file)
+  try {
+    await makeWorld()
+    assert.notEqual(statSync(file).ino, fstatSync(reading).ino)
+    assert.deepEqual(readdirSync(cache).filter((name) => /^world-/.test(name)), [])
+  } finally { closeSync(reading) }
 })
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
