@@ -1345,19 +1345,8 @@ export function getPeriodStart(
   return startOfWeek(first, { weekStartsOn });
 }
 
-/**
- * The month that fills most of a month view starting on the week of `date`:
- * the one with the most days on screen, the later of two with as many
- */
-export function getMonthShown(
-  date: Date,
-  weekStartsOn: WeekStartsOn,
-  showWeekends: boolean,
-): Date {
-  const start = startOfWeek(date, { weekStartsOn });
-  const days = Array.from({ length: MONTH_VIEW_ROWS * DAYS_PER_WEEK }, (_, i) =>
-    addDays(start, i),
-  ).filter((day) => showWeekends || !isWeekend(day));
+/** The month most of `days` are in, the later of two with as many */
+export function getMostShownMonth(days: Date[]): Date {
   const counts = new Map<number, number>();
   for (const day of days) {
     const month = startOfMonth(day).getTime();
@@ -1367,6 +1356,19 @@ export function getMonthShown(
     month[1] >= most[1] ? month : most,
   );
   return new Date(shown);
+}
+
+/** The month that fills most of a month view starting on the week of `date` */
+export function getMonthShown(
+  date: Date,
+  weekStartsOn: WeekStartsOn,
+  showWeekends: boolean,
+): Date {
+  const start = startOfWeek(date, { weekStartsOn });
+  const days = Array.from({ length: MONTH_VIEW_ROWS * DAYS_PER_WEEK }, (_, i) =>
+    addDays(start, i),
+  ).filter((day) => showWeekends || !isWeekend(day));
+  return getMostShownMonth(days);
 }
 
 /**
@@ -1435,11 +1437,9 @@ export function getVisibleRange(
 /**
  * Returns the month name, year, and week number for the visible range.
  *
- * `rangeEnd` is the last visible day, and it is what names the month. A week
- * straddling a month boundary is labeled with the later month — Notion Calendar
- * shows "October 2026" for Sep 27 - Oct 3 — rather than the month of the first
- * day, which would label that week "September". Omitting `rangeEnd` labels
- * `currentDate` alone, which is what month view wants.
+ * `month` is what names the month and year: for a week crossing into the next
+ * month, the one most of its days are in ("September 2026" for Sep 27 - Oct 3,
+ * "October 2026" for Sep 28 - Oct 4). Omitting it labels `currentDate` alone, which is what month view wants.
  *
  * The week number stays derived from `currentDate` (the week's first day).
  */
@@ -1447,9 +1447,9 @@ export function getCalendarHeaderInfo(
   currentDate: Date,
   weekStartsOn: WeekStartsOn,
   locale: Locale,
-  rangeEnd?: Date,
+  month?: Date,
 ) {
-  const labelDate = rangeEnd ?? currentDate;
+  const labelDate = month ?? currentDate;
 
   return {
     monthName: format(labelDate, "MMMM", { locale }),

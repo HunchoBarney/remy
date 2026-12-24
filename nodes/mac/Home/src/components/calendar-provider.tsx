@@ -34,6 +34,7 @@ import {
   getCalendarHeaderInfo,
   getEventChangeSummary,
   getFirstShownDay,
+  getMostShownMonth,
   getNextSlotDay,
   getNextSlotEventRange,
   getSpokenTitle,
@@ -254,10 +255,10 @@ interface AdoptedViewDateOptions {
 
 /** Days the header's month, year and week number are read from */
 interface HeaderDates {
-  /** Names the week number, and the month and year unless `headerRangeEnd` is set */
+  /** Names the week number, and the month and year unless `headerMonth` is set */
   headerDate: Date;
-  /** Last day on screen in day and week view, which names the month and year */
-  headerRangeEnd?: Date;
+  /** Month most days on screen are in, in day and week view */
+  headerMonth?: Date;
 }
 
 /**
@@ -705,6 +706,30 @@ function getMonthViewExitDate(
 }
 
 /**
+ * The first week mostly in the month that starts on `first`, so that its
+ * title names that month: January 2027's is Jan 3-9, not Dec 27-Jan 2
+ */
+function getFirstWeekOf(
+  first: Date,
+  weekStartsOn: WeekStartsOn,
+  numberOfDays: number,
+  showWeekends: boolean,
+): Date {
+  const start = getPeriodStart(
+    first,
+    "week",
+    weekStartsOn,
+    numberOfDays,
+    showWeekends,
+  );
+  const shown = getMostShownMonth(
+    getVisibleDays(start, "week", numberOfDays, showWeekends),
+  );
+  if (isSameMonth(shown, first)) return start;
+  return shiftPeriod(start, "week", 1, numberOfDays, showWeekends);
+}
+
+/**
  * Whether a view shows no day range in `visibleDays`: month view reports
  * its month instead, and year view shows a whole year
  */
@@ -713,11 +738,9 @@ function hasNoVisibleDays(view: ViewType): boolean {
 }
 
 /**
- * Days the header is labelled from. Week and day views name the month
- * after the LAST visible day, so a week crossing into the next month is
- * labelled with the later month (Notion Calendar's behavior). Month view
- * labels its own month, the agenda the month it starts in, and year view
- * its year.
+ * Days the header is labelled from. Week and day views name the month most
+ * of their days are in. Month view labels its own month, the agenda the month
+ * it starts in, and year view its year.
  */
 function getHeaderDates(
   view: ViewType,
@@ -729,23 +752,28 @@ function getHeaderDates(
   if (view === "year") return { headerDate: currentDate };
   const headerDate = visibleDays[0] ?? currentDate;
   if (view === "agenda") return { headerDate };
-  return { headerDate, headerRangeEnd: visibleDays[visibleDays.length - 1] };
+  return {
+    headerDate,
+    headerMonth: getMostShownMonth(
+      visibleDays.length > 0 ? visibleDays : [currentDate],
+    ),
+  };
 }
 
-/** Year the header names: the year of the last day on screen, else of its date */
+/** Year the header names: the year of its month, else of its date */
 function getHeaderYear(
   view: ViewType,
   currentDate: Date,
   visibleDays: Date[],
   displayMonth: Date | null,
 ): number {
-  const { headerDate, headerRangeEnd } = getHeaderDates(
+  const { headerDate, headerMonth } = getHeaderDates(
     view,
     currentDate,
     visibleDays,
     displayMonth,
   );
-  return getYear(headerRangeEnd ?? headerDate);
+  return getYear(headerMonth ?? headerDate);
 }
 
 /**
@@ -2686,11 +2714,9 @@ function CalendarStateProvider({
     ],
   );
 
-  const { headerDate, headerRangeEnd } = getHeaderDates(
-    view,
-    currentDate,
-    visibleDays,
-    displayMonth,
+  const { headerDate, headerMonth } = React.useMemo(
+    () => getHeaderDates(view, currentDate, visibleDays, displayMonth),
+    [view, currentDate, visibleDays, displayMonth],
   );
   /** Year the header names, which `switchView("year")` opens */
   const headerYear = getHeaderYear(
@@ -2740,6 +2766,14 @@ function CalendarStateProvider({
       let date = currentDate;
       if (view === "year") {
         date = getYearViewExitDate(currentDate, now);
+        if (newView === "week" && !isSameYear(currentDate, now)) {
+          date = getFirstWeekOf(
+            date,
+            weekStartsOn,
+            numberOfDays,
+            showWeekends,
+          );
+        }
       } else if (view === "month") {
         // Back to the days he came from, unless he moved to another month
         const month = displayMonth ?? currentDate;
@@ -2750,8 +2784,15 @@ function CalendarStateProvider({
             return;
           }
           date = left.date;
+        } else if (isSameMonth(month, now)) {
+          date = now;
         } else {
-          date = getMonthViewExitDate(month, now, showWeekends);
+          date = getFirstWeekOf(
+            startOfMonth(month),
+            weekStartsOn,
+            numberOfDays,
+            showWeekends,
+          );
         }
       } else if (newView === "month") {
         // The month today is in while today is on screen, else the title's
@@ -2766,7 +2807,7 @@ function CalendarStateProvider({
             numberOfDays,
             showWeekends,
           ).getTime() === currentDate.getTime();
-        date = isOnToday ? now : (headerRangeEnd ?? headerDate);
+        date = isOnToday ? now : (headerMonth ?? headerDate);
       }
       const start = getPeriodStart(
         date,
@@ -2788,7 +2829,7 @@ function CalendarStateProvider({
       currentDate,
       displayMonth,
       headerDate,
-      headerRangeEnd,
+      headerMonth,
       weekStartsOn,
       numberOfDays,
       showWeekends,
@@ -3009,7 +3050,7 @@ function CalendarStateProvider({
     monthName: headerMonthName,
     year,
     weekNumber,
-  } = getCalendarHeaderInfo(headerDate, weekStartsOn, locale, headerRangeEnd);
+  } = getCalendarHeaderInfo(headerDate, weekStartsOn, locale, headerMonth);
   // Year view's header names the year alone
   const monthName = view === "year" ? "" : headerMonthName;
 

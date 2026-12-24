@@ -13,6 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useToday } from "@/hooks/use-now";
 import { useCalendarConfig } from "@/components/calendar-provider";
+import { getMostShownMonth } from "@/lib/event-utils";
 import {
   Tooltip,
   TooltipContent,
@@ -59,16 +60,15 @@ interface MiniCalendarProps {
 
 /**
  * Month the mini calendar should display for the current navigation state.
- * Week and day views anchor to the LAST visible day, matching the header
- * (a week crossing into a new month shows the new month, like Notion
- * Calendar). Month view passes no visible days and anchors to `currentDate`.
+ * Week and day views anchor to the month most of their days are in, matching
+ * the header. Month view passes no visible days and anchors to `currentDate`.
  */
 function getAnchorMonth(
   currentDate: Date | undefined,
   visibleDays: Date[] | undefined,
 ): Date | undefined {
   if (visibleDays && visibleDays.length > 0) {
-    return visibleDays[visibleDays.length - 1];
+    return getMostShownMonth(visibleDays);
   }
   return currentDate;
 }
