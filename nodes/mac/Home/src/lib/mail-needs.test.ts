@@ -46,10 +46,11 @@ test("until Remy has read it, only what a person wrote him this week waits for a
     { ...row("nina", "Nina Park", person), labels: ["INBOX", "CATEGORY_PROMOTIONS"] },
     { ...row("plumber", "Joe Reyes", person), labels: ["INBOX", "CATEGORY_UPDATES"] },
     row("party", "Ana Ruiz", { kind: "invite", matters: true }),
+    { ...row("moved", "Nina Park", { kind: "appointment", matters: true }), subject: "Can we move our appointment?" },
   ]
   const waiting = (all: MailRow[]) => ids(all.filter((one) => unansweredAt(one, now, true)))
-  expect(waiting(rows)).toEqual(["maya", "nina", "plumber", "party"])
-  expect(waiting(rows.map((one) => ({ ...one, sort: { ...one.sort!, reply: "yes" } })))).toEqual(["maya", "sam", "dentist", "nina", "plumber", "party"])
+  expect(waiting(rows)).toEqual(["maya", "nina", "plumber", "party", "moved"])
+  expect(waiting(rows.map((one) => ({ ...one, sort: { ...one.sort!, reply: "yes" } })))).toEqual(["maya", "sam", "dentist", "nina", "plumber", "party", "moved"])
 })
 
 test("a promotion, a newsletter or a cold pitch never needs him, whatever it's said to be", () => {

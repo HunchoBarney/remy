@@ -36,13 +36,13 @@ export function verdicts(rows: HomeMailRow[] = []) {
   }))
 }
 
-/** What a person writes that may want an answer, as Home's cards have it. An "Appointment confirmed" or an invoice doesn't. */
-const LETTERS = new Set(["person", "invite"])
+/** A person's letter that may want an answer, or a question in the subject of anything else, like "Can we move our appointment?". An "Appointment confirmed" or an invoice doesn't. */
+const asks = (row: MailRow) => row.sort?.kind === "person" || row.sort?.kind === "invite" || row.subject.includes("?")
 
 /** Somebody's mail he hasn't answered. Until Remy has read it, that's what a person wrote him this week; after, only what wants an answer. */
 export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
   row.sort?.reply === "yes" ? !quiet(row)
-  : row.sort?.reply === undefined && important(row) && LETTERS.has(row.sort!.kind) && row.at > now - WEEK && (fallback || fallbackReady(rowKey(row), now))
+  : row.sort?.reply === undefined && important(row) && asks(row) && row.at > now - WEEK && (fallback || fallbackReady(rowKey(row), now))
 
 export const unanswered = (row: MailRow) => unansweredAt(row)
 
