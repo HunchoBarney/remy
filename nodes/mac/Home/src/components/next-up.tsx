@@ -106,8 +106,9 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
   // What was checked since Remy opened stands while a refresh runs, and for five minutes after the link is lost, so its card doesn't fold away and back.
   const key = e && `${e.id} ${e.start} ${e.place ?? ""}`
   const checked = useRef<string>(undefined)
-  useEffect(() => { if (next.ready) checked.current = key }, [next.ready, key])
-  const ready = next.ready || (key !== undefined && checked.current === key && stale.calendar === undefined && !errors["load-calendar"] && (connection === "online" || now - (calendar?.checkedAt ?? 0) < CHECKED_FOR))
+  const lapsed = connection !== "online" && now - (calendar?.checkedAt ?? 0) >= CHECKED_FOR
+  useEffect(() => { if (next.ready) checked.current = key; else if (lapsed) checked.current = undefined }, [next.ready, key, lapsed])
+  const ready = next.ready || (key !== undefined && checked.current === key && stale.calendar === undefined && !errors["load-calendar"] && !lapsed)
   const travel = useLeave(e, now)
   const leave = ready ? travel : undefined
   const invite = e && eventInvite(e, features)
