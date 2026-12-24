@@ -933,7 +933,6 @@ export class CoreSource implements WorkSource {
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
     this.spend(changes, (id) => this.copy.has("runner", id))
     this.copy.apply(changes)
-    for (const change of changes) if (change.kind === "run" && ("gone" in change || !from.active(change.object as Run))) this.lives.delete("gone" in change ? change.gone : change.object.id)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {
       const { id, body_at } = change.object as Issue
       const read = this.bodies.get(id)
@@ -941,6 +940,7 @@ export class CoreSource implements WorkSource {
     }
     const behind = this.copy.append(events)
     for (const log of behind) (this.keep(log), this.behind.add(log))
+    for (const change of changes) if (change.kind === "run" && ("gone" in change || !from.active(change.object as Run))) this.lives.delete("gone" in change ? change.gone : change.object.id)
     for (const { run, body } of events) if (run && body.type === "message" && body.from !== "me") { const now = this.lives.get(run); if (now?.text) this.lives.set(run, { ...now, text: undefined }) }
     for (const log of behind) void this.catchUp(log).catch(() => undefined)
     for (const log of new Set(events.map((e) => e.log))) if (this.shown.has(log)) this.look(log)
