@@ -11,7 +11,7 @@ export interface Held { state: "reading" | "late" | "offline"; room: Room | null
 
 /** A read slower than this says so, and nothing waits for it any more. */
 export const LATE_MS = 4000
-const MOST = 12
+const MOST = 60
 const says = { reading: "", late: "Taking longer than usual", offline: "Not loaded while offline" }
 
 function readRoom(): Room | null {

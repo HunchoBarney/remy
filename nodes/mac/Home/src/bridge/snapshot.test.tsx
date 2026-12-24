@@ -90,6 +90,21 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     for (const secret of ["The whole thread", "4242", "Paid, thanks", "afternoon is free", "Block 2 to 4", "layoffs", "sam@example.com", "jo@example.com"]) expect(raw).not.toContain(secret)
   })
 
+  it("keeps that a row had words under its title, through a second reopen too, until the brain sends the row again", () => {
+    firstOpen()
+    const under = (client: RemyClient) => client.state.feed.map((f) => Boolean(f.under))
+    const second = open()
+    expect(under(second.client)).toEqual([false, true])
+    second.push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+    vi.advanceTimersByTime(1000)
+    second.client.dispose()
+    const third = open()
+    expect(under(third.client)).toEqual([false, true])
+    third.push({ type: "connection", state: "online" })
+    third.push({ type: "feed", items: [item("b", "Invoice")] })
+    expect(under(third.client)).toEqual([false])
+  })
+
   it("keeps a sourced offer's one drawn line, so its card still shows on reopen, but not the older messages behind it", () => {
     const first = open()
     first.push({ type: "connection", state: "online" })

@@ -125,7 +125,8 @@ export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const invite = feedInvite(item, state.features)
   const main = invite ? undefined : mainAction(item)
   const name = app?.name ?? item.app
-  const said = item.app === "slack" && item.kind === "mention" && /^#|^Direct message$/.test(item.title) ? item.snippet : undefined
+  const quoted = item.app === "slack" && item.kind === "mention" && /^#|^Direct message$/.test(item.title)
+  const said = quoted ? item.snippet : undefined
   const handle = item.from?.handle ?? ""
   const where = reviewMail(item) ? "For review" : said ? item.title.replace(/^#/, "in #") : /^#|^DM$/.test(handle) ? `in ${handle}` : verb[item.kind]
   return (
@@ -140,7 +141,7 @@ export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         </p>
         <p className={cn("mt-0.5 text-body font-medium", item.kind === "invite" ? "wrap-anywhere" : "truncate")}>{said ?? item.title}</p>
         {inviteTime(item) ? <p className="text-small text-muted-foreground tabular">{inviteTime(item)}{item.clash && <span className="text-coral"> · Overlaps {item.clash}</span>}</p> : draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
-          !said && (item.ask ?? item.snippet) && <p className="truncate text-small text-muted-foreground">{item.ask ?? item.snippet}</p>}
+          !said && (item.ask || item.snippet || item.under && !quoted) ? <p className="truncate text-small text-muted-foreground">{item.ask || item.snippet || "\u00a0"}</p> : null}
         {invite && <RowActions className="mt-1.5"><InviteAnswer invite={invite} leaves /></RowActions>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
