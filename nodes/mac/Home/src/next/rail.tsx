@@ -2,7 +2,7 @@ import { memo, type ReactNode } from "react"
 import { ContextMenu } from "radix-ui"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { live } from "@/work/model"
+import { atWork } from "@/work/model"
 import { useWork } from "@/work/store"
 import { arrange, layoutChoice, move, settingsArea, type AreaInfo } from "./nav"
 import { usePlace, type Area, type Route } from "./route"
@@ -52,9 +52,9 @@ export function Rail({ route, unread }: { route: Route; unread: Partial<Record<A
   const place = usePlace(route)
   const { shown } = arrange(layoutChoice.use())
   const running: Partial<Record<Area, boolean>> = {
-    home: work.threads.some((t) => !t.project && t.state === "running"),
-    code: work.threads.some((t) => t.project && t.state === "running"),
-    bots: work.threads.some((t) => t.agent !== "remy" && live(t.state)),
+    home: work.threads.some((t) => !t.project && atWork(work, t)),
+    code: work.threads.some((t) => t.project && atWork(work, t)),
+    bots: work.threads.some((t) => t.agent !== "remy" && atWork(work, t)),
   }
   const button = (info: AreaInfo, at?: number) => <AreaButton key={info.area} {...{ info, at, route }} current={place.area === info.area} count={unread[info.area]} running={running[info.area]} />
   return (
