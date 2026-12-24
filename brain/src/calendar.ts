@@ -156,7 +156,7 @@ const GOOGLE_VIEW = "googlecalendar-view:";
 const visibilityId = (id: string) => id.startsWith(GOOGLE_VIEW) ? "googlecalendar:" + id.slice(GOOGLE_VIEW.length) : id;
 
 export type GoogleCalendarRoute = { account: AccountRoute; key: string; run: ScanRead; writable: boolean };
-const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
+export const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
 const calendarKey = (app: string, google?: GoogleCalendarRoute) => google && app === "googlecalendar" ? `cal:${app}:${google.writable ? "" : "view:"}${google.key}` : `cal:${app}`;
 const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
 export const DAY = 24 * 60 * 60 * 1000;

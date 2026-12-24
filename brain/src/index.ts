@@ -12,6 +12,7 @@ import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { answerInvite, invitePress } from "./invites.ts";
+import { type EventAsk, EventEdits, eventPress, eventWrite, onGoogle } from "./event-edit.ts";
 import { type Judged, judgeMail, MailJudge } from "./mail-judge.ts";
 import { triage } from "./triage.ts";
 import { type OpenMail, type RecentMail, RecentMails } from "./recent-mail.ts";
@@ -334,6 +335,7 @@ type Inbound =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "calendar.find"; id: string; query: string }
   | Rsvp
+  | EventAsk
   | { type: "tasks.get"; id: string }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown>; dedupe?: boolean; key?: string }
@@ -690,7 +692,7 @@ const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
  */
 const OPEN_WINDOW = new Set<string>([
   "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.find", "feed.mutes", "feed.unmute",
-  "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "calendar.find", "tasks.get",
+  "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "calendar.find", "event.open", "tasks.get",
   "did.get", "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "scan.status", "scan.retry", "catchup.get", "devices.list",
   "task.errand", "task.help",
 ]);
@@ -1634,6 +1636,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private readonly mailConnectScan = new MailConnectScan(this.ctx.storage);
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
+  private readonly eventEdits = new EventEdits(this.calendar);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly scopedPlans = new Map<string, { calendar: Calendar; tasks: Tasks }>();
   private readonly botSessions = new WeakMap<WebSocket, object>();
@@ -4029,7 +4032,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, CORE_CONTACTS, "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, CORE_CONTACTS, "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -4447,6 +4450,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "calendar.show":
       case "calendar.find":
       case "event.rsvp":
+      case "event.open":
+      case "event.save":
+      case "event.delete":
       case "tasks.get":
       case "did.get":
       case "run.review":
@@ -4477,7 +4483,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const handled = this.window(ws, message, ingress, inventoryRequest).catch((error) => {
           const checks = error instanceof ReadFailure ? error.checks : undefined;
           if (error instanceof ReadFailure) error = error.cause;
-          if (!pressed.ended && (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message))) this.did(rows.notWritten(message.type === "feed.act" && message.action === "rsvp" && message.shown ? { type: "event.rsvp", id: message.id, event: message.item, answer: message.answer ?? "yes" } : message.type === "event.rsvp" && message.shown ? answerWrite(message) : message as { type: string; id: string }, error instanceof Refusal || unknownOutcome(error)), { gone: pressed.gone });
+          if (!pressed.ended && (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message))) this.did(rows.notWritten(message.type === "feed.act" && message.action === "rsvp" && message.shown ? { type: "event.rsvp", id: message.id, event: message.item, answer: message.answer ?? "yes" } : message.type === "event.rsvp" && message.shown ? answerWrite(message) : message.type === "event.save" || message.type === "event.delete" ? eventWrite(message) : message as { type: string; id: string }, error instanceof Refusal || unknownOutcome(error)), { gone: pressed.gone });
           const status = (error as { status?: unknown } | null | undefined)?.status;
           const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" || message.type === "apps.remove" ? error.summary : error.logged)
             : error instanceof Error ? error.name : "error";
@@ -6012,6 +6018,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         send({ type: "calendar", id: message.id, ...calendar });
         return send({ type: "activity", item });
       }
+      case "event.open":
+      case "event.save":
+      case "event.delete":
+        return this.eventEdited(ws, home, message, timeZone, admission?.live);
       case "calendar.show":
         this.calendar.show(String(message.calendar ?? ""), message.shown !== false);
         return send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
@@ -6552,6 +6562,29 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (unconfirmed) this.ctx.waitUntil(reread());
     void this.inviteAnswered(home, [...new Set([write.event, ...(scope === "all" ? this.feed.inSeries(press.key, series!) : [])])], unconfirmed ? UNCONFIRMED_HIDE_MS : undefined);
     if (!(ws.readyState >= 2)) await this.changed(ws, home, timeZone, sent?.item, ["calendar"]);
+  }
+
+  /** Opens, saves or deletes one event on the selected Google account. Whatever comes of a change, the window gets the calendar read again. */
+  private async eventEdited(ws: WebSocket, home: string | undefined, message: EventAsk, timeZone: string, live?: () => boolean): Promise<void> {
+    if (!this.coreOn || !attached(ws).core) throw new Refusal("Changing an event this way isn't on.");
+    const at = Date.now(), { id, event } = message;
+    const { google } = await this.cloudReads(home);
+    const on = onGoogle(google, message);
+    const reply = (rest: object) => this.pushToSocket(ws, JSON.stringify({ id, ...(event ? { event } : {}), ...rest }));
+    if (message.type === "event.open") return void reply({ type: "event.opened", details: await this.eventEdits.details(google!, on.calendar, on.event ?? "", timeZone) });
+    const press = eventPress({ ...message, ...on }, at), stopped = () => ws.readyState >= 2 || live?.() === false;
+    const refresh = async (item?: ActivityItem) => {
+      this.calendar.forget(google!);
+      this.ctx.waitUntil(this.feed.moved("googlecalendar", google!.key).catch(() => {}).then(() => this.feedChanged(home)));
+      if (!(ws.readyState >= 2)) await this.changed(ws, home, timeZone, item, ["calendar"]);
+    };
+    const { item, half } = await (message.type === "event.save" ? this.eventEdits.save(google!, press, timeZone, stopped) : this.eventEdits.remove(google!, press, timeZone, stopped)).catch((error) => {
+      this.ctx.waitUntil(refresh());
+      throw error;
+    });
+    this.didChange(message, rows.written(eventWrite(message), item));
+    reply({ type: "event.saved", ...(half ? { half } : {}), said: item.text });
+    await refresh(item);
   }
 
   private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {

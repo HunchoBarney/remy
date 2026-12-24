@@ -1,6 +1,6 @@
 import { type ActivityItem, ComposioError, unknownOutcome } from "./apps.ts";
-import { activity, type Attendee, type Calendar, type GoogleCalendarRoute, googleEvent, instant, list, localDay, nextDay, optional, proof, Refusal, SEARCH_PAGES, startOfDay, text, when } from "./calendar.ts";
-import { feedFailure, googleCalendarPage } from "./feed.ts";
+import { activity, type Attendee, type Calendar, type GoogleCalendarRoute, googleEvent, googleScope, instant, list, localDay, nextDay, optional, proof, Refusal, SEARCH_PAGES, startOfDay, text, when } from "./calendar.ts";
+import { feedFailure, googleCalendarPage, googleEventId } from "./feed.ts";
 import { addDays, datesOf, daysBetween, firstDay, nthOf, readRule, type Repeat, repeatOf, sayRepeat, WEEK, weekdayOf, writeRule } from "./repeats.ts";
 
 /**
@@ -26,9 +26,12 @@ export interface EventDetails {
   /** Dates of the series that were moved, changed or cancelled by themselves, from this one on. */
   odd?: number;
 }
+/** What a window asks about one event, by the calendar's and the event's ids as it has them. */
+export type EventAsk = { type: "event.open"; id: string; calendar: string; event: string }
+  | { type: "event.save" | "event.delete"; id: string; calendar: string; event?: string; press: string; scope: Scope; tell: boolean; was?: Seen; change?: EventChange };
 export type Saved = { item: ActivityItem; half?: true };
 
-type Row = Record<string, any>;
+type Row = ReturnType<typeof list>[number];
 interface Loaded { row: Row; master?: Row; zone: string; first: string; date: string; repeat?: Repeat; index: number; /** Undefined when Google's list couldn't show them all. */ odd?: Row[]; own: boolean }
 
 const CALLS = { read: 10_000, write: 20_000 };
@@ -53,6 +56,23 @@ export const names = (guests: { name?: string; email?: string }[]): string => {
   const said = guests.map(({ name, email }) => name || email || "a guest");
   return said.length < 3 ? said.join(" and ") : said.length === 3 ? `${said[0]}, ${said[1]} and ${said[2]}` : `${said[0]}, ${said[1]} and ${said.length - 2} others`;
 };
+
+/** Google's own ids for the calendar and event a window names, both on the account `google` reaches. */
+export function onGoogle(google: GoogleCalendarRoute | undefined, { calendar, event }: { calendar?: unknown; event?: unknown }): { calendar: string; event?: string } {
+  const scope = google && googleScope(google);
+  const id = scope && String(calendar ?? "").startsWith(scope) ? String(calendar).slice(scope.length) : "";
+  if (!id) throw new Refusal("Remy can only change events on the Google Calendar account it uses. Refresh the calendar.");
+  if (event === undefined) return { calendar: id };
+  const from = [googleEventId(scope!, ""), googleEventId(scope!, "", id)].find((one) => String(event).startsWith(one));
+  if (!from || String(event).length === from.length) throw new Refusal("That event isn't on that calendar.");
+  return { calendar: id, event: String(event).slice(from.length) };
+}
+
+/** A Save or a Delete as the record of what was done names it, so trying again takes the first try's place. */
+export const eventWrite = ({ type, id, calendar, event, press, change, was }: Exclude<EventAsk, { type: "event.open" }>) => ({
+  type: type === "event.delete" ? "calendar.delete" : event ? "calendar.update" : "calendar.create", id,
+  event: { calendar, press, ...(event ? { id: event } : {}), title: event ? was?.title : change?.title },
+});
 
 /** What a window or a tool sent, checked. */
 export function eventPress(message: Record<string, unknown>, at: number): EventPress {
@@ -389,8 +409,8 @@ export class EventEdits {
 
   /** Deletes one date, this and the later ones, or the whole series. Something already gone counts as deleted. */
   async remove(google: GoogleCalendarRoute, press: EventPress, timeZone: string, stopped: () => boolean): Promise<Saved> {
-    if (!google.writable) throw new Refusal("Refresh the calendar first.");
-    return this.once(press.event!, async () => {
+    if (!google.writable || !press.event) throw new Refusal("Refresh the calendar first.");
+    return this.once(press.event, async () => {
       const calls = this.calls(google, press.calendar, press.at, timeZone);
       const found = await this.pressed(calls.load, press, timeZone, "deleted");
       const { row, master, repeat, first, date, index, zone } = found;
