@@ -6,8 +6,8 @@ import Testing
 @MainActor struct HomeBackgroundTests {
     @Test(arguments: [(NSAppearance.Name.aqua, "html { background: "), (.darkAqua, "html.dark { background: ")])
     func theWindowIsThePagesColourBeforeThePageIsThere(name: NSAppearance.Name, rule: String) throws {
-        let page = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appending(path: "../../Home/index.html").standardized, encoding: .utf8)
+        let mac = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let page = try String(contentsOf: mac.appending(path: "Home/index.html"), encoding: .utf8)
         let hex = try #require(page.components(separatedBy: rule).dropFirst().first?.prefix(7))
         var drawn: String?
         try #require(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
