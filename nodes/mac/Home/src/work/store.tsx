@@ -91,7 +91,9 @@ function withEdits(work: Work, edits: Map<string, Edited>, dropped: Set<string>)
   const same = (next: Request) => unsent.find((r) => follows(next, r) && wordsOf(next) === wordsOf(r))
   const open = work.requests.map((r) => {
     const last = same(r)
-    return { ...r, edited: edits.get(r.id)?.edited, before: last?.closed, replaces: last?.id }
+    // Asked again more than once, only the oldest one takes the place.
+    const heir = last && work.requests.filter((next) => same(next) === last).at(-1) === r
+    return { ...r, edited: edits.get(r.id)?.edited, before: last?.closed, replaces: heir ? last.id : undefined }
   })
   const left = [...edits.values()].flatMap((kept): Request[] => {
     if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []

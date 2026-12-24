@@ -117,6 +117,8 @@ it("shows an email he approved that wasn't sent, with its words, until he drops 
   push({ requests: [{ ...next, facts: held.facts }] })
   expect(store.read().requests.map((r) => [r.id, r.before])).toEqual([["m2", why]])
   expect(store.read().requests[0].replaces).toBe("m1")
+  push({ requests: [{ ...next, id: "m3", at: 2, facts: held.facts }, { ...next, facts: held.facts }] })
+  expect(store.read().requests.map((r) => [r.id, r.before, r.replaces])).toEqual([["m3", why, undefined], ["m2", why, "m1"]])
   push({ requests: [], closed: [held, { ...next, closed: "No longer needed", lapsed: true }] })
   expect(store.read().requests.map((r) => [r.id, r.edited])).toEqual([["m1", "Hello Mike"]])
   push({ requests: [], closed: [held, { ...next, closed: "Approved" }] })
