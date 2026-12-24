@@ -643,20 +643,19 @@ function resolveSeriesScope(
 }
 
 /**
- * Moves `date` by `amount` periods of the given view: days, months, years, the
+ * Moves `date` by `amount` periods of the given view: days, years, the
  * agenda's `AGENDA_DAYS`, or the week view's step (`numberOfDays` below a
  * week, a week otherwise). With weekends hidden, the day steps count
  * weekdays: the day after Friday is Monday.
  */
 function shiftPeriod(
   date: Date,
-  view: ViewType,
+  view: Exclude<ViewType, "month">,
   amount: number,
   numberOfDays: number,
   showWeekends: boolean,
 ): Date {
   if (view === "day") return addShownDays(date, amount, showWeekends);
-  if (view === "month") return addMonths(date, amount);
   if (view === "year") return addYears(date, amount);
   if (view === "agenda") return addDays(date, amount * AGENDA_DAYS);
   const step = getWeekViewStepDays(numberOfDays);
@@ -673,7 +672,7 @@ function shiftPeriod(
  */
 function getAgendaStartFrom(
   date: Date,
-  view: ViewType,
+  view: Exclude<ViewType, "month">,
   numberOfDays: number,
   now: Date,
   showWeekends: boolean,
@@ -690,6 +689,19 @@ function getAgendaStartFrom(
 function getYearViewExitDate(yearStart: Date, now: Date): Date {
   if (isSameYear(yearStart, now)) return startOfDay(now);
   return yearStart;
+}
+
+/**
+ * Day a switch out of month view lands on: today when the month on screen
+ * contains it, the month's first day that isn't hidden otherwise
+ */
+function getMonthViewExitDate(
+  month: Date,
+  now: Date,
+  showWeekends: boolean,
+): Date {
+  if (isSameMonth(month, now)) return startOfDay(now);
+  return getFirstShownDay(startOfMonth(month), showWeekends);
 }
 
 /**
@@ -1146,6 +1158,15 @@ function CalendarStateProvider({
    * that keeps its own type can undo it. Read and cleared by the next report.
    */
   const pendingSwitchRef = React.useRef<ViewSwitchSnapshot | null>(null);
+  /**
+   * Date to go back to from month view while it shows `month`. `layout` is
+   * the view he left, which goes back to that very day.
+   */
+  const leftForMonthRef = React.useRef<{
+    month: Date;
+    date: Date;
+    layout?: string;
+  } | null>(null);
   /** Whether the controlled-view mismatch warning was already logged */
   const hasWarnedViewConflictRef = React.useRef(false);
   /** The mounted view's latest report, or `null` while no view has reported */
@@ -2537,6 +2558,7 @@ function CalendarStateProvider({
   );
 
   const goToToday = React.useCallback(() => {
+    leftForMonthRef.current = null;
     setCurrentDate(
       getPeriodStart(
         getZonedNow(displayTimeZone),
@@ -2555,17 +2577,32 @@ function CalendarStateProvider({
     displayTimeZone,
   ]);
 
-  const goToPrev = React.useCallback(() => {
-    setCurrentDate((prev) =>
-      shiftPeriod(prev, view, -1, numberOfDays, showWeekends),
-    );
-  }, [view, numberOfDays, showWeekends, setCurrentDate]);
-
-  const goToNext = React.useCallback(() => {
-    setCurrentDate((prev) =>
-      shiftPeriod(prev, view, 1, numberOfDays, showWeekends),
-    );
-  }, [view, numberOfDays, showWeekends, setCurrentDate]);
+  const goToPeriod = React.useCallback(
+    (amount: number) => {
+      setCurrentDate((prev) => {
+        if (view !== "month") {
+          return shiftPeriod(prev, view, amount, numberOfDays, showWeekends);
+        }
+        // One month from the one the title names, wherever it is scrolled to
+        return getPeriodStart(
+          addMonths(displayMonth ?? startOfMonth(prev), amount),
+          view,
+          weekStartsOn,
+          numberOfDays,
+        );
+      });
+    },
+    [
+      view,
+      displayMonth,
+      weekStartsOn,
+      numberOfDays,
+      showWeekends,
+      setCurrentDate,
+    ],
+  );
+  const goToPrev = React.useCallback(() => goToPeriod(-1), [goToPeriod]);
+  const goToNext = React.useCallback(() => goToPeriod(1), [goToPeriod]);
 
   // A day view never lands on a hidden weekend: a Saturday shows Monday
   const goToDate = React.useCallback(
@@ -2576,6 +2613,25 @@ function CalendarStateProvider({
           : date,
       ),
     [view, numberOfDays, showWeekends, setCurrentDate],
+  );
+
+  // Month view opens on the week of the 1st, so it keeps the date itself for
+  // a switch back to days
+  const goToPeriodOf = React.useCallback(
+    (date: Date) => {
+      const start = getPeriodStart(
+        date,
+        view,
+        weekStartsOn,
+        numberOfDays,
+        showWeekends,
+      );
+      if (view === "month") {
+        leftForMonthRef.current = { month: date, date };
+      }
+      setCurrentDate(start);
+    },
+    [view, weekStartsOn, numberOfDays, showWeekends, setCurrentDate],
   );
 
   // Series math runs on the stored instants; the arrows get the
@@ -2618,17 +2674,7 @@ function CalendarStateProvider({
           ? isSameMonth(start, displayMonth ?? currentDate)
           : visibleDays.some((day) => isSameDay(day, start));
       if (isOnScreen) return;
-      // Month view starts on the week of the 1st, so the month is the one shown
-      const periodDate = view === "month" ? startOfMonth(start) : start;
-      setCurrentDate(
-        getPeriodStart(
-          periodDate,
-          view,
-          weekStartsOn,
-          numberOfDays,
-          showWeekends,
-        ),
-      );
+      goToPeriodOf(start);
     },
     [
       selectEvent,
@@ -2636,10 +2682,7 @@ function CalendarStateProvider({
       displayMonth,
       currentDate,
       visibleDays,
-      weekStartsOn,
-      numberOfDays,
-      showWeekends,
-      setCurrentDate,
+      goToPeriodOf,
     ],
   );
 
@@ -2662,24 +2705,28 @@ function CalendarStateProvider({
       if (newView === view) return;
       pendingSwitchRef.current = { view, numberOfDays, date: currentDate };
       setView(newView);
+      const now = getZonedNow(displayTimeZone);
+      const layoutOf = (shown: ViewType) =>
+        [shown, numberOfDays, weekStartsOn, showWeekends].join();
       if (newView === "day") {
-        setCurrentDate(
-          getFirstShownDay(
-            startOfDay(getZonedNow(displayTimeZone)),
-            showWeekends,
-          ),
-        );
+        setCurrentDate(getFirstShownDay(startOfDay(now), showWeekends));
         return;
       }
       if (newView === "agenda") {
-        setCurrentDate((prev) =>
-          getAgendaStartFrom(
-            prev,
-            view,
-            numberOfDays,
-            getZonedNow(displayTimeZone),
-            showWeekends,
-          ),
+        setCurrentDate(
+          view === "month"
+            ? getMonthViewExitDate(
+                displayMonth ?? currentDate,
+                now,
+                showWeekends,
+              )
+            : getAgendaStartFrom(
+                currentDate,
+                view,
+                numberOfDays,
+                now,
+                showWeekends,
+              ),
         );
         return;
       }
@@ -2690,21 +2737,58 @@ function CalendarStateProvider({
         setCurrentDate(new Date(headerYear, 0, 1));
         return;
       }
-      setCurrentDate((prev) =>
-        getPeriodStart(
-          view === "year"
-            ? getYearViewExitDate(prev, getZonedNow(displayTimeZone))
-            : prev,
-          newView,
-          weekStartsOn,
-          numberOfDays,
-          showWeekends,
-        ),
+      let date = currentDate;
+      if (view === "year") {
+        date = getYearViewExitDate(currentDate, now);
+      } else if (view === "month") {
+        // Back to the days he came from, unless he moved to another month
+        const month = displayMonth ?? currentDate;
+        const left = leftForMonthRef.current;
+        if (left && isSameMonth(left.month, month)) {
+          if (left.layout === layoutOf(newView)) {
+            setCurrentDate(left.date);
+            return;
+          }
+          date = left.date;
+        } else {
+          date = getMonthViewExitDate(month, now, showWeekends);
+        }
+      } else if (newView === "month") {
+        // The month today is in while today is on screen, else the title's
+        const isOnToday =
+          (now >= currentDate &&
+            now <
+              shiftPeriod(currentDate, view, 1, numberOfDays, showWeekends)) ||
+          getPeriodStart(
+            now,
+            view,
+            weekStartsOn,
+            numberOfDays,
+            showWeekends,
+          ).getTime() === currentDate.getTime();
+        date = isOnToday ? now : (headerRangeEnd ?? headerDate);
+      }
+      const start = getPeriodStart(
+        date,
+        newView,
+        weekStartsOn,
+        numberOfDays,
+        showWeekends,
       );
+      if (newView === "month") {
+        leftForMonthRef.current =
+          view === "year"
+            ? null
+            : { month: date, date: currentDate, layout: layoutOf(view) };
+      }
+      setCurrentDate(start);
     },
     [
       view,
       currentDate,
+      displayMonth,
+      headerDate,
+      headerRangeEnd,
       weekStartsOn,
       numberOfDays,
       showWeekends,
@@ -2838,15 +2922,16 @@ function CalendarStateProvider({
     (day: WeekStartsOn) => {
       if (day === weekStartsOn) return;
       setWeekStartsOnState(day);
-      // A full week or a month grid starts on the new day: keep the week
-      // around the middle of the first one on screen (from Sunday May 31,
-      // Monday weeks show June 1-7, not May 25-31). Day steps start on any
-      // day anyway.
+      // A full week or a month grid starts on the new day: keep the month on
+      // screen, or the week around the middle of the one on screen (from
+      // Sunday May 31, Monday weeks show June 1-7, not May 25-31). Day steps
+      // start on any day anyway.
       if (view !== "week" && view !== "month") return;
       setCurrentDate((prev) => {
-        const middle = addDays(prev, WEEK_MIDDLE_OFFSET);
         const next = getPeriodStart(
-          middle,
+          view === "month" && displayMonth
+            ? displayMonth
+            : addDays(prev, WEEK_MIDDLE_OFFSET),
           view,
           day,
           numberOfDays,
@@ -2858,6 +2943,7 @@ function CalendarStateProvider({
     [
       weekStartsOn,
       view,
+      displayMonth,
       numberOfDays,
       showWeekends,
       setWeekStartsOnState,
@@ -3013,12 +3099,10 @@ function CalendarStateProvider({
   const navigateToDate = React.useCallback(
     (date: Date) => {
       // A hidden weekend day lands on the Monday after, as goToDate does
-      setCurrentDate(
-        getPeriodStart(date, view, weekStartsOn, numberOfDays, showWeekends),
-      );
+      goToPeriodOf(date);
       setHighlightedDate(startOfDay(date));
     },
-    [view, weekStartsOn, numberOfDays, showWeekends, setCurrentDate],
+    [goToPeriodOf],
   );
 
   // Notion Calendar's C: the day just gone to, else today, else the first
@@ -3118,6 +3202,7 @@ function CalendarStateProvider({
       goToPrev,
       goToNext,
       goToDate,
+      goToPeriodOf,
       switchView,
       setNumberOfDays: changeNumberOfDays,
       selectEvent,
@@ -3181,6 +3266,7 @@ function CalendarStateProvider({
       goToPrev,
       goToNext,
       goToDate,
+      goToPeriodOf,
       switchView,
       changeNumberOfDays,
       selectEvent,

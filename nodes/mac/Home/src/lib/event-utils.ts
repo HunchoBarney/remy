@@ -1324,7 +1324,8 @@ export function stepsByDay(view: ViewType, numberOfDays: number): boolean {
 /**
  * Returns the first day of the period that contains `date`: the day itself
  * in day view, the agenda and a week view shorter than a week, the start of
- * its week otherwise, and January 1 in year view. With weekends hidden, day
+ * its week otherwise, the start of the month's first week in month view, and
+ * January 1 in year view. With weekends hidden, day
  * view and a week view shorter than a week start on the next weekday
  * instead of a Saturday or Sunday.
  */
@@ -1340,7 +1341,32 @@ export function getPeriodStart(
   if (stepsByDay(view, numberOfDays)) {
     return getFirstShownDay(startOfDay(date), showWeekends);
   }
-  return startOfWeek(date, { weekStartsOn });
+  const first = view === "month" ? startOfMonth(date) : date;
+  return startOfWeek(first, { weekStartsOn });
+}
+
+/**
+ * The month that fills most of a month view starting on the week of `date`:
+ * the one with the most days on screen, the later of two with as many
+ */
+export function getMonthShown(
+  date: Date,
+  weekStartsOn: WeekStartsOn,
+  showWeekends: boolean,
+): Date {
+  const start = startOfWeek(date, { weekStartsOn });
+  const days = Array.from({ length: MONTH_VIEW_ROWS * DAYS_PER_WEEK }, (_, i) =>
+    addDays(start, i),
+  ).filter((day) => showWeekends || !isWeekend(day));
+  const counts = new Map<number, number>();
+  for (const day of days) {
+    const month = startOfMonth(day).getTime();
+    counts.set(month, (counts.get(month) ?? 0) + 1);
+  }
+  const [shown] = [...counts].reduce((most, month) =>
+    month[1] >= most[1] ? month : most,
+  );
+  return new Date(shown);
 }
 
 /**

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { act } from "react"
+import { act, Activity } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { getMonthShown, getPeriodStart } from "@/lib/event-utils"
 import { Calendar } from "./calendar"
 import type { CalendarEvent } from "./calendar-types"
 
@@ -23,6 +24,7 @@ beforeEach(() => {
 afterEach(() => {
   unmount()
   Reflect.deleteProperty(HTMLElement.prototype, "clientHeight")
+  Reflect.deleteProperty(HTMLElement.prototype, "clientWidth")
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -137,3 +139,217 @@ it("shows an event that starts on a hidden Sunday on the weekdays after it", () 
   const days = read(show([allDay("Trip", 6, 8), allDay("Weekend", 11, 12)], false), 84)
   expect([7, 8, 9, 11].map((day) => [...days.get(day)!.rows.keys()])).toEqual([["Trip"], ["Trip"], [], ["Weekend"]])
 })
+
+const title = (el: Element) => el.querySelector("h2")!.textContent!.trim()
+const press = (name: string) => act(() => [...document.querySelectorAll("button")].find((button) => (button.getAttribute("aria-label") ?? button.textContent)!.trim() === name)!.click())
+const key = (name: string) => act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })) })
+const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+const month = (date: Date) => date.toLocaleDateString("en-US", { month: "long", year: "numeric" })
+
+/** Calendar as he opens it, on this week */
+function open(weekStartsOn: 0 | 1 = 0, showWeekends = true) {
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  act(() => root.render(<Calendar timeZone="America/Los_Angeles" defaultEvents={[]} defaultWeekStartsOn={weekStartsOn} defaultViewSettings={{ showWeekends }} createEvent={() => null} />))
+  return el
+}
+
+const settings = [[0, true], [1, true], [0, false], [1, false]] as const
+
+it.each(settings)("names today's month when Month opens and on Today, weeks from day %d, weekends %s", (weekStartsOn, showWeekends) => {
+  height = 600
+  const el = open(weekStartsOn, showWeekends)
+  // The first and last day of each month of a leap year
+  for (const day of Array.from({ length: 24 }, (_, n) => new Date(2028, Math.ceil(n / 2), n % 2, 13))) {
+    vi.setSystemTime(day)
+    key("w")
+    key("t")
+    key("m")
+    expect(title(el), `M on ${day}`).toBe(month(day))
+    press("Next month")
+    key("t")
+    expect(title(el), `Today on ${day}`).toBe(month(day))
+  }
+}, 20_000)
+
+it.each(settings)("opens on a view mostly of the month, any day of two years, weeks from day %d, weekends %s", (weekStartsOn, showWeekends) => {
+  for (let day = new Date(2027, 0, 1, 13); day.getFullYear() < 2029; day.setDate(day.getDate() + 1)) {
+    const start = getPeriodStart(day, "month", weekStartsOn, 7, showWeekends)
+    expect(month(getMonthShown(start, weekStartsOn, showWeekends)), `${day}`).toBe(month(day))
+  }
+})
+
+it.each(settings)("moves one month with each arrow, weeks from day %d, weekends %s", (weekStartsOn, showWeekends) => {
+  height = 600
+  vi.setSystemTime(new Date(2027, 0, 31, 13))
+  const el = open(weekStartsOn, showWeekends)
+  key("m")
+  for (let n = 1; n <= 24; n++) { press("Next month"); expect(title(el)).toBe(month(new Date(2027, n, 1))) }
+  for (let n = 23; n >= -12; n--) { press("Previous month"); expect(title(el)).toBe(month(new Date(2027, n, 1))) }
+}, 20_000)
+
+const wheel = (el: Element, deltaY: number) => act(() => { el.querySelector("[data-date]")!.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true })) })
+
+it("names the month that fills most of the view while he scrolls, without going back and forth", () => {
+  height = 600
+  const el = open()
+  key("m")
+  pass(1000)
+  // Nov 29 is on top. With Dec 13 on top January has 23 of the 42 days
+  const titles = Array.from({ length: 30 }, () => { wheel(el, 10); return title(el) })
+  expect(titles.filter((name, i) => name !== titles[i - 1])).toEqual(["December 2026", "January 2027"])
+  const turn = titles.indexOf("January 2027")
+  expect(turn * 10).toBeGreaterThan(150)
+  expect(turn * 10).toBeLessThan(200)
+  // A hand resting where the title turned
+  wheel(el, (turn + 1) * 10 - 300)
+  const rest = Array.from({ length: 20 }, (_, i) => { wheel(el, i % 2 ? 12 : -12); return title(el) })
+  expect(new Set(rest).size).toBe(1)
+  pass(1000)
+  expect(title(el)).toBe("January 2027")
+  press("Next month")
+  expect(title(el)).toBe("February 2027")
+  press("Previous month")
+  expect(title(el)).toBe("January 2027")
+})
+
+it("moves from the month in the title when an arrow stops a scroll", () => {
+  height = 600
+  const el = open()
+  key("m")
+  pass(1000)
+  wheel(el, 260)
+  expect(title(el)).toBe("January 2027")
+  press("Next month")
+  expect(title(el)).toBe("February 2027")
+  pass(1000)
+  expect(title(el)).toBe("February 2027")
+})
+
+it("keeps the title when a second flick comes while the first one settles", () => {
+  height = 600
+  const el = open()
+  key("m")
+  pass(1000)
+  wheel(el, 300)
+  const titles = [title(el)]
+  for (const wait of [200, 250, 340]) {
+    pass(wait)
+    wheel(el, 10)
+    titles.push(title(el))
+    pass(1)
+    titles.push(title(el))
+  }
+  pass(1000)
+  expect(new Set([...titles, title(el)])).toEqual(new Set(["January 2027"]))
+})
+
+/** The days on screen in Week */
+const week = (el: Element) => [...el.querySelectorAll("[role=group]:not([inert])")].map((node) => node.getAttribute("aria-label")).filter((label) => /\d/.test(label ?? ""))
+
+it.each([100, 200, 300])("lands once when he goes to Week %d ms after a scroll", (wait) => {
+  height = 600
+  const el = open()
+  key("m")
+  pass(1000)
+  wheel(el, 300)
+  pass(wait)
+  key("w")
+  const landed = week(el)
+  expect(landed).toHaveLength(7)
+  expect(title(el)).toMatch(/January/)
+  pass(1000)
+  expect(week(el)).toEqual(landed)
+})
+
+it.each([0, 100, 170, 300, 1000])("finishes a scroll he left Calendar %d ms after, once he is back", (wait) => {
+  height = 600
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  const events = [{ id: "late", title: "Late", start: new Date(2027, 1, 3, 9), end: new Date(2027, 1, 3, 10) }]
+  const calendar = (mode: "visible" | "hidden") => act(() => root.render(<Activity mode={mode}><Calendar timeZone="America/Los_Angeles" defaultEvents={events} createEvent={() => null} /></Activity>))
+  const rows = () => el.querySelector<HTMLElement>("[style*='translateY']")!.style.transform
+  calendar("visible")
+  key("m")
+  pass(1000)
+  const rest = rows()
+  wheel(el, 400)
+  pass(wait)
+  calendar("hidden")
+  pass(5000)
+  calendar("visible")
+  pass(1000)
+  expect(title(el)).toBe("January 2027")
+  // The date moved with the rows, so the events of the new weeks are there
+  expect(rows()).toBe(rest)
+  expect(el.querySelector("[data-event-id='late']")).not.toBeNull()
+  press("Next month")
+  expect(title(el)).toBe("February 2027")
+})
+
+it("goes back to the days he left when he had scrolled Week sideways", () => {
+  height = 600
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 760 })
+  const el = open()
+  key("w")
+  pass(1000)
+  const whole = week(el)
+  act(() => { el.querySelector("[role=group]")!.dispatchEvent(new WheelEvent("wheel", { deltaX: 200, bubbles: true, cancelable: true })) })
+  pass(1000)
+  const left = week(el)
+  expect(left).toHaveLength(7)
+  expect(left[0]).not.toBe(whole[0])
+  expect(whole).toContain(left[0])
+  key("m")
+  key("w")
+  expect(week(el)).toEqual(left)
+})
+
+it("goes back to the week he left, or to the month he moved to", () => {
+  height = 600
+  const el = open()
+  key("w")
+  const today = week(el)
+  press("Next week")
+  const left = week(el)
+  expect(left).toHaveLength(7)
+  expect(left).not.toEqual(today)
+  key("m")
+  key("w")
+  expect(week(el)).toEqual(left)
+  // A scroll that stays in the month
+  key("m")
+  pass(1000)
+  wheel(el, 100)
+  pass(1000)
+  expect(title(el)).toBe("December 2026")
+  key("w")
+  expect(week(el)).toEqual(left)
+  // Today is this week again
+  key("m")
+  key("t")
+  key("w")
+  expect(week(el)).toEqual(today)
+  key("m")
+  press("Next month")
+  press("Next month")
+  key("w")
+  expect(title(el)).toMatch(/February/)
+  key("m")
+  expect(title(el)).toBe("February 2027")
+})
+
+it.each([0, 1] as const)("goes to a week with a day of the month he moved to, with weekends hidden, weeks from day %d", (weekStartsOn) => {
+  height = 600
+  const el = open(weekStartsOn, false)
+  key("m")
+  for (let n = 1; n <= 12; n++) {
+    press("Next month")
+    const name = title(el)
+    key("w")
+    key("m")
+    expect(title(el)).toBe(name)
+  }
+}, 20_000)

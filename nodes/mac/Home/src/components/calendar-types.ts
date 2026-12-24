@@ -1711,6 +1711,8 @@ export interface CalendarContextValue<
   goToNext: () => void;
   /** Sets the first displayed day as given (no snapping to a week start) */
   goToDate: (date: Date) => void;
+  /** Goes to the period that contains a date, in the view on screen */
+  goToPeriodOf: (date: Date) => void;
   /** Switches the view, snapping the date to the new view's period. Year view opens on the year the header shows */
   switchView: (view: ViewType) => void;
   /** Sets how many days the week view shows */

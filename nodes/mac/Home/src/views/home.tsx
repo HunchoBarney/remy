@@ -1,7 +1,7 @@
 import { motion, useReducedMotionConfig } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowRight, Bell, Check, ChevronRight } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -26,7 +26,7 @@ import { PressRow, RowActions } from "@/components/press-row"
 import { Prose } from "@/components/prose"
 import type { RemyState } from "@/bridge/client"
 import type { ActivityItem, CalEvent, Task } from "@/bridge/types"
-import { clock as timeOf, whenOf } from "@/lib/format"
+import { clock as timeOf, whenOf, whenRange } from "@/lib/format"
 import { dueText, nextToDos, openTasksOn, undatedCount } from "@/lib/todos"
 import { clock as currentTime } from "@/lib/clock"
 import { dayWindow, leaveFor } from "@/lib/day-strip"
@@ -176,14 +176,19 @@ const NOW_PX = 8
 const HOUR = 3_600_000
 /** An event's block taller than this says its time under its name. */
 const TIME_PX = 34
+/** The least height of an event's block, however short it is. */
+const LEAST_PX = 22
+/** Today's events in columns. One that starts just before the hours end is drawn a little earlier to fit, so it takes its column from there. */
+const blocksUntil = (timed: CalEvent[], hoursEnd: number) => dayColumns(timed, undefined, (e) => ({ start: Math.min(e.start, hoursEnd - LEAST_PX / HOUR_PX * HOUR), end: e.end }))
 /** How long the hours stay where he scrolled them before they follow now again. */
 const HELD = 15 * 60_000
 
 /** Whether today's hours already say what this event is and when: long and wide enough for its name and time, and near enough to now to be in view. */
 export function inHours(event: CalEvent | undefined, { calendar, agenda }: Pick<RemyState, "calendar" | "agenda">, now: number) {
-  if (!event || (event.end - event.start) / HOUR * HOUR_PX - 2 <= TIME_PX || event.start - now > 6 * HOUR) return false
-  const today = timelineEvents(calendar, agenda, new Date(now).setHours(0, 0, 0, 0), new Date(now).setHours(24, 0, 0, 0))
-  const blocks = dayColumns(today.filter((e) => !e.all_day).sort((a, b) => a.start - b.start))
+  const from = new Date(now).setHours(0, 0, 0, 0), to = new Date(now).setHours(24, 0, 0, 0)
+  if (!event || (Math.min(event.end, to) - Math.max(event.start, from)) / HOUR * HOUR_PX - 2 <= TIME_PX || event.start - now > 6 * HOUR) return false
+  const timed = timelineEvents(calendar, agenda, from, to).filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
+  const blocks = blocksUntil(timed, from + timelineHours(timed, from, now).last * HOUR)
   return blocks.some((b) => b.kind === "event" && b.e.id === event.id && b.columns < 3)
 }
 
@@ -198,7 +203,7 @@ export function timelineHours(timed: Pick<CalEvent, "start" | "end">[], dayStart
   }
 }
 
-/** Today's hours: today's hours with each event placed at its time and a line at now. */
+/** Today's hours, midnight to midnight at most, with each event placed at its time and a line at now. An event that began before today or goes on after it is cut square there. Calendar keeps such an event in its all-day row instead. */
 export function DayTimeline() {
   const { calendar, agenda, loaded, travel } = useRemyState()
   const scroller = useRef<HTMLDivElement>(null)
@@ -211,11 +216,28 @@ export function DayTimeline() {
   const events = timelineEvents(calendar, agenda, start.getTime(), end)
   const allDay = events.filter((e) => e.all_day)
   const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
-  const { first, last } = timelineHours(timed, start.getTime(), now)
-  const y = (ms: number) => ((ms - start.getTime()) / 3_600_000 - first) * HOUR_PX
-  const blocks = dayColumns(timed)
+  const needed = timelineHours(timed, start.getTime(), now)
+  // Noon, not midnight, says how far the hours moved: a day the clocks change has an hour more or less before it.
+  const noon = (new Date(start).setHours(12) - start.getTime()) / HOUR
+  const drawn = useRef({ ...needed, noon })
+  // While his place is held no hour goes away, so there is always room to keep it.
+  const held = now - moved.current < HELD
+  const first = held ? Math.min(needed.first, drawn.current.first) : needed.first
+  const last = held ? Math.min((end - start.getTime()) / HOUR, Math.max(needed.last, drawn.current.last)) : needed.last
+  const y = (ms: number) => ((Math.min(end, Math.max(start.getTime(), ms)) - start.getTime()) / HOUR - first) * HOUR_PX
+  const hoursPx = (last - first) * HOUR_PX
+  /** Where a block goes. A short one just before midnight moves up to stay inside the day. */
+  const place = (from: number, to: number) => {
+    const top = Math.min(y(from), hoursPx - LEAST_PX)
+    return { top, height: Math.max(LEAST_PX, y(to) - top - (to > end ? 0 : 2)) }
+  }
+  const blocks = blocksUntil(timed, start.getTime() + last * HOUR)
   const [more, setMore] = useState<string | null>(null)
   const col = (column: number, columns: number) => ({ left: `calc(44px + (100% - 48px) * ${column / columns})`, width: `calc((100% - 48px) / ${columns} - 2px)` })
+  useLayoutEffect(() => {
+    if (held && scroller.current) scroller.current.scrollTop += (noon - first - drawn.current.noon + drawn.current.first) * HOUR_PX
+    drawn.current = { first, last, noon }
+  }, [held, first, last, noon])
   useEffect(() => {
     const el = scroller.current
     if (!el) return
@@ -240,7 +262,7 @@ export function DayTimeline() {
         </div>
       )}
       <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto" role="region" aria-label="Today" tabIndex={0}>
-        <div className="relative" style={{ height: (last - first) * HOUR_PX }}>
+        <div className="relative" style={{ height: hoursPx }}>
           {Array.from({ length: last - first }, (_, i) => (
             <div key={i} className="absolute inset-x-0 flex items-start" style={{ top: i * HOUR_PX }}>
               <span className="-mt-[7px] w-11 shrink-0 pr-2 text-right text-[10px] whitespace-nowrap text-faint tabular">{i === 0 ? "" : new Date(start.getTime() + (first + i) * 3_600_000).toLocaleTimeString("en-US", { hour: "numeric" })}</span>
@@ -250,20 +272,19 @@ export function DayTimeline() {
           {!loaded.node && !calendar?.events.length && <Skeleton className="absolute right-1 left-11 h-16 rounded-row" style={{ top: y(now) }} />}
           {blocks.map((block) => {
             if (block.kind === "more") {
-              const top = Math.max(0, y(block.start))
               return (
                 <Popover key={block.id} open={more === block.id} onOpenChange={(open) => setMore(open ? block.id : null)}>
                   <PopoverTrigger asChild>
-                    <button data-live aria-label={`${block.events.length} more meetings`} className="absolute grid place-items-center rounded-[6px] border border-dashed bg-background/80 text-small font-medium text-muted-foreground tabular outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50" style={{ top, height: Math.max(22, y(block.end) - top - 2), ...col(block.column, block.columns) }}>
+                    <button data-live aria-label={`${block.events.length} more meetings`} className="absolute grid place-items-center rounded-[6px] border border-dashed bg-background/80 text-small font-medium text-muted-foreground tabular outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50" style={{ ...place(block.start, block.end), ...col(block.column, block.columns) }}>
                       +{block.events.length}
                     </button>
                   </PopoverTrigger>
                   <PopoverContent data-live align="start" side="right" aria-label="More meetings" className="max-h-(--radix-popover-content-available-height) w-64 gap-0 overflow-y-auto p-1.5 motion-reduce:animate-none">
                     {block.events.map((e) => (
-                      <PressRow key={e.id} label={`${e.title} at ${timeOf(e.start)}`} onPress={() => { setMore(null); openDetail({ kind: "event", id: e.id }) }} className="items-center gap-2 px-2 py-1.5">
+                      <PressRow key={e.id} label={`${e.title} at ${whenOf(e.start, now)}`} onPress={() => { setMore(null); openDetail({ kind: "event", id: e.id }) }} className="items-center gap-2 px-2 py-1.5">
                         <span className="size-2 shrink-0 rounded-full" style={{ background: colors.get(e.calendar) ?? "#507EEC" }} />
                         <span className="min-w-0 flex-1 truncate text-small" title={e.title}>{e.title}</span>
-                        <span className="shrink-0 text-meta text-muted-foreground tabular">{timeOf(e.start)}</span>
+                        <span className="shrink-0 text-meta text-muted-foreground tabular">{whenOf(e.start, now)}</span>
                       </PressRow>
                     ))}
                   </PopoverContent>
@@ -272,25 +293,26 @@ export function DayTimeline() {
             }
             const { e } = block
             const color = colors.get(e.calendar) ?? "#507EEC"
-            const top = Math.max(0, y(e.start))
-            const height = Math.max(22, y(e.end) - top - 2)
+            const { top, height } = place(e.start, e.end)
+            const began = e.start < start.getTime(), goesOn = e.end > end
+            const when = began || goesOn ? whenRange(e.start, e.end, now) : timeOf(e.start)
             const past = e.end < now
             const leave = leaveFor(e, travel[e.id], now)
             return (
               <PressRow
                 key={e.id}
-                label={`${e.title} at ${timeOf(e.start)}`}
+                label={began || goesOn ? `${e.title}, ${when}` : `${e.title} at ${when}`}
                 detail={{ kind: "event", id: e.id }}
                 className={cn("absolute flex-col gap-0 overflow-hidden border-l-[3px] px-2 py-1 hover:brightness-[0.98]", past && "text-muted-foreground")}
-                style={{ top, height, ...col(block.column, block.columns), background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: 6 }}
+                style={{ top, height, ...col(block.column, block.columns), background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: `${began ? "0 0" : "6px 6px"} ${goesOn ? "0 0" : "6px 6px"}` }}
               >
                 <span className="w-full truncate text-small font-medium" title={e.title}>{e.title}</span>
-                {height > TIME_PX && <span className="w-full truncate text-meta text-muted-foreground tabular">{timeOf(e.start)}{e.place ? ` · ${e.place}` : ""}</span>}
+                {height > TIME_PX && <span className="w-full truncate text-meta text-muted-foreground tabular">{when}{e.place ? ` · ${e.place}` : ""}</span>}
                 {leave && height >= 54 && <span className="w-full truncate text-meta tabular">Leave {timeOf(leave.at)}{leave.travel && ` · ${leave.travel}`}</span>}
               </PressRow>
             )
           })}
-          <div className="pointer-events-none absolute right-0 left-9 flex items-center" style={{ top: Math.min(y(now), (last - first) * HOUR_PX - NOW_PX) }} aria-hidden>
+          <div className="pointer-events-none absolute right-0 left-9 flex items-center" style={{ top: Math.min(y(now), hoursPx - NOW_PX) }} aria-hidden>
             <span className="size-2 -translate-x-1 rounded-full bg-coral" />
             <span className="h-[1.5px] flex-1 bg-coral" />
           </div>

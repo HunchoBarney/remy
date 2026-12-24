@@ -25,6 +25,8 @@ interface UseVerticalScrollReturn {
   isAnimating: boolean;
   /** Trigger a slide animation for programmatic navigation */
   triggerSlideAnimation: (rowsDelta: number) => void;
+  /** Drop a scroll that hasn't settled, so it can't move the date again */
+  cancelScroll: () => void;
 }
 
 /** Debounce time after last wheel event before snapping */
@@ -47,6 +49,7 @@ export function useVerticalScroll({
   const prefersReducedMotion = usePrefersReducedMotion();
 
   const scrollEndTimer = useRef<ReturnType<typeof setTimeout>>(null);
+  const snapTimer = useRef<ReturnType<typeof setTimeout>>(null);
   const accumulatedDelta = useRef(0);
   const onNavigateRef = useRef(onNavigate);
   useEffect(() => {
@@ -55,7 +58,10 @@ export function useVerticalScroll({
 
   const snapAndNavigate = useCallback(
     (offset: number) => {
-      if (rowHeight <= 0) return;
+      if (rowHeight <= 0) {
+        accumulatedDelta.current = 0;
+        return;
+      }
 
       const rowsDelta = Math.round(offset / rowHeight);
 
@@ -71,7 +77,9 @@ export function useVerticalScroll({
       if (rowsDelta === 0) {
         setIsAnimating(true);
         setScrollOffset(0);
-        setTimeout(() => {
+        accumulatedDelta.current = 0;
+        snapTimer.current = setTimeout(() => {
+          snapTimer.current = null;
           setIsAnimating(false);
           setIsScrolling(false);
         }, SNAP_ANIMATION_MS);
@@ -82,8 +90,10 @@ export function useVerticalScroll({
       const targetOffset = rowsDelta * rowHeight;
       setIsAnimating(true);
       setScrollOffset(targetOffset);
+      accumulatedDelta.current = targetOffset;
 
-      setTimeout(() => {
+      snapTimer.current = setTimeout(() => {
+        snapTimer.current = null;
         onNavigateRef.current(-rowsDelta);
         setScrollOffset(0);
         setIsAnimating(false);
@@ -93,6 +103,17 @@ export function useVerticalScroll({
     },
     [rowHeight, prefersReducedMotion],
   );
+
+  const cancelScroll = useCallback(() => {
+    if (scrollEndTimer.current) clearTimeout(scrollEndTimer.current);
+    if (snapTimer.current) clearTimeout(snapTimer.current);
+    scrollEndTimer.current = null;
+    snapTimer.current = null;
+    accumulatedDelta.current = 0;
+    setScrollOffset(0);
+    setIsScrolling(false);
+    setIsAnimating(false);
+  }, []);
 
   // Programmatic slide animation for button/keyboard navigation
   const triggerSlideAnimation = useCallback(
@@ -130,6 +151,13 @@ export function useVerticalScroll({
 
       setIsScrolling(true);
 
+      // A second flick goes on from the row the first one is settling on
+      if (snapTimer.current) {
+        clearTimeout(snapTimer.current);
+        snapTimer.current = null;
+        setIsAnimating(false);
+      }
+
       // Negate deltaY: scroll down (positive deltaY) = move calendar up = navigate forward
       accumulatedDelta.current += -e.deltaY;
       setScrollOffset(accumulatedDelta.current);
@@ -140,20 +168,29 @@ export function useVerticalScroll({
       }
 
       scrollEndTimer.current = setTimeout(() => {
+        scrollEndTimer.current = null;
         snapAndNavigate(accumulatedDelta.current);
-        accumulatedDelta.current = 0;
       }, SCROLL_END_DEBOUNCE_MS);
     };
 
     container.addEventListener("wheel", handleWheel, { passive: false });
 
+    // The cleanup below stopped a scroll before it settled, as when he leaves
+    // Calendar just after it: settle it now that the view is back
+    if (rowHeight > 0 && (scrollEndTimer.current || snapTimer.current)) {
+      scrollEndTimer.current = null;
+      snapTimer.current = null;
+      snapAndNavigate(accumulatedDelta.current);
+    }
+
+    // A view that is hidden or closed must not move the date. The timers stay
+    // set, to show that the scroll hasn't settled.
     return () => {
       container.removeEventListener("wheel", handleWheel);
-      if (scrollEndTimer.current) {
-        clearTimeout(scrollEndTimer.current);
-      }
+      if (scrollEndTimer.current) clearTimeout(scrollEndTimer.current);
+      if (snapTimer.current) clearTimeout(snapTimer.current);
     };
-  }, [containerRef, snapAndNavigate, disabled]);
+  }, [containerRef, rowHeight, snapAndNavigate, disabled]);
 
   return {
     scrollOffset,
@@ -161,5 +198,6 @@ export function useVerticalScroll({
     isScrolling,
     isAnimating,
     triggerSlideAnimation,
+    cancelScroll,
   };
 }

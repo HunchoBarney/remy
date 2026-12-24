@@ -16,7 +16,6 @@ import { MiniCalendar } from "@/components/mini-calendar"
 import { EventDraft, QuickEvent } from "@/components/quick-event"
 import { EventDeleter, EventEditor } from "@/components/event-edit"
 import { SidebarProvider } from "@/components/ui/sidebar"
-import { getPeriodStart } from "@/lib/event-utils"
 import { askDay, useAskedDay } from "@/lib/show-day"
 import { among, calendarKeys } from "@/bridge/connections"
 import { isWeekend } from "date-fns"
@@ -33,11 +32,11 @@ const NO_EVENT_COLORS = [] as const
 
 /** The mini calendar and today's rail: a column beside the grid, or a popover from the header when the window is too narrow for both. */
 function Today({ rail, onPick }: { rail: ReactNode; onPick?: () => void }) {
-  const { view, currentDate, displayMonth, visibleDays, weekStartsOn, numberOfDays, viewSettings, goToDate } = useCalendar()
+  const { view, currentDate, displayMonth, visibleDays, weekStartsOn, viewSettings, goToPeriodOf } = useCalendar()
   return (
     <>
       <MiniCalendar
-        onDateSelect={(date) => { goToDate(getPeriodStart(date, view, weekStartsOn, numberOfDays)); onPick?.() }}
+        onDateSelect={(date) => { goToPeriodOf(date); onPick?.() }}
         currentDate={view === "month" && displayMonth ? displayMonth : currentDate}
         visibleDays={view === "month" || view === "agenda" ? NO_DAYS : visibleDays}
         weekStartsOn={weekStartsOn}
