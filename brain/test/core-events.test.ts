@@ -188,3 +188,12 @@ test("from a date moved on its own, his yes is to the day the series is on", asy
   await it.ended(thread);
   assert.deepEqual(writes().map(({ body }) => body.recurrence), [["RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=5"]]);
 });
+
+test("a date moved on its own can't take the others to its day, and Remy hears which to use", async (t) => {
+  const at = wednesday(), thursday = at + 8 * DAY;
+  const { it, google, writes, ask } = rig(t, [list(thursday), (_, [id]) => use("agenda", { action: "change", id, dates: "all", repeat: { every: "week", days: ["TH"] } })]);
+  google.change({ method: "PATCH", event_id: weekly(google, at), body: { start: time(thursday), end: time(thursday + 1_800_000) } });
+  await it.ended(await ask("Standups on Thursdays from now on"));
+  assert.match(JSON.stringify(it.asks.at(-1)!.input), /Use another date of it to move them all/);
+  assert.equal(writes().length, 0);
+});

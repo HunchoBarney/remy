@@ -93,6 +93,8 @@ it("waits for a year that is still being typed", () => {
   const from: [string, string] = ["12026-12-14", "09:00"], to: [string, string] = ["12026-12-14", "10:00"], days = { every: "week" as const, days: ["MO" as const] }
   expect(planOf({ from, to, repeat: days }, once).wrong).toBe("Choose a date and time.")
   expect(planOf({ from, to, scope: "all" }, { ...weekly, repeat: { every: "week", until: "2027-02-01" } }).wrong).toBe("Choose a date and time.")
+  // The repeat moves the event to Monday while only its end is half typed
+  expect(planOf({ to, repeat: days }, once).wrong).toBe("Choose a date and time.")
   expect(startsOn(days, "12026-12-14")).toEqual({ day: "12026-12-14", repeat: days })
   expect(follow(days, "2027-01-04", "12026-12-14")).toEqual(days)
 })

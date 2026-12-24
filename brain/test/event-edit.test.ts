@@ -478,3 +478,26 @@ test("a split tried again as whole days sends only a date", async () => {
   await save(id, was, { title: "Sync", start, end: start + DAY, all_day: true }, "following");
   assert.deepEqual([...google.rows.values()].filter(({ summary }) => summary === "Sync").map((one) => one.start), [{ date: "2026-12-21" }]);
 });
+
+test("the last weekday of the month moved for every date stays the last, or is refused", async () => {
+  const { google, open, save } = rig();
+  google.add({ id: "review", summary: "Review", start: time("2027-01-26T18:00:00Z"), end: time("2027-01-26T19:00:00Z"), recurrence: ["RRULE:FREQ=MONTHLY;BYDAY=-1TU"] });
+  const id = "review_20270427T170000Z", was = await open(id);
+  await assert.rejects(save(id, was, { start: was.start - 3 * DAY, end: was.end - 3 * DAY }, "all"), /can't move every date of that event to that day/);
+  assert.equal(google.writes.length, 0);
+});
+
+test("a series on another zone's clock is measured on his too", async () => {
+  const { google, open, save } = rig();
+  // Tuesdays in UTC: his Mondays in winter, his Tuesdays in summer
+  google.add({ id: "sync", summary: "Sync", start: time("2027-02-23T07:30:00Z", "UTC"), end: time("2027-02-23T08:00:00Z", "UTC"), recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU"] });
+  const id = "sync_20270420T073000Z", was = await open(id), day = Date.parse("2027-04-20T07:00:00Z");
+  await assert.rejects(save(id, was, { start: day, end: day + DAY, all_day: true }, "all"), /another time zone's clock/);
+  assert.equal(google.writes.length, 0);
+  // Moved to 1 am Monday in New York, which is Sunday evening for him
+  const NY = "America/New_York";
+  weekly(google, { start: time("2026-12-07T17:00:00Z", NY), end: time("2026-12-07T17:30:00Z", NY) });
+  const own = "standup_20261214T170000Z", first = await open(own), at = Date.parse("2026-12-14T06:00:00Z");
+  await save(own, first, { start: at, end: at + HOUR }, "one", false);
+  assert.equal((await open(own)).day, "2026-12-14");
+});

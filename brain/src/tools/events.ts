@@ -53,12 +53,14 @@ const pressOf = async (run: string, edit: object) =>
 const emailed = (told: { name?: string; email?: string }[], tell: boolean, unlisted?: boolean) =>
   told.length || unlisted ? [{ label: "Email", value: tell ? `Google Calendar emails ${[...told.map(who), ...(unlisted ? ["guests it didn't list here"] : [])].join(", ")}` : "Nobody gets an email about this" }] : [];
 
-/** The repeat it was given, which has to start on `on`. */
-function checked(value: unknown, on: string): Repeat {
+const APART = "That date was moved on its own, so it can't move the others. Use another date of it to move them all.";
+
+/** The repeat it was given, which has to start on `on`: `apart` when that is the series' day and not where this date was moved to. */
+function checked(value: unknown, on: string, apart = false): Repeat {
   const repeat = repeatOf(value);
   if (!repeat) throw new Refusal("That isn't a way an event can repeat. Set until or count, not both; days goes with week and nth with month.");
   const first = firstDay(repeat, on);
-  if (first !== on) throw new Refusal(`That repeat doesn't fall on ${on}. Its first day would be ${first}; start the event there.`);
+  if (first !== on) throw new Refusal(apart ? APART : `That repeat doesn't fall on ${on}. Its first day would be ${first}; start the event there.`);
   if (!fits(repeat, on)) throw new Refusal(`That repeat doesn't fall on ${on}. Pick the nth that day is, or another day.`);
   if (repeat.until && repeat.until < on) throw new Refusal("That repeat ends before the event does.");
   return repeat;
@@ -129,8 +131,8 @@ export async function changeShared(events: Events, at: Place, args: Asked, times
   const to = localDay(moved?.start ?? start, timeZone), stays = to === localDay(start, timeZone);
   // Its series still has a date moved on its own on the day it was, and that's what a repeat is measured from.
   const on = now.day && stays ? now.day : to;
-  if (scope === "all" && now.day && !stays) throw new Refusal("That date was moved on its own, so it can't move the others. Use another date of it to move them all.");
-  const repeat = args.repeat === undefined ? undefined : args.repeat === null ? now.rule ? null : undefined : checked(args.repeat, on);
+  if (scope === "all" && now.day && !stays) throw new Refusal(APART);
+  const repeat = args.repeat === undefined ? undefined : args.repeat === null ? now.rule ? null : undefined : checked(args.repeat, on, on !== to);
   const renamed = args.title && args.title !== title ? String(args.title) : undefined;
   const change: EventChange = {
     ...(renamed ? { title: renamed } : {}), ...(moved ?? {}), ...(typeof args.place === "string" ? { place: args.place } : {}), ...(typeof args.notes === "string" ? { notes: args.notes } : {}),

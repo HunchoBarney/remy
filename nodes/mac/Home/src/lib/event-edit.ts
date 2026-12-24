@@ -92,7 +92,7 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
     const first = startsOn(chosen, base), by = daysBetween(base, first.day)
     chosen = first.repeat
     // A date moved by itself stays where he put it; only its series goes to the first day
-    if (by && base === from[0]) [from, to] = [[first.day, from[1]], [to[0] && addDays(to[0], by), to[1]]]
+    if (by && base === from[0]) [from, to] = [[first.day, from[1]], [isDay(to[0]) ? addDays(to[0], by) : to[0], to[1]]]
   }
   const all_day = words.all_day ?? Boolean(details.all_day)
   const retimed = words.from || words.to || words.all_day !== undefined || from[0] !== was.from![0]

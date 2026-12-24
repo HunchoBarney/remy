@@ -193,13 +193,15 @@ export class EventEdits {
     if (!found) throw new Refusal(GONE);
     const { row, master, repeat, first, odd, apart, date, day, theirs, zone } = found;
     const { title, start, end, all_day, place } = googleEvent(row, timeZone);
+    // On his clock too: a date moved past his midnight can still be on its own day where the series is kept.
+    const his = (time: Row) => time.date ? String(time.date) : localDay(startOf(time, zone), timeZone), was = his(row.originalStartTime ?? row.start);
     const guest = (one: Row) => ({ name: String(one.displayName || one.email || "Guest"), ...optional({ email: text(one.email), status: ANSWERS[one.responseStatus] }), ...(one.organizer ? { organizer: true } : {}), ...(one.self ? { you: true } : {}) });
     return {
       title, start, end, ...(all_day ? { all_day } : {}), ...optional({ place, notes: text(row.description, NOTES) }), can: this.can(google, found), guests: people(row).map(guest),
       ...(theirs ? { theirs } : {}), ...(row.attendeesOmitted || master?.attendeesOmitted ? { unlisted: true } : {}),
       ...(master ? {
         rule: rule(master), ...(repeat ? { repeat } : {}), says: repeat ? sayRepeat(repeat, first) : sayRule(master.recurrence), scopes: this.scopes(found),
-        everyone: this.everyone(found).map(guest), ...(odd ? { odd } : {}), ...(apart?.length ? { apart: apart.length } : {}), ...(day === date ? {} : { day: row.originalStartTime?.date ?? localDay(startOf(row.originalStartTime, zone), timeZone) }),
+        everyone: this.everyone(found).map(guest), ...(odd ? { odd } : {}), ...(apart?.length ? { apart: apart.length } : {}), ...(day === date && his(row.start) === was ? {} : { day: was }),
       } : {}),
     };
   }
@@ -280,7 +282,8 @@ export class EventEdits {
     const dayAt = (time: Row) => time.date ? String(time.date) : localDay(startOf(time, zone), at);
     const head = dayAt(base.start), own = dayAt(row.originalStartTime ?? row.start), now = dayAt(row.start);
     const moved = all && !held ? daysBetween(now, on) : 0;
-    if (all && !makes && !repeat && (moved || wasDay !== day) && localDay(startOf(row.originalStartTime ?? row.start, zone), timeZone) !== date && !(row.originalStartTime ?? row.start).date) throw new Refusal("That event is kept on another time zone's clock, so Remy can't move every date of it. Change this one, or change it in Google Calendar.");
+    const away = (time: Row, there: string) => !time.date && localDay(startOf(time, zone), timeZone) !== there;
+    if (all && !makes && !repeat && (moved || wasDay !== day) && (away(base.start, first) || away(row.originalStartTime ?? row.start, date))) throw new Refusal("That event is kept on another time zone's clock, so Remy can't move every date of it. Change this one, or change it in Google Calendar.");
     if (moved && now !== own) throw new Refusal("That date was moved on its own, so it can't move the others. Open another date to move them all.");
     if (moved && !makes && !repeat) throw new Refusal("Remy can't move every date of that event to another day. Move this one, or change it in Google Calendar.");
     let next = makes ?? (all ? moved ? movedTo(repeat!, date, on) : repeat : undefined), from = on;
@@ -288,7 +291,8 @@ export class EventEdits {
     const goal = !all ? on : makes && (!moved || addDays(own, moved) === firstDay(makes, own)) ? firstDay(makes, own) : addDays(own, moved);
     if (all) from = !moved || (makes && goal === firstDay(makes, own)) || (next?.days && next.days.length > 1 && weekdayOf(head) !== weekdayOf(own)) ? head : addDays(head, moved);
     if (next) from = firstDay(next, from);
-    if (next && !makes && moved) next = nthAt(next, from);
+    // The first date can be another of its month's weekdays than the one he sees it move to.
+    if (next && !makes && moved && !fits(next, from)) throw new Refusal(STUCK);
     if (makes && !(fits(makes, from) && (!all || datesOf(makes, from, goal).includes(goal)))) throw new Refusal(all ? "That repeat doesn't fit the first of these events. Open the first one to change it for all of them." : MISFIT);
     if (moved && !makes && !this.shifts(repeat!, next!, { first, date, from, on, index })) throw new Refusal(STUCK);
     return { ...body, ...this.times(from, start, end, day, at, wasDay !== day), ...(next && (makes || moved || wasDay !== day) ? { recurrence: lines(next, from, day ? undefined : (one) => startOfDay(nextDay(one), at) - 1000) } : makes === null ? { recurrence: [] } : {}) };
