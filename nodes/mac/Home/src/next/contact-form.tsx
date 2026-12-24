@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react"
-import { Camera, ChevronDown, X } from "lucide-react"
+import { Camera, X } from "lucide-react"
 import { toast } from "sonner"
 import { photoKey } from "@/bridge/contacts"
 import { ContactAvatar } from "@/components/contact-list"
@@ -182,7 +182,6 @@ const Labelled = ({ label, id, children }: { label: ReactNode; id?: string; chil
 const Select = ({ className, wrap, ...props }: ComponentProps<"select"> & { wrap?: string }) => (
   <span className={cn("relative flex h-8 min-w-0 items-center", wrap)}>
     <select className={cn("h-full min-w-0 appearance-none truncate bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring/50", className)} {...props} />
-    <ChevronDown aria-hidden className="pointer-events-none absolute right-1.5 size-3 text-muted-foreground" />
   </span>
 )
 const Note = ({ children, bad }: { children: ReactNode; bad?: boolean }) => <div role="status" className={"flex min-h-7 items-center gap-1 text-small wrap-anywhere " + (bad ? "text-destructive" : "text-muted-foreground")}>{children}</div>
