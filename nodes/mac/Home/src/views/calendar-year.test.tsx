@@ -117,13 +117,14 @@ it("says so when part of a year couldn't be read, keeps what came, and Retry ask
 it("says so when the read fails, and nothing about it stays once he pages to another year", () => {
   const { client, years, press, push, click, text, pass } = open()
   press("y")
-  push({ type: "error", id: years()[0].id!, error: "Google Calendar didn't answer." })
+  for (const n of [0, 1]) push({ type: "error", id: years()[n].id!, error: "Google Calendar didn't answer." })
   expect(text()).toContain("Google Calendar didn't answer.")
+  expect(text()).not.toContain("Loading events…")
   click("Next year")
   expect(client.state.errors["load-year"]).toBeUndefined()
   expect(text()).toContain("Loading events…")
   pass(500)
-  expect(years()[1]).toMatchObject({ from: END, to: at(1, 1, 0, 2028) })
+  expect(years()[2]).toMatchObject({ from: END, to: at(1, 1, 0, 2028) })
 })
 
 it("reads no year he only pages past", () => {
@@ -237,4 +238,19 @@ it("reads no year he only passed on the way back either", () => {
   expect(years()).toHaveLength(3)
   pass(500)
   expect(years()).toHaveLength(4)
+})
+
+it("still reads the Mac's earlier months when the Brain's read fails, and says what it couldn't read", () => {
+  const { years, press, push, dots, text } = open()
+  const mac = (n: number, events: CalEvent[]) => push({ type: "calendar", id: years()[n].id!, part: "mac", from: years()[n].from, to: years()[n].to, calendars: [local], events })
+  const fails = (n: number) => push({ type: "error", id: years()[n].id!, error: "Google Calendar didn't answer." })
+  press("y")
+  mac(0, [{ id: "mac:trip", calendar: "mac:home", title: "Trip", start: at(12, 26), end: at(12, 27) - 1000, all_day: true }])
+  fails(0)
+  expect(years()[1]).toMatchObject({ from: JANUARY, to: NOVEMBER })
+  mac(1, [{ id: "mac:run", calendar: "mac:home", title: "Run", start: at(3, 7, 9), end: at(3, 7, 10) }])
+  fails(1)
+  expect(dots()).toEqual(["2026-03-07", "2026-12-26"])
+  expect(text()).toContain("Google Calendar didn't answer.")
+  expect(years()).toHaveLength(2)
 })

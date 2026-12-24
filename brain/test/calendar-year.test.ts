@@ -143,3 +143,22 @@ test("an event someone moves from another month leaves its old day, in whichever
   assert.deepEqual(await days(...YEAR), [YEAR[0] + 80 * DAY, NOW + 2 * HOUR]);
   assert.deepEqual([await days(YEAR[0], split), await days(split, YEAR[1])], [[YEAR[0] + 80 * DAY], [NOW + 2 * HOUR]]);
 });
+
+test("a slow read of a year doesn't put back what a newer check found changed", async () => {
+  const { google, calendar, year, get } = open({ [ME]: [timed("moved", NOW + 2 * HOUR), timed("stays", YEAR[0] + 80 * DAY)] });
+  let answer = () => {};
+  const slow = new Promise<void>((done) => { answer = done; });
+  const old = google.events[ME];
+  const reading = readYear(calendar, { apps: ["googlecalendar"], run: (async (tool: string) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: ME, summary: ME, primary: true, accessRole: "owner" }] };
+    await slow;
+    return { items: old };
+  }) as never }, ...YEAR, PACIFIC, false);
+  await new Promise((done) => setTimeout(done, 5));
+  google.events[ME] = [timed("moved", NOW + 5 * HOUR), old[1], timed("added", NOW + 9 * HOUR)];
+  await get(NOW, NOW + 3 * DAY);
+  answer();
+  const now = [YEAR[0] + 80 * DAY, NOW + 5 * HOUR, NOW + 9 * HOUR];
+  assert.deepEqual((await reading).marks[mine].map(([start]) => start).sort(), now);
+  assert.deepEqual((await year()).marks[mine].map(([start]) => start).sort(), now);
+});

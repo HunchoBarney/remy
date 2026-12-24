@@ -60,6 +60,8 @@ export class YearRead {
   private id?: string
   private arrived = new Set<Part>()
   private missed = false
+  /** What a part of it that failed said. */
+  private error?: string
   private retry = false
   private closedAt = 0
   private staying?: ReturnType<typeof setTimeout>
@@ -73,6 +75,7 @@ export class YearRead {
     const now = new Date(clock()), months = new Date(now.getFullYear(), now.getMonth() - 1).getTime()
     this.left = months > from && months < to ? [[months, to], [from, months]] : [[from, to]]
     this.missed = false
+    this.error = undefined
     this.retry = retry
     const paged = !this.years.get(from)?.whole && clock() - this.closedAt < 100
     if (!this.years.has(from)) this.years.set(from, { calendars: {}, events: new Map() })
@@ -116,9 +119,9 @@ export class YearRead {
     const open = this.home.state().calendarYear, year = open && this.years.get(open.from)
     if (!open || !year || id !== this.id) return
     if (message.type === "error") {
-      this.home.answered(id)
-      this.stopped(message.error)
-      return
+      this.missed = true
+      this.error ??= message.error
+      return this.next(open, year, id)
     }
     const part = this.left[0]
     if (message.type !== "calendar" || message.from !== part[0] || message.to !== part[1] || !Array.isArray(message.events) || !Array.isArray(message.calendars)) return
@@ -127,6 +130,12 @@ export class YearRead {
     this.arrived.add(message.part ?? "brain")
     const online = this.home.state().connection === "online"
     if (message.part && this.arrived.size < 2 && online) return this.show(open.from, open.to, true)
+    this.next(open, year, id)
+  }
+
+  /** Goes on to the year's next part, also after one that failed, since the Mac may still answer for its own calendars. */
+  private next(open: { from: number; to: number }, year: Year, id: string) {
+    const online = this.home.state().connection === "online"
     this.home.answered(id)
     this.left.shift()
     if (this.left.length) {
@@ -136,16 +145,15 @@ export class YearRead {
     this.id = undefined
     if (online && !this.missed) year.whole = true
     this.show(open.from, open.to, false)
-    if (online && this.missed) this.home.fail(`Couldn’t read all of ${new Date(open.from).getFullYear()}, so some days with events may have no dot.`)
+    if (online && this.missed) this.home.fail(this.error ?? `Couldn’t read all of ${new Date(open.from).getFullYear()}, so some days with events may have no dot.`)
   }
 
-  /** The read of the open year failed: what he has of it stays. */
-  stopped(error?: string) {
+  /** The read of the open year got no answer: what he has of it stays. */
+  stopped() {
     const open = this.home.state().calendarYear
     this.left = []
     this.id = undefined
     if (open) this.show(open.from, open.to, false)
-    if (error) this.home.fail(error)
   }
 
   private brain(year: Year, message: Read, part: Span) {

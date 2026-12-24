@@ -1,6 +1,6 @@
 import { connectionKey } from "./apps.ts";
 import { type Calendar, CALENDAR_APPS, type CalendarSource, DAY, EVENT_PAGE_SIZE, eventKey, type GoogleCalendarRoute, googleEvent, googleScope, MAX_CALENDARS, MAX_RANGE, native, Refusal, REMY, SEARCH_CALENDARS_AT_ONCE, SEARCH_PAGE_SIZE, SEARCH_PAGES } from "./calendar.ts";
-import { type Mark, markOf, sentMark, type YearPage, yearKey } from "./calendar-marks.ts";
+import { type Mark, markOf, readMarks, sentMark, type YearPage, yearKey } from "./calendar-marks.ts";
 import { type Execute, googleCalendarPage } from "./feed.ts";
 
 /** A leap year, and the hour the clocks may add. */
@@ -73,11 +73,16 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
       const { source: app, id } = source, route = app === "googlecalendar" ? google : undefined;
       const own = route ? id.slice(googleScope(route).length) : native(id);
       try {
-        const page = await calendar.cache.read<YearPage>(yearKey(`${eventKey(app, route)}${own}:`, from, end), async () => {
+        const prefix = `${eventKey(app, route)}${own}:`;
+        const page = await calendar.cache.read<YearPage>(yearKey(prefix, from, end), async () => {
           let short = false;
-          const events = await yearEvents(source, own, route?.run ?? run!, from, end, timeZone, () => { short = true; });
-          const timed = events.filter((event) => Number.isFinite(event.start) && Number.isFinite(event.end));
-          return { rows: timed.map((event) => markOf(source, event)), incomplete: short || timed.length < events.length, checked_at: calendar.now() };
+          const rows = await readMarks(calendar.cache, prefix, from, end, async () => {
+            const events = await yearEvents(source, own, route?.run ?? run!, from, end, timeZone, () => { short = true; });
+            const timed = events.filter((event) => Number.isFinite(event.start) && Number.isFinite(event.end));
+            short ||= timed.length < events.length;
+            return timed.map((event) => markOf(source, event));
+          });
+          return { rows, incomplete: short, checked_at: calendar.now() };
         }, calendar.cache.keeps, undefined, (kept) => retry && kept.incomplete);
         marks[id] = page.rows.map(sentMark);
         if (page.incomplete) { cut.calendars.push(id); missing(app); }

@@ -742,7 +742,7 @@ export class Calendar {
       read = events;
       return google ? events.map(({ answer, ...event }) => ({ ...event, ...(answer && calendar.default ? { answer } : {}), id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events.map(({ answer: _, ...event }) => event);
     }, { check: checkToday, retry, onSaved: () => {
-      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, from, to, read.map((event) => markOf(calendar, event)), cut);
+      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, { from, to, events: read.map((event) => markOf(calendar, event)), cut });
       if (!page || !onFresh) return;
       const evidence = new Map<string, CalendarInviteEvidence>();
       for (const row of page.rows) {
