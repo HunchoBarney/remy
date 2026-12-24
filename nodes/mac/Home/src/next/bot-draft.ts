@@ -39,10 +39,10 @@ function asked(text: string) {
   return code.test(rest) || research.test(rest) ? rest.replace(told, "") : rest
 }
 
-/** A bot from one sentence, ready to look over. Every guess is shown and can be changed before it exists. */
-export function draftBot(text: string, work: Work): NewAgent {
+/** A bot from one sentence, ready to look over. Every guess is shown and can be changed before it exists. `picked` is the kind he chose himself. */
+export function draftBot(text: string, work: Work, picked?: AgentKind): NewAgent {
   const job = asked(text)
-  const kind = kinds.map(([k, r]) => [k, job.match(new RegExp(r.source, "gi"))?.length ?? 0] as const).filter(([, n]) => n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "general"
+  const kind = picked ?? kinds.map(([k, r]) => [k, job.match(new RegExp(r.source, "gi"))?.length ?? 0] as const).filter(([, n]) => n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "general"
   const lower = text.toLowerCase()
   const project = work.projects.find((p) => lower.includes(p.name.toLowerCase())) ?? (kind === "code" ? work.projects[0] : undefined)
   const taken = new Set(work.agents.map((a) => a.name.toLowerCase()))

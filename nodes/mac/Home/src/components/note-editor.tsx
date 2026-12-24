@@ -1,7 +1,7 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react"
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands"
+import { defaultKeymap, history, historyKeymap, invertedEffects, isolateHistory, redo, undo } from "@codemirror/commands"
 import { markdown } from "@codemirror/lang-markdown"
-import { Compartment, EditorState } from "@codemirror/state"
+import { Compartment, EditorState, StateEffect, type Transaction } from "@codemirror/state"
 import { EditorView, keymap } from "@codemirror/view"
 import { TaskList } from "@lezer/markdown"
 import { Bold, Heading2, Italic, Link2, List, Paperclip, SquareCheck, X } from "lucide-react"
@@ -11,12 +11,27 @@ import { Button } from "@/components/ui/button"
 import { attachImage, imageTypes, limitBody, noteMarkdown, overLimit, selectedText } from "./note-editor-markdown"
 import "./note-editor.css"
 
+/** The title's side of words that go down to the text. `tail` is what left the title; `back` is the same step undone. */
+export type TitleMove = { from: string; to: string; tail: string; caret: number; back?: boolean }
+const titleMoved = StateEffect.define<TitleMove>()
+const undoesTitle = invertedEffects.of(tr => tr.effects.flatMap(e => e.is(titleMoved) ? titleMoved.of({ ...e.value, from: e.value.to, to: e.value.from, back: !e.value.back }) : []))
+
 type Props = Pick<Note, "body"> & {
   onChange: (body: string) => void
+  /** Words went from the title to the text, or back. */
+  onTitle?: (move: TitleMove) => void
+  /** Backspace at the very start of the text. */
+  onBack?: () => void
   onSelection: (selection: string) => void
   readOnly: boolean
-  /** Puts him at the start of the text. */
-  ref?: Ref<{ start: () => void }>
+  ref?: Ref<{
+    /** Puts him at the start of the text. */
+    start: () => void
+    /** Puts words from the title before the text, with him `caret` characters in. */
+    take: (words: string, caret: number, move: TitleMove) => void
+    /** Undoes or redoes the next step from the title, if that step moved words and left the title as `title`. */
+    step: (title: string, again: boolean) => boolean
+  }>
 }
 
 function emphasis(view: EditorView, delimiter: string) {
@@ -70,19 +85,37 @@ const access = (readOnly: boolean) => [
   EditorView.contentAttributes.of({ "aria-label": "Note text", "aria-readonly": String(readOnly), tabindex: "0" }),
 ]
 
-export function NoteEditor({ body, onChange, onSelection, readOnly, ref }: Props) {
+export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readOnly, ref }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView | null>(null)
   const file = useRef<HTMLInputElement>(null)
   const [link, setLink] = useState(false)
   const [error, setError] = useState("")
-  const callbacks = useRef({ onChange, onSelection })
-  useLayoutEffect(() => { callbacks.current = { onChange, onSelection } })
+  const callbacks = useRef({ onChange, onTitle, onBack, onSelection })
+  useLayoutEffect(() => { callbacks.current = { onChange, onTitle, onBack, onSelection } })
 
   useImperativeHandle(ref, () => ({
     start() {
       editor.current?.dispatch({ selection: { anchor: 0 }, scrollIntoView: true })
       editor.current?.focus()
+    },
+    take(words, caret, move) {
+      const view = editor.current
+      view?.dispatch({
+        changes: { from: 0, insert: words + (view.state.doc.length ? "\n" : "") },
+        selection: { anchor: caret },
+        effects: titleMoved.of(move),
+        annotations: isolateHistory.of("full"),
+        scrollIntoView: true,
+      })
+    },
+    step(title, again) {
+      const view = editor.current
+      let next: Transaction | undefined
+      if (view) (again ? redo : undo)({ state: view.state, dispatch: tr => { next = tr } })
+      if (!next?.effects.some(e => e.is(titleMoved) && e.value.from === title)) return false
+      view!.dispatch(next)
+      return true
     },
   }), [])
 
@@ -104,6 +137,13 @@ export function NoteEditor({ body, onChange, onSelection, readOnly, ref }: Props
         limitBody,
         EditorView.lineWrapping,
         EditorView.domEventHandlers({
+          keydown(event, view) {
+            const { readOnly, selection: { main } } = view.state
+            if (event.key !== "Backspace" || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229) return false
+            if (readOnly || !main.empty || main.head || !callbacks.current.onBack) return false
+            callbacks.current.onBack()
+            return true
+          },
           paste(event) {
             const image = event.clipboardData?.files[0]
             if (!image) return false
@@ -120,6 +160,7 @@ export function NoteEditor({ body, onChange, onSelection, readOnly, ref }: Props
         markdown({ extensions: TaskList, completeHTMLTags: false, pasteURLAsLink: false }),
         noteMarkdown,
         history(),
+        undoesTitle,
         keymap.of([
           { key: "Mod-b", run: view => emphasis(view, "**") },
           { key: "Mod-i", run: view => emphasis(view, "*") },
@@ -132,6 +173,10 @@ export function NoteEditor({ body, onChange, onSelection, readOnly, ref }: Props
           if (docChanged) {
             setError("")
             callbacks.current.onChange(state.doc.toString())
+            for (const { value } of transactions.flatMap(tr => tr.effects).filter(e => e.is(titleMoved))) {
+              callbacks.current.onTitle?.(value)
+              if (!value.back) editor.current?.focus()
+            }
           }
           if (selectionSet || docChanged) callbacks.current.onSelection(selectedText(state))
         }),
