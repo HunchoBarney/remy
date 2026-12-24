@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { datesOf, firstDay, readRule, type Repeat, repeatOf, sayRepeat, writeRule } from "../src/repeats.ts";
+import { datesOf, firstDay, movedTo, readRule, type Repeat, repeatOf, sayRepeat, writeRule } from "../src/repeats.ts";
 
 const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10);
 const read = (rule: string, start = "2027-01-04") => readRule([rule], start, utcDay);
@@ -54,4 +54,11 @@ test("the dates a repeat falls on, as Google counts them", () => {
   assert.deepEqual(datesOf({ every: "day", until: "2027-01-06" }, "2027-01-04", "2027-02-01"), ["2027-01-04", "2027-01-05", "2027-01-06"]);
   assert.equal(firstDay({ every: "week", days: ["TU"] }, "2027-01-06"), "2027-01-12");
   assert.equal(firstDay({ every: "day" }, "2027-01-06"), "2027-01-06");
+});
+
+test("a repeat with an end keeps its last date when a day of it moves", () => {
+  assert.equal(movedTo({ every: "month", until: "2027-12-31" }, "2027-03-31", "2027-03-30").until, "2027-12-30", "the 30th comes in months the 31st doesn't");
+  // Wednesday goes past Friday, so the last Friday is still the last
+  assert.deepEqual(movedTo({ every: "week", days: ["MO", "WE", "FR"], until: "2027-03-15" }, "2027-03-03", "2027-03-06"), { every: "week", days: ["MO", "FR", "SA"], until: "2027-03-15" });
+  assert.deepEqual(movedTo({ every: "week", days: ["MO"], until: "2027-03-15" }, "2027-03-01", "2027-03-02"), { every: "week", days: ["TU"], until: "2027-03-16" });
 });

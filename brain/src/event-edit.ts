@@ -27,6 +27,7 @@ const GUESTS_AT_ONCE = 50;
 /** The longest notes Google keeps. */
 const NOTES = 8192;
 const GONE = "That event has gone; refresh the calendar.";
+const STUCK = "Remy can't move every date of that event to that day. Move this one, or change it in Google Calendar.";
 const MISFIT = "That repeat doesn't fall on the event's own day. Pick another day, or another repeat.";
 const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:".]{2,}$/;
 const ANSWERS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
@@ -190,7 +191,7 @@ export class EventEdits {
       throw new Refusal("Couldn't check that event in Google Calendar. Try again.");
     });
     if (!found) throw new Refusal(GONE);
-    const { row, master, repeat, first, odd, apart, date, day, theirs } = found;
+    const { row, master, repeat, first, odd, apart, date, day, theirs, zone } = found;
     const { title, start, end, all_day, place } = googleEvent(row, timeZone);
     const guest = (one: Row) => ({ name: String(one.displayName || one.email || "Guest"), ...optional({ email: text(one.email), status: ANSWERS[one.responseStatus] }), ...(one.organizer ? { organizer: true } : {}), ...(one.self ? { you: true } : {}) });
     return {
@@ -198,7 +199,7 @@ export class EventEdits {
       ...(theirs ? { theirs } : {}), ...(row.attendeesOmitted || master?.attendeesOmitted ? { unlisted: true } : {}),
       ...(master ? {
         rule: rule(master), ...(repeat ? { repeat } : {}), says: repeat ? sayRepeat(repeat, first) : sayRule(master.recurrence), scopes: this.scopes(found),
-        everyone: this.everyone(found).map(guest), ...(odd ? { odd } : {}), ...(apart?.length ? { apart: apart.length } : {}), ...(day === date ? {} : { day: date }),
+        everyone: this.everyone(found).map(guest), ...(odd ? { odd } : {}), ...(apart?.length ? { apart: apart.length } : {}), ...(day === date ? {} : { day: row.originalStartTime?.date ?? localDay(startOf(row.originalStartTime, zone), timeZone) }),
       } : {}),
     };
   }
@@ -265,7 +266,7 @@ export class EventEdits {
   }
 
   /** What to send for a change to one event, or to all of a series: only what he changed. */
-  private patch({ row, master, zone, first, date, day: now, repeat, index }: Loaded, change: EventChange, all: boolean, timeZone: string): Row {
+  private patch({ row, master, zone, first, date, repeat, index }: Loaded, change: EventChange, all: boolean, timeZone: string): Row {
     const base = all ? master! : row;
     const body: Row = { ...(change.title === undefined ? {} : { summary: change.title }), ...(change.place === undefined ? {} : { location: change.place }), ...(change.notes === undefined ? {} : { description: change.notes }), ...this.guests(base, change) };
     const makes = change.repeat === undefined ? undefined : change.repeat;
@@ -275,15 +276,21 @@ export class EventEdits {
     const start = change.start ?? startOf(held ? row.originalStartTime ?? row.start : row.start, timeZone);
     const end = change.end ?? start + startOf(base.end, timeZone) - startOf(base.start, timeZone);
     const at = this.zoneFor(start, day, Boolean(makes), zone, timeZone), on = localDay(start, at);
-    const moved = all && !held ? daysBetween(row.start?.date ?? localDay(startOf(row.start, zone), at), on) : 0;
-    if (moved && now !== date) throw new Refusal("That date was moved on its own, so it can't move the others. Open another date to move them all.");
+    // Its days as the clock it's written on has them, which can differ from the event's own when that changes.
+    const dayAt = (time: Row) => time.date ? String(time.date) : localDay(startOf(time, zone), at);
+    const head = dayAt(base.start), own = dayAt(row.originalStartTime ?? row.start), now = dayAt(row.start);
+    const moved = all && !held ? daysBetween(now, on) : 0;
+    if (all && !makes && !repeat && (moved || wasDay !== day) && localDay(startOf(row.originalStartTime ?? row.start, zone), timeZone) !== date && !(row.originalStartTime ?? row.start).date) throw new Refusal("That event is kept on another time zone's clock, so Remy can't move every date of it. Change this one, or change it in Google Calendar.");
+    if (moved && now !== own) throw new Refusal("That date was moved on its own, so it can't move the others. Open another date to move them all.");
     if (moved && !makes && !repeat) throw new Refusal("Remy can't move every date of that event to another day. Move this one, or change it in Google Calendar.");
     let next = makes ?? (all ? moved ? movedTo(repeat!, date, on) : repeat : undefined), from = on;
-    if (all) from = !moved || (next?.days && next.days.length > 1 && weekdayOf(first) !== weekdayOf(date)) ? first : addDays(first, moved);
+    // A repeat he picks can start on another day than this one, and then every date only goes as far as the first day it falls on.
+    const goal = !all ? on : makes && (!moved || addDays(own, moved) === firstDay(makes, own)) ? firstDay(makes, own) : addDays(own, moved);
+    if (all) from = !moved || (makes && goal === firstDay(makes, own)) || (next?.days && next.days.length > 1 && weekdayOf(head) !== weekdayOf(own)) ? head : addDays(head, moved);
     if (next) from = firstDay(next, from);
     if (next && !makes && moved) next = nthAt(next, from);
-    if (makes && !(fits(makes, from) && (!all || datesOf(makes, from, on).includes(on)))) throw new Refusal(all ? "That repeat doesn't fit the first of these events. Open the first one to change it for all of them." : MISFIT);
-    if (moved && !makes && !this.shifts(repeat!, next!, { first, date, from, on, index })) throw new Refusal("Remy can't move every date of that event to that day. Move this one, or change it in Google Calendar.");
+    if (makes && !(fits(makes, from) && (!all || datesOf(makes, from, goal).includes(goal)))) throw new Refusal(all ? "That repeat doesn't fit the first of these events. Open the first one to change it for all of them." : MISFIT);
+    if (moved && !makes && !this.shifts(repeat!, next!, { first, date, from, on, index })) throw new Refusal(STUCK);
     return { ...body, ...this.times(from, start, end, day, at, wasDay !== day), ...(next && (makes || moved || wasDay !== day) ? { recurrence: lines(next, from, day ? undefined : (one) => startOfDay(nextDay(one), at) - 1000) } : makes === null ? { recurrence: [] } : {}) };
   }
 
@@ -294,9 +301,11 @@ export class EventEdits {
 
   /** Whether a series still has all its dates once the one on `date` is on `on`, with only those on that day of the week moved. */
   private shifts(was: Repeat, now: Repeat, { first, date, from, on, index }: { first: string; date: string; from: string; on: string; index: number }): boolean {
-    const open = (repeat: Repeat) => ({ ...repeat, until: undefined, count: undefined }), by = daysBetween(date, on), to = by < 0 ? date : on;
+    const open = (repeat: Repeat) => ({ ...repeat, until: undefined, count: undefined }), by = daysBetween(date, on);
+    // Far enough past both for a repeat every few weeks to come round twice.
+    const to = addDays(by < 0 ? date : on, 14 * (was.interval ?? 1) + 7);
     const dates = datesOf(open(now), from, to);
-    if (was.every !== "week") return dates[0] === from && dates.indexOf(on) === index;
+    if (was.every !== "week") return dates[0] === from && dates[index] === on;
     const moved = datesOf(open(was), first, addDays(to, Math.abs(by))).map((one) => weekdayOf(one) === weekdayOf(date) ? addDays(one, by) : one);
     return same(dates, moved.filter((one) => one <= to).sort());
   }
@@ -373,7 +382,7 @@ export class EventEdits {
     });
     if (!there) return this.send(calls, press.tell, { method: "POST", body: { id, ...body } }, id);
     // An earlier press landed though its answer was lost.
-    const whole: Row = { location: "", description: "", recurrence: [], attendees: [], ...body };
+    const whole: Row = { location: "", description: "", recurrence: [], attendees: [], ...body }, bare = { date: null, dateTime: null, timeZone: null };
     if (this.landed(there, whole)) return there;
     // He has changed something since. What he adds now may be another event altogether, so the first one is never written over.
     if (!press.event) {
@@ -381,7 +390,7 @@ export class EventEdits {
       throw new Refusal(`Your last try did add "${title}" on ${when(start, timeZone, all_day, this.calendar.now())}, so nothing more was added. Change that one in your calendar, or cancel this and start again.`);
     }
     const answers = new Map(list(there.attendees).map((one) => [lower(one.email), one]));
-    return this.send(calls, press.tell, { method: "PATCH", event_id: id, body: { ...whole, attendees: list(whole.attendees).map((one) => answers.get(lower(one.email)) ?? one) } }, id, there);
+    return this.send(calls, press.tell, { method: "PATCH", event_id: id, body: { ...whole, start: { ...bare, ...body.start }, end: { ...bare, ...body.end }, attendees: list(whole.attendees).map((one) => answers.get(lower(one.email)) ?? one) } }, id, there);
   }
 
   private async add(google: GoogleCalendarRoute, press: EventPress, timeZone: string, stopped: () => boolean): Promise<Saved> {
@@ -420,10 +429,11 @@ export class EventEdits {
     const at = this.zoneFor(start, day, Boolean(next), zone, timeZone);
     let from = localDay(start, at);
     const { count, days = [], ...endless } = repeat!;
-    if (next === undefined && days.length > 1 && weekdayOf(from) !== weekdayOf(date) && days.includes(weekdayOf(from))) throw new Refusal("Remy can't move those dates to that day. Move this one, or change it in Google Calendar.");
     const goes: Repeat | undefined = next === null ? undefined : next ?? { ...movedTo({ ...endless, ...(days.length ? { days } : {}) }, date, from), ...(count ? { count: count - index } : {}) };
     if (goes) from = firstDay(goes, from);
     if (next && !fits(next, from)) throw new Refusal(MISFIT);
+    const on = localDay(start, at);
+    if (next === undefined && on !== date && !this.shifts(repeat!, goes!, { first: date, date, from, on, index: 0 })) throw new Refusal("Remy can't move those dates to that day. Move this one, or change it in Google Calendar.");
     const base = next === null ? row : master!;
     const body: Row = {
       ...Object.fromEntries(KEPT.flatMap((key) => base[key] === undefined ? [] : [[key, base[key]]])),

@@ -126,8 +126,10 @@ export async function changeShared(events: Events, at: Place, args: Asked, times
     return guest;
   }) as EventGuest[];
   const next = times(now), moved = next && (next.start !== start || next.end !== end || next.all_day !== Boolean(all_day)) ? next : undefined;
-  const on = localDay(moved?.start ?? start, timeZone);
-  if (scope === "all" && now.day && on !== localDay(start, timeZone)) throw new Refusal("That date was moved on its own, so it can't move the others. Use another date of it to move them all.");
+  const to = localDay(moved?.start ?? start, timeZone), stays = to === localDay(start, timeZone);
+  // Its series still has a date moved on its own on the day it was, and that's what a repeat is measured from.
+  const on = now.day && stays ? now.day : to;
+  if (scope === "all" && now.day && !stays) throw new Refusal("That date was moved on its own, so it can't move the others. Use another date of it to move them all.");
   const repeat = args.repeat === undefined ? undefined : args.repeat === null ? now.rule ? null : undefined : checked(args.repeat, on);
   const renamed = args.title && args.title !== title ? String(args.title) : undefined;
   const change: EventChange = {

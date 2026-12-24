@@ -176,3 +176,15 @@ test("ending a repeat waits for his yes even when he's alone on it", async (t) =
   assert.deepEqual((await it.asked())[0].details.filter(({ label }) => label === "Repeats").map(({ value }) => value), ["No longer"]);
   assert.equal(writes().length, 0);
 });
+
+test("from a date moved on its own, his yes is to the day the series is on", async (t) => {
+  const at = wednesday(), thursday = at + 8 * DAY;
+  const { it, google, writes, ask } = rig(t, [list(thursday), (_, [id]) => use("agenda", { action: "change", id, dates: "all", repeat: { every: "week", count: 5 } })]);
+  google.change({ method: "PATCH", event_id: weekly(google, at), body: { start: time(thursday), end: time(thursday + 1_800_000) } });
+  const thread = await ask("Five standups only");
+  const [request] = await it.asked();
+  assert.deepEqual(request.details.filter(({ label }) => label === "Repeats").map(({ value }) => value), ["every week on Wed, 5 times"]);
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.deepEqual(writes().map(({ body }) => body.recurrence), [["RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=5"]]);
+});

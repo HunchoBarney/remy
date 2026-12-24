@@ -81,3 +81,18 @@ it("starts a repeat on the first day it falls on", () => {
 it("keeps the end he chose when the event he is adding moves", () => {
   expect(follow({ every: "week", days: ["TU"], until: "2027-02-02" }, "2027-01-05", "2027-01-07")).toEqual({ every: "week", days: ["TH"], until: "2027-02-02" })
 })
+
+it("says a repeat picked on a date moved by itself as the series will have it", () => {
+  const own: EventDetails = { ...weekly, repeat: { every: "week", days: ["MO"] }, day: "2027-01-04", apart: 1 }
+  const plan = planOf({ repeat: { every: "week", count: 3 }, scope: "all" }, own)
+  expect(plan).toMatchObject({ on: "2027-01-04", from: ["2027-01-05", "09:00"], change: { repeat: { every: "week", count: 3 } } })
+  expect(plan.change.start).toBeUndefined()
+})
+
+it("waits for a year that is still being typed", () => {
+  const from: [string, string] = ["12026-12-14", "09:00"], to: [string, string] = ["12026-12-14", "10:00"], days = { every: "week" as const, days: ["MO" as const] }
+  expect(planOf({ from, to, repeat: days }, once).wrong).toBe("Choose a date and time.")
+  expect(planOf({ from, to, scope: "all" }, { ...weekly, repeat: { every: "week", until: "2027-02-01" } }).wrong).toBe("Choose a date and time.")
+  expect(startsOn(days, "12026-12-14")).toEqual({ day: "12026-12-14", repeat: days })
+  expect(follow(days, "2027-01-04", "12026-12-14")).toEqual(days)
+})

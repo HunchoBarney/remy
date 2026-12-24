@@ -19,7 +19,7 @@ import type { MailEventDraft } from "@/lib/mail"
 import { useWords } from "@/hooks/use-words"
 import { dialogFields, GuestRow, RepeatRow, selectStyle, tallDialog, TellRow } from "@/components/event-edit"
 import type { Settles } from "@/components/mail/recipients"
-import { dayOf, type EventWords, follow, SAVE_WAIT_MS, startsOn, takesGuests } from "@/lib/event-edit"
+import { dayOf, type EventWords, follow, isDay, SAVE_WAIT_MS, startsOn, takesGuests } from "@/lib/event-edit"
 import type { EventChange } from "../../../../../brain/src/event-contract"
 
 const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
@@ -213,7 +213,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
           </select>
         </div>}
         {base && (guests || shared) && <>
-          <SharedRows line={line} words={{ ...mine, repeat: repeat ?? undefined }} on={day || dayOf(clock())} disabled={saving} onChange={change} />
+          <SharedRows line={line} words={{ ...mine, repeat: repeat ?? undefined }} on={isDay(day) ? day : dayOf(clock())} disabled={saving} onChange={change} />
           <InlineError message={!guests ? "Guests and repeats need the Google Calendar account Remy uses. Choose one of its calendars, or take them off." : endsEarly ? "It stops repeating before it starts." : undefined} />
         </>}
         {more?.place && <p className="truncate text-small">{more.place}</p>}

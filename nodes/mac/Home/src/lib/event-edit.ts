@@ -1,9 +1,9 @@
 import { format, startOfDay } from "date-fns"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
 import { EVENT_EDIT, type EventChange, type EventDetails, type EventGuest, type Guest, type Scope, type Seen } from "../../../../../brain/src/event-contract"
-import { addDays, daysBetween, firstDay, movedTo, nthAt, nthOf, type Repeat, WEEK, weekdayOf } from "../../../../../brain/src/repeats"
+import { addDays, daysBetween, firstDay, isDay, movedTo, nthAt, nthOf, type Repeat, WEEK, weekdayOf } from "../../../../../brain/src/repeats"
 
-export { addDays, sayRepeat, WEEK, weekdayOf, type Repeat, type Weekday } from "../../../../../brain/src/repeats"
+export { addDays, isDay, sayRepeat, WEEK, weekdayOf, type Repeat, type Weekday } from "../../../../../brain/src/repeats"
 export type { EventDetails, EventGuest, Guest, Scope } from "../../../../../brain/src/event-contract"
 
 /** Longer than the brain takes to read an event, save it and check, so Save isn't offered again while Google may still take the first. */
@@ -40,11 +40,13 @@ const has = (guests: { email?: string }[], email: string) => guests.some((one) =
 
 /** A repeat he picked after its event moved to another day. It still ends on the day he chose. */
 export function follow({ until, ...repeat }: Repeat, from: string, to: string): Repeat {
+  if (!isDay(from) || !isDay(to)) return { ...repeat, ...(until && { until }) }
   return { ...movedTo(repeat, from, to), ...(until && { until }) }
 }
 
 /** The first day a repeat he picked falls on, from `on`, and that repeat as it starts there. */
 export function startsOn(repeat: Repeat, on: string): { day: string; repeat: Repeat } {
+  if (!isDay(on)) return { day: on, repeat }
   const day = firstDay(repeat, on)
   return { day, repeat: nthAt(repeat, day) }
 }
@@ -85,10 +87,12 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
   let chosen = words.repeat !== undefined && !sameRepeat(words.repeat, kept, own) ? words.repeat : undefined
   let from = words.from ?? was.from!, to = words.to ?? was.to!
   // Google counts an event's own day whether or not its repeat names it, so the event goes to the first day that does, in sight
-  if (chosen && from[0]) {
-    const first = startsOn(chosen, from[0]), by = daysBetween(from[0], first.day)
+  const base = from[0] === opened ? own : from[0]
+  if (chosen && isDay(base)) {
+    const first = startsOn(chosen, base), by = daysBetween(base, first.day)
     chosen = first.repeat
-    if (by) [from, to] = [[first.day, from[1]], [to[0] && addDays(to[0], by), to[1]]]
+    // A date moved by itself stays where he put it; only its series goes to the first day
+    if (by && base === from[0]) [from, to] = [[first.day, from[1]], [to[0] && addDays(to[0], by), to[1]]]
   }
   const all_day = words.all_day ?? Boolean(details.all_day)
   const retimed = words.from || words.to || words.all_day !== undefined || from[0] !== was.from![0]
@@ -99,8 +103,8 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
   const remove = (words.remove ?? []).filter((email) => has(details.guests, email))
   const offered = details.scopes ? (chosen === undefined ? details.scopes.change : chosen === null && details.scopes.delete.includes("following") ? ["following" as const] : details.scopes.change.filter((one) => one !== "one")) : []
   const scope = words.scope && offered.includes(words.scope) ? words.scope : offered[0] ?? "one"
-  const on = chosen === undefined && kept && (scope === "one" || from[0] === opened) ? own : from[0]
-  const repeat = chosen !== undefined ? chosen : kept && on ? movedTo(kept, own, on) : kept
+  const said = chosen === undefined && kept && scope === "one" ? own : from[0] === opened ? own : from[0], on = isDay(said) ? said : own
+  const repeat = chosen !== undefined ? chosen : kept && movedTo(kept, own, on)
   const pool = scope === "one" ? details.guests : details.everyone ?? details.guests, gone = ({ email }: EventGuest) => Boolean(email && remove.some((one) => one.toLowerCase() === email.toLowerCase()))
   const left = details.guests.filter(({ email }) => !email || !has(remove.map((one) => ({ email: one })), email))
   return {

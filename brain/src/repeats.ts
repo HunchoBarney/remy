@@ -24,7 +24,8 @@ const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 export const addDays = (from: string, by: number) => day(ms(from) + by * DAY);
 export const daysBetween = (from: string, to: string) => Math.round((ms(to) - ms(from)) / DAY);
 export const weekdayOf = (on: string): Weekday => WEEK[(new Date(ms(on)).getUTCDay() + 6) % 7];
-const isDay = (value: unknown): value is string => typeof value === "string" && DATE.test(value) && Number.isFinite(ms(value)) && day(ms(value)) === value;
+/** A date these can count from: a year being typed can be too long to be one. */
+export const isDay = (value: unknown): value is string => typeof value === "string" && DATE.test(value) && Number.isFinite(ms(value)) && day(ms(value)) === value;
 const last = (year: number, month: number) => new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
 
 /** Which of its weekday in the month `on` is: 1 to 4, or -1 for a fifth, which most months don't have. */
@@ -130,6 +131,13 @@ export function movedTo(repeat: Repeat, from: string, to: string): Repeat {
   days.delete(weekdayOf(from));
   days.add(weekdayOf(to));
   const next = nthAt({ ...repeat, ...(repeat.days ? { days: WEEK.filter((one) => days.has(one)) } : {}) }, to);
+  // Months differ in which days they have, so there the end moves as far as the date did.
+  if (repeat.until && !repeat.nth && (repeat.every === "month" || repeat.every === "year")) return { ...next, until: addDays(repeat.until, daysBetween(from, to)) };
+  if (repeat.until && repeat.days) {
+    // Only that day of the week moves, perhaps past the others, so it ends on whichever is then last.
+    const kept = datesOf(repeat, addDays(from, -7 * (repeat.interval ?? 1)), repeat.until).map((one) => weekdayOf(one) === weekdayOf(from) ? addDays(one, daysBetween(from, to)) : one).sort().at(-1);
+    return kept ? { ...next, until: kept } : next;
+  }
   const left = repeat.until ? datesOf(repeat, from, repeat.until).length : 0;
   const until = left ? datesOf({ ...next, until: undefined, count: left }, to, addDays(repeat.until!, Math.abs(daysBetween(from, to)) + 400)).at(-1) : undefined;
   return until ? { ...next, until } : next;

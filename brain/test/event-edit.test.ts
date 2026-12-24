@@ -439,3 +439,42 @@ test("what a window sends is checked before Google hears of it", async () => {
   assert.throws(() => eventPress({ calendar: "primary", event: "x", press: "press-one", scope: "one", tell: true, change: {} }, NOW), /Refresh the calendar/);
   assert.throws(() => eventPress({ calendar: "primary", press: "press-one", scope: "one", change: {} }, NOW), /tell the guests/);
 });
+
+test("other days picked for every date keep the first of them", async () => {
+  const { google, open, save, starts } = rig();
+  weekly(google, { recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO,TH;COUNT=6"] });
+  const id = "standup_20261217T170000Z", was = await open(id);
+  // The window shows the Thursday he opened going to the next Monday
+  await save(id, was, { start: was.start + 4 * DAY, end: was.end + 4 * DAY, repeat: { every: "week", days: ["MO"], count: 3 } }, "all");
+  assert.deepEqual(starts(), ["2026-12-07T17:00:00Z", "2026-12-14T17:00:00Z", "2026-12-21T17:00:00Z"]);
+});
+
+test("a series on another zone's days is never made whole days a day off", async () => {
+  const { google, open, save, starts } = rig();
+  google.add({ id: "sync", summary: "Sync", start: time("2026-12-08T01:00:00Z", "UTC"), end: time("2026-12-08T02:00:00Z", "UTC"), recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=3"] });
+  const id = "sync_20261215T010000Z", was = await open(id), monday = Date.parse("2026-12-14T08:00:00Z"), before = starts();
+  await assert.rejects(save(id, was, { start: monday, end: monday + DAY, all_day: true }, "all"), /another time zone's clock/);
+  assert.deepEqual([starts(), google.writes.length], [before, 0]);
+});
+
+test("moving one day of a repeat on several never drops or shifts the others", async () => {
+  for (const [days, id, by, scope] of [["MO,WE,FR", "standup_20261216T170000Z", 3, "following"], ["MO,TH;INTERVAL=2", "standup_20261221T170000Z", -1, "following"], ["MO,TH;INTERVAL=2", "standup_20261207T170000Z", -1, "all"]] as const) {
+    const { google, open, save, starts } = rig();
+    weekly(google, { recurrence: [`RRULE:FREQ=WEEKLY;BYDAY=${days};COUNT=8`] });
+    const was = await open(id), before = starts();
+    await assert.rejects(save(id, was, { start: was.start + by * DAY, end: was.end + by * DAY }, scope), /Remy can't move/);
+    assert.deepEqual([starts(), google.writes.length], [before, 0], days);
+  }
+});
+
+test("a split tried again as whole days sends only a date", async () => {
+  const { google, open, save } = rig();
+  weekly(google);
+  const id = "standup_20261221T170000Z", was = await open(id), start = Date.parse("2026-12-21T08:00:00Z");
+  const run = google.run.bind(google);
+  let reads = 0;
+  google.run = (tool, args) => { if (tool.endsWith("EVENTS_GET") && ++reads === 3) throw Object.assign(new Error("Backend"), { status: 503 }); return run(tool, args); };
+  await assert.rejects(save(id, was, { title: "Sync" }, "following"), /Couldn't confirm/);
+  await save(id, was, { title: "Sync", start, end: start + DAY, all_day: true }, "following");
+  assert.deepEqual([...google.rows.values()].filter(({ summary }) => summary === "Sync").map((one) => one.start), [{ date: "2026-12-21" }]);
+});
