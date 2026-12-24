@@ -120,6 +120,15 @@ function Timely({ of }: { of: () => ReactNode }) {
   return of()
 }
 
+/** Makes each area's view when it is first asked for, and gives the same one after. */
+function onceEach(make: (area: Area) => ReactNode) {
+  const made = new Map<Area, ReactNode>()
+  return (area: Area) => {
+    if (!made.has(area)) made.set(area, make(area))
+    return made.get(area)
+  }
+}
+
 export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
   const client = useClient()
   const work = useWork()
@@ -267,11 +276,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
       }
     }
-    const made = new Map<Area, ReactNode>()
-    return (area: Area) => {
-      if (!made.has(area)) made.set(area, <Timely of={() => view(area)} />)
-      return made.get(area)
-    }
+    return onceEach((area) => <Timely of={() => view(area)} />)
   }, [route, mail, dayPreview, root, native, folders])
   return (
     <FaceOnce value>
