@@ -163,7 +163,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
         <RowActions className="mt-2.5 flex-col items-stretch gap-0 cursor-default">
           {!applied && dateField && <fieldset disabled={Boolean(busy)} className="mb-1.5 min-w-0">{dateField}</fieldset>}
           {applied ? (
-            <ul className="grid gap-1 @[640px]/home:grid-cols-2" aria-label="What Remy added">
+            <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What Remy added">
               {applied.steps.map((step) => {
                 const ok = !step.error && step.made.length > 0 && step.made.every((m) => m.verified !== false)
                 const StatusIcon = ok ? BadgeCheck : CircleAlert
@@ -179,7 +179,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
               })}
             </ul>
           ) : (
-            <ul className="grid gap-1 @[640px]/home:grid-cols-2" aria-label="What one yes adds">
+            <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What one yes adds">
               {card.steps.map((step) => (
                 <li key={step.id}>
                   <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">

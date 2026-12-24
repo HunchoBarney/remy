@@ -26,12 +26,15 @@ export interface AgentRow { id: string; thread?: Thread; name: string; says: str
 
 const rank = { asks: 0, works: 1, failed: 2, rests: 2 }
 const going = (t: Thread) => t.state === "running" || t.state === "queued"
-const read = new WeakMap<Work, Goal[]>()
+const read = new WeakMap<Thread[], { of: unknown[]; goals: Goal[] }>()
+let last: Goal[] = []
+const alike = (a: unknown, b: unknown) => Object.is(a, b) || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((one, i) => Object.is(one, b[i])))
 
-/** Everything in his projects, each piece of work in one goal. */
+/** Everything in his projects, each piece of work in one goal. A goal nothing changed in is the same object as before, so its row doesn’t redraw. */
 export function goalsOf(work: Work): Goal[] {
-  const known = read.get(work)
-  if (known) return known
+  const of = [work.plans, work.requests]
+  const known = read.get(work.threads)
+  if (known && alike(known.of, of)) return known.goals
   const byId = new Map(work.threads.map((t) => [t.id, t]))
   const above = (t: Thread) => { const parent = t.parent && !t.detached ? byId.get(t.parent) : undefined; return parent?.project ? parent : undefined }
   const below = new Map<string, Thread[]>()
@@ -55,8 +58,10 @@ export function goalsOf(work: Work): Goal[] {
     ...plans.map((p) => goal(p.id, p.title, p.project, p.pieces.flatMap((piece) => byId.get(piece.thread ?? "") ?? []), byId.get(p.thread ?? ""), p)),
     ...work.threads.filter((t) => t.project && !planned.has(t.id) && !above(t)).map((t) => goal(t.id, t.title, t.project!, [t], t)),
   ].sort((a, b) => rank[a.state] - rank[b.state] || b.at - a.at)
-  read.set(work, all)
-  return all
+  const before = new Map(last.map((g) => [g.id, g]))
+  last = all.map((g) => { const was = before.get(g.id); return was && Object.entries(g).every(([key, value]) => alike(value, was[key as keyof Goal])) ? was : g })
+  read.set(work.threads, { of, goals: last })
+  return last
 }
 
 /** One agent with one task, whose work is the goal. */

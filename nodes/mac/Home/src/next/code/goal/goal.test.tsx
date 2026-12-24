@@ -164,6 +164,15 @@ it("puts every piece of work in one goal, and a lead that only talks beside its 
   expect(goalsOf(work).map((g) => [g.id, g.team.map((t) => t.id)]).sort()).toEqual([["from-home", ["from-home"]], ["lead", ["lead", "one", "two"]], ["own", ["own"]], ["pln", ["p"]]])
 })
 
+it("keeps a goal nothing changed in, so only the row that changed redraws", () => {
+  const one = task("one"), two = task("two"), work: Work = { ...source.read(), plans: [], requests: [], threads: [one, two] }
+  const [first, second] = goalsOf(work)
+  expect(goalsOf({ ...work, activity: [] } as Work)).toBe(goalsOf(work))
+  const next = goalsOf({ ...work, threads: [one, { ...two, step: "Reading" }] })
+  expect(next.find((g) => g.id === first.id) === first).toBe(first.id === "one")
+  expect(next.find((g) => g.id === second.id) === second).toBe(second.id === "one")
+})
+
 it("puts things that happen together on one line, and the goal without what Remy was told around it", () => {
   const work: Work = { ...source.read(), requests: [], threads: [task("w", { state: "done" }), task("a", { started_at: 10 }), task("b", { started_at: 20 })], plans: [planOf([task("a"), task("b")], { thread: "w" })] }
   const lines = conversation([{ kind: "you", id: "1", at: 1, text: "Plan this goal:\nLaunch it" }], goalsOf(work)[0])
