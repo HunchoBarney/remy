@@ -293,7 +293,9 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const cards = useRequestCards(work.requests.filter((r) => r.agent === agent.id), route)
   const threads = work.threads.filter((t) => t.agent === agent.id && t !== thread).sort((a, b) => b.at - a.at)
   const issues = work.issues.filter((i) => i.assignee === agent.id && !closed(i))
-  const did = work.did.filter((d) => d.agent === agent.id)
+  const ran = (d: Did) => Boolean(d.thread) && d.item?.kind === "agent" && d.item.id === agent.id
+  // The last run of a task listed here is that task's own line, so it isn't said again below.
+  const did = work.did.filter((d, _, all) => d.agent === agent.id && !(ran(d) && threads.some((t) => t.id === d.thread) && all.find((o) => ran(o) && o.thread === d.thread) === d))
   const project = work.projects.find((p) => p.id === agent.project)
   const busy = thread?.state === "running" || thread?.state === "queued"
   const working = thread && atWork(work, thread)
