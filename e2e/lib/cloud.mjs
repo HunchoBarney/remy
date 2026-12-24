@@ -120,6 +120,11 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     await mf.dispose().catch(() => {})
     await boot(Number(new URL(url).port))
   }
+  /** Leaves a home as a minute without a message would: with its full allowance of them. The limit itself stays. */
+  const rested = async (home) => {
+    const { HOME } = await mf.getBindings("brain")
+    await HOME.get(HOME.idFromName(home)).rested()
+  }
   const via = (name) => async (path, { method = "GET", headers = {}, body } = {}) => {
     const reply = await workers[name].fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     const text = await reply.text()
@@ -127,5 +132,5 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     try { json = JSON.parse(text) } catch {}
     return { status: reply.status, json, text }
   }
-  return { url: String(url).replace(/\/$/, ""), keys: via("keys"), admin: via("admin"), crash, stop: () => mf.dispose(), require }
+  return { url: String(url).replace(/\/$/, ""), keys: via("keys"), admin: via("admin"), crash, rested, stop: () => mf.dispose(), require }
 }
