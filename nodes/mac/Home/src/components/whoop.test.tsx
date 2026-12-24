@@ -234,3 +234,17 @@ it("offers the way back in when WHOOP signed him out, and shows no old numbers",
   await home.click("Reconnect")
   expect(home.of("whoop.connect")).toHaveLength(1)
 })
+
+it("asks again when the server turns the question down, or says signed out while it's still connected", async () => {
+  const home = mount(<Day />)
+  await home.reply("whoop.status", { type: "error", error: "too_fast" })
+  const asked = home.of("whoop.status").length
+  await wait(MINUTE)
+  expect(home.of("whoop.status")).toHaveLength(asked + 1)
+  await home.reply("whoop.status", { type: "whoop", state: "connected" })
+  await home.reply("whoop.day", day({ state: "signed_out" }))
+  await home.reply("whoop.status", { type: "whoop", state: "connected" })
+  await wait(MINUTE)
+  await home.reply("whoop.day", day(night))
+  expect(home.line()).toContain("asleep")
+})

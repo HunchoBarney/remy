@@ -68,8 +68,10 @@ class SignedOut extends Error {
   override name = "SignedOut";
 }
 
-/** WHOOP turned down the refresh token itself, not the app or the pace. */
-const refusedToken = ({ status, data }: WhoopReply) => (status === 400 || status === 401) && typeof data?.error === "string" && data.error !== "invalid_client";
+/** WHOOP turned down the renewal itself, not the app or the pace. */
+const refusedToken = ({ status, data }: WhoopReply) => (status === 400 || status === 401) && typeof data?.error === "string" && !["invalid_client", "temporarily_unavailable", "server_error"].includes(data.error);
+/** The one refusal that says the refresh token no longer works. */
+const spentToken = ({ data }: WhoopReply) => data?.error === "invalid_grant";
 const refusedApp = ({ data }: WhoopReply) => data?.error === "invalid_client";
 
 function tokensIn({ status, data }: WhoopReply, now: number): { tokens: Tokens; expires: number; scope?: string } | undefined {
@@ -84,6 +86,8 @@ export class Whoop {
   private readonly now: () => number;
   private refreshing?: Promise<string>;
   private sweeping?: Promise<void>;
+  /** A code being traded: WHOOP may already count him as signed in. */
+  private trading?: Promise<WhoopStep>;
   /** Changes when he disconnects, so a sign-in still on its way in is dropped. */
   private cancelled = 0;
   /** WHOOP asked for no more requests until then. */
@@ -186,15 +190,31 @@ export class Whoop {
 
   /** He allowed Remy (or didn't): the state is spent once, in time, and only in the browser that started; then the code is traded. */
   async callback(query: { code?: string; error?: string; state?: string }, browser: string | undefined): Promise<WhoopStep> {
-    const { cancelled } = this;
     const [id, bound] = await Promise.all([hashed(query.state ?? ""), hashed(browser ?? "")]);
     const spent = this.sql.exec("DELETE FROM whoop_flows WHERE id = ? AND step = 'sign_in' AND browser = ? AND expires > ? RETURNING id", id, bound, this.now()).toArray();
     if (!spent.length || this.missing().length) return { say: "Remy couldn't match this to a sign-in it started.", more: "Nothing changed. Go back to Remy and choose Connect again." };
     if (query.error || !query.code) return this.again(query.error === "access_denied" ? "You didn't allow it, so nothing changed." : "WHOOP didn't finish the sign-in.");
-    const reply = await this.token({ grant_type: "authorization_code", code: query.code, redirect_uri: this.redirect }).catch(() => undefined);
+    return this.trading = this.trade(query.code, this.cancelled, this.trading);
+  }
+
+  private async trade(code: string, cancelled: number, before?: Promise<unknown>): Promise<WhoopStep> {
+    await before?.catch(() => {});
+    // Ending an earlier sign-in must not land on this one: let one on its way finish, and hold the next.
+    await this.sweeping?.catch(() => {});
+    this.sql.exec("UPDATE whoop_revoke SET next = MAX(next, ?) WHERE lost = 0", this.now() + MINUTE);
+    let unheard = false;
+    const reply = await this.token({ grant_type: "authorization_code", code, redirect_uri: this.redirect }).catch((error) => {
+      unheard = !(error instanceof WhoopError) || error.lost;
+      return undefined;
+    });
     const got = reply && tokensIn(reply, this.now());
     if (!got) {
       this.note("sign_in", "failed");
+      if (unheard || reply?.status === 200) {
+        this.owe(crypto.randomUUID(), "", 0, { lost: true });
+        this.deps.changed(this.status());
+        return this.again("WHOOP didn't finish the sign-in.", "WHOOP may still list Remy. Try again, or remove Remy in WHOOP's app.");
+      }
       return reply && refusedApp(reply) ? this.again("WHOOP didn't accept Remy's Client ID and Client Secret.", "Check both on Remy's server.") : this.again("WHOOP didn't finish the sign-in.");
     }
     const generation = crypto.randomUUID();
@@ -204,6 +224,7 @@ export class Whoop {
     if (short || cancelled !== this.cancelled) {
       this.note("sign_in", short ? "short" : "cancelled");
       this.owe(generation, short ? sealed : await this.vault.seal("revoke", got.tokens), got.expires);
+      this.deps.changed(this.status());
       await this.sweep();
       return short ? this.again("WHOOP didn't let Remy read your sleep and recovery.", "Check your app's scopes in WHOOP's Developer Dashboard.") : { say: "WHOOP was disconnected, so Remy didn't sign in." };
     }
@@ -260,7 +281,7 @@ export class Whoop {
       throw this.paced(error);
     });
     if (refusedToken(reply)) {
-      this.patch(generation, { ended: true, ...(sent ? { lost: true as const } : {}) }, "");
+      this.patch(generation, { ended: true, ...(sent || !spentToken(reply) ? { lost: true as const } : {}) }, "");
       throw new SignedOut("signed out");
     }
     const next = tokensIn(reply, this.now());
@@ -282,7 +303,15 @@ export class Whoop {
     return error;
   }
 
-  /** A read as him. A token WHOOP refuses is renewed once; refused again, he's signed out. */
+  /** The access token after WHOOP refused `token`: the one another read already renewed, or a new one. */
+  private async renewed(token: string): Promise<string> {
+    const row = this.working();
+    const { access } = await this.held(row);
+    if (access !== token) return access;
+    return this.grant()?.sealed === row.sealed ? this.refresh() : this.renewed(token);
+  }
+
+  /** A read as him. A token WHOOP refuses is renewed once. A new one refused too doesn't say he's signed out: only a refused renewal does. */
   private async read(path: string): Promise<WhoopReply> {
     const wait = this.busyUntil - this.now();
     if (wait > 0) throw new WhoopError(429, false, Math.ceil(wait / 1000));
@@ -290,13 +319,8 @@ export class Whoop {
     const token = await this.access();
     const reply = await get(token);
     if (reply.status !== 401) return reply;
-    const row = this.working();
-    const { access } = await this.held(row);
-    const again = await get(access === token ? await this.refresh() : access);
-    if (again.status === 401) {
-      this.patch(row.open.generation, { ended: true }, "");
-      throw new SignedOut("signed out");
-    }
+    const again = await get(await this.renewed(token));
+    if (again.status === 401) throw new WhoopError(401, false);
     return again;
   }
 
@@ -332,20 +356,22 @@ export class Whoop {
   /** Remy stops using WHOOP now, whatever WHOOP says; then WHOOP is asked to end the sign-in, and asked again until it has. */
   async disconnect(removed = false): Promise<WhoopStatus> {
     this.cancelled++;
+    this.sql.exec("DELETE FROM whoop_flows");
     const row = this.grant();
     if (row) {
       const { generation, ended, lost, expires, sent } = row.open;
       const sealed = ended ? undefined : await this.vault.open<Tokens>("grant", row.sealed).then((tokens) => this.vault.seal("revoke", tokens), () => "");
-      // A renewal may have saved a new pair while the old one was opened.
-      if (this.grant()?.sealed !== row.sealed) return this.disconnect(removed);
+      // A renewal may have gone out or saved a new pair while the old one was opened.
+      const kept = this.grant();
+      if (kept?.sealed !== row.sealed || kept.open.sent !== sent) return this.disconnect(removed);
       if (sealed) this.owe(generation, sealed, expires, { sent });
       else if (sealed === "" || lost) this.owe(generation, "", 0, { lost: true });
       this.sql.exec("DELETE FROM whoop_grant");
       this.note("sign_out", "ok");
       this.deps.changed(this.status());
     } else if (removed) this.sql.exec("DELETE FROM whoop_revoke WHERE lost = 1");
-    this.sql.exec("DELETE FROM whoop_flows");
     this.sql.exec("UPDATE whoop_revoke SET next = ? WHERE lost = 0", this.now());
+    await this.trading?.catch(() => {});
     await this.sweep();
     return this.status();
   }
@@ -362,7 +388,10 @@ export class Whoop {
 
   private async sweepOnce(): Promise<void> {
     await this.refreshing?.catch(() => {});
-    if (this.missing().length) return;
+    if (this.missing().length) {
+      this.sql.exec("UPDATE whoop_revoke SET next = ? WHERE lost = 0 AND next <= ?", this.now() + RETRY_MS.at(-1)!, this.now());
+      return;
+    }
     const before = JSON.stringify(this.status());
     for (const row of this.sql.exec("SELECT id, tries, since FROM whoop_revoke WHERE lost = 0 AND next <= ?", this.now()).toArray()) {
       const id = String(row.id), tries = Number(row.tries), since = Number(row.since);
@@ -401,7 +430,7 @@ export class Whoop {
       if (error instanceof WhoopError && !error.lost) mark(sent);
       throw error;
     });
-    if (refusedToken(reply)) return sent ? "lost" : "ended";
+    if (refusedToken(reply)) return sent || !spentToken(reply) ? "lost" : "ended";
     const next = tokensIn(reply, this.now());
     if (!next) {
       if (reply.status !== 200) mark(sent);

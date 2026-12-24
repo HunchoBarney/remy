@@ -216,3 +216,44 @@ test("wiping the home ends the sign-in at WHOOP, and waits until WHOOP has", asy
   await f.home.wipe("owner");
   assert.equal(f.hub.signedIn, false);
 });
+
+test("a disconnect left waiting when a secret goes missing doesn't wake the home over and over", async () => {
+  for (const gone of [{ WHOOP_CLIENT_ID: undefined }, { WHOOP_CLIENT_SECRET: undefined }, { WHOOP_CLIENT_ID: undefined, WHOOP: undefined }]) {
+    const f = setup();
+    const mac = f.connect();
+    await f.say(mac, HELLO);
+    await signIn(f, mac);
+    f.hub.fault = (method) => method === "DELETE" ? { status: 500 } : undefined;
+    await f.say(mac, { type: "whoop.disconnect" });
+    f.home.env = { ...f.home.env, ...gone };
+    f.home.whoopLink = undefined;
+    const at = Date.now() + 6 * 60_000;
+    mock.method(Date, "now", () => at);
+    await f.home.alarm();
+    await f.settle();
+    assert.ok(f.alarm! > at, JSON.stringify(gone));
+    await assert.rejects(f.home.wipe("owner"), /WHOOP sign-in not revoked yet/);
+    mock.restoreAll();
+  }
+});
+
+test("wiping the home during a sign-in waits for WHOOP's answer and ends that sign-in too", async () => {
+  const f = setup();
+  const mac = f.connect();
+  await f.say(mac, HELLO);
+  const { url } = await f.say(mac, { type: "whoop.connect" });
+  const first = await f.visit(url);
+  let open = () => {};
+  const wait = new Promise<void>((done) => { open = done; });
+  f.hub.hold = (path) => path.endsWith("/token") ? wait : undefined;
+  const coming = f.visit(f.hub.allow(first.headers.get("location")!), { headers: { cookie: first.headers.get("set-cookie")!.split(";")[0] } });
+  while (!f.hub.seen("/token")) await new Promise((done) => setTimeout(done));
+  let over = false;
+  const wiped = f.home.wipe("owner").then(() => { over = true; });
+  await new Promise((done) => setTimeout(done, 20));
+  assert.equal(over, false, "nothing is deleted while WHOOP may be signing him in");
+  open();
+  await wiped;
+  assert.match(await (await coming).text(), /was disconnected/);
+  assert.equal(f.hub.signedIn, false);
+});

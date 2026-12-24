@@ -31,7 +31,8 @@ npx wrangler secret put WHOOP_CLIENT_SECRET
 
 Never paste either into Remy, a chat or the repository.
 
-Last, set `WHOOP = "on"` in `brain/wrangler.toml` and deploy. In Remy, open **Settings → Apps** and choose **Connect** next
+Last, set `WHOOP = "on"` in `brain/wrangler.toml` in the approved deploy tree, and deploy by its runbook, never from this
+repository's `main` ([why](../README.md)). In Remy, open **Settings → Apps** and choose **Connect** next
 to WHOOP. The Mac app has to be a version that knows WHOOP. If a secret is missing, the row says which one.
 
 **To turn it off,** choose **Disconnect** first, then unset `WHOOP` and deploy. If the secret is still set, Remy goes on asking
@@ -62,7 +63,8 @@ Code: `brain/src/whoop.ts` (the sign-in and reading), `whoop-api.ts` (requests a
 `state` WHOOP sends back works once, for 10 minutes, in that browser.
 
 **Stay signed in.** Access lasts about an hour. The Brain renews it with 5 minutes left, one request at a time, because WHOOP
-ends the old pair the moment it answers. If WHOOP refuses the renewal, Home says "WHOOP signed out" and offers Reconnect.
+ends the old pair the moment it answers. If WHOOP refuses the renewal, Home says "WHOOP signed out" and offers Reconnect. A
+reading refused right after a renewal that worked only counts as unavailable.
 
 **Reading.** Only while Home shows it: `/v2/activity/sleep` for the last 48 hours, then `/v2/cycle/{id}/recovery` for that night.
 Last night is the latest sleep that isn't a nap and that he woke from today, by the clock here or where he slept. Home asks
@@ -73,9 +75,12 @@ that asked and nowhere else: not to storage, a log, a model, a chat, a bot, memo
 the Mac. Home drops them when nothing shows them.
 
 **Disconnect.** Remy stops at once and asks WHOOP to end the sign-in (`DELETE /v2/user/access`). Until WHOOP confirms, Settings says it
-hasn't, and the Brain asks again after 5 minutes, 30 minutes, 2 hours and then every 6 hours, for a week. When Remy has
-nothing left to end it with, Settings asks him to remove Remy in WHOOP's app. The home can't be wiped while Remy is still
-asking.
+hasn't, and the Brain asks again after 5 minutes, 30 minutes, 2 hours and then every 6 hours, for a week. Only a 204, or WHOOP
+saying the token is spent (`invalid_grant`), counts as confirmed. When Remy has nothing left to end it with, or the answer to a
+sign-in was lost, Settings asks him to remove Remy in WHOOP's app. The home can't be wiped while Remy is still asking.
+
+Not known until it runs against the real WHOOP: whether `DELETE /v2/user/access` also ends the refresh token. WHOOP's docs only
+say it revokes the access token.
 
 ## Messages on the Mac's socket
 

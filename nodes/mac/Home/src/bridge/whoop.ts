@@ -52,6 +52,7 @@ export class WhoopLink {
   private watching = 0
   private again?: ReturnType<typeof setTimeout>
   private link?: ReturnType<typeof setTimeout>
+  private retry?: ReturnType<typeof setTimeout>
   private sequence = 0
 
   constructor(private post: (message: Outbound) => void) {}
@@ -90,6 +91,7 @@ export class WhoopLink {
   private failed(id: string, error: string) {
     const ask = this.take(id)
     if (ask?.type === "whoop.day") this.read({ state: "unavailable" })
+    else if (ask?.type === "whoop.status") this.retry = setTimeout(() => this.load(), MINUTE)
     else if (ask?.type === "whoop.connect") this.set({ busy: null, error: "Couldn't open WHOOP's sign-in. Try again." })
     else if (ask?.type === "whoop.disconnect") {
       this.set({ busy: null, error })
@@ -98,6 +100,7 @@ export class WhoopLink {
   }
 
   load() {
+    clearTimeout(this.retry)
     this.ask("whoop.status")
   }
 
@@ -151,6 +154,8 @@ export class WhoopLink {
     if (!this.watching) return
     if (reading.state === "signed_out") {
       this.forget()
+      // Should the server still call it connected, a reading is asked for again.
+      this.again = setTimeout(() => this.refresh(), MINUTE)
       return this.load()
     }
     const soon = reading.state !== "ok" || reading.sleep.state === "pending" || ["pending", "none", "unavailable"].includes(reading.recovery.state)
@@ -201,6 +206,7 @@ export class WhoopLink {
   disconnected() {
     const cut = [...this.pending.values()].some(({ type }) => type === "whoop.disconnect")
     for (const id of [...this.pending.keys()]) this.take(id)
+    clearTimeout(this.retry)
     this.forget()
     if (this.state.busy) this.set({ busy: null, ...(cut ? { error: "The connection dropped before Remy confirmed that." } : {}) })
   }
@@ -209,6 +215,7 @@ export class WhoopLink {
     for (const id of [...this.pending.keys()]) this.take(id)
     clearTimeout(this.again)
     clearTimeout(this.link)
+    clearTimeout(this.retry)
     this.set({ ...empty, error: undefined })
   }
 }

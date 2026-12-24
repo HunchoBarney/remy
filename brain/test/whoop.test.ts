@@ -46,6 +46,8 @@ async function signIn(f: Setup) {
   const { go, browser } = await toWhoop(f);
   return back(f.whoop, f.hub.allow(go), browser);
 }
+const gate = () => { let open = () => {}; const wait = new Promise<void>((done) => { open = done; }); return { open, wait }; };
+const until = async (ready: () => boolean) => { for (let i = 0; i < 1000 && !ready(); i++) await new Promise((done) => setTimeout(done)); assert.ok(ready()); };
 const said = (step: unknown) => (step as { say: string }).say;
 const ok = (reading: WhoopReading) => { assert.equal(reading.state, "ok"); return reading as Extract<WhoopReading, { state: "ok" }>; };
 
@@ -145,7 +147,7 @@ test("a sign-in counts once, in time, and only in the browser that opened the li
   assert.match(said(await late.whoop.start("made-up", undefined)), /already been used/);
 });
 
-test("a no, a refused app, a lost answer and a missing permission leave nothing connected and offer another try", async () => {
+test("a no, a refused app and a missing permission leave nothing connected and offer another try; a lost answer says WHOOP may list Remy", async () => {
   const no = setup(), asked = await toWhoop(no);
   const step = await back(no.whoop, no.hub.allow(asked.go, "no"), asked.browser);
   assert.equal(said(step), "You didn't allow it, so nothing changed.");
@@ -158,6 +160,11 @@ test("a no, a refused app, a lost answer and a missing permission leave nothing 
   const lost = setup();
   lost.hub.fault = (_, path) => path.endsWith("/token") ? "lost" : undefined;
   assert.equal(said(await signIn(lost)), "WHOOP didn't finish the sign-in.");
+  assert.equal(lost.hub.signedIn, true, "WHOOP took the code and Remy never heard");
+  assert.deepEqual(lost.told, [{ state: "unconfirmed", lost: true }]);
+  lost.hub.fault = () => undefined;
+  assert.equal(said(await signIn(lost)), "WHOOP is connected.");
+  assert.deepEqual(await lost.whoop.disconnect(), { state: "signed_out" });
 
   for (const left of ["read:sleep offline", "read:sleep read:recovery"]) {
     const short = setup();
@@ -166,7 +173,7 @@ test("a no, a refused app, a lost answer and a missing permission leave nothing 
     assert.equal(short.hub.signedIn, false, "what it was given is handed back");
     assert.equal(short.whoop.status().state, "signed_out");
   }
-  for (const f of [no, app, lost]) assert.equal(f.whoop.status().state, "signed_out");
+  for (const f of [no, app]) assert.equal(f.whoop.status().state, "signed_out");
 });
 
 test("last night and today's recovery come from WHOOP each time and are kept nowhere", async () => {
@@ -256,8 +263,9 @@ test("a token WHOOP turns down is renewed once; ended at WHOOP, he's signed out 
   const always = setup();
   await signIn(always);
   always.hub.fault = (method, path) => method === "GET" && path.includes("/developer/") ? { status: 401 } : undefined;
-  assert.deepEqual(await always.whoop.day("UTC"), { state: "signed_out" });
-  assert.equal(always.whoop.status().state, "expired");
+  assert.deepEqual(await always.whoop.day("UTC"), { state: "unavailable" });
+  assert.equal(always.whoop.status().state, "connected", "a renewal that worked is no proof he's signed out");
+  assert.deepEqual([await always.whoop.disconnect(), always.hub.signedIn], [{ state: "signed_out" }, false], "and Remy still holds what ends it");
 });
 
 test("no answer, a fault or a limit says unavailable and keeps him signed in", async () => {
@@ -365,7 +373,6 @@ test("a disconnect left waiting renews to finish, gives up after a week, and sig
 });
 
 test("disconnecting during a sign-in, a renewal or a read leaves nothing connected and hands no reading back", async () => {
-  const gate = () => { let open = () => {}; const wait = new Promise<void>((done) => { open = done; }); return { open, wait }; };
   const f = setup(), { go, browser } = await toWhoop(f), one = gate();
   const url = f.hub.allow(go);
   f.hub.hold = (path) => path.endsWith("/token") ? one.wait : undefined;
@@ -400,4 +407,114 @@ test("with another client secret the sign-in can't be opened: he signs in again,
   assert.equal((await changed.day("UTC")).state, "signed_out");
   assert.equal(changed.status().state, "expired");
   assert.deepEqual(await changed.disconnect(), { state: "unconfirmed", lost: true });
+});
+
+test("only WHOOP saying the token is spent counts as the sign-in being over", async () => {
+  for (const error of ["invalid_request", "invalid_scope", "unauthorized_client", "temporarily_unavailable"]) {
+    const f = setup();
+    await signIn(f);
+    f.hub.now += 2 * HOUR;
+    f.hub.fault = (_, path) => path.endsWith("/token") ? { status: 400, body: { error } } : undefined;
+    assert.equal((await f.whoop.disconnect()).state, "unconfirmed", error);
+    assert.equal(f.hub.signedIn, true);
+  }
+  const f = setup();
+  await signIn(f);
+  f.hub.now += 2 * HOUR;
+  f.hub.revokeAll();
+  assert.deepEqual(await f.whoop.disconnect(), { state: "signed_out" });
+});
+
+test("a disconnect that starts with a renewal whose answer is lost doesn't call the sign-in over", async () => {
+  for (let turns = 0; turns < 12; turns++) {
+    const f = setup();
+    await signIn(f);
+    f.hub.now += HOUR;
+    let renewals = 0;
+    f.hub.fault = (_, __, ___, grant) => grant === "refresh_token" && ++renewals === 1 ? "lost" : undefined;
+    const reading = f.whoop.day("UTC");
+    for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+    const status = await f.whoop.disconnect();
+    await reading;
+    assert.equal(status.state === "signed_out" && f.hub.signedIn, false, `after ${turns} turns: ${JSON.stringify(status)}`);
+  }
+});
+
+test("a window still opening the old pair when another's renewal lands uses the new one", async () => {
+  const f = setup();
+  await signIn(f);
+  f.hub.access.clear();
+  const second = gate(), renewal = gate(), slow = gate();
+  const { vault } = f.whoop as unknown as { vault: { open(use: string, sealed: string): Promise<unknown> } }, open = vault.open.bind(vault);
+  let reads = 0, opens = 0;
+  f.hub.hold = (path) => path.endsWith("/token") ? renewal.wait : path.endsWith("/activity/sleep") && ++reads === 2 ? second.wait : undefined;
+  vault.open = async (use, sealed) => { const nth = ++opens, tokens = await open(use, sealed); if (nth === 5) await slow.wait; return tokens; };
+  const readings = [f.whoop.day("UTC"), f.whoop.day("UTC")];
+  await until(() => opens === 4 && f.hub.seen("/token") === 2);
+  second.open();
+  await until(() => opens === 5);
+  renewal.open();
+  await until(() => reads === 3);
+  slow.open();
+  assert.deepEqual((await Promise.all(readings)).map(({ state }) => state), ["ok", "ok"]);
+  assert.equal(f.hub.calls.filter(({ grant }) => grant === "refresh_token").length, 1);
+});
+
+test("ending an old sign-in never lands on the new one", async () => {
+  const f = setup();
+  await signIn(f);
+  f.hub.fault = (method) => method === "DELETE" ? { status: 500 } : undefined;
+  await f.whoop.disconnect();
+  const { go, browser } = await toWhoop(f), url = f.hub.allow(go), slow = gate();
+  f.hub.now += 5 * MINUTE;
+  f.hub.fault = () => undefined;
+  f.hub.hold = (path) => path.endsWith("/user/access") ? slow.wait : undefined;
+  const sweep = f.whoop.sweep(), tokens = f.hub.seen("/token");
+  await until(() => f.hub.seen("/user/access") === 2);
+  const step = back(f.whoop, url, browser);
+  await new Promise((done) => setTimeout(done, 5));
+  assert.equal(f.hub.seen("/token"), tokens, "the code waits for the goodbye");
+  slow.open();
+  await sweep;
+  assert.equal(said(await step), "WHOOP is connected.");
+  assert.equal((await f.whoop.day("UTC")).state, "ok");
+});
+
+test("a disconnect waiting on WHOOP while a secret is missing is tried again later, not at once", async () => {
+  const f = setup();
+  await signIn(f);
+  f.hub.fault = (method) => method === "DELETE" ? { status: 500 } : undefined;
+  await f.whoop.disconnect();
+  f.hub.now += 6 * MINUTE;
+  const calls = f.hub.calls.length;
+  const bare = f.make("");
+  assert.equal(bare.status().state, "needs_setup");
+  await bare.sweep();
+  assert.equal(bare.nextSweep(), f.hub.now + 6 * HOUR);
+  assert.equal(f.hub.calls.length, calls);
+  f.hub.fault = () => undefined;
+  f.hub.now += 6 * HOUR;
+  await f.make().sweep();
+  assert.equal(f.hub.signedIn, false, "with it back, Remy finishes");
+});
+
+test("a second sign-in tab coming back as he disconnects doesn't leave him connected", async () => {
+  for (const first of ["disconnect", "callback"]) {
+    const f = setup(), other = await toWhoop(f);
+    await signIn(f);
+    const url = f.hub.allow(other.go);
+    f.hub.hold = (path) => path.endsWith("/token") ? new Promise((done) => setTimeout(done, 5)) : undefined;
+    const coming = first === "callback" ? back(f.whoop, url, other.browser) : undefined;
+    const status = f.whoop.disconnect();
+    await (coming ?? back(f.whoop, url, other.browser));
+    assert.deepEqual([(await status).state, f.whoop.status().state, f.hub.signedIn], ["signed_out", "signed_out", false], first);
+  }
+});
+
+test("a sign-in short of a permission that WHOOP won't take back is told to Home", async () => {
+  const f = setup();
+  f.hub.grants = () => "read:sleep offline";
+  f.hub.fault = (method) => method === "DELETE" ? { status: 500 } : undefined;
+  assert.match(said(await signIn(f)), /didn't let Remy read/);
+  assert.deepEqual(f.told.at(-1), { state: "unconfirmed" });
 });
