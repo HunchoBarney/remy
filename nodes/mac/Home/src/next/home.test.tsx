@@ -481,6 +481,74 @@ it("starts a reminder at a time still to come, and says when notifications are o
   expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "permission.request", app: "Notifications" }))
 })
 
+it("gives a new to-do the day and time its line ends with", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  const el = await open("todos", work)
+  await act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim() === "New to-do")!.click() })
+  const input = el.querySelector<HTMLInputElement>('input[aria-label="New to-do"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Pay Greg back tomorrow at 5pm")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => { input.form!.requestSubmit(); await new Promise((r) => setTimeout(r, 10)) })
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  expect(work.read().issues.map(({ title, due }) => [title, due])).toEqual([["Pay Greg back", tomorrow.setHours(17, 0, 0, 0)]])
+})
+
+it("keeps the box for a new to-do in place until a press beside it has landed", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  await work.run({ type: "issue.create", title: "Buy stamps" })
+  const el = await open("todos", work)
+  const add = [...el.querySelectorAll("button")].find((b) => b.textContent!.trim() === "New to-do")!
+  const box = () => el.querySelector<HTMLInputElement>('input[aria-label="New to-do"]')
+  const row = () => el.querySelector<HTMLElement>("[role=option]")!
+  const pointer = (on: HTMLElement, type: string) => act(async () => { on.dispatchEvent(new Event(type, { bubbles: true })) })
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 10)) })
+  await act(async () => { add.click() })
+  box()!.focus()
+  await pointer(add, "pointerdown")
+  await act(async () => box()!.blur())
+  await pointer(add, "pointerup")
+  await act(async () => { add.click() })
+  await settle()
+  expect(document.activeElement).toBe(box())
+
+  await pointer(row(), "pointerdown")
+  await act(async () => box()!.blur())
+  expect(box()).not.toBeNull()
+  await pointer(row(), "pointerup")
+  await act(async () => { row().click() })
+  await settle()
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Buy stamps")
+  expect(box()).toBeNull()
+})
+
+it("closes the empty box for a new to-do after a press of the other button, which may never end", async () => {
+  const work = new MockWork("empty")
+  const el = await open("todos", work)
+  await act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim() === "New to-do")!.click() })
+  const box = () => el.querySelector<HTMLInputElement>('input[aria-label="New to-do"]')
+  box()!.focus()
+  await act(async () => { el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 })) })
+  await act(async () => box()!.blur())
+  expect(box()).toBeNull()
+})
+
+it("saves a to-do's date as its field first shows it, which is today", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  const { id } = await work.run({ type: "issue.create", title: "Buy stamps" }) as { id: string }
+  const el = await open("todos", work)
+  const press = (label: string) => act(async () => { [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.startsWith(label))!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("main *")].find((n) => !n.children.length && n.textContent === "Buy stamps")!.click() })
+  await press("Add a date")
+  await press("Save")
+  expect(work.read().issues.find((i) => i.id === id)!.due).toBe(new Date().setHours(23, 59, 59, 0))
+})
+
 it("lets him give a to-do a day and a time, and take them off again", async () => {
   const work = new MockWork("empty")
   work.delay = 0

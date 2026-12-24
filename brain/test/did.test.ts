@@ -790,6 +790,7 @@ test("with the core on, coding work that failed or was stopped is a row, and wha
   end(start(), "done");
   assert.deepEqual(said(), ["Didn't finish what you asked", "Stopped work in Atlas"]);
   assert.equal(rows().find(({ text }) => text.startsWith("Stopped"))!.state, "done");
+  assert.deepEqual(rows().filter(({ stopped }) => stopped).map(({ text }) => text), ["Stopped work in Atlas"]);
   assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
 });
 

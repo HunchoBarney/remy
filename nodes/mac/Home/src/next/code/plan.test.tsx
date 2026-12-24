@@ -188,6 +188,36 @@ it("shows what each started piece does and what blocks the rest, once, and start
   expect(sent()).toEqual([{ type: "plan.go", plan: "pln", piece: "c" }])
 })
 
+it("adds the repository a plan needs before it can start", async () => {
+  const pieces = [piece("a", { runner: "pc" }), piece("b")]
+  const { el, all, button, press, type, sent, now } = await open({ plans: [plan({ project: "shed", pieces })], coders: [pc], projects: [{ id: "shed", name: "Garden shed", key: "SHED", repos: [], branch: "main" }] })
+  expect(all("button", "Runs on Studio PC")[0].textContent).toBe("Needs a repository")
+  expect(button("Start 2 tasks").disabled).toBe(true)
+  await press("Add a repository")
+  await type(all("input", "Repository")[0], "HunchoBarney/shed")
+  await press("Add")
+  expect(sent()).toEqual([{ type: "project.repo", project: "shed", repo: "HunchoBarney/shed" }])
+  await now({ projects: [{ id: "shed", name: "Garden shed", key: "SHED", repos: [{ repo: "HunchoBarney/shed" }], repo: "HunchoBarney/shed", branch: "main" }] })
+  expect(all("button", "Runs on Studio PC")[0].textContent).toBe("Studio PC")
+  expect(el.querySelector("[aria-label=Repositories]:is(section)")).toBeNull()
+  expect(button("Start 2 tasks").disabled).toBe(false)
+})
+
+it("keeps a repository that was turned down in its field, and offers none for a computer that is gone", async () => {
+  const shed = { id: "shed", name: "Garden shed", key: "SHED", repos: [], branch: "main" }
+  const { all, press, type, run, now } = await open({ plans: [plan({ project: "shed", pieces: [piece("a", { runner: "pc" })] })], coders: [pc], projects: [shed] })
+  run.mockRejectedValue(new Refused("GitHub said no."))
+  await press("Add a repository")
+  await type(all("input", "Repository")[0], "him/shed")
+  await press("Add")
+  expect(all<HTMLInputElement>("input", "Repository")[0].value).toBe("him/shed")
+  await type(all("input", "Repository")[0], "")
+  expect(all("input", "Repository")).toHaveLength(1)
+  await now({ coders: [] })
+  expect(all("button", "Runs on no computer")[0].textContent).toBe("Choose a computer")
+  expect(all("section", "Repositories")).toHaveLength(0)
+})
+
 it("isn't offered by a brain that can't", async () => {
   const { all, now } = await open({ plans: undefined }, { area: "code" })
   expect(all("textarea", "Goal")).toHaveLength(0)

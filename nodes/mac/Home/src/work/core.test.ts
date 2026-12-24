@@ -1578,6 +1578,29 @@ it("counts nothing yet while a task's older runs are still missing, and goes on 
   await vi.waitFor(() => expect(h.read().threads[0].spent).toEqual({ tokens: 211, runs: 211, reported: 211 }))
 })
 
+it("shows every command a task ran on another computer, also those from before the lines that are here", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the sum")
+  const { store } = h.core, run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const ran = (step: string, detail: string, state: "started" | "done" | "failed", tool = "command") => h.core.change(() => store.append(id, { type: "step", step, title: "Ran a command", state, tool, detail }, run.id))
+  ran("a", "git status", "started")
+  ran("a", "git status", "done")
+  for (let i = 0; i < 60; i++) ran("read" + i, "src/sum.ts", "done", "read")
+  ran("b", "npm test", "failed")
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)?.length).toBeTruthy())
+  expect(h.source.earlier(id)).toBeDefined()
+  const reads = () => h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "events" && m.query.limit === 200).length
+  const both = await Promise.all([h.source.workspace(id, "terminal"), h.source.workspace(id, "terminal")])
+  expect(both).toEqual([1, 2].map(() => ({ terminal: "$ git status\n$ npm test\nFailed" })))
+  expect(reads()).toBe(1)
+  ran("c", "npm run build", "done")
+  await settle()
+  expect((await h.source.workspace(id, "terminal")).terminal).toBe("$ git status\n$ npm test\nFailed\n$ npm run build")
+})
+
 it("shows and fetches no changes from where a task worked before, and those from where it works now once its runs are here", async () => {
   const h = await open()
   const { store } = h.core

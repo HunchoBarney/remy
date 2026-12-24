@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowRight, Check, ChevronRight, CircleAlert, Undo2 } from "lucide-react"
+import { ArrowRight, Check, ChevronRight, CircleAlert, CircleStop, Undo2 } from "lucide-react"
 import { AppIcon } from "@/components/app-icon"
 import { Section } from "@/components/cards"
 import { useDirectory } from "@/components/contact-search"
@@ -40,7 +40,7 @@ function Who({ did, wrong }: { did: Did; wrong?: string }) {
   const agent = agentOf(useWork(), did.agent)
   if (did.agent !== "remy") return <Face agent={agent} size={22} className="mt-0.5" />
   const app = appOf(did)
-  return <span className="mt-0.5 grid size-[22px] shrink-0 place-items-center">{app ? <App app={app} className="size-[18px]" /> : !wrong && <Check className="size-4 text-muted-foreground" aria-hidden />}</span>
+  return <span className="mt-0.5 grid size-[22px] shrink-0 place-items-center">{app ? <App app={app} className="size-[18px]" /> : did.stopped ? <CircleStop className="size-4 text-muted-foreground" aria-hidden /> : !wrong && <Check className="size-4 text-muted-foreground" aria-hidden />}</span>
 }
 
 const ADDRESS = /“[^”]*”|[^\s“”<>(),;:"]+@[\w-]+(?:\.[\w-]+)+/g

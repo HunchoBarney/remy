@@ -148,3 +148,8 @@ it("shows the app Remy did it in: a connected one's logo, a Mac app's icon, and 
   expect(icon("Row event").querySelector(".lucide-calendar-days")).not.toBeNull()
   expect(icon("Row own").querySelector(".lucide-check")).not.toBeNull()
 })
+
+it("marks work he stopped apart from work that was finished", () => {
+  const { el } = mount((route) => <DidView route={route} />, [row("finished", Date.now()), row("stopped", Date.now() - 1, { stopped: true })])
+  expect([...el.querySelectorAll("section .group")].map((one) => [one.querySelector(".line-clamp-2")!.textContent, Boolean(one.querySelector(".lucide-check")), Boolean(one.querySelector(".lucide-circle-stop"))])).toEqual([["Row finished", true, false], ["Row stopped", false, true]])
+})
