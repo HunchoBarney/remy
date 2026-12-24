@@ -36,7 +36,7 @@ export function useNoticePlace(notices: RefObject<HTMLElement | null>) {
     let timer: ReturnType<typeof setInterval> | undefined, room = 0, foldedAt = ""
     const place = () => {
       const list = notices.current?.querySelector<HTMLElement>("ol")
-      const heights = [...list?.querySelectorAll<HTMLElement>("[data-sonner-toast]:not([data-removed=true])") ?? []].map((one) => one.offsetHeight)
+      const heights = [...list?.querySelectorAll<HTMLElement>("[data-sonner-toast]:not([data-removed=true], [data-visible=false])") ?? []].map((one) => one.offsetHeight)
       if (!list || !heights.length) {
         clearInterval(timer)
         timer = undefined
@@ -60,9 +60,9 @@ export function useNoticePlace(notices: RefObject<HTMLElement | null>) {
         set("--notice-middle", clear === undefined ? undefined : clear + width / 2)
         if (clear !== undefined) return set("--notice-room")
       }
+      room = Math.max(room, EDGE + Math.max(...heights) + 2 * BEHIND + GAP)
       // Under the pointer the pile opens, and the page ends above all of it.
-      room = Math.max(room, EDGE + (hovered ? height : Math.max(...heights) + 2 * BEHIND) + GAP)
-      set("--notice-room", room)
+      set("--notice-room", hovered ? Math.max(room, EDGE + height + GAP) : room)
     }
     const seen = new MutationObserver(place)
     seen.observe(notices.current!, { childList: true, subtree: true })

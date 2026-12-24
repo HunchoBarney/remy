@@ -46,6 +46,17 @@ function startsOn(command: Command, work: Work): { issue?: Issue; agent?: Agent 
   if (command.type === "thread.start") return { ...issue(command.issue), ...agent(command.agent) }
   return command.type === "agent.run" ? agent(command.agent) : {}
 }
+/** Whether `newer` takes back a start that still waits for his words to be saved. */
+function callsOff(newer: Command, older: Command, work: Work): boolean {
+  const issue = "issue" in older ? older.issue : undefined, agent = older.type === "agent.run" || older.type === "thread.start" ? older.agent : undefined
+  // Every start shows its issue in progress, so choosing that again takes nothing back.
+  if (newer.type === "issue.update") return newer.issue === issue && ("assignee" in newer.patch || (newer.patch.state ?? "doing") !== "doing")
+  if (newer.type === "issue.delete") return newer.issue === issue
+  if (newer.type === "agent.update") return newer.agent === agent && newer.patch.paused === true
+  if (newer.type === "agent.delete") return newer.agent === agent
+  if (newer.type !== "stop") return false
+  return !newer.thread || Boolean(issue && work.threads.some((t) => t.id === newer.thread && t.issue === issue))
+}
 /** What is left to show of `older` once `newer`, pressed after it, is confirmed. */
 function under(older: Command, newer: Command): Command | undefined {
   const rest = <T extends object>(patch: T, over: object) => Object.fromEntries(Object.entries(patch).filter(([key]) => !(key in over))) as T
@@ -135,8 +146,8 @@ export class WorkStore {
   private base?: Work
   private filled = false
   private shown: Work = emptyWork
-  /** What he pressed that waits for his words to be saved, so a second press is the same one. */
-  private starting = new Map<string, Promise<Answer | undefined>>()
+  /** What he pressed that waits for his words to be saved, so a second press is the same one. `callOff` takes it back. */
+  private starting = new Map<string, { command: Command; answer: Promise<Answer | undefined>; callOff: () => void }>()
   private failed = new WeakMap<Command, "refused" | "unsent">()
   private own = new Words()
   /** `words` is where what he typed is kept, new for another home. */
@@ -187,7 +198,7 @@ export class WorkStore {
     return shown ? { ...command, was: { ...Object.fromEntries(Object.keys(command.patch).map((key) => [key, shown[key as keyof typeof shown]])), ...command.was } } : command
   }
 
-  /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. All of it goes as he presses, so what he writes after that stays his. Rejects when some of it isn't saved. Undefined with nothing to save. */
+  /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. All of it is taken as he presses, so what he writes after that stays his. Rejects when some of it isn't saved. Undefined with nothing to save. */
   private saveFirst(command: Command): Promise<void> | undefined {
     const { issue, agent } = startsOn(command, this.read()), words = this.words()
     const fields = [
@@ -212,7 +223,9 @@ export class WorkStore {
         for (const { place, draft } of mine) sendDraft(words, place, draft, saved)
         going.push(saved)
       }
-      while (comment?.read().trim()) going.push(comment.send((text, key) => save({ type: "issue.comment", key, issue: issue!.id, text })))
+      // A comment changes the issue too, so it goes after the rest and never makes that save one of an older version.
+      const rest = Promise.all(going)
+      while (comment?.read().trim()) going.push(comment.send(async (text, key) => !(await rest).includes(false) && save({ type: "issue.comment", key, issue: issue!.id, text })))
       if ((await Promise.all(going)).includes(false)) stop(why)
     })()
   }
@@ -220,24 +233,30 @@ export class WorkStore {
   /** Does what he pressed. `fail` hears why it didn't go through. */
   run = (pressed: Command, fail: (message: string) => void = this.onError): Promise<Answer | undefined> => {
     const pressedKey = JSON.stringify(pressed), waiting = this.starting.get(pressedKey)
-    if (waiting) return waiting
+    if (waiting) return waiting.answer
+    for (const start of [...this.starting.values()]) if (callsOff(pressed, start.command, this.read())) start.callOff()
     const saved = this.saveFirst(pressed)
     if (!saved) return this.send(this.seen(pressed), fail)
     // It shows at once, like any other press, and goes back if his words can't be saved.
     const entry: Pending = { command: pressed, at: this.now() }
-    const shown = (on: boolean) => {
-      this.pending = on ? [...this.pending, entry] : this.pending.filter((p) => p !== entry)
-      this.base = undefined
-      this.tell()
-    }
-    const started = saved.then(() => {
+    let off = false
+    const end = () => {
+      if (this.starting.get(pressedKey) === start) this.starting.delete(pressedKey)
       this.pending = this.pending.filter((p) => p !== entry)
+      this.base = undefined
+    }
+    const unsent = () => { this.failed.set(pressed, "unsent"); return undefined }
+    const answer = saved.then(() => {
+      if (off) return unsent()
+      end()
       return this.send(this.seen(pressed), fail)
-    }, (error: Error) => { shown(false); this.failed.set(pressed, "unsent"); fail(error.message); return undefined })
-      .finally(() => this.starting.delete(pressedKey))
-    this.starting.set(pressedKey, started)
-    shown(true)
-    return started
+    }, (error: Error) => { end(); this.tell(); fail(error.message); return unsent() })
+    const start = { command: pressed, answer, callOff: () => { off = true; end(); this.tell() } }
+    this.starting.set(pressedKey, start)
+    this.pending = [...this.pending, entry]
+    this.base = undefined
+    this.tell()
+    return answer
   }
 
   private send(command: Command, fail: (message: string) => void): Promise<Answer | undefined> {

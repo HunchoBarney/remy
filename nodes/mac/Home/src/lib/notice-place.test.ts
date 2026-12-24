@@ -55,6 +55,13 @@ it("ends the page above the whole pile while the pointer holds it open", () => {
   look()
   expect(folded).toBe(true)
   expect(room()).toBe(24 + 3 * 54 + 2 * 14 + 12)
+  // Sonner keeps those past the third in the page but hides them, so they take no room.
+  document.querySelector("#notices ol")!.insertAdjacentHTML("beforeend", '<li data-sonner-toast data-visible="false"></li>'.repeat(6))
+  look()
+  expect(room()).toBe(24 + 3 * 54 + 2 * 14 + 12)
+  hovered = false
+  look()
+  expect(room()).toBe(24 + 54 + 28 + 12)
   document.getElementById("notices")!.innerHTML = ""
   look()
   expect(room()).toBeNaN()
