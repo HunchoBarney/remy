@@ -92,15 +92,15 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const asked = date ?? (base ? format(base.start, "yyyy-MM-dd") : "")
   // It starts on the first day its repeat falls on, which the window shows before he adds it
   const { day, repeat } = mine?.repeat && asked ? startsOn(mine.repeat, asked) : { day: asked, repeat: mine?.repeat ?? null }
-  const hour = time ?? (base ? format(base.start, "HH:mm") : "")
+  const hour = allDay ? "00:00" : time ?? (base ? format(base.start, "HH:mm") : "")
   const start = new Date(`${day}T${hour}`).getTime()
   const minutes = duration ?? (base ? (base.end - base.start) / 60_000 : 30)
   // It covers as many days as he drew, ending at the midnight after the last
-  const end = allDay && Number.isFinite(start) ? addDays(start, differenceInCalendarDays(drawn.end, drawn.start)).getTime() : start + minutes * 60_000
+  const end = allDay && Number.isFinite(start) ? startOfDay(addDays(start, differenceInCalendarDays(drawn.end, drawn.start))).getTime() : start + minutes * 60_000
   // A time he drew himself may be in the past, as on the grid
   const notPast = (at: number) => at === drawn?.start || (allDay ? at >= startOfDay(clock()).getTime() : at > clock())
   const validTime = Number.isFinite(start) && Number.isFinite(new Date(end).getTime()) && notPast(start) &&
-    (allDay || Number.isInteger(minutes) && minutes > 0) && format(start, "yyyy-MM-dd'T'HH:mm") === `${day}T${hour}`
+    (allDay || Number.isInteger(minutes) && minutes > 0 && format(start, "yyyy-MM-dd'T'HH:mm") === `${day}T${hour}`)
   const ambiguous = validTime && !allDay && (repeatedHour(start) || repeatedHour(end) || new Date(start).getTimezoneOffset() < new Date(end).getTimezoneOffset())
   const longTitle = parsed && parsed.title.length > 200
   const calendars = sources.filter(c => c.writable)

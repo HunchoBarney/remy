@@ -521,6 +521,31 @@ it("loads the week again when the Brain finds the days it had saved were behind"
   expect(reads()).toHaveLength(before + 1)
 })
 
+it("loads the week again when today's check differs from it, though the Brain no longer had the week saved", () => {
+  const { client, el, reads, answer } = open([])
+  act(() => client.browseCalendar(at(-24), at(144)))
+  const later = { ...review, id: "later", start: at(100), end: at(101) }
+  answer(reads().at(-1)!, [later])
+  const until = (count: number) => { for (let i = 0; i < 1000 && reads().length < count; i++) act(() => vi.advanceTimersByTime(1000)) }
+  for (const today of [[review], [{ ...review, title: "Moved review", end: at(16) }], []]) {
+    const before = reads().length
+    until(before + 1)
+    answer(reads().at(-1)!, today)
+    expect(reads()).toHaveLength(before + 2)
+    expect(reads().at(-1)).toMatchObject({ from: at(-24), to: at(144) })
+    answer(reads().at(-1)!, [...today, later])
+    expect(client.state.calendarGrid?.events).toEqual([...today, later])
+    expect(client.state.calendar?.conflicting).toBe(false)
+    expect(el.textContent).toContain("Next week: " + [...today, later].map(e => e.title).join(", "))
+    expect(reads()).toHaveLength(before + 2)
+  }
+  // The same day again, and one cut short, leave the week alone
+  const before = reads().length
+  until(before + 1)
+  answer(reads().at(-1)!, [])
+  expect(reads()).toHaveLength(before + 1)
+})
+
 it("reads the week once more at most when its answer and today's keep disagreeing", () => {
   const { client, push, reads, answer } = open([])
   act(() => client.browseCalendar(at(-24), at(144)))
@@ -656,6 +681,19 @@ it("shows an all-day event on its own days, and saves the days he sees", () => {
   expect(creates().at(-1)).toMatchObject({ event: { title: "Away", all_day: true, start: at(7 * 24), end: at(9 * 24) } })
 })
 
+it("keeps an all-day event drawn offline to its day when he types a time in its title", () => {
+  const view = open()
+  const { push, client, creates } = view
+  push({ type: "connection", state: "offline" })
+  act(() => void provider.props.takeDraft(drawnEvent("", { start: new Date(at(72)), end: new Date(at(72)), isAllDay: true })))
+  type(field("Event title and time"), "Offsite Friday at 3pm")
+  push({ type: "connection", state: "online" })
+  act(() => client.loadCalendar(at(0), at(24)))
+  today(view, [])
+  act(() => press("Add event").click())
+  expect(creates()).toMatchObject([{ event: { title: "Offsite", all_day: true, start: at(72), end: at(96) } }])
+})
+
 describe("deleting an event", () => {
   beforeEach(() => localStorage.clear())
   const gym = { id: "googlecalendar:gym", calendar: work.id, title: "Gym", start: at(180), end: at(181) }
@@ -739,6 +777,20 @@ describe("deleting an event", () => {
     expect(actions()).toMatchObject([{ type: "calendar.delete", event: { id: "outlook:l" }, seen: ["me@example.test", "ana@example.test"] }])
     await act(async () => push({ type: "calendar", id: actions()[0].id, from: 0, to: 1, calendars: [], events: [], deleted: true }))
     expect([dialog(), shown()]).toEqual([null, []])
+  })
+
+  it("asks before deleting someone else's invite, even one that lists only him", async () => {
+    const { shown, actions, dialog } = await press({ ...gym, attendees: [{ name: "Me", email: "me@example.test", you: true }], answer: { status: "pending" } })
+    expect(dialog()).not.toBeNull()
+    await pass(60_000)
+    expect([shown(), actions()]).toEqual([["Gym"], []])
+  })
+
+  it("doesn't say Outlook tells the guests of a Google event", async () => {
+    const guests = [{ name: "Me", email: "me@example.test", you: true, organizer: true }, { name: "Ana", email: "ana@example.test" }]
+    const { dialog } = await press({ ...gym, attendees: guests }, work, [])
+    expect(dialog()!.textContent).toContain("Delete “Gym”?")
+    expect(dialog()!.textContent).not.toContain("Outlook")
   })
 
   it("asks before one date of a repeating Mac event, and deletes a plain one with Undo", async () => {

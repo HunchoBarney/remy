@@ -318,6 +318,11 @@ export class PlanCache {
     this.sql.exec("DELETE FROM plan_cache WHERE key = ?", this.own(name));
   }
 
+  /** Replaces what one read saved, and leaves its age. */
+  rewrite(name: string, value: unknown): void {
+    this.sql.exec("UPDATE plan_cache SET value = ? WHERE key = ?", JSON.stringify(value), this.own(name));
+  }
+
   /** The cached keys and values whose keys start with `prefix`. */
   entries<T>(name: string): [string, T][] {
     const prefix = this.own(name);
@@ -343,7 +348,8 @@ export class PlanCache {
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
 type CalendarRead = { checked_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
-type CachedPage<T> = CalendarPage<T> | T[];
+/** `outdated`: a later read of today showed something else, so the next one asks the app again. */
+type CachedPage<T> = CalendarPage<T> & { outdated?: true } | T[];
 
 function calendarPage(data: any, items: unknown, limit: number, incomplete?: () => void) {
   const rows = list(items);
@@ -391,6 +397,10 @@ export const CALENDAR_APPS: Record<string, {
       return { url: written?.htmlLink, ...(written?.id ? { id: String(written.id) } : {}) };
     },
     async update(run, calendar, id, event, timeZone, before) {
+      if (!before && maybeCut(event)) {
+        const now = await run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }) as { response_data?: Record<string, unknown> } & Record<string, unknown>;
+        before = { ...googleEvent(now?.response_data ?? now, timeZone), calendar };
+      }
       const data = await run("GOOGLECALENDAR_PATCH_EVENT", {
         calendar_id: calendar, event_id: id, summary: event.title, ...times(event, timeZone, ["start_time", "end_time"], ["start_time", "end_time"]),
         timezone: timeZone, send_updates: "none", ...edited(event, before, "location", "description"),
@@ -549,10 +559,13 @@ function times(event: CalEvent, timeZone: string, dayFields: [string, string], t
  */
 function edited(event: CalEvent, before: CalEvent | undefined, place: string, notes: string): Record<string, string> {
   return {
-    ...(before && (event.place ?? "") === (before.place ?? "") ? {} : { [place]: event.place ?? "" }),
-    ...(before && (event.notes ?? "") === (before.notes ?? "") ? {} : { [notes]: event.notes ?? "" }),
+    ...(before && (event.place ?? "") === (before.place ?? "").trim() ? {} : { [place]: event.place ?? "" }),
+    ...(before && (event.notes ?? "") === (before.notes ?? "").trim() ? {} : { [notes]: event.notes ?? "" }),
   };
 }
+
+/** Whether the place or notes the window sent back are as long as Remy keeps, give or take the spaces trimmed off, so the app may have more. */
+const maybeCut = ({ place = "", notes = "" }: CalEvent) => place.length > 480 || notes.length > 1980;
 
 /** The event the window or the voice tool sent, checked; a refusal says what's missing. */
 /** The mark Home writes in a card item's notes, so a dedupe tells one card's generic "Flight" or "Pay a bill" from another's. */
@@ -605,7 +618,7 @@ export class Calendar {
       let incomplete = false;
       const rows = await read(() => { incomplete = true; });
       return { rows, incomplete, checked_at: this.now() };
-    }, checkToday ? 0 : FEED_CACHE_MS, onSaved, checkToday ? undefined : (cached) => retry && !Array.isArray(cached) && cached.incomplete === true);
+    }, checkToday ? 0 : FEED_CACHE_MS, onSaved, checkToday ? undefined : (cached) => !Array.isArray(cached) && (cached.outdated === true || (retry && cached.incomplete === true)));
     return { ...(Array.isArray(page) ? { rows: page } : page), ...(checkToday && dropBehind(this.cache, key, page) ? { behind: true as const } : {}) };
   }
 

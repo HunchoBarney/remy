@@ -57,8 +57,8 @@ test("a meeting someone else added shows in the week as soon as the left column 
   add("budget", "Budget call", Date.now() + HOUR)
   await me.reopen()
   await me.go("Calendar")
-  await me.page.locator("[data-remy-calendar]").getByRole("button", { name: /Budget call/ }).first().waitFor()
-  await me.page.getByText("Budget call").nth(1).waitFor()
+  await me.page.getByRole("complementary", { name: "Today" }).getByText("Budget call").first().waitFor()
+  await me.page.locator("[data-remy-calendar] > :not(aside)").getByRole("button", { name: /Budget call/ }).first().waitFor()
 })
 
 test("deleting his own event takes it away at once, and Google hears of it only once Undo is over", async () => {

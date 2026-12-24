@@ -12,7 +12,15 @@ export const gridTimes = ({ start, end, all_day }: Pick<CalEvent, "start" | "end
 
 /** The grid's times as calendars keep them: an all-day event ends at the midnight after its last day. */
 export const calendarTimes = ({ start, end, isAllDay }: Pick<DetailedCalendarEvent, "start" | "end" | "isAllDay">) =>
-  isAllDay ? { start: startOfDay(start).getTime(), end: addDays(startOfDay(end), 1).getTime() } : { start: start.getTime(), end: end.getTime() }
+  isAllDay ? { start: startOfDay(start).getTime(), end: startOfDay(addDays(end, 1)).getTime() } : { start: start.getTime(), end: end.getTime() }
+
+/** An event with hours as it turns all-day: one that ends at midnight isn't on the day that starts then. */
+export const toWholeDays = <E extends Pick<DetailedCalendarEvent, "start" | "end">>(event: E): E & { isAllDay: true } =>
+  ({ ...event, isAllDay: true, ...(event.end > event.start && +event.end === +startOfDay(event.end) && { end: new Date(+event.end - 1) }) })
+
+/** The hours it had before `toWholeDays`. */
+export const toHours = <E extends Pick<DetailedCalendarEvent, "start" | "end">>(event: E): E & { isAllDay: false } =>
+  ({ ...event, isAllDay: false, ...(event.end.getMilliseconds() === 999 && { end: new Date(+event.end + 1) }) })
 
 /** When an event on the grid is over: an all-day one lasts until its last day is. */
 export const overAt = (event: Pick<DetailedCalendarEvent, "start" | "end" | "isAllDay">) => new Date(calendarTimes(event).end)

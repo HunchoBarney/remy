@@ -14,6 +14,18 @@ export function calendarConflict(observed: CalEvent[], today: Pick<Today, "calen
     !existing.all_day && existing.calendar === e.calendar && existing.start === e.start && existing.end === e.end))
 }
 
+const said = ({ id, calendar, title, start, end, all_day, place, link, notes }: CalEvent) => JSON.stringify([id, calendar, title, start, end, all_day, place, link, notes])
+
+/** Whether the grid shows other events than today's fresh read on the days they share. What a cut-short read leaves out says nothing. */
+function gridBehind(grid: NonNullable<RemyState["calendarGrid"]>, today: Pick<Today, "from" | "to" | "calendars" | "events">, whole: boolean) {
+  const from = Math.max(grid.from, today.from), to = Math.min(grid.to, today.to)
+  if (from >= to || grid.loading) return false
+  const both = new Set(today.calendars.filter(c => c.shown && grid.calendars.some(g => g.id === c.id && g.shown)).map(c => c.id))
+  const on = (events: CalEvent[]) => new Set(events.filter(e => both.has(e.calendar) && e.start < to && e.end > from).map(said))
+  const drawn = on(grid.events), fresh = on(today.events)
+  return [...fresh].some(e => !drawn.has(e)) || (whole && [...drawn].some(e => !fresh.has(e)))
+}
+
 /** One fresh read of today, whose two halves come from the Mac and the Brain. */
 export class TodayRead {
   /** What the grid showed of today while this read was on its way. */
@@ -44,8 +56,10 @@ export class TodayRead {
     return this.halves.size === 2
   }
 
-  /** The Brain found the days it had saved out of date, so the ones on the grid are too. */
-  get outdatesGrid() { return this.behind && !this.byGrid }
+  /** The grid's days are out of date: the Brain found that the ones it had saved are, or the grid shows other events than this read. */
+  outdates(grid: RemyState["calendarGrid"], today: Pick<Today, "from" | "to" | "calendars" | "events">) {
+    return !!grid && !this.byGrid && (this.behind || gridBehind(grid, today, this.incomplete?.length === 0))
+  }
 
   /** What is known of today's check once `today` shows. */
   says(was: Today | null, today: Pick<Today, "calendars" | "events">, checked: boolean, reloading: boolean): Pick<Today, "checkedAt" | "incomplete" | "conflicting"> {

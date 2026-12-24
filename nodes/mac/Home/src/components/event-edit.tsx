@@ -327,6 +327,7 @@ export function SharedDeleter({ event, close }: { event: CalEvent; close: () => 
   const [wrong, setWrong] = useState<string>()
   const here = useOpen()
   const mac = event.id.startsWith("mac:")
+  const teller = mac ? "Calendar" : event.id.startsWith("outlook:") && "Outlook"
   const people = event.guest_list ?? event.attendees ?? []
   const others = useNamedGuests(people.filter((one) => !one.you))
   const theirs = people.some((one) => one.organizer && !one.you)
@@ -344,7 +345,7 @@ export function SharedDeleter({ event, close }: { event: CalEvent; close: () => 
       <DialogDescription className="wrap-anywhere">
         {!mac && connection !== "online" ? "Offline. Changes need a connection." : [
           event.repeats && "This only deletes this date.",
-          others.length > 0 && !theirs && `${mac ? "Calendar" : "Outlook"} may tell ${namesOf(others)} it’s cancelled.`,
+          teller && others.length > 0 && !theirs && `${teller} may tell ${namesOf(others)} it’s cancelled.`,
           "Remy can’t undo this.",
         ].filter(Boolean).join(" ")}
       </DialogDescription>

@@ -2115,7 +2115,7 @@ export class RemyClient {
         this.calParts[message.part ?? "brain"] = { calendars: list(message.calendars, was?.calendars ?? []), events: list(message.events, was?.events ?? []) }
         const parts = [this.calParts.mac, this.calParts.brain].filter((p) => p !== undefined)
         const merged = { calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events) }
-        const reload = checked && read?.outdatesGrid ? s.calendarGrid : null
+        const reload = checked && read?.outdates(s.calendarGrid, { from: message.from, to: message.to, ...merged }) ? s.calendarGrid : null
         this.set({ calendar: { from: message.from, to: message.to, ...merged, ...read?.says(s.calendar, merged, checked, !!reload), loading: !confirmed && (s.calendar?.loading ?? true) } })
         if (reload) this.browseCalendar(reload.from, reload.to, true)
         return
