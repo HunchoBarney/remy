@@ -308,6 +308,28 @@ it("keeps the hours where he scrolled them when the hour turns early in the morn
   } finally { vi.useRealTimers() }
 })
 
+it("keeps the hours at midnight going into and out of a day the clocks change", async () => {
+  const zone = process.env.TZ
+  process.env.TZ = "America/Los_Angeles"
+  vi.useFakeTimers({ toFake: ["Date"] })
+  try {
+    for (const [month, date] of [[2, 7], [2, 8], [9, 31], [10, 1]]) {
+      vi.setSystemTime(new Date(2026, month, date, 23, 57))
+      const el = await open(undefined, new MockWork("empty"))
+      const hours = el.querySelector<HTMLElement>('[role=region][aria-label="Today"]')!
+      const seen = () => parseFloat([...hours.querySelectorAll("span")].find((s) => s.textContent === "3 PM")!.parentElement!.style.top) - hours.scrollTop
+      act(() => { hours.dispatchEvent(new Event("wheel")); hours.scrollTop = 200 })
+      const three = seen()
+      await act(async () => { vi.setSystemTime(new Date(2026, month, date + 1, 0, 2)); window.dispatchEvent(new Event("focus")) })
+      expect(seen(), `the night after ${month + 1}/${date}`).toBe(three)
+    }
+  } finally {
+    vi.useRealTimers()
+    if (zone === undefined) delete process.env.TZ
+    else process.env.TZ = zone
+  }
+})
+
 it("leaves an event out of the Next line only when the hours in view say what and when", () => {
   const start = new Date(2026, 11, 23).getTime(), at = (hour: number) => start + hour * 3_600_000
   const event = (id: string, from: number, to: number) => ({ id, calendar: "c", title: id, start: at(from), end: at(to) })

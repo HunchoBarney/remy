@@ -212,7 +212,9 @@ export function DayTimeline() {
   const allDay = events.filter((e) => e.all_day)
   const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
   const needed = timelineHours(timed, start.getTime(), now)
-  const drawn = useRef(needed)
+  // Noon, not midnight, says how far the hours moved: a day the clocks change has an hour more or less before it.
+  const noon = (new Date(start).setHours(12) - start.getTime()) / HOUR
+  const drawn = useRef({ ...needed, noon })
   // While his place is held no hour goes away, so there is always room to keep it.
   const held = now - moved.current < HELD
   const first = held ? Math.min(needed.first, drawn.current.first) : needed.first
@@ -228,9 +230,9 @@ export function DayTimeline() {
   const [more, setMore] = useState<string | null>(null)
   const col = (column: number, columns: number) => ({ left: `calc(44px + (100% - 48px) * ${column / columns})`, width: `calc((100% - 48px) / ${columns} - 2px)` })
   useLayoutEffect(() => {
-    if (held && scroller.current) scroller.current.scrollTop += (drawn.current.first - first) * HOUR_PX
-    drawn.current = { first, last }
-  }, [held, first, last])
+    if (held && scroller.current) scroller.current.scrollTop += (noon - first - drawn.current.noon + drawn.current.first) * HOUR_PX
+    drawn.current = { first, last, noon }
+  }, [held, first, last, noon])
   useEffect(() => {
     const el = scroller.current
     if (!el) return
