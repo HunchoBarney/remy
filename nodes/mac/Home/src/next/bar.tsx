@@ -82,14 +82,17 @@ function StopAll({ stop }: { stop: () => void }) {
   return <button className={pill} title="Stop everything (⌘.)" onClick={stop}><Square className="size-2.5 fill-current" /> Stop everything</button>
 }
 
+/** What comes and goes is left of what is always there, so Search never moves under his pointer. */
 export function Bar({ route, search, stop, dock, setDock }: { route: Route; search: () => void; stop: () => void; dock: boolean; setDock: (on: boolean) => void }) {
   const create = usePlace(route).area === "code"
   return (
     <div className="flex items-center gap-1.5">
-      <OpenMicrophone route={route} />
+      <div data-passing className="contents">
+        <OpenMicrophone route={route} />
+        <Broken />
+        {create ? <StopAll stop={stop} /> : <><Working route={route} stop={stop} /><Needs route={route} /></>}
+      </div>
       <button onClick={search} className={cn(pill, "font-normal text-muted-foreground")}><Search className="size-3.5" /> <span className="max-[860px]:hidden">Search</span> <Kbd>⌘K</Kbd></button>
-      <Broken />
-      {create ? <StopAll stop={stop} /> : <><Working route={route} stop={stop} /><Needs route={route} /></>}
       <button onClick={() => setDock(!dock)} aria-pressed={dock} title="Remy (⌘J)" className={cn(pill, "pl-1.5 aria-pressed:bg-foreground aria-pressed:text-background")}><RemyMark size={18} blink={false} talk /> Ask Remy</button>
     </div>
   )

@@ -1,13 +1,13 @@
 import { useEffect } from "react"
 import { Check } from "lucide-react"
-import { WHOOP_GUIDE, type WhoopReading, type WhoopRecovery, type WhoopSleep, type WhoopView } from "@/bridge/whoop"
+import { hasLine, WHOOP_FEATURE, WHOOP_GUIDE, type WhoopReading, type WhoopRecovery, type WhoopSleep, type WhoopView } from "@/bridge/whoop"
 import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useWhoop, useWhoopDay } from "@/hooks/use-whoop"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { cn } from "@/lib/utils"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import type { PersonalApp } from "./app-browser"
 import { AppLogo } from "./app-logo"
 import { DetailCard } from "./detail-card"
@@ -33,8 +33,13 @@ function lineText(reading: WhoopReading): string[] {
 
 /** Last night and today's recovery, in one quiet line of his day. */
 export function WhoopDay() {
-  const { on, ready, status, reading } = useWhoopDay()
-  if (!on || !ready || (status?.state !== "connected" && status?.state !== "expired")) return null
+  const { on, ready, status, reading, kept } = useWhoopDay()
+  const { features, connection, paused } = useRemyState()
+  if (!status && kept && (!features.length || features.includes(WHOOP_FEATURE))) {
+    const why = paused ? "WHOOP can't load while Remy is paused" : connection === "offline" ? "WHOOP can't load while offline" : reading && "Couldn't load WHOOP"
+    return <div className="day-whoop text-muted-foreground" role="status" aria-label={why ? undefined : "Loading WHOOP"}>{why || <Skeleton className="h-3 w-44" />}</div>
+  }
+  if (!on || !ready || !status || !hasLine(status)) return null
   const parts = status.state === "expired" ? ["WHOOP signed out"] : reading && lineText(reading)
   if (!parts) return <div className="day-whoop" role="status" aria-label="Loading WHOOP"><Skeleton className="h-3 w-44" /></div>
   const named = parts.some((part) => part.includes("WHOOP"))

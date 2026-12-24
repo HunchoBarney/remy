@@ -103,6 +103,8 @@ test("a deleted chat goes at once, comes back on Undo, and is deleted once that 
   await heading("Shelves").waitFor()
   await pick("Chat options", "Delete")
   await until("it was never deleted", async () => !(await one("thread", id)))
+  const frame = await until("Home never kept its frame", () => me.page.evaluate(() => localStorage.getItem("remy.home.frame")))
+  assert.doesNotMatch(frame, /Shel|Harbour|Undo/, "what the next opening shows first names nothing")
   await me.reopen()
   await area("Home")
   await button("New chat").first().waitFor()

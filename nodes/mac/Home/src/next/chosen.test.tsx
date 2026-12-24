@@ -6,7 +6,7 @@ import { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
-import { ChosenShell } from "./chosen"
+import { ChosenShell, loadChosen } from "./chosen"
 import { viewOf } from "./native"
 import { useWindowRoute } from "./nav"
 import type { Route } from "./route"
@@ -202,4 +202,31 @@ it("leaves the kept area alone when an app that has closed is moved by something
   expect(JSON.parse(sessionStorage.getItem("remy.area")!)).toEqual({ key: "home-a", area: "notes" })
   delete window.remyHomeKey
   sessionStorage.clear()
+})
+
+it("goes where the Mac asked while the app's code was loading, before anything was drawn", async () => {
+  localStorage.setItem("remy.core", "on")
+  const loading = loadChosen()
+  window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "devices", revision: 3 } }))
+  await loading
+  const { el } = await open()
+  expect(el.querySelector("[data-shell=next]")?.getAttribute("data-area")).toBe("devices")
+})
+
+it("keeps where the Mac asked to go also when the new app wasn't the last one shown", async () => {
+  await loadChosen()
+  window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "devices", revision: 5 } }))
+  const { el, online } = await open()
+  await online(["core.v1"])
+  await vi.waitFor(() => expect(el.querySelector("[data-shell=next]")?.getAttribute("data-area")).toBe("devices"), 5000)
+})
+
+it("draws the new app at once when it was the last one shown and its code was loaded first", async () => {
+  localStorage.setItem("remy.core", "on")
+  await loadChosen()
+  const listeners = new Set<(m: Inbound) => void>(), bridge: Bridge = { send: () => {}, subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } } }
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  act(() => root!.render(<TooltipProvider><RemyProvider client={new RemyClient(bridge)}><ChosenShell bridge={bridge} native /></RemyProvider></TooltipProvider>))
+  expect(el.querySelector("[data-shell=next] header")).not.toBeNull()
 })

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
 import { InlineError } from "@/components/inline-error"
+import { HeldAsks, HeldWorking, useHeld } from "@/components/held"
 import { inboxItems } from "@/lib/inbox"
 import { useMailFallback } from "@/lib/mail-fallback"
 import { useRemyState } from "@/state"
@@ -134,11 +135,14 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const { requests, waiting } = useNeeds()
   const cards = useRequestCards(requests, route)
   const running = work.threads.filter((t) => (t.lost && t.state === "running") || atWork(work, t))
+  const todos = own.filter((t) => !rings(t))
+  const { paused } = useRemyState()
+  const held = useHeld({ loading: work.loading, offline: work.offline, paused }, { asks: requests.map((r) => r.id), working: running.length, todos: todos.flatMap((t): [string, number][] => t.done || t.due === undefined ? [] : [[t.id, t.due]]) })
   return (
-    <Home dayRight todos={own.filter((t) => !rings(t))} reminders={<Reminders due={own.filter(rings)} />} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+    <Home dayRight held={held} todos={todos} reminders={<Reminders due={own.filter(rings)} />} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
       decided={requests.length + waiting}
-      decisions={cards}
-      working={running.length ? running.map((t) => (
+      decisions={held && (held.state !== "reading" || held.room?.asks.length) ? <HeldAsks held={held} /> : cards}
+      working={held?.room?.working ? <HeldWorking held={held} /> : running.length ? running.map((t) => (
         <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
           <Face agent={agentOf(work, t.agent)} size={26} className={t.lost ? undefined : "face-work"} />
           <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span>{t.lost ? <span className="block truncate text-small text-muted-foreground">{statusOf(t)}</span> : <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(t) ?? "Working"}</TextShimmer>}</span>

@@ -6,9 +6,31 @@
     <meta name="color-scheme" content="light dark" />
     <title>Remy</title>
     <link rel="icon" href="./remy.svg" type="image/svg+xml" />
+    <style>html { background: #ffffff } html.dark { background: #1d1e22 }</style>
+    <script>
+      // The theme next-themes will choose, before anything is drawn.
+      try {
+        const theme = localStorage.getItem("theme") ?? (window.webkit?.messageHandlers?.remy ? "system" : "light")
+        const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
+        document.documentElement.classList.add(dark ? "dark" : "light")
+        document.documentElement.style.colorScheme = dark ? "dark" : "light"
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // The new app's own frame from last time (src/next/frame.ts), until the app draws in its place.
+      try {
+        const frame = JSON.parse(localStorage.getItem("remy.home.frame"))
+        const area = JSON.parse(sessionStorage.getItem("remy.area"))?.area ?? "home"
+        if (frame && area === "home" && window.remyHomeKey === frame.key && localStorage.getItem("remy.core") === "on" && document.querySelector("script[type=module][src]")?.src === frame.app) {
+          const root = document.getElementById("root")
+          root.innerHTML = '<div class="h-dvh">' + frame.html + "</div>"
+          root.querySelector(".home-dither")?.setAttribute("data-theme", document.documentElement.classList.contains("dark") ? "dark" : "light")
+        }
+      } catch {}
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

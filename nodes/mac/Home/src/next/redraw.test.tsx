@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import type { Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { share } from "@/lib/share"
 import { RemyProvider } from "@/state"
@@ -28,10 +29,13 @@ function mount(node: (route: Route) => ReactNode, first: Partial<Work>) {
   let work: Work = { ...source.read(), requests: [], did: [], plans: [], ...first }
   source.read = () => work
   source.subscribe = (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } }
-  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  let receive: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: () => {}, subscribe: (l) => { receive = l; return () => {} } })
+  client.start()
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   act(() => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{node(new Route())}</WorkProvider></RemyProvider></TooltipProvider>))
+  act(() => { for (const message of [{ type: "connection", state: "online" }, { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }, { type: "feed", items: [] }]) receive(message as unknown as Inbound) })
   const set = (more: Partial<Work>) => act(() => { work = share(work, { ...structuredClone(work), ...more }); listeners.forEach((tell) => tell()) })
   return { el, client, set, read: () => work }
 }

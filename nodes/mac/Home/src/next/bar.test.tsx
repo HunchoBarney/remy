@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import type { Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
@@ -23,10 +24,13 @@ function show(threads: Thread[], node: ReactNode) {
   const source = new MockWork("live")
   const work = { ...source.read(), threads, requests: [] }
   source.read = () => work
-  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  let receive: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: () => {}, subscribe: (l) => { receive = l; return () => {} } })
+  client.start()
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   act(() => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{node}</WorkProvider></RemyProvider></TooltipProvider>))
+  act(() => { for (const message of [{ type: "connection", state: "online" }, { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }, { type: "feed", items: [] }]) receive(message as unknown as Inbound) })
   return el
 }
 const mount = (threads: Thread[]) => {
