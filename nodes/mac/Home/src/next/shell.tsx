@@ -70,6 +70,13 @@ const ownBox = (work: Work, place: Place) => {
   return area === "code" ? boxAt(work, place) : page === "chat" && id ? "thread:" + id : area !== "home" ? undefined : page === "new" ? "new" : page ? undefined : "home"
 }
 
+/** Puts the cursor on the page he picked in search: in its own box, or on the page itself. */
+const land = (work: Work, place: Place) => {
+  const box = ownBox(work, place)
+  toPage()
+  if (box) focusAsk(box)
+}
+
 const SIDE = 236
 /** How far the page's name in the bar moves to make room for the sidebar. */
 const TITLE = SIDE - 122
@@ -147,12 +154,6 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     return true
   }, [client, route, store])
   const beside = useRef<HTMLElement>(null)
-  /** Puts the cursor on the page he picked in search: in its own box, or on the page itself. */
-  const land = () => {
-    const box = ownBox(store.read(), route.read())
-    toPage()
-    if (box) focusAsk(box)
-  }
   useStoppedHere(codeClient)
   useNativeViews(native, route, place, Boolean(mail))
   const { link, confirms } = useRemyState()
@@ -304,7 +305,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <DetailHost container={root} go={go} uber prep />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
-      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={land} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
+      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
     </div>
     </FaceOnce>
   )
