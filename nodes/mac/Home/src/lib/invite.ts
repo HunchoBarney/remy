@@ -37,7 +37,7 @@ export async function answerInvite(client: RemyClient, invite: Invite, answer: A
   const now = performance.now()
   if (now - pressed < DOUBLE_PRESS_MS) return false
   pressed = now
-  const result = await client.answerInvite(invite, answer, scope)
+  const result = await client.invites.answer(invite, answer, scope)
   if (result && leaves) toast(result.unconfirmed ? `Sent your ${answer} to “${invite.title}”. Google Calendar hasn’t confirmed it.` : `${SAID[answer]} “${invite.title}”${scope === "all" ? ", every date" : ""}`)
   return Boolean(result)
 }

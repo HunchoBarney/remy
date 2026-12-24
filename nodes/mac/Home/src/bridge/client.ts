@@ -1,11 +1,12 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { shownDetail } from "@/lib/detail"
-import { inviteKey, rsvpTarget, type Invite } from "@/lib/invite"
+import { rsvpTarget } from "@/lib/invite"
 import { addNewer, keepAnswering, replyOf } from "@/lib/reply"
 import { stepWords } from "@/lib/tool-words"
 import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
+import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
 import { MailLoader } from "./mail-loader"
 import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
@@ -13,7 +14,7 @@ import { toast } from "sonner"
 import type { NewerMail, ReplyBase, SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
-import type { Answer, MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
+import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -63,7 +64,7 @@ export interface RemyState {
   /** Search results he has opened, so their cards stay open while the search changes. */
   foundEvents: FoundEvent[]
   /** Answers to invites, by `inviteKey`: on their way to Google, or sent without Google saying they landed. */
-  answers: Record<string, { answer: Answer; scope: "one" | "all"; state: "sending" | "unconfirmed" }>
+  answers: Record<string, AnswerState>
   /** Mail he opened from a search, kept so its card can fill in while the search moves on. */
   foundMail: MailRow[]
   bots?: BotSnapshot
@@ -234,8 +235,6 @@ const SAVE_MS = 500
 const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
-/** Longer than Remy takes to read an invite, answer it and check, so it isn't offered again while Google may still take the first. */
-export const RSVP_WAIT_MS = 60_000
 /** How long a snoozed row can be brought back before the brain is told. */
 const SNOOZE_UNDO_MS = 6_000
 /** How long Connect waits for an app's sign-in page. The brain asks the app service several things first, each allowed 60 s. */
@@ -272,6 +271,22 @@ export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
   readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
+  readonly invites = new InviteAnswers({
+    state: () => this.state,
+    set: (patch) => this.set(patch),
+    reading: () => [...this.pending.values()],
+    stopReading: () => this.cancelReads("event-again"),
+    find: (query) => this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query }, "event-again"),
+    write: (message) => this.write(message, rsvpTarget(message.event), "event.answered", RSVP_WAIT_MS),
+    settle: (write, message) => this.writes.get(write)?.(message),
+    refreshCalendar: () => this.refreshCalendar(),
+    searchEvents: (query) => this.searchEvents(query),
+    keep: (said, again) => {
+      for (const parts of [this.calParts, this.gridParts]) if (parts.brain) parts.brain = { ...parts.brain, events: said(parts.brain.events) }
+      this.seenDays = { ...this.seenDays, events: said(this.seenDays.events) }
+      this.contacts.answered(said, again)
+    },
+  })
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -299,10 +314,6 @@ export class RemyClient {
   /** Snoozes waiting out their Undo window, by feed item. */
   private snoozes = new Map<string, { timer: ReturnType<typeof setTimeout>; notice: string | number }>()
   private writes = new Map<string, (message?: Inbound) => void>()
-  /** The write each invite's last answer went out as, by `inviteKey`. */
-  private rsvpWrites = new Map<string, string>()
-  /** The title of a found event to read again. */
-  private again?: string
   /** Lets go of the bots read in flight, so the next connection can ask again instead of waiting out its timer. */
   private dropBotsRead?: () => void
   private lateAdds = new Set<string>()
@@ -523,7 +534,7 @@ export class RemyClient {
     this.reviewed.clear()
     this.macReads = {}
     this.requested.clear()
-    this.again = undefined
+    this.invites.clear()
     this.cancelReads("load-memory", "memory-search", "mail-search", "event-search", "event-again", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
     for (const [id, target] of this.pending) {
       const confirmation = target === `confirm-${id}`
@@ -643,90 +654,11 @@ export class RemyClient {
     const { connection, features } = this.state
     if (!q || connection !== "online" || !features.includes("calendar.find")) {
       if (this.state.eventSearch) this.set({ eventSearch: null })
-      return this.readAgain()
+      return this.invites.readAgain()
     }
     this.cancelReads("event-again")
     this.set({ eventSearch: { query: q, rows: null } })
     this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query: q }, "event-search")
-  }
-
-  /** His answer to an invite, sent with the event as he saw it. Every place that shows the event follows `answers` and `event.answered`. */
-  async answerInvite(invite: Invite, answer: Answer, scope: "one" | "all") {
-    const key = inviteKey(invite.id)
-    if (this.state.answers[key]?.state === "sending") return
-    const generation = this.state.homeGeneration
-    const { [key]: before, ...others } = this.state.answers
-    this.set({ answers: { ...others, [key]: { answer, scope, state: "sending" } } })
-    const { id: event, ...shown } = invite
-    const result = await this.write({ type: "event.rsvp", event, answer, scope, shown }, rsvpTarget(event), "event.answered", RSVP_WAIT_MS)
-    if (!result && generation === this.state.homeGeneration) {
-      const { [key]: _sending, ...rest } = this.state.answers
-      this.set({ answers: before ? { ...rest, [key]: before } : rest })
-      // It may have been refused for having changed, so the calendar shows it as it is now
-      if (this.state.connection === "online") this.refreshCalendar()
-      this.findAgain((id) => inviteKey(id) === key)
-    }
-    return result
-  }
-
-  /** He has read that an answer wasn't confirmed. */
-  forgetAnswer(id: string) {
-    const { [inviteKey(id)]: mine, ...answers } = this.state.answers
-    if (mine?.state === "unconfirmed") this.set({ answers })
-  }
-
-  /** Reads an event he found again, by its title, so its row and its open card show it as Google has it now. */
-  private findAgain(same: (id: string, series?: string) => boolean) {
-    const { foundEvents, eventSearch } = this.state
-    const held = [...foundEvents, ...eventSearch?.rows ?? []].find((e) => same(e.id, e.answer?.series))
-    if (!held) return
-    this.again = held.title
-    this.cancelReads("event-again")
-    this.readAgain()
-  }
-
-  /** The brain drops a window's older search for a newer one, so this waits for his own to end. */
-  private readAgain() {
-    const { connection, features } = this.state
-    const reading = [...this.pending.values()]
-    if (!this.again || connection !== "online" || !features.includes("calendar.find") || reading.includes("event-search") || reading.includes("event-again")) return
-    this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query: this.again }, "event-again")
-  }
-
-  private answered(message: Extract<Inbound, { type: "event.answered" }>) {
-    const { id, event, answer, scope, series, unconfirmed } = message
-    const s = this.state
-    const key = inviteKey(event)
-    const sent = s.answers[key]
-    if (!id && sent?.state === "sending" && sent.answer === answer && sent.scope === scope) {
-      // His own press, answered after this window's connection was replaced, so it came as another window's would
-      const write = this.rsvpWrites.get(key)
-      if (write) this.writes.get(write)?.({ ...message, id: write })
-    }
-    const account = key.split(":")[1]
-    const same = (id: string, of?: string) => inviteKey(id) === key || (scope === "all" && series !== undefined && of === series && inviteKey(id).split(":")[1] === account)
-    const { [key]: _sent, ...answers } = s.answers
-    const feed = s.feed.filter((item) => item.kind !== "invite" || !same(item.id, item.series))
-    if (unconfirmed) return this.set({ feed, answers: { ...answers, [key]: { answer, scope, state: "unconfirmed" } } })
-    const said = <E extends CalEvent>(events: E[]) => events.map((e) => {
-      if (!e.answer || !same(e.id, e.answer.series)) return e
-      const people = (list: CalEvent["attendees"]) => list?.map((p) => p.you ? { ...p, status: answer } : p)
-      return { ...e, answer: { ...e.answer, status: answer }, ...(e.attendees && { attendees: people(e.attendees) }), ...(e.guest_list && { guest_list: people(e.guest_list) }) }
-    })
-    for (const parts of [this.calParts, this.gridParts]) if (parts.brain) parts.brain = { ...parts.brain, events: said(parts.brain.events) }
-    this.seenDays = { ...this.seenDays, events: said(this.seenDays.events) }
-    this.contacts.answered(said, scope === "all")
-    this.set({
-      feed, answers, foundEvents: said(s.foundEvents),
-      ...(s.calendar && { calendar: { ...s.calendar, events: said(s.calendar.events) } }),
-      ...(s.calendarGrid && { calendarGrid: { ...s.calendarGrid, events: said(s.calendarGrid.events) } }),
-      ...(s.eventSearch?.rows && { eventSearch: { ...s.eventSearch, rows: said(s.eventSearch.rows) } }),
-    })
-    // A read that began before the answer landed would bring the old one back, and Google may keep another answer on some dates of a series
-    const reading = [...this.pending.values()]
-    if (scope === "all" || reading.includes("load-calendar") || reading.includes("load-grid")) this.refreshCalendar()
-    if (s.eventSearch && reading.includes("event-search")) this.searchEvents(s.eventSearch.query)
-    if (scope === "all" || reading.includes("event-again")) this.findAgain(same)
   }
 
   keepEvent(row: FoundEvent) {
@@ -1235,7 +1167,7 @@ export class RemyClient {
       }
       const timer = setTimeout(() => finish(), timeout)
       this.writes.set(id, finish)
-      if (message.type === "event.rsvp") this.rsvpWrites.set(inviteKey(message.event), id)
+      if (message.type === "event.rsvp") this.invites.sentAs(message.event, id)
       if (message.type === "bots.get") this.dropBotsRead = () => {
         if (this.writes.get(id) !== finish) return
         clearTimeout(timer)
@@ -1414,12 +1346,9 @@ export class RemyClient {
     if (target === "mail-search") return this.set({ mailSearch: s.mailSearch && { query: s.mailSearch.query, rows: [], failed: true } })
     if (target === "event-search") {
       this.set({ eventSearch: s.eventSearch && { query: s.eventSearch.query, rows: [], failed: true } })
-      return this.readAgain()
+      return this.invites.readAgain()
     }
-    if (target === "event-again") {
-      this.again = undefined
-      return
-    }
+    if (target === "event-again") return this.invites.clear()
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -2213,18 +2142,16 @@ export class RemyClient {
         this.pending.delete(message.id)
         this.noteMailboxes(message.items)
         return this.set({ mailSearch: { query: s.mailSearch.query, rows: message.items.filter((row) => this.contacts.mailVisible(row.id)), ...(message.failed ? { failed: true } : {}) } })
-      case "event.answered": return this.answered(message)
+      case "event.answered": return this.invites.answered(message)
       case "calendar.found":
         if (this.pending.get(message.id) === "event-again") {
           this.pending.delete(message.id)
-          this.again = undefined
-          const again = (rows: FoundEvent[]) => rows.map((row) => message.events.find(({ id }) => inviteKey(id) === inviteKey(row.id)) ?? row)
-          return this.set({ foundEvents: again(s.foundEvents), ...(s.eventSearch?.rows && { eventSearch: { ...s.eventSearch, rows: again(s.eventSearch.rows) } }) })
+          return this.invites.foundAgain(message.events)
         }
         if (this.pending.get(message.id) !== "event-search" || !s.eventSearch) return
         this.pending.delete(message.id)
         this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) }, ...(message.accounts ? { eventAccounts: message.accounts } : {}) })
-        return this.readAgain()
+        return this.invites.readAgain()
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message

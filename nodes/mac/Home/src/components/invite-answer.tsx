@@ -56,7 +56,7 @@ export function InviteAnswer({ invite, status, leaves, onSent, className }: { in
           {ANSWERS.map((answer) => <ToggleGroupItem key={answer} value={answer} aria-disabled={sending || undefined} autoFocus={answer === asked} className="px-2.5 data-[state=on]:bg-primary data-[state=on]:font-semibold data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary data-[state=on]:hover:text-primary-foreground">{label[answer]}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
-      <InlineError message={errors[target] ?? unsure} onDismiss={() => { client.clearError(target); client.forgetAnswer(invite.id) }} />
+      <InlineError message={errors[target] ?? unsure} onDismiss={() => { client.clearError(target); client.invites.forget(invite.id) }} />
     </div>
   )
 }
