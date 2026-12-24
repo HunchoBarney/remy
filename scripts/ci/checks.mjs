@@ -15,7 +15,7 @@ const loadedByCore = [
 const home = {
   inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",
     "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/src/core-contract.ts", "brain/src/event-contract.ts", "brain/src/repeats.ts", "brain/package.json", "brain/tsconfig.json",
-    "brain/src/core/", ...loadedByCore],
+    "brain/src/core/", ...loadedByCore, "nodes/mac/CodeServer/src/waits.ts"],
   cwd: "nodes/mac/Home", node: NODE, install: npm,
 }
 

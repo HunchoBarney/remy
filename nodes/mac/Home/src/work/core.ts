@@ -69,6 +69,8 @@ export class CoreSource implements WorkSource {
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
+  /** What each conversation showed when the link dropped, which stays until all that came since is here, with its last event and the words that were being written. */
+  private kept = new Map<string, { said: Entry[]; seq: number; lives: [string, from.Live][] }>()
   private listeners = new Set<() => void>()
   private made?: Work
   private talks = new Map<string, Entry[] | undefined>()
@@ -236,14 +238,36 @@ export class CoreSource implements WorkSource {
 
   entries = (thread: string): Entry[] | undefined => {
     if (this.talks.has(thread)) return this.talks.get(thread)
-    const log = this.copy.logs.get(thread)
-    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, [...this.lives].filter(([, l]) => l.log === thread))
+    const kept = this.kept.get(thread)
+    const said = kept ? [...kept.said] : this.written(thread)
     const runs = this.copy.all("run").filter((run) => run.thread === thread && from.active(run))
     if (said && runs.length && runs.every(({ id }) => this.ended.has(id))) said.push({ id: "ended:" + runs[0].id, at: Math.max(this.copy.get("thread", thread)?.last_at ?? 0, said.at(-1)?.at ?? 0), kind: "notice", text: "Stopped" })
     const made = said && share(this.said.get(thread), said)
     this.talks.set(thread, made)
     this.said.set(thread, made)
     return made
+  }
+
+  private written(thread: string) {
+    const log = this.copy.logs.get(thread)
+    return log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, this.livesOf(thread))
+  }
+  private livesOf = (log: string) => [...this.lives].filter(([, live]) => live.log === log)
+
+  private keep(log: string) {
+    if (!this.kept.has(log)) this.kept.set(log, { said: this.written(log)!, seq: this.copy.logs.get(log)!.events.at(-1)?.seq ?? 0, lives: this.livesOf(log) })
+  }
+
+  /** All that came since is here. Words nobody has sent again stay until they are, because after a restart the servers wait for the computer that writes them. */
+  private goOn(log: string) {
+    const kept = this.kept.get(log)
+    if (!kept) return
+    this.kept.delete(log)
+    const since = this.copy.logs.get(log)?.events.filter((e) => e.seq > kept.seq && e.body.type === "message" && e.body.from !== "me") ?? []
+    for (const [id, { text, ...live }] of kept.lives) {
+      const run = this.copy.get("run", id), now = this.lives.get(id)
+      if (text && !now?.text && run && from.active(run) && !since.some((e) => e.run === id)) this.lives.set(id, { ...live, step: now?.step, text })
+    }
   }
 
   open = (log: string) => {
@@ -256,13 +280,19 @@ export class CoreSource implements WorkSource {
       if (left) return void this.shown.set(log, left)
       this.look(log)
       this.shown.delete(log)
-      this.copy.leave(log)
-      this.talks.delete(log)
-      this.said.delete(log)
-      // Nothing says any more when that message is finished.
-      for (const [run, live] of this.lives) if (live.log === log && live.text) this.lives.set(run, { ...live, text: undefined })
+      // Until the link is back he can only come back to what is here.
+      if (this.loaded || !this.kept.has(log)) this.forget(log)
       if (this.loaded) void this.watch()
     }
+  }
+
+  private forget(log: string) {
+    this.copy.leave(log)
+    this.kept.delete(log)
+    this.talks.delete(log)
+    this.said.delete(log)
+    // Nothing says any more when that message is finished.
+    for (const [run, live] of this.lives) if (live.log === log && live.text) this.lives.set(run, { ...live, text: undefined })
   }
 
   earlier = (log: string) => {
@@ -688,6 +718,7 @@ export class CoreSource implements WorkSource {
       this.drop(() => true, "That was for another home.")
       this.copy = new Copy()
       this.lives.clear()
+      this.kept.clear()
       this.ended.clear()
       this.bodies.clear()
       this.shown.clear()
@@ -706,6 +737,7 @@ export class CoreSource implements WorkSource {
       else {
         this.starting++
         this.loaded = false
+        for (const log of this.copy.logs.keys()) this.keep(log)
         this.lives.clear()
         clearTimeout(this.timers.get("retry"))
         this.drop(({ message }) => message.type === "runners.remove", UNSURE)
@@ -746,6 +778,7 @@ export class CoreSource implements WorkSource {
       this.copy.apply(reply.changes)
       this.revision = reply.revision
       this.loaded = true
+      for (const log of [...this.kept.keys()]) if (!this.shown.has(log)) this.forget(log)
       for (const late of this.early.splice(0)) this.receive(late as unknown as Inbound)
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
@@ -865,8 +898,12 @@ export class CoreSource implements WorkSource {
         this.copy.append(reply.events)
         more = Boolean(reply.more)
       }
+    } finally {
+      this.catching.delete(log)
+      // Dropped again before it was all here, it stays as he saw it.
+      if (this.ready) this.goOn(log)
       this.changed()
-    } finally { this.catching.delete(log) }
+    }
   }
 
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {

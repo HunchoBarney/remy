@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Check, ChevronDown, CircleAlert, CircleStop, Eye, Folder, FolderOpen, FolderPlus, PanelLeft, RefreshCw, Shield, SquarePen, Terminal, Trash2 } from "lucide-react"
+import { Check, ChevronDown, CircleAlert, CircleStop, Clock3, Eye, Folder, FolderOpen, FolderPlus, PanelLeft, RefreshCw, Shield, SquarePen, Terminal, Trash2 } from "lucide-react"
 import { onlyRead, type CodeFolder, type CodeSnapshot, type CodeThread, type EngineState, type Permission } from "@/bridge/code"
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { StatusDot } from "@/vendor/boardui/status-dot"
 import { cn } from "@/lib/utils"
+import { inLine } from "../../../../CodeServer/src/waits"
+import { taskState } from "./parts"
 
 const statuses = {
   starting: "Starting", running: "Running", waiting: "Needs you", stopping: "Stopping",
@@ -23,14 +25,20 @@ const permissions: Record<Permission, [string, string]> = {
   auto: ["Full auto", "Unavailable · isolation not verified"],
 }
 
-export function Status({ status, compact, onlyRead }: { status: CodeThread["status"]; compact?: boolean; onlyRead?: boolean }) {
+/** What a task waits for before it can begin, as its own page says it. */
+const waitsFor = (thread: CodeThread) => {
+  const { tone, label, why } = taskState(thread)
+  return tone === "queued" ? `${label} · ${why}` : undefined
+}
+
+export function Status({ status, compact, onlyRead, waits }: { status: CodeThread["status"]; compact?: boolean; onlyRead?: boolean; waits?: string }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 text-small text-muted-foreground" title={statuses[status]}>
-      {status === "failed" ? <CircleAlert className="size-3.5 text-destructive" /> :
+    <span className="inline-flex shrink-0 items-center gap-1 text-small text-muted-foreground" title={waits ?? statuses[status]}>
+      {waits ? <Clock3 className="size-3.5" /> : status === "failed" ? <CircleAlert className="size-3.5 text-destructive" /> :
         status === "interrupted" ? <CircleStop className="size-3.5" /> :
         onlyRead ? <Eye className="size-3.5" /> :
         <StatusDot color={status === "waiting" ? "yellow" : status === "completed" ? "green" : "indigo"} />}
-      <span className={compact ? "sr-only" : undefined}>{statuses[status]}</span>
+      <span className={compact ? "sr-only" : undefined}>{waits ?? statuses[status]}</span>
     </span>
   )
 }
@@ -55,15 +63,19 @@ export function Projects({ state, folder, thread, select, choose, choosing }: {
               <SquarePen />
             </Button>
           </div>
-          {state.threads.filter(t => t.folderId === project.id).reverse().map(t => (
-            <Button key={t.id} variant="ghost" onClick={() => go(project.id, t.id)}
-              aria-current={thread?.id === t.id ? "page" : undefined} title={t.title} aria-label={`${t.title}, ${statuses[t.status]}`}
+          {state.threads.filter(t => t.folderId === project.id).reverse().map(t => {
+            const waits = waitsFor(t)
+            return <Button key={t.id} variant="ghost" onClick={() => go(project.id, t.id)}
+              aria-current={thread?.id === t.id ? "page" : undefined} title={t.title} aria-label={`${t.title}, ${waits ?? statuses[t.status]}`}
               className={cn("my-0.5 h-10 w-full justify-start gap-2 px-2 text-small font-normal",
                 thread?.id === t.id && "nav-pill bg-accent font-medium")}>
-              <Status compact status={t.status} onlyRead={onlyRead(t, state)} />
-              <span className="truncate">{t.title}</span>
+              <Status compact status={t.status} onlyRead={onlyRead(t, state)} waits={waits} />
+              <span className="min-w-0 text-left">
+                <span className="block truncate">{t.title}</span>
+                {waits && <span className="block truncate text-meta font-normal text-muted-foreground">{inLine(t.waitingFor!.position)}</span>}
+              </span>
             </Button>
-          ))}
+          })}
         </section>
       ))}
       <Button variant="ghost" className="text-small text-muted-foreground" disabled={choosing || state.offline}

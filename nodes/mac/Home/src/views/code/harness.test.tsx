@@ -51,6 +51,19 @@ it("doesn't mark a task that could only read as a finished change", () => {
   expect(row("Fix the empty cart total, Completed")).toBeNull()
 })
 
+it("says in the list what a task waits for and its place, as Create does", async () => {
+  const waiting = (position: number) => ({ ...task, id: "other", title: "Other", status: "starting" as const, waitingFor: { position, why: "memory" as const } })
+  const row = () => [...v.el.querySelectorAll<HTMLElement>("nav[aria-label=Projects] button")].find(b => b.title === "Other")!
+  mount({ threads: [task, waiting(2)] })
+  expect(row().getAttribute("aria-label")).toBe("Other, Waiting · This Mac is low on memory · 2nd in line")
+  expect(row().textContent).toContain("2nd in line")
+  await act(async () => v.push({ threads: [task, waiting(1)] }))
+  expect(row().getAttribute("aria-label")).toBe("Other, Waiting · This Mac is low on memory · 1st in line")
+  await act(async () => v.push({ threads: [task, { ...waiting(1), status: "running", waitingFor: undefined }] }))
+  expect(row().getAttribute("aria-label")).toBe("Other, Running")
+  expect(row().textContent).not.toContain("in line")
+})
+
 it("puts words from Chat into a new task without losing what he had written", async () => {
   mount()
   await v.click("New task")
