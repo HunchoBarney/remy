@@ -21,6 +21,7 @@ A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it h
 | `result` | A draft, diff, pull request, file, call, note or shortlist a run made |
 | `runner` | Where runs execute: the Brain, a Mac, a PC, later the cloud |
 | `instruction` | One thing he told several runs of a project at once, and what became of it at each: `waiting`, `taken`, or `missed` or `unconfirmed` with a `reason` |
+| `contact` | Someone he saved in Remy: name, job title, company, emails, phones, birthday, address and notes. People from Mac Contacts, mail and meetings are never copied here by themselves |
 | `plan` | One goal of a project, split into pieces for several agents: `drafting`, `ready`, `failed`, `started` or `done`. Each piece has its agent, its runner and the pieces it waits for |
 
 A thread or an issue also has a **log** of events, named by its id. Files, full diffs and terminal output stay on the runner.
@@ -89,6 +90,8 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 - `thread.import` brings in up to 100 threads from another app, with up to 200 messages each and 1,000 in all, in one change, all or none. It answers `imported_threads: [{thread, new}]` in the order sent. They arrive archived, with their old times, and nothing starts. Agents don't have this command.
   Each message has the other app's `id`, and messages go oldest first: they are added in the order sent, so one that comes late goes after newer ones, with its own time. A thread already here from the same `source` gets only the messages it doesn't have, so a long thread comes in several sends, and sending any of them again adds nothing twice. Once anything was added to it here, such as his next message, it is left alone for good. One he deleted comes in again.
   `from: "me"` is only for words that are surely his: a run takes those as his requests. Anything else is `agent` or `other`, and a message without `from` is `other`. A title over 200 characters is cut, and a message over 32,000 becomes several. `project` and `issue` are ids here.
+- `contact.create`, `contact.update` and `contact.delete` keep the contacts he saves in Remy. A client offers them when `features.types` has `core.contacts`, and reads them with `list {kind: "contact"}`, since `open` leaves them out. Changes and `sync` bring them like any other object. `photo` in a contact is a number that changes with its picture, and `read {kind: "contact"}` returns the picture as `body`, a data URL of up to 120,000 characters.
+  Deleting one takes everything it held out of the home. `contact.restore {contact, was}` is Undo: the client sends back all of what it had, and it returns under the same id. `accounts` are the app accounts he added the person from, as `app:handle`. Nothing else joins a saved contact to someone in another app: not a name that is the same. Agents don't have these commands.
 - An issue is `ready` when it is in `todo` and everything in `blocked_by` is done or canceled. `list {kind: "issue", ready: true}` is what agents may take.
 
 ## Runners

@@ -16,17 +16,17 @@ const base = { "brain/src/index.ts": "1", "brain/src/bot-templates.ts": "1", "no
 const after = (changed) => affected(tree(base), tree({ ...base, ...changed })).sort()
 
 test("a change runs the checks that read it, and no others", () => {
-  assert.deepEqual(after({ "brain/src/index.ts": "2" }), ["brain", "journeys", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/index.ts": "2" }), ["brain", "journeys", "lint", "test-isolation"])
   assert.deepEqual(after({ "nodes/mac/README.md": "2" }), ["test-isolation"])
   assert.deepEqual(after({ "vendor/t3code/apps/server/src/x.ts": "2" }), [])
   assert.deepEqual(after({}), [])
 })
 
 test("a file two parts of the app share runs both parts' checks", () => {
-  assert.deepEqual(after({ "nodes/mac/Sources/Remy/HomeLink.swift": "2" }), ["home", "home-budget", "journeys", "swift", "test-isolation"])
-  assert.deepEqual(after({ "brain/src/bot-templates.ts": "2" }), ["brain", "home", "home-budget", "journeys", "test-isolation"])
-  assert.deepEqual(after({ "brain/src/core-contract.ts": "2" }), ["brain", "home", "home-budget", "journeys", "test-isolation"])
-  assert.deepEqual(after({ "brain/src/core/work.ts": "2" }), ["brain", "home", "home-budget", "journeys", "test-isolation"])
+  assert.deepEqual(after({ "nodes/mac/Sources/Remy/HomeLink.swift": "2" }), ["home", "home-budget", "journeys", "lint", "swift", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/bot-templates.ts": "2" }), ["brain", "home", "home-budget", "journeys", "lint", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/core-contract.ts": "2" }), ["brain", "home", "home-budget", "journeys", "lint", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/core/work.ts": "2" }), ["brain", "home", "home-budget", "journeys", "lint", "test-isolation"])
   assert.ok(after({ "nodes/mac/package.json": "1" }).includes("journeys"), "settings above a folder whose packages it needs")
 })
 
@@ -69,7 +69,7 @@ test("a settings file above or beside a check's code runs it, and a document doe
 })
 
 test("a file that would be imported instead of an input runs the check", () => {
-  for (const file of ["brain/src/bot-templates.js", "brain/src/bot-templates.mjs"]) assert.deepEqual(after({ [file]: "1" }), ["brain", "home", "home-budget", "journeys", "test-isolation"], file)
+  for (const file of ["brain/src/bot-templates.js", "brain/src/bot-templates.mjs"]) assert.deepEqual(after({ [file]: "1" }), ["brain", "home", "home-budget", "journeys", "lint", "test-isolation"], file)
   assert.ok(!after({ "brain/src/bot-templates-old.ts": "1" }).includes("home"))
 })
 

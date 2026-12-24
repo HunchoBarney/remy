@@ -5,7 +5,7 @@ import { AnimatePresence } from "@/components/in-place"
 import { Info, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { morphSource } from "@/lib/detail"
+import { morphRow, morphSource } from "@/lib/detail"
 import { appear, quick } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 
@@ -61,8 +61,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                 onCloseAutoFocus={(e) => {
                   e.preventDefault()
                   if (document.activeElement !== document.body) return
-                  const row = document.querySelector<HTMLElement>(`[data-morph="${CSS.escape(layoutId)}"]`)
-                  const next = opener.current?.isConnected ? opener.current : row
+                  const next = opener.current?.isConnected ? opener.current : morphRow(layoutId)
                   next?.focus({ preventScroll: true })
                 }}
               >

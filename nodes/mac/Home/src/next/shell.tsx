@@ -34,6 +34,7 @@ import { IssueCard } from "./code/issue-card"
 import { carry, focusAsk } from "./ask"
 import { Dock, latestChat, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
+import { newContact } from "./contact-edit"
 import { HomeArea, HomeSide, placeFor, useDueToDos } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
@@ -48,7 +49,7 @@ const TodayCode = retryableLazy<object>(() => import("@/views/code").then((m) =>
 const Overview = retryableLazy<{ route: Route; native: boolean }>(() => import("./code/overview").then((m) => ({ default: m.CodeOverview })))
 const Pulls = retryableLazy<{ route: Route }>(() => import("./code/overview").then((m) => ({ default: m.Pulls })))
 const CalendarView = retryableLazy<ComponentProps<typeof import("@/views/calendar").CalendarView>>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
-const People = retryableLazy<{ route: Route }>(() => import("./person").then((m) => ({ default: m.People })))
+const People = retryableLazy<{ route: Route; container?: HTMLElement | null }>(() => import("./person").then((m) => ({ default: m.People })))
 const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
 const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
@@ -194,7 +195,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         : e.ctrlKey && e.metaKey && e.code === "KeyS" ? toggleSide
         : e.key === "j" ? () => { if (!toBox()) setDock((d) => !d) }
         : e.key === "." ? stop
-        : e.key === "n" ? () => route.go(route.read().area === "code" ? { area: "code" } : { area: "home", page: "new" })
+        : e.key === "n" ? () => route.go(route.read().area === "code" ? { area: "code" } : route.read().area === "contacts" && store.read().contacts ? newContact : { area: "home", page: "new" })
         : e.key === "," ? () => route.go({ area: "settings" })
         : e.key === "[" ? () => route.step(-1) : e.key === "]" ? () => route.step(1)
         : n >= 1 && shown[n - 1] ? () => route.enter(shown[n - 1].area) : undefined
@@ -204,10 +205,12 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [native, route, stop, toBox, toggleSide])
+  }, [native, route, stop, store, toBox, toggleSide])
 
   useMailCheck()
   useEffect(loadAfterHome, [])
+
+  useLayoutEffect(() => client.contacts.keep(work.contacts, store.source.photo), [client, store, work.contacts])
 
   useEffect(() => {
     const onFocus = () => { client.checkConnections(); client.refreshFeed() }
@@ -224,7 +227,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       case "bots": return <Bots route={route} container={root} />
       case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={sideOpen && !narrow} /> : inbox
       case "calendar": return <CalendarArea route={route} container={root} />
-      case "contacts": return <People route={route} />
+      case "contacts": return <People route={route} container={root} />
       case "notes": return <NotesArea route={route} />
       case "devices": return <Devices route={route} />
       case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>

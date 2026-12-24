@@ -1,8 +1,8 @@
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, Spent, Thread, Told } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Thread, Told } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -37,6 +37,10 @@ export function coderFor(coders: Coder[], project?: Project, agent?: Agent): Cod
   const has = (c: Coder) => Number(project?.folders?.some((f) => f.runner === c.id) ?? false)
   return coders.find((c) => c.id === agent?.runner_id && takes(c, project)) ?? [...coders].sort((a, b) => has(b) - has(a) || Number(b.online) - Number(a.online))[0]
 }
+
+export const contact = ({ revision: _, created_at: _c, updated_at: _u, ...card }: Contact): SavedContact => card
+/** All of a contact as it is written, with its picture itself. */
+export const contactDraft = ({ name, title, company, emails, phones, birthday, address, notes, accounts }: Omit<SavedContact, "id">, photo?: string): ContactDraft => ({ name, title, company, emails, phones, birthday, address, notes, accounts, ...(photo && { photo }) })
 
 export function agent(a: CoreAgent, from: Lookup): Agent {
   const kind = kindOf(a)

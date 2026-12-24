@@ -1,5 +1,5 @@
-import type { PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
-export type { PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+import type { Contact, ContactDraft, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+export type { ContactDraft, ContactValue, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
 
 /** The one shape every screen reads: a conversation, who is working in it, what it needs and what it made. */
 export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | "stopped"
@@ -245,6 +245,8 @@ export interface Work {
   tells?: boolean
   /** The last of those, newest first. */
   told?: Told[]
+  /** Everyone he saved in Remy. Left out where the brain can't keep them. */
+  contacts?: SavedContact[]
   /** Goals split into work for several agents, the newest first. Left out where the brain doesn't offer it. */
   plans?: Plan[]
   /** How many tasks each computer does at once. */
@@ -255,6 +257,12 @@ export interface Work {
 }
 /** The words of an email that he may change, as they were asked. */
 export const wordsOf = ({ facts, mail }: Request) => mail?.edit === undefined ? undefined : facts?.find((f) => f.label === mail.edit)?.value
+/** Someone he saved in Remy. `photo` changes with the picture, which is read by itself. */
+export type SavedContact = Omit<Contact, "revision" | "created_at" | "updated_at">
+/** Null clears a field. */
+export type ContactPatch = { [K in keyof ContactDraft]?: ContactDraft[K] | null }
+/** What he saw before he changed it. The picture goes by its number. */
+export type ContactSeen = Partial<Omit<SavedContact, "id">>
 export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [] }
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "priority" | "labels" | "assignee" | "project" | "due" | "parent">>
@@ -313,8 +321,13 @@ export type Command =
   | { type: "project.repo"; project: string; repo: string; remove?: boolean }
   | { type: "did.undo"; did: string }
   | { type: "computer.remove"; computer: string }
-/** What a command came back with. `unconfirmed` names anything Stop couldn't confirm. */
-export interface Answer { id?: string; unconfirmed?: string[] }
+  | { type: "contact.create"; contact: ContactDraft; key: string }
+  /** `was` is what he saw in the fields he changed: one changed elsewhere since is never written over. */
+  | { type: "contact.update"; contact: string; set: ContactPatch; was: ContactSeen }
+  | { type: "contact.delete"; contact: string }
+  | { type: "contact.restore"; contact: string; was: ContactDraft }
+/** What a command came back with. `unconfirmed` names what it couldn't confirm. `undo` takes back what it did. */
+export interface Answer { id?: string; unconfirmed?: string[]; undo?: Command }
 /** What stays where the work runs and is fetched only when looked at. */
 export interface Workspace { patch?: string; terminal?: string }
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen } from "lucide-react"
+import { CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen, UserRoundPlus } from "lucide-react"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { ContactSearch } from "@/components/contact-search"
 import { EventSearch } from "@/components/event-search"
@@ -12,6 +12,7 @@ import { useClient, useRemyState } from "@/state"
 import { useRun, useWork } from "@/work/store"
 import { agentOf, Face, IssueGlyph } from "./bits"
 import { areas, arrange, layoutChoice, projectChoice, settingsArea } from "./nav"
+import { newContact } from "./contact-edit"
 import { issuePlace, threadPlace, type Route } from "./route"
 
 /** One search over everything, and every command. */
@@ -40,6 +41,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
     if (a?.id && typed.current === text) then(() => route.go({ area: "home", page: "chat", id: a.id! }))
   }
   const { shown } = arrange(layoutChoice.read())
+  const inPeople = Boolean(work.contacts) && route.read().area === "contacts"
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} title="Search Remy" description="Find anything, or run a command" className="sm:max-w-[620px]">
       <Command filter={(value, search, keywords) => (keywords?.length ? 1 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 0.5 : 0)}>
@@ -58,7 +60,8 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
           {q && <CommandGroup heading="Remy"><CommandItem value={"ask " + q} keywords={["ask"]} onSelect={() => void ask()}><MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span></CommandItem></CommandGroup>}
           <CommandGroup heading="Go to">{[...areas, settingsArea].map(({ area, label, icon: Icon }) => { const at = shown.findIndex((s) => s.area === area); return <CommandItem key={area} value={"go " + label} onSelect={() => then(() => route.go(route.last(area)))}><Icon /> {label}{at >= 0 && <CommandShortcut>⌘{at + 1}</CommandShortcut>}</CommandItem> })}{inbox && <CommandItem value="go Inbox" onSelect={() => then(inbox)}><Inbox /> Inbox</CommandItem>}</CommandGroup>
           <CommandGroup heading="Do">
-            <CommandItem value="New chat task" onSelect={() => then(() => route.go({ area: "home", page: "new" }))}><SquarePen /> New chat<CommandShortcut>⌘N</CommandShortcut></CommandItem>
+            <CommandItem value="New chat task" onSelect={() => then(() => route.go({ area: "home", page: "new" }))}><SquarePen /> New chat{!inPeople && <CommandShortcut>⌘N</CommandShortcut>}</CommandItem>
+            {work.contacts && <CommandItem value="New contact add person" onSelect={() => then(() => route.go(newContact))}><UserRoundPlus /> New contact{inPeople && <CommandShortcut>⌘N</CommandShortcut>}</CommandItem>}
             <CommandItem value="Issues list" onSelect={() => then(() => route.go({ area: "code", page: "issues" }))}><CircleDot /> Issues</CommandItem>
             <CommandItem value="Ask Remy about this" onSelect={() => then(dock)}><MessageCircle /> Ask Remy about this<CommandShortcut>⌘J</CommandShortcut></CommandItem>
             {(appOnly ? settings?.talk : settings) && <CommandItem value="Talk to Remy" disabled={paused || (!appOnly && settings?.wake?.on === false)} onSelect={() => then(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
