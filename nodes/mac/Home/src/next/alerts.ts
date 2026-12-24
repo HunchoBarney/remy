@@ -5,6 +5,7 @@ import { NO_CODER } from "@/work/from-core"
 import { useStore } from "@/work/store"
 import { nameOf } from "./bits"
 import { addDevice, threadPlace, type Place, type Route } from "./route"
+import { inDock } from "./talk"
 
 /** Says what didn't go through, with the way to fix it when there is one. */
 export const sayRefused = (route: () => Route) => (message: string) =>
@@ -41,6 +42,7 @@ export function Alerts({ route }: { route: Route }) {
     for (const alert of news(before, next)) {
       // A conversation can be on screen in Bots, wherever its alert would open it.
       if ((here.area === alert.place.area || here.page === "chat") && here.page === alert.place.page && here.id === alert.place.id) continue
+      if (alert.place.page === "chat" && alert.place.id && inDock(alert.place.id)) continue
       toast(alert.title, { id: alert.id, description: alert.detail, action: { label: "Open", onClick: () => route.go(alert.place) } })
     }
   })
