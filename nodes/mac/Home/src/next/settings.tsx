@@ -7,11 +7,18 @@ import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
 import { Group, SettingsView, type SettingsSection } from "@/views/settings"
 import { useWork } from "@/work/store"
-import { Connections } from "./connections"
+import { Allowed } from "./connections"
 import { placeFor } from "./home"
 import type { Route } from "./route"
 
-export const Settings = ({ route }: { route: Route }) => <SettingsView apps={<Connections />} glance={(pick) => <Glance pick={pick} route={route} />} go={(view) => route.go(placeFor(view))} />
+export function Settings({ route }: { route: Route }) {
+  const { connections } = useWork()
+  const uses = (slug: string, key?: string) => {
+    const connection = connections.find((c) => c.slug === slug && c.account_key === key)
+    return connection && <Allowed connection={connection} />
+  }
+  return <SettingsView uses={uses} glance={(pick) => <Glance pick={pick} route={route} />} go={(view) => route.go(placeFor(view))} />
+}
 
 /** How this home stands, each line leading to where it is changed. */
 function Glance({ pick, route }: { pick: (section: SettingsSection) => void; route: Route }) {

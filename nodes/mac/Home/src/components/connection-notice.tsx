@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { appear } from "@/lib/motion"
 import { WifiOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppLogo } from "@/components/app-logo"
 import { InlineError } from "@/components/inline-error"
@@ -14,6 +15,9 @@ import { clock as currentTime } from "@/lib/clock"
 import { useClient, useRemyState } from "@/state"
 
 export const reveal = { initial: { height: 0, opacity: 0 }, animate: { height: "auto", opacity: 1 }, exit: { height: 0, opacity: 0 }, transition: appear, className: "overflow-hidden" } as const
+
+/** What an account's Manage button opens with: who may use the account. */
+export type Uses = (slug: string, key?: string) => ReactNode
 
 interface Connection { app: ConnectedApp; account?: string; stopped_at?: number; status: ConnectedApp["status"]; key?: string; id: string; number?: number; ambiguous?: boolean; removal?: "unconfirmed" }
 export type Stopped = Connection
@@ -90,7 +94,7 @@ export function retrying(at: number | null, now = Date.now()): string {
 
 const removalIdentity = (row: Connection) => JSON.stringify([row.app.slug, row.app.name, row.key, row.account, row.status])
 
-function RemoveConnection({ row, disabled, removing }: { row: Connection; disabled: boolean; removing: boolean }) {
+function RemoveConnection({ row, disabled, removing, onRemove }: { row: Connection; disabled: boolean; removing: boolean; onRemove?: () => void }) {
   const client = useClient()
   const submitted = useRef(false)
   const trigger = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={disabled || row.ambiguous || !!row.removal} aria-label={`Remove ${label(row)}`}>{removing ? "Removing…" : "Remove"}</Button>
@@ -102,6 +106,7 @@ function RemoveConnection({ row, disabled, removing }: { row: Connection; disabl
     if (!current || current.ambiguous || removalIdentity(current) !== removalIdentity(row)) return
     submitted.current = true
     client.removeAccount(row.app.slug, row.key)
+    onRemove?.()
   }
   return (
     <AlertDialog onOpenChange={(open) => { if (open) submitted.current = false }}>
@@ -120,7 +125,26 @@ function RemoveConnection({ row, disabled, removing }: { row: Connection; disabl
   )
 }
 
-function ConnectionRow({ row, notice = false }: { row: Connection; notice?: boolean }) {
+/** Everything he can do with one account that works, behind one button. */
+function Manage({ row, uses, last, disabled, removing }: { row: Connection; uses: ReactNode; last?: string; disabled: boolean; removing: boolean }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild><Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={removing} aria-label={`Manage ${label(row)}`}>{removing ? "Removing…" : "Manage"}</Button></PopoverTrigger>
+      <PopoverContent align="end" aria-label={label(row)} className="w-[340px] gap-0 p-1.5">
+        {uses}
+        {(last || row.key) && (
+          <div className="mt-1.5 flex min-h-9 items-center gap-2 border-t pt-1.5 pl-1.5">
+            <p className="min-w-0 flex-1 text-meta text-muted-foreground">{last}</p>
+            {row.key && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={false} onRemove={() => setOpen(false)} />}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?: boolean; uses?: Uses }) {
   const client = useClient()
   const { errors, connection, stale, removing, connectingApps, checks } = useRemyState()
   const { app, status, key } = row
@@ -132,8 +156,10 @@ function ConnectionRow({ row, notice = false }: { row: Connection; notice?: bool
   const description = row.removal ? "Removal not confirmed · Remy isn't reading it" : status === "connected" ? "Connected" : status === "error" ? "Connection failed" : "Signed out"
   const check = checks?.find(c => c.slug === app.slug && (!c.key || c.key === key) && c.channel === (app.slug === "googlecalendar" ? "calendar" : "feed"))
   const last = check?.last_success
-  const read = status === "connected" && !row.removal && check && [check.status === "failed" ? "Check failed" : check.status === "partial" ? "Check incomplete" : null,
-    last && `Last checked ${new Date(last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`].filter(Boolean).join(" · ")
+  const reading = status === "connected" && !row.removal && check
+  const fault = reading && (check.status === "failed" ? "Check failed" : check.status === "partial" ? "Check incomplete" : null)
+  const read = reading && last && `Last checked ${new Date(last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`
+  const who = status === "connected" && !row.removal && uses?.(app.slug, key)
   return (
     <div className="px-3.5 py-2.5 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -142,7 +168,7 @@ function ConnectionRow({ row, notice = false }: { row: Connection; notice?: bool
           {notice ? <p className="min-w-0 font-medium">{stopped(row)}</p> : (
             <div className="min-w-0">
               <p className="text-[13px]">{app.name}</p>
-              <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{[accountName(row), description, read, (!key || row.ambiguous) && "Removal unavailable"].filter(Boolean).join(" · ")}</p>
+              <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{[accountName(row), description, fault, ...(uses ? [] : [read, (!key || row.ambiguous) && "Removal unavailable"])].filter(Boolean).join(" · ")}</p>
             </div>
           )}
         </div>
@@ -150,7 +176,7 @@ function ConnectionRow({ row, notice = false }: { row: Connection; notice?: bool
           {status !== "connected" && !row.removal && (
             <Button size="xs" variant={notice ? "outline" : "pill"} className="rounded-full px-2.5" disabled={disabled || signingIn} aria-label={`Reconnect ${label(row)}`} onClick={() => client.send({ type: "apps.connect", slug: app.slug }, target)}>Reconnect</Button>
           )}
-          {key && !(notice && row.ambiguous) && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={pending} />}
+          {who ? <Manage row={row} uses={who} last={read || undefined} disabled={disabled} removing={pending} /> : key && !(notice && row.ambiguous) && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={pending} />}
           {notice && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" aria-label={`Hide ${label(row)} notice`} disabled={pending} onClick={() => client.hideNotice(row.id)}>Hide</Button>}
         </div>
       </div>
@@ -160,7 +186,7 @@ function ConnectionRow({ row, notice = false }: { row: Connection; notice?: bool
   )
 }
 
-export function AppConnections({ others = false }: { others?: boolean }) {
+export function AppConnections({ others = false, uses }: { others?: boolean; uses?: Uses }) {
   const client = useClient()
   const { apps, loaded, errors, connection, stale } = useRemyState()
   const rows = apps.flatMap(connections)
@@ -177,7 +203,7 @@ export function AppConnections({ others = false }: { others?: boolean }) {
       ) : !rows.length && !others && (
         <p className="px-3.5 py-4 text-[13px] font-medium">No apps yet</p>
       )}
-      {rows.map((row) => <ConnectionRow key={row.id} row={row} />)}
+      {rows.map((row) => <ConnectionRow key={row.id} row={row} uses={uses} />)}
     </>
   )
 }
