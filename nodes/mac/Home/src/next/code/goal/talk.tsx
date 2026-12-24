@@ -11,7 +11,7 @@ import { PlanMenu, ThreadMenu } from "../../manage"
 import { RequestCard } from "../../request"
 import type { Route } from "../../route"
 import { useStopThread } from "../../stop"
-import { Moment } from "../../thread"
+import { GoOn, Moment } from "../../thread"
 import { Box, Follow, Mark, quiet, Stop, Sure, Words } from "./bits"
 import { agentPlace, alone, boxOf, conversation, drafted, oneEach, planBox, workers, type Goal, type Said } from "./goals"
 import { To, ToldLine, useTell } from "./tell"
@@ -145,6 +145,7 @@ export function Talk({ goal, agent, route }: { goal: Goal; agent?: Thread; route
             </div>
           ))}
           {doing && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={doing}>{doing}</span></p>}
+          {lead && said && <GoOn thread={lead} />}
           {drafting && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" />Splitting it into tasks</p>}
           {plan?.state === "ready" && <p className="text-body">Here is the plan. Change what you like, then start it.</p>}
         </div>

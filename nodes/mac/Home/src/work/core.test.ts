@@ -18,7 +18,7 @@ interface Work {
   createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
   dispatch(run: Run): void
   told(run: Run, instruction: string): void
-  moveRun(run: string, state: Run["state"], more?: { reason?: string }): Run | undefined
+  moveRun(run: string, state: Run["state"], more?: { reason?: string; cut?: true }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
   askToStart(run: Run): void
@@ -232,6 +232,26 @@ it("catches up on what it missed, in the lists and in the open conversation", as
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Watch the build", "It passed."]))
   expect(h.read()).toMatchObject({ offline: false, threads: [{ id, state: "done" }] })
   expect(h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "open")).toHaveLength(1)
+})
+
+it("says why a run waits, and goes on with one that was cut off once, however often he presses", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the cart")
+  h.source.open(id)
+  const run = h.runOf(id), reason = "Remy closed while this was running."
+  h.core.change(() => h.core.store.set("run", run, { reason: "Other tasks are running · 2nd in line" }))
+  await vi.waitFor(() => expect(h.read().threads[0]).toMatchObject({ state: "queued", step: "Other tasks are running · 2nd in line" }))
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.core.change((work) => work.moveRun(run.id, "stopped", { reason, cut: true }))
+  await vi.waitFor(() => expect(h.read().threads[0]).toMatchObject({ state: "stopped", cut: run.id }))
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the cart", reason]))
+  const press = () => h.store.run({ type: "thread.say", thread: id, text: "Go on.", key: "go-on:" + run.id })
+  await press()
+  await press()
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the cart", reason, "Go on."]))
+  expect(h.core.store.all("run", { thread: id })).toHaveLength(2)
+  expect(h.read().threads[0].cut).toBeUndefined()
 })
 
 it("names the task a row of the record is about, as it is called now, and nothing for one that is gone", async () => {

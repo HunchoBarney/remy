@@ -6,6 +6,9 @@ import Foundation
 @MainActor
 public final class BrainRunner {
     public nonisolated static let capability = "runner.v1"
+    /// Names this opening of Remy. The helper goes on by itself with what another helper of the same one left, and with
+    /// nothing that was cut off because Remy closed.
+    nonisolated static let opening = UUID().uuidString
 
     /// What the helper is told about this Mac each time the link is up.
     public struct Terms: Sendable, Equatable {

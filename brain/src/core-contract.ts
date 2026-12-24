@@ -132,6 +132,8 @@ export interface Run extends Row {
   sent?: true;
   /** He pressed Stop and the runner hasn't confirmed it yet. */
   stopping?: true;
+  /** Its device closed while it worked, and nothing goes on until he says so. */
+  cut?: true;
   /** Its runner is out of reach, so `state` is the last thing it said. */
   lost?: true;
   started_at?: number;
@@ -563,7 +565,9 @@ export type RunnerCommand = { command: string; run: string } & (
 
 /** What happened in a run. `key` is the runner's own name for a request, a result or a step, up to 36 characters. */
 export type RunnerReport =
-  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string }
+  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string; cut?: true }
+  /** What a run that hasn't begun waits for on its device. Without `reason` it waits for nothing there any more. */
+  | { type: "waiting"; reason?: string }
   /** With `from`, what he typed on the device itself to a run that is going. */
   | { type: "message"; text: string; from?: "me" }
   | { type: "step"; key: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }

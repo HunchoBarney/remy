@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { Journal } from "../src/core/journal.ts";
 import { CoreRuns } from "../src/core/runs.ts";
+import { failedOf } from "../src/core/words.ts";
+import { Children } from "../src/harness/children.ts";
 import { ProtocolError } from "../src/protocol.ts";
 
 const cleanup = [];
@@ -72,6 +74,26 @@ const asking = (root = folder()) => {
   cleanup.push(() => run.core.shut());
   return run;
 };
+
+test("a run that hasn't begun tells why it waits and its place in line, and one that works doesn't", async () => {
+  const root = folder();
+  const journal = Journal.create(root, RUN, { runId: RUN, engine: "codex", title: "A", prompt: "A", access: "write", repo: "a/b" });
+  journal.save({ started: true, state: "queued" });
+  const run = asking(root);
+  const queued = (position, why) => run.core.heard("task", "turn.queued", { turnId: "one", position, ...(why && { why }) });
+  run.at.active = true;
+  run.core.receive(JSON.stringify({ type: "runner.ready", runner: "m", acked: {}, commands: [] }), false);
+  await tick();
+  queued(1, "memory");
+  queued(12, "limit");
+  queued(0);
+  assert.deepEqual(run.told("waiting"), [{ reason: "This Mac is low on memory · 1st in line" }, { reason: "Other tasks are running · 12th in line" }, {}]);
+
+  const works = asking();
+  await works.ready();
+  works.core.heard("task", "turn.queued", { turnId: "two", position: 1, why: "memory" });
+  assert.deepEqual(works.told("waiting"), []);
+});
 
 test("his words, or a turn of his own, take the question back before an older yes counts", async () => {
   const run = asking();
@@ -412,4 +434,73 @@ test("while the link is gone nothing more is sent, and no helper tries it foreve
     assert.equal(next.saved().state, "failed");
     assert.match(next.told("state").at(-1).reason, /may be on GitHub already/);
   }
+});
+
+/** A run that Remy's closing cut off, as the next opening finds it. */
+const closed = (saved, at) => {
+  const root = folder();
+  const journal = Journal.create(root, RUN, { runId: RUN, engine: "codex", title: "A", prompt: "A", access: "write", repo: "a/b" });
+  journal.add("state", { state: "running" });
+  journal.save({ started: true, app: "opening-1", ...saved });
+  const run = asking(root);
+  Object.assign(run.at, { outcome: undefined }, at);
+  run.connect = () => run.core.connect("Mac", [], true, false, "opening-2");
+  run.connect();
+  run.host.unread = async () => [{ turnId: "one", text: "Unread" }, { turnId: "two", text: "Go on." }];
+  run.host.take = (_, turnIds) => run.calls.push(turnIds);
+  return run;
+};
+
+test("a run that Remy's closing cut off isn't ended while the engine can't say what the agent read", async () => {
+  const run = closed({ cut: true }, { sent: true });
+  const { unread } = run.host;
+  run.host.unread = async () => {
+    throw new ProtocolError("unavailable", "Gone.");
+  };
+  await run.ready();
+  assert.deepEqual([run.saved().state, run.calls], ["running", []]);
+  run.host.unread = unread;
+  await run.gets(command("diff"));
+  assert.deepEqual([run.saved().state, run.saved().left, run.calls], ["stopped", ["Unread"], [["one", "two"]]]);
+});
+
+test("words a helper had set aside before it died are taken from the task by the next one", async () => {
+  const run = closed({ cut: true, left: ["Unread"], taken: ["one"] });
+  await run.ready();
+  assert.deepEqual([run.saved().state, run.saved().left, run.calls], ["stopped", ["Unread"], [["one"]]]);
+});
+
+test("the Brain knows that a run took his words before it hears that closing cut that run off", async () => {
+  const again = command("message", { text: "One more thing" });
+  const run = closed({ cut: true, said: [{ key: again.command, text: again.text }] });
+  const heard = () => run.sent.flatMap(({ type, reports }) => (reports ?? [{ type }]).map((report) => report.state ?? report.type)).filter((what) => what === "runner.accept" || what === "stopped");
+  await run.ready(again);
+  assert.deepEqual([run.saved().state, run.saved().left.at(-1)], ["stopped", "One more thing"]);
+  assert.deepEqual(heard(), ["runner.accept"]);
+  await run.ready();
+  assert.deepEqual(heard(), ["runner.accept", "stopped"]);
+});
+
+test("a run whose agents were cut off is stopped, not done", async () => {
+  const lost = closed({}, { outcome: "completed", lost: true });
+  await lost.ready();
+  assert.equal(lost.saved().state, "stopped");
+
+  const alone = closed({ app: "opening-2" }, { outcome: "completed", lost: true });
+  await alone.ready();
+  assert.deepEqual([alone.saved().state, alone.calls], ["running", ["Go on."]], "it goes on when only the helper died");
+
+  const works = closed({}, { outcome: "completed", agents: true });
+  await works.ready();
+  works.core.shut();
+  assert.equal(works.saved().cut, true);
+  works.at.agents = false;
+
+  const saved = (status) => new Children({ state: { children: () => [["child", { status }]] } });
+  assert.deepEqual(["running", "waiting", "completed", "stopped"].map((status) => saved(status).lost("task")), [true, true, false, false]);
+});
+
+test("what Codex says about its limit is shown without the engine's own line", () => {
+  assert.equal(failedOf("failed", "The provider rate-limited the request and the retry timed out.\nToo many requests. Try again in 20 minutes.", undefined), "Too many requests. Try again in 20 minutes.");
+  assert.match(failedOf("failed", "Provider turn failed.", undefined), /^Codex stopped unexpectedly/);
 });

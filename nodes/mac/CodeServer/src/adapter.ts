@@ -396,6 +396,7 @@ export class Adapter {
     const name = optionalString(params.name, "name") ?? fail("invalid", "name is required.");
     if (!Array.isArray(params.folders)) return fail("invalid", "folders must be a list of open projects.");
     const named = optionalString(params.link, "link");
+    const app = optionalString(params.app, "app");
     const link = ++this.links;
     const open = new Set(params.folders);
     const folders = await harness.offered(params.folders);
@@ -405,7 +406,7 @@ export class Adapter {
         if (link !== this.links) return;
         this.link = named;
         this.offered = open;
-        this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true);
+        this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true, app);
       },
     };
   }
@@ -425,6 +426,7 @@ export class Adapter {
           queued: queue?.[0] !== undefined && (outcome === "completed" || queue[0].turnId === turnId),
           sent: sent !== undefined,
           agents: (this.children?.active(threadId).length ?? 0) > 0,
+          lost: this.children?.lost(threadId) === true,
           why: [...this.turns.values()].findLast((turn) => turn.threadId === threadId)?.why,
         };
       },
@@ -461,6 +463,24 @@ export class Adapter {
         await harness.recover();
         await this.advanceOrFail(harness, threadId);
       },
+      unread: async (threadId) => {
+        await harness.recover();
+        return this.ask(threadId, async (task) => {
+          // The task's own turn would begin by itself. What he queued behind it waits until he goes on.
+          const waited = new Set(task.queue?.flatMap(({ turnId }) => (turnId === task.turnId ? [] : [turnId])));
+          // T3 may work on one by itself, which ends here too.
+          const begin = await this.adopt(harness, task, true);
+          if (typeof begin === "function") {
+            begin();
+            const turn = this.activeByThread.get(threadId);
+            if (turn) await this.stopTurn(turn);
+          }
+          const now = harness.task(threadId);
+          if (now?.sent) return fail("unavailable", "Codex hasn't said yet what became of a message.");
+          return (now?.queue ?? []).filter(({ turnId }) => !waited.has(turnId));
+        });
+      },
+      take: (threadId, turnIds) => turnIds.forEach((turnId) => harness.unqueue(threadId, turnId)),
       answer: async (params) => (await this.turnAnswer(params)).result.accepted === true,
       stop: async (threadId) => {
         const [{ stopped }] = await Promise.all([this.endedBy(threadId, this.stopWhole(harness, threadId)), harness.checks.stopOn(threadId)]);
