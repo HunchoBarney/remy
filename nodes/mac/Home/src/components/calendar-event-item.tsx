@@ -94,6 +94,20 @@ function computeOverrideStyle(
 }
 
 const RESIZE_HOTZONE_PX = 8;
+/** An event drawn shorter than this only moves; its details change its end */
+const MIN_RESIZE_HEIGHT_PX = 22;
+
+/**
+ * The edge a press `offsetY` below the top of an event `height` tall
+ * stretches, or `null` when it moves the event. The edges never take more
+ * than a third of it, so moving stays the easy thing at every length and zoom
+ */
+function getPressedEdge(offsetY: number, height: number) {
+  if (height < MIN_RESIZE_HEIGHT_PX) return null;
+  const zone = Math.min(RESIZE_HOTZONE_PX, height / 6);
+  if (offsetY <= zone) return "top";
+  return offsetY >= height - zone ? "bottom" : null;
+}
 
 /**
  * Keyboard focus ring for events: a border on an `::after` overlay, painted
@@ -521,51 +535,29 @@ export function CalendarEventItem({
     );
   }
 
-  function handleMouseMove(e: React.MouseEvent) {
-    const target = e.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const offsetY = e.clientY - rect.top;
-    const height = rect.height;
+  /** The edge a press here stretches: only one this piece of the event ends at */
+  function getResizeEdge(e: React.MouseEvent<HTMLElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const edge = getPressedEdge(e.clientY - rect.top, rect.height);
+    if (edge === "top") return showTopResize ? edge : null;
+    return showBottomResize ? edge : null;
+  }
 
-    if (showTopResize && showBottomResize && height < RESIZE_HOTZONE_PX * 2) {
-      target.style.setProperty("--cursor", "row-resize");
+  function handleMouseMove(e: React.MouseEvent<HTMLElement>) {
+    if (getResizeEdge(e)) {
+      e.currentTarget.style.setProperty("--cursor", "row-resize");
       return;
     }
-
-    if (showTopResize && offsetY <= RESIZE_HOTZONE_PX) {
-      target.style.setProperty("--cursor", "row-resize");
-      return;
-    }
-
-    if (showBottomResize && offsetY >= height - RESIZE_HOTZONE_PX) {
-      target.style.setProperty("--cursor", "row-resize");
-      return;
-    }
-
-    target.style.removeProperty("--cursor");
+    e.currentTarget.style.removeProperty("--cursor");
   }
 
   function handlePointerDown(e: React.PointerEvent<HTMLElement>) {
     e.stopPropagation();
     detailsToggle.notePress();
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    const offsetY = e.clientY - rect.top;
-    const height = rect.height;
-
-    if (showTopResize && showBottomResize && height < RESIZE_HOTZONE_PX * 2) {
-      const edge = offsetY < height / 2 ? "top" : "bottom";
+    const edge = getResizeEdge(e);
+    if (edge) {
       onResizePointerDown?.(e, event, edge);
-      return;
-    }
-
-    if (showTopResize && offsetY <= RESIZE_HOTZONE_PX) {
-      onResizePointerDown?.(e, event, "top");
-      return;
-    }
-
-    if (showBottomResize && offsetY >= height - RESIZE_HOTZONE_PX) {
-      onResizePointerDown?.(e, event, "bottom");
       return;
     }
 

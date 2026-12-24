@@ -654,6 +654,8 @@ export interface EventDragState {
   currentEnd: Date;
   /** Target day for the placeholder (decoupled from currentStart for cross-column drag) */
   currentDate: Date;
+  /** Height in px of the piece pressed, which the dragging copy keeps */
+  pressedHeight: number;
   /** Whether the drag threshold has been met */
   isDragging: boolean;
   /** Raw cursor Y position in px (unsnapped, for smooth dragging copy) */

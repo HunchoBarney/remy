@@ -15,7 +15,7 @@ delete (Element.prototype as Partial<Element>).animate
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }))
 // The rolling figure needs a real browser, and would arrive partway through a test.
 vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => value }))
-const provider = vi.hoisted(() => ({ props: {} as { takeDraft: (e: object) => boolean; onEventCreate: (e: object) => void } }))
+const provider = vi.hoisted(() => ({ props: {} as { takeDraft: (e: object) => boolean; onEventCreate: (e: object) => void; onEventUpdate: (e: object) => void } }))
 vi.mock("@/components/calendar-provider", async (load) => ({
   ...await load<typeof import("@/components/calendar-provider")>(),
   CalendarProvider: (props: typeof provider.props & { onVisibleRangeChange: (range: { start: Date; end: Date }) => void; events: CalEvent[] }) =>
@@ -511,6 +511,58 @@ const press = (text: string) => [...dialog()!.querySelectorAll("button")].find(b
 const type = (input: HTMLInputElement, value: string) => act(() => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
   input.dispatchEvent(new Event("input", { bubbles: true }))
+})
+
+describe("an event he moves or stretches", () => {
+  /** The grid with these events on it. */
+  const grid = (events = [review] as CalEvent[]) => {
+    const view = open(events)
+    act(() => view.client.browseCalendar(at(0), at(7 * 24)))
+    view.answer(view.reads().at(-1)!, events)
+    return view
+  }
+  /** Drags Review to these times, and answers the save. */
+  const move = async (view: ReturnType<typeof open>, start: number, end: number, reply: "ok" | "error" = "ok", id = review.id) => {
+    act(() => provider.props.onEventUpdate({ ...review, id: JSON.stringify([work.id, id]), calendarId: work.id, start: new Date(start), end: new Date(end), isAllDay: false, conference: { url: review.link } }))
+    const sent = updates(view).at(-1)!
+    await act(async () => view.push(reply === "ok" ? { type: "ok", id: sent.id } as Inbound : { type: "error", id: sent.id, error: "Read only" }))
+  }
+  const updates = (view: ReturnType<typeof open>) => view.sent.filter(m => m.type === "calendar.update")
+  const said = () => vi.mocked(toast).mock.calls.map(([words]) => (words as unknown as { props: { children: string } }).props.children)
+  const undo = () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true })))
+  beforeEach(() => { (toast as unknown as { dismiss: () => void }).dismiss = vi.fn() })
+
+  it("goes back to both of its old times on ⌘Z, with everything else it had", async () => {
+    const view = grid()
+    await move(view, at(16), at(18))
+    expect(said()).toEqual(["“Review” is now 4:00 PM – 6:00 PM"])
+    await undo()
+    expect(updates(view)).toMatchObject([
+      { event: { id: "review", start: at(16), end: at(18) } },
+      { event: { id: "review", calendar: work.id, title: "Review", link: review.link, start: review.start, end: review.end } },
+    ])
+    await undo()
+    expect(updates(view)).toHaveLength(2)
+  })
+
+  it("finds a Mac event again under the name its new start gave it", async () => {
+    const id = `mac:abc@${review.start}`
+    const view = grid([{ ...review, id }])
+    await move(view, at(16), at(17), "ok", id)
+    await undo()
+    expect(updates(view)[1].event).toMatchObject({ id: `mac:abc@${at(16)}`, start: review.start, end: review.end })
+  })
+
+  it("offers no Undo for a change that was refused, never answered, or left the times alone", async () => {
+    const view = grid()
+    await move(view, at(16), at(17), "error")
+    act(() => provider.props.onEventUpdate({ ...review, id: JSON.stringify([work.id, review.id]), calendarId: work.id, start: new Date(at(16)), end: new Date(at(17)) }))
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    await move(view, review.start, review.end)
+    expect(toast).not.toHaveBeenCalled()
+    await undo()
+    expect(updates(view)).toHaveLength(3)
+  })
 })
 
 it("takes an event drawn offline into the New event dialog, and sends it only when he adds it", () => {

@@ -5,7 +5,9 @@ import { rsvpTarget } from "@/lib/invite"
 import { addNewer, keepAnswering, replyOf } from "@/lib/reply"
 import { stepWords } from "@/lib/tool-words"
 import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
+import { billingUrl } from "./billing-url"
 import { ContactDirectory } from "./contacts"
+import { EventEdits } from "./event-edits"
 import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
 import { MailLoader } from "./mail-loader"
 import { forgetWords, Words } from "./words"
@@ -259,20 +261,15 @@ function wholeMacPart(message: Inbound, calendar: RemyState["calendar"]) {
       && (!calendar || (calendar.from === message.from && calendar.to === message.to))) return "calendar"
 }
 
-function billingUrl(action: BillingAction, url: string): boolean {
-  try {
-    const target = new URL(url)
-    if (target.protocol !== "https:" || target.port || target.username || target.password) return false
-    if (action === "site") return target.pathname === "/billing" && !target.search && /^#[A-Za-z0-9_-]{43}$/.test(target.hash)
-    return target.hostname === (action === "checkout" ? "checkout.stripe.com" : "billing.stripe.com")
-  } catch { return false }
-}
-
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
   readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   readonly whoop = new WhoopLink((message) => this.bridge.send(message))
+  readonly edits = new EventEdits((event) => {
+    const id = this.send({ type: "calendar.update", event }, "calendar-edit")
+    return this.pending.has(id) ? id : undefined
+  })
   readonly invites = new InviteAnswers({
     state: () => this.state,
     set: (patch) => this.set(patch),
@@ -1783,6 +1780,7 @@ export class RemyClient {
     const generation = id?.match(/^(?:(?:write|card)-)?home-(\d+)-ui-/)?.[1]
     if (!replay && generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined
+    this.edits.answered(message)
     if (id?.startsWith("grid-")) {
       this.receiveGrid(message, id)
       if (!this.pending.has(id)) this.requested.delete(id)

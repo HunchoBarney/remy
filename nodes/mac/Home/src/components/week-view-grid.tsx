@@ -542,9 +542,6 @@ function FloatingDragCopy({
     totalColumns: 1,
   };
 
-  const durationMinutes =
-    (dragState.currentEnd.getTime() - dragState.currentStart.getTime()) / 60000;
-  const heightPx = (durationMinutes / 60) * hourHeight;
   const columnWidthPx =
     (days.length > 0 ? gridWidth / days.length : 200) * 0.92;
 
@@ -571,7 +568,7 @@ function FloatingDragCopy({
         cursorY={dragState.clientY}
         cursorX={dragState.clientX}
         fixedWidth={columnWidthPx}
-        fixedHeight={heightPx}
+        fixedHeight={dragState.pressedHeight}
       />
     </div>,
     document.body,

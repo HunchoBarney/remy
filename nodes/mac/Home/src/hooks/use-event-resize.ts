@@ -7,7 +7,11 @@ import {
   suppressNextClick,
   usePointerGesture,
 } from "@/hooks/use-pointer-gesture";
-import { snapToGrid } from "@/lib/event-utils";
+import {
+  getAutoScrollSpeed,
+  SIDEWAYS_THRESHOLD_PX,
+  snapMoved,
+} from "@/lib/event-utils";
 import type {
   CalendarEvent,
   EventResizeState,
@@ -44,8 +48,6 @@ interface UseEventResizeReturn {
 }
 
 const DRAG_THRESHOLD_PX = 4;
-const AUTO_SCROLL_ZONE_PX = 60;
-const AUTO_SCROLL_MAX_SPEED = 12;
 const EDGE_ZONE_PX = 40;
 const EDGE_NAV_DELAY_MS = 500;
 const EDGE_NAV_REPEAT_MS = 800;
@@ -71,7 +73,10 @@ interface ResizeInfo {
   /** "mouse", "pen" or "touch" */
   pointerType: string;
   edge: "top" | "bottom";
+  startClientX: number;
   startClientY: number;
+  /** How far down the grid the press was, in px */
+  startY: number;
   isResizing: boolean;
   originalStartMinutes: number;
   originalEndMinutes: number;
@@ -156,6 +161,7 @@ export function useEventResize({
 
   const autoScrollRAFRef = useRef<number | null>(null);
   const autoScrollSpeedRef = useRef(0);
+  const lastMoveRef = useRef<PointerEvent | null>(null);
   const edgeNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const edgeNavDirectionRef = useRef<number | null>(null);
 
@@ -229,6 +235,10 @@ export function useEventResize({
       }
 
       container.scrollTop += speed;
+      // The grid moved under a pointer that may be held still
+      if (lastMoveRef.current) {
+        handlePointerMoveRef.current?.(lastMoveRef.current);
+      }
       autoScrollRAFRef.current = requestAnimationFrame(tick);
     };
 
@@ -239,6 +249,7 @@ export function useEventResize({
     handlePointerMoveRef.current = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
+      lastMoveRef.current = e;
 
       const deltaY = Math.abs(e.clientY - resize.startClientY);
       if (!resize.isResizing && deltaY < DRAG_THRESHOLD_PX) return;
@@ -256,10 +267,15 @@ export function useEventResize({
       // The grid's top edge is `dayStartHour`, not midnight
       const visibleStartMinutes = dayStartHourRef.current * 60;
       const visibleEndMinutes = dayEndHourRef.current * 60;
-      const rawMinutes =
-        visibleStartMinutes + (absoluteY / hourHeightRef.current) * 60;
       const snapStep = snapMinutesRef.current;
-      const snappedMinutes = snapToGrid(rawMinutes, snapStep);
+      // The edge goes as far as the pointer has, from where it was
+      const snappedMinutes = snapMoved(
+        resize.edge === "bottom"
+          ? resize.originalEndMinutes
+          : resize.originalStartMinutes,
+        ((absoluteY - resize.startY) / hourHeightRef.current) * 60,
+        snapStep,
+      );
       // Shortest event a resize can make: one snap step
       const minDurationMinutes = snapStep;
 
@@ -272,13 +288,17 @@ export function useEventResize({
       const colWidth = dayColumnWidthRef.current;
       const visibleDays = daysRef.current;
       const gridLeftEdge = containerRect.left + timeAxisWidthRef.current;
-      const cursorInGrid = e.clientX - gridLeftEdge;
+      const sideways = e.clientX - resize.startClientX;
+      const isSideways = Math.abs(sideways) >= SIDEWAYS_THRESHOLD_PX;
+      const cursorInGrid =
+        (isSideways ? e.clientX : resize.startClientX) - gridLeftEdge;
       const columnIndex = clamp(
         Math.floor(cursorInGrid / colWidth),
         0,
         visibleDays.length - 1,
       );
-      const targetDay = visibleDays[columnIndex];
+      // The day shown can carry a time of day, which would count as time moved
+      const targetDay = startOfDay(visibleDays[columnIndex]);
 
       // Unified anchor model: anchor is the opposite end of the grabbed edge
       const anchorDate =
@@ -375,8 +395,18 @@ export function useEventResize({
         }
       }
 
-      const currentStart = addMinutesToDate(startDate, newStartMinutes);
-      const currentEnd = addMinutesToDate(endDate, newEndMinutes);
+      const isSameStart =
+        isSameDay(startDate, resize.originalStartDate) &&
+        newStartMinutes === resize.originalStartMinutes;
+      const isSameEnd =
+        isSameDay(endDate, resize.originalEndDate) &&
+        newEndMinutes === resize.originalEndMinutes;
+      const currentStart = isSameStart
+        ? resize.event.start
+        : addMinutesToDate(startDate, newStartMinutes);
+      const currentEnd = isSameEnd
+        ? resize.event.end
+        : addMinutesToDate(endDate, newEndMinutes);
 
       resize.currentStart = currentStart;
       resize.currentEnd = currentEnd;
@@ -396,30 +426,26 @@ export function useEventResize({
       });
 
       // Auto-scroll at top/bottom edges
-      const cursorYInContainer = e.clientY - containerRect.top;
-      const containerHeight = containerRect.height;
-
-      if (cursorYInContainer < AUTO_SCROLL_ZONE_PX) {
-        const dist = cursorYInContainer;
-        autoScrollSpeedRef.current =
-          -AUTO_SCROLL_MAX_SPEED * (1 - dist / AUTO_SCROLL_ZONE_PX);
-        startAutoScrollLoop();
-      } else if (cursorYInContainer > containerHeight - AUTO_SCROLL_ZONE_PX) {
-        const dist = containerHeight - cursorYInContainer;
-        autoScrollSpeedRef.current =
-          AUTO_SCROLL_MAX_SPEED * (1 - dist / AUTO_SCROLL_ZONE_PX);
-        startAutoScrollLoop();
-      } else {
-        cancelAutoScroll();
-      }
+      const autoScrollSpeed = getAutoScrollSpeed(
+        e.clientY - containerRect.top,
+        resize.startClientY - containerRect.top,
+        containerRect.height,
+      );
+      autoScrollSpeedRef.current = autoScrollSpeed;
+      if (autoScrollSpeed !== 0) startAutoScrollLoop();
+      else cancelAutoScroll();
 
       // Edge-of-view week navigation
       const cursorXInGrid = e.clientX - gridLeftEdge;
       const gridWidth = colWidth * visibleDays.length;
 
-      if (cursorXInGrid < EDGE_ZONE_PX) {
+      if (isSideways && sideways < 0 && cursorXInGrid < EDGE_ZONE_PX) {
         scheduleEdgeNav(-edgeNavigationDaysRef.current);
-      } else if (cursorXInGrid > gridWidth - EDGE_ZONE_PX) {
+      } else if (
+        isSideways &&
+        sideways > 0 &&
+        cursorXInGrid > gridWidth - EDGE_ZONE_PX
+      ) {
         scheduleEdgeNav(edgeNavigationDaysRef.current);
       } else {
         cancelEdgeNav();
@@ -440,6 +466,11 @@ export function useEventResize({
       }
       if (!resize.isResizing) return;
       suppressNextClick(resize.pointerType);
+      if (
+        resize.currentStart.getTime() === resize.event.start.getTime() &&
+        resize.currentEnd.getTime() === resize.event.end.getTime()
+      )
+        return;
 
       // Commit from the handler, never from inside a state updater:
       // updaters run during render, and calling the parent's setState
@@ -482,12 +513,15 @@ export function useEventResize({
 
   const beginResize = useCallback(
     (
-      { clientY, pointerId, pointerType }: PointerGestureStart,
+      { clientX, clientY, pointerId, pointerType }: PointerGestureStart,
       event: CalendarEvent,
       edge: "top" | "bottom",
     ) => {
       // Mouse and pen select the event immediately
       if (pointerType !== "touch") onEventClickRef.current?.(event);
+
+      const container = scrollContainerRef.current;
+      if (!container) return;
 
       const originalStartMinutes =
         event.start.getHours() * 60 + event.start.getMinutes();
@@ -510,7 +544,10 @@ export function useEventResize({
         pointerId,
         pointerType,
         edge,
+        startClientX: clientX,
         startClientY: clientY,
+        startY:
+          clientY - container.getBoundingClientRect().top + container.scrollTop,
         isResizing: false,
         originalStartMinutes,
         originalEndMinutes,
@@ -547,7 +584,7 @@ export function useEventResize({
         );
       }
     },
-    [],
+    [scrollContainerRef],
   );
 
   const handleResizePointerDown = useCallback(
