@@ -85,6 +85,8 @@ public actor HarnessSessions: CodeServing {
 
     var current: CodeHelper?
     var attaching: Task<Void, Never>?
+    /// The helper heard the latest Stop everything and said that something still runs, which may be in a task no list shows.
+    var runsOn = false
     /// The helper before, while its end isn't confirmed.
     var loose: CodeHelper?
     /// What is over couldn't be written down, and is being tried again.
@@ -284,7 +286,7 @@ public actor HarnessSessions: CodeServing {
             await lost(helper)
         }
         if let auth = await helper.auth { follow(auth) }
-        guard await revokeSaved(on: helper), await stopSaved(on: helper) != nil else { return }
+        guard await revokeSaved(on: helper), await stopSaved(on: helper) else { return }
         beginUnsent()
         await openProjects(on: helper)
         await loadModels(on: helper)

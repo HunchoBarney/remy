@@ -336,6 +336,29 @@ describe("on a full disk", () => {
       await assert.rejects(say(adapter, "Another.", "steer"), (error) => !unsettled({ extra: {}, ...error }));
     }));
 
+  test("a message put back that can't begin yet is answered as waiting, so he doesn't send it again", () =>
+    full({ sent: [{ messageId: "m", turnId: "done", text: "Go on.", commandId: "Go on." }] }, async ({ adapter, state, sent, saved }) => {
+      // The helper before this one had it and gave no answer, and he signed out since.
+      adapter.adopt = async (at) => {
+        const { sent: _, ...task } = at.state.task("task");
+        at.state.saveTask({ ...task, sent: [], queue: [] });
+        at.queue("task", { turnId: "again", text: "Go on." }, "Go on.");
+        return "waits";
+      };
+      const choose = adapter.modelSelection;
+      adapter.modelSelection = async () => { throw Object.assign(new Error("Sign in."), { code: "authRequired" }); };
+      const { result, after } = await say(adapter, "Go on.", "steer");
+      assert.deepEqual([result.turnId, after, saved().task("task").queue.map(({ turnId }) => turnId)], ["again", undefined, ["again"]]);
+      await assert.rejects(say(adapter, "Another.", "steer"), { code: "authRequired" });
+      adapter.adopt = async () => "waits";
+      adapter.modelSelection = choose;
+      const again = await say(adapter, "Go on.", "steer");
+      assert.equal(again.result.turnId, "again");
+      again.after();
+      for (const end = Date.now() + 5_000; sent.length === 0 && Date.now() < end; ) await new Promise((done) => setTimeout(done, 5));
+      assert.deepEqual([sent, state.task("task").queue], [["Go on."], []]);
+    }));
+
   test("Swift hears which turn a held message has now, so he sees it and doesn't send it again", () =>
     full({ queue: [{ turnId: "later", text: "Later." }] }, async ({ adapter, state, events, fills }) => {
       const begun = await say(adapter, "Go on.", "steer");

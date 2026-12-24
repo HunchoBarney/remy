@@ -71,6 +71,7 @@ extension HarnessSessions {
         for id in unclaimed { owe(id) }
         // A run of the Brain's that was cut off shows as over, or isn't listed yet, and would go on all the same.
         store.stopAll()
+        runsOn = false
         // Before the first list only the helper knows what waits behind his tasks, and it would go on with it.
         let known = listed || !snapshot.threads.contains { $0.readOnly != true }
         if !known { _ = try? await engine() }
@@ -81,17 +82,20 @@ extension HarnessSessions {
         let stopped = await withTaskGroup(of: Bool.self) { group in
             for one in pressed { group.addTask { await self.carryOut(one) } }
             for id in tests { group.addTask { await self.stopTests(id, number) } }
-            group.addTask { await self.handOver() }
+            group.addTask {
+                await self.handOver()
+                return true
+            }
             var all = true
             for await one in group { all = one && all }
             return all
         }
         let over = await revoke(Set(store.revoked.keys))
         for id in back { _ = await takenBack(id) }
-        let rest = await handOver()
+        await handOver()
         publish()
         if store.behind { try? store.keep() }
-        return stopped && rest && over && store.stopped.isEmpty && (!store.stoppedAll || (current == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
+        return stopped && !runsOn && over && store.stopped.isEmpty && (!store.stoppedAll || (current == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
     /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
@@ -298,11 +302,8 @@ extension HarnessSessions {
     private func owed(_ id: String) -> Bool { lives[id]?.thread.map(store.stopped.contains) == true }
 
     /// The list calls it over, but its helper would still go on with it for the Brain.
-    /// False when the helper said that something still runs, which may be in a task no list shows.
-    @discardableResult
-    private func handOver() async -> Bool {
-        guard let current else { return true }
-        return await stopSaved(on: current) ?? true
+    private func handOver() async {
+        if let current { await stopSaved(on: current) }
     }
 
     func heard(_ id: String) { if let thread = lives[id]?.thread { store.heard(thread) } }

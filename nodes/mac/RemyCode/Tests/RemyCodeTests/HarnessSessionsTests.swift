@@ -735,6 +735,8 @@ func aFirstMessagePutBackBeforeItsAnswerIsShownOnce(_ listed: Bool, _ answer: St
     func record(_ turn: String, _ status: String, _ queue: [Fields]) { world.record("t3-x", ["status": status, "turnId": turn, "title": "Fix the cart", "queue": queue]) }
     let first: Fields = ["turnId": "again", "text": "Fix the cart"], next: Fields = ["turnId": "next", "text": "Then docs"]
     world.prepare = { helper in
+        // The stand-in's conversation has none of what the events below say.
+        helper.on("thread.read") { helper, id, _ in helper.error(id, "unavailable") }
         helper.on("turn.start") { helper, id, params in
             helper.event("turn.waits", ["turnId": "again", "threadId": "t3-x", "text": "Fix the cart"])
             if listed { record("again", "running", [next]) }
@@ -747,7 +749,6 @@ func aFirstMessagePutBackBeforeItsAnswerIsShownOnce(_ listed: Bool, _ answer: St
     }
     let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": "Fix the cart"]).threads.first?.id)
     try await eventually { world.calls("turn.start").count == 2 }
-    // The answer and the list are both in.
     await sessions.begun(id)
     try await sessions.until { $0.thread(id)?.queue?.last?.text == "Then docs" }
     let helper = world.helper

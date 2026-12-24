@@ -1364,7 +1364,10 @@ export class Adapter {
 
   /** The answer to a message that an earlier helper got but couldn't answer. What that helper still owed him begins first. */
   private async alreadyHad(harness: Harness, task: Task, still: () => boolean, commandId: string | undefined): Promise<Handled | undefined> {
-    const known = () => (commandId === undefined ? undefined : harness.state.command(commandId));
+    const known = () => {
+      const result = commandId === undefined ? undefined : harness.state.command(commandId);
+      return result?.revoked ? undefined : result;
+    };
     let begin: Awaited<ReturnType<Adapter["adopt"]>>;
     try {
       begin = await this.adopt(harness, task);
@@ -1374,9 +1377,18 @@ export class Adapter {
       throw error;
     }
     const now = harness.task(task.threadId);
-    const after = begin === "waits" && now?.queue?.[0] ? (await this.queuedTurn(harness, now, now.queue[0], still))?.after : begin;
+    let after: typeof begin | Handled["after"] = begin;
+    try {
+      if (begin === "waits" && now?.queue?.[0]) after = (await this.queuedTurn(harness, now, now.queue[0], still))?.after;
+    } catch (error) {
+      // What he asks about waits here and still runs, so this is no refusal either.
+      const result = known();
+      if (!result) throw error;
+      this.diagnostics.log(`queue: ${messageOf(error)}`);
+      return { result };
+    }
     const result = known();
-    if (result && !result.revoked) return { result, ...(typeof after === "function" ? { after } : {}) };
+    if (result) return { result, ...(typeof after === "function" ? { after } : {}) };
     if (typeof after === "function") after();
     return undefined;
   }

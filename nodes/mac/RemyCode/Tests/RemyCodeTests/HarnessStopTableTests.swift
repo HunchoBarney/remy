@@ -290,9 +290,9 @@ private func onlyTheLatestStopCountsAndOnlyForWhatWasThere(_ first: Kind, _ new:
         let waking = Task { try await sessions.run(["type": "wake"]) }
         try await eventually { list.ids.count == 1 }
 
+        let counted = await sessions.counted
         let stopping = Task { await sessions.stopAll() }
         // The Stop has its number before what he sends next.
-        let counted = await sessions.counted
         while await sessions.counted == counted, !Task.isCancelled { try await Task.sleep(for: .milliseconds(5)) }
         let sending = newer ? Task { try await sessions.run(["type": "message", "threadId": task.id, "text": "And lint", "delivery": "queue"]) } : nil
         if newer { try await sessions.until { $0.thread(task.id)?.queue?.count == 2 } }

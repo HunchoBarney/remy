@@ -549,6 +549,7 @@ extension HarnessSessions {
         edit(id) { $0.kept = nil }
         // With messages held after a Stop, one more joins them, and they go on.
         lives[id]?.messages.removeAll { $0.id == start.commandId }
+        showQueue(id)
         let held = !steer && lives[id]?.messages.contains { !$0.again || $0.turn != nil } == true
         guard try task(id).status.active || held else {
             return begin(start, again: again)

@@ -110,6 +110,47 @@ func aStopIsAnsweredWhileNoHelperStarts(_ how: String) async throws {
     #expect(await sessions.close())
 }
 
+/// He presses it before the first list, so the new helper hears of it while it still starts.
+@Test func stopEverythingAtLaunchIsNotConfirmedWhenTheNewHelperSaysNo() async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let first = try life.trial.sessions()
+    _ = try await life.idle(first, try await life.trial.ready(first), "Fix the cart")
+    let second = try life.next()
+    world.prepare = { helper in helper.on("runner.stop") { helper, id, _ in helper.reply(id, ["stopped": false]) } }
+    #expect(await second.stopAll() == false)
+    #expect(world.calls("runner.stop").count == 1)
+    world.helper.on("runner.stop", nil)
+    #expect(await second.stopAll())
+    #expect(await second.close())
+}
+
+/// Its task was over by the time Remy came back, so it begins the next turn and isn't also shown as waiting.
+@Test(arguments: [false, true])
+func aMessageSentAgainAfterARestartIsNotAlsoShownAsWaiting(_ fails: Bool) async throws {
+    let life = try Life(), world = life.world, held = Held()
+    defer { life.trial.remove() }
+    let first = try life.trial.sessions()
+    let task = try await life.trial.start(first, try await life.trial.ready(first), "Fix the cart")
+    life.silence(world.helper, "turn.message")
+    let sending = Task { try await first.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"]) }
+    try await eventually { world.calls("turn.message").count == 1 }
+    let second = try life.next()
+    world.record(task.thread, ["status": "completed"])
+    world.prepare = { helper in held.hold(helper, "turn.message") }
+    try await second.run(["type": "wake"])
+    try await eventually { held.ids.count == 1 }
+    try await second.until { $0.thread(task.id)?.status == .starting }
+    #expect(await second.snapshot.thread(task.id)?.queue == nil)
+    if fails {
+        world.helper.error(held.ids[0], "limitReached")
+        try await second.until { $0.thread(task.id)?.status.active == false }
+        #expect(await second.snapshot.thread(task.id)?.queue == nil)
+    }
+    #expect(await second.close())
+    sending.cancel()
+}
+
 /// The engine can't be asked what became of it, so the helper can't say no.
 @Test(arguments: ["steer", "queue"], [true, false])
 func aMessageTheHelperCanNotTellAboutYetIsAskedForAgain(_ delivery: String, _ idle: Bool) async throws {
