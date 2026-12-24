@@ -35,7 +35,7 @@ const holdPage = async () => {
   return { release: async () => { release(); await Promise.all(waiting); await me.page.unroute(path) } }
 }
 
-before(async () => { rig = await startRig({ core: true, connected: ["gmail", "googlecalendar"], talk: true, brainVars: { RUNNERS: "on" }, keysVars: { RESPONSES_PER_MINUTE: "600" } }); me = await person(rig) })
+before(async () => { rig = await startRig({ core: true, connected: ["gmail", "googlecalendar"], talk: true, brainVars: { RUNNERS: "on" }, keysVars: { RESPONSES_PER_MINUTE: "600" } }); me = await person(rig); await me.page.getByRole("button", { name: "Talk to Remy" }).first().waitFor() })
 after(async () => { await me?.close(); await rig?.stop() })
 
 test("what he says while the connection is down goes to the conversation he is looking at", async () => {
