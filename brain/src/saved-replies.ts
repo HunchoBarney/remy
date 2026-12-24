@@ -140,11 +140,11 @@ export class SavedReplies {
   }
 
   /** He is throwing this draft away. Home can't send it from here on; call the answer with whether it went. A message that is on its way (`sending`) goes on without the draft. */
-  discarding(mailbox: string, draft: string, sending: (key: string) => boolean): (went: boolean) => { thread: string; key?: string } | undefined {
+  discarding(mailbox: string, draft: string, sending: (key: string) => boolean): (went: boolean, text?: string) => { thread: string; key?: string } | undefined {
     const row = this.sql.exec("SELECT thread, version, state, composer FROM feed_saved WHERE mailbox = ? AND draft = ?", mailbox, draft).toArray()[0];
-    if (!row) return (went) => {
-      if (went) this.finish(mailbox, "", { draft, copies: [] }, "discarded");
-      return undefined;
+    if (!row) return (went, text) => {
+      if (went) this.finish(mailbox, "", { draft, copies: text === undefined ? [] : [text] }, "discarded");
+      return went ? { thread: "" } : undefined;
     };
     const its = [mailbox, String(row.thread), Number(row.version)] as const;
     this.sql.exec("UPDATE feed_saved SET state = 'saving', since = ? WHERE mailbox = ? AND thread = ? AND version = ?", this.now(), ...its);
@@ -173,7 +173,9 @@ export class SavedReplies {
       this.end(mailbox, thread, row, mail);
       return row;
     }
-    if (row.state === "native" && mail.key) this.gone(mailbox, thread);
+    // Words he has put in that draft in Gmail since stay his, whatever went of it from here.
+    const newer = mail.draft && mail.base !== undefined && mail.base !== row.version && !row.copies.some((text) => unchanged(text, mail.text));
+    if (row.state === "native" && mail.key && !newer) this.gone(mailbox, thread);
     return undefined;
   }
 
@@ -186,6 +188,12 @@ export class SavedReplies {
     const to = row.to ?? (row.state === "native" && mail.to?.length === 1 ? mail.to[0].toLowerCase() : undefined);
     if (!row.copies.length || (row.state === "native" && (!to || row.copies.length > 1))) return;
     this.finish(mailbox, thread, { ...row, to }, unchanged(row.copies[0], mail.text) ? "sent" : "refused");
+  }
+
+  /** A message went that nothing here was kept of, and its Gmail draft with it. */
+  went(mailbox: string, { thread = "", key, text }: Pick<MailCompose, "thread" | "key" | "text">, draft: string): void {
+    this.finish(mailbox, thread, { draft, composer: key, copies: [text] }, "sent");
+    this.deleted(draft);
   }
 
   /** Remembers a reply that is over. One he discarded is gone from Gmail already. */
@@ -226,8 +234,8 @@ export class SavedReplies {
 
   /** Why a window that hasn't heard can't send or save this message: it is one that is over, word for word. */
   overAs(mailbox: string, mail: Pick<MailCompose, "key" | "text" | "thread" | "draft" | "forward">): Why | undefined {
-    if (!mail.thread || mail.forward || this.find(mailbox, mail.thread)?.composer === mail.key) return undefined;
-    const row = this.sql.exec("SELECT copies, refused FROM feed_over WHERE mailbox = ? AND thread = ? AND (draft = ? OR composer = ?) ORDER BY id DESC", mailbox, mail.thread, mail.draft ?? null, mail.key).toArray()
+    if (mail.forward || (mail.thread && this.find(mailbox, mail.thread)?.composer === mail.key)) return undefined;
+    const row = this.sql.exec("SELECT copies, refused FROM feed_over WHERE mailbox = ? AND (draft = ? OR composer = ?) ORDER BY id DESC", mailbox, mail.draft ?? null, mail.key).toArray()
       .find((one) => (JSON.parse(String(one.copies)) as string[]).some((text) => unchanged(mail.text, text)));
     return row && WHY[Number(row.refused)];
   }

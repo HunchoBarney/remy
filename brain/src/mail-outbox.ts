@@ -2,6 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
 import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
+import { unchanged } from "./saved-replies.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
 export const LATE_MS = 3 * 60_000;
@@ -109,6 +110,15 @@ export class MailOutbox {
       if (refused) this.sql.exec("DELETE FROM mail_from_home WHERE id = ?", id);
       else if (!unsure) this.sql.exec("UPDATE mail_from_home SET unsure = NULL WHERE id = ?", id);
     };
+  }
+
+  /** When Home first sent these words here without Gmail saying whether they went. Call `settle` once Gmail's Sent has told. */
+  unsureFromHome(account: string, thread: string, person: string, text: string): { at: number; text: string; settle(went: boolean): void } | undefined {
+    const rows = this.sql.exec("SELECT id, at, text FROM mail_from_home WHERE key IS NULL AND unsure = 1 AND account = ? AND thread = ? AND person = ? ORDER BY at", account, thread, person.toLowerCase()).toArray()
+      .filter((row) => unchanged(row.text, text));
+    return rows[0] && { at: Number(rows[0].at), text: String(rows[0].text), settle: (went) => {
+      for (const { id } of rows) this.sql.exec(went ? "UPDATE mail_from_home SET unsure = NULL WHERE id = ?" : "DELETE FROM mail_from_home WHERE id = ?", String(id));
+    } };
   }
 
   /** Home sent what he had open in Mail as this message, so there's nothing left of it to send. */

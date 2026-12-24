@@ -12,7 +12,7 @@ export const MAIL_CAPABILITY = "mail.v1";
 /** A conversation has one reply he hasn't sent, wherever he writes it: drafts take a `base`, Home's replies a `key`, and `over` and `changed` are answered. */
 export const ONE_DRAFT = "mail.one_draft";
 /** Why a reply that is over can't be sent or saved. */
-export const OVER_ERROR: Record<"refused" | "sent" | "discarded", string> = { refused: "You sent another reply instead of this one", sent: "You already sent this reply", discarded: "You discarded this reply" };
+export const OVER_ERROR: Record<"refused" | "sent" | "discarded", string> = { refused: "You sent another reply instead of this one", sent: "You already sent this", discarded: "You discarded this draft" };
 
 export interface MailAddress { name: string; email: string }
 /** `id` is Gmail's: INBOX, SENT, STARRED, DRAFT, SPAM, TRASH, or Label_12 for one he made. */
@@ -97,7 +97,7 @@ export interface MailMessage {
   /** A draft: its Gmail draft id, which mail.send and mail.draft.* take as `draft`; "" when Gmail didn't say. */
   draft?: string;
 }
-export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[]; /** The version of the reply he has begun here, when there is one: what he saves next builds on it. */ saved?: number }
+export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[]; /** The version of the reply he has begun here, when there is one: what he saves next builds on it. */ saved?: number; /** The Gmail draft that reply is in, among the others here. */ saved_draft?: string }
 
 /** `untrash` and `not_spam` put it back in the inbox. */
 export type MailChange = "archive" | "inbox" | "read" | "unread" | "star" | "unstar" | "trash" | "untrash" | "spam" | "not_spam" | { label: string; on: boolean };
@@ -193,7 +193,7 @@ export type MailAnswer =
   /** Answers a send, an undo, a mail.outbox or a mail.outbox.clear; pushed without an id whenever a message moves on. Newest first. */
   | { type: "mail.outbox"; id?: string; items: MailOut[]; /** Which of the `keys` asked about, or the one just sent, are used up: that message went before, or he dealt with it elsewhere. */ spent?: string[]; /** Which of `writing` are over: he sent them, or another reply instead. */ over?: string[] }
   | { type: "mail.outbox.item"; id: string; item: MailOut }
-  /** Pushed, never an answer: a reply he sent from Home is in this conversation now. `draft` is the one that is over with it, which it was saved as or took the place of, and `key` the message in Mail that was. */
+  /** Pushed, never an answer: a reply he sent from Home is in this conversation now, or, with no `thread`, a new email of his went or was thrown away. `draft` is the one that is over with it, which it was saved as or took the place of, and `key` the message in Mail that was. */
   | { type: "mail.replied"; id?: undefined; account: string; thread: string; draft?: string; key?: string }
   /** `version`: what it is now, for the next `base`. `changed`: nothing was saved, because he has since saved this one somewhere else; no `text` when only Gmail can show it. */
   | { type: "mail.draft"; id: string; draft: string; version?: number; changed?: { version: number; text?: string } }

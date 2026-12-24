@@ -1,10 +1,10 @@
-import { written, composeOf, newKey, onlyDraft, replySubject, sameAddress, uploading } from "@/lib/mail-compose"
+import { written, composeOf, newKey, replySubject, sameAddress, savedDraft, uploading } from "@/lib/mail-compose"
 import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { account: string; next?: MailCompose; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; next?: MailCompose; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -124,7 +124,7 @@ export class MailDrafts {
       held.next = compose
       return held.running
     }
-    const entry: Saving = { account: compose.account, running: Promise.resolve(undefined) }
+    const entry: Saving = { key: compose.key, account: compose.account, running: Promise.resolve(undefined) }
     this.desk.composer(compose.key, { saved: "saving" })
     this.saves.set(compose.key, entry)
     entry.running = this.run(compose, entry).catch(() => undefined)
@@ -132,16 +132,16 @@ export class MailDrafts {
   }
 
   private async run(compose: MailCompose, entry: Saving) {
-    const { key } = compose
     let draft = compose.draft
     let next: MailCompose | undefined = compose
-    while (next && !this.desk.sent(key)) {
+    while (next && !this.desk.sent(entry.key)) {
       entry.next = undefined
       try {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
-        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, old ? undefined : this.desk.composers()[key]?.base)
+        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, old ? undefined : this.desk.composers()[entry.key]?.base)
+        const { key } = entry
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
           this.saves.delete(key)
@@ -160,12 +160,13 @@ export class MailDrafts {
         }
       } catch (error) {
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
-        this.saves.delete(key)
-        this.missed(key, next.text, error as Error & { kind?: string })
+        this.saves.delete(entry.key)
+        this.missed(entry.key, next.text, error as Error & { kind?: string })
         throw error
       }
       next = entry.next
     }
+    const { key } = entry
     this.saves.delete(key)
     const now = this.desk.composers()[key]
     if (now?.shut && !now.touched && !now.other) this.desk.closed(now)
@@ -186,9 +187,10 @@ export class MailDrafts {
   }
 
   /** A draft on its way out of Gmail. */
-  leave(going: Promise<unknown>) {
+  leave<T>(going: Promise<T>) {
     this.leaving.add(going)
     void going.finally(() => this.leaving.delete(going))
+    return going
   }
 
   /** What Home now says of the replies he has begun: one saved later somewhere else takes the place of what's here, or he picks. */
@@ -206,8 +208,12 @@ export class MailDrafts {
     if (composer.base === undefined || composer.base >= version || composer.pressed || composer.other?.version === version || this.saves.has(composer.key)) return
     if (key === composer.key || draft?.trim() === composer.text.trim()) return this.desk.composer(composer.key, { base: version })
     const fits = draft && forItem(composer, item)
+    // What he typed on the card waits for his pick. Saving the one he keeps asks about this one then.
+    const card = composer.other && composer.other.version === undefined ? composer.other.text : undefined
+    if (card !== undefined && composer.touched) return
     if (composer.touched) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }) } })
     if (fits) return this.desk.composer(composer.key, { text: draft, base: version })
+    if (card !== undefined) return this.desk.composer(composer.key, { text: card, touched: true, other: { version } })
     this.desk.composer(composer.key, null)
     this.reread(account, thread, version)
   }
@@ -231,7 +237,7 @@ export class MailDrafts {
   /** The reply he has begun there, when Home knows of a later one than this read of the conversation has. */
   begun(thread: MailThread): Partial<Composer> | undefined {
     const item = this.itemOf(thread).find(({ saved_reply: saved }) => saved && saved.version > (thread.saved ?? 0))
-    const draft = onlyDraft(thread)
+    const draft = savedDraft(thread)
     return item && { to: [item.from?.handle ?? ""], cc: [], kind: "reply", text: item.draft, base: item.saved_reply!.version, saved: "saved", ...(draft && { draft }) }
   }
 
@@ -242,7 +248,7 @@ export class MailDrafts {
     if (!account || !thread || !from?.handle || (held && !forItem(held, item))) return
     const key = held?.key ?? newKey()
     const read = this.desk.held(account, thread)
-    const draft = base > 0 && read?.saved === base ? onlyDraft(read) : undefined
+    const draft = base > 0 && read?.saved === base ? savedDraft(read) : undefined
     this.desk.composer(key, held ? { text, touched: true, shut: undefined } : {
       key, kind: "reply", account, to: [from.handle], cc: [], bcc: [], subject: replySubject(read?.subject ?? item.title), text, thread, base, draft, touched: true, ...(item.seen && { shown: item.seen }),
     })
@@ -296,7 +302,22 @@ export class MailDrafts {
     }
   }
 
-  private end({ key, base }: Composer, newer: boolean) {
-    this.desk.composer(key, newer ? { draft: undefined, saved: undefined, touched: true, other: undefined, ...(base !== undefined && { base: 0 }), pressed: "changed" } : null)
+  /** It's over. What he has written since, and what he typed on the card and hasn't picked against it, is a new message: this one's key is used up. */
+  private end(composer: Composer, newer: boolean) {
+    const { key, base, other } = composer
+    const card = other?.version === undefined ? other : undefined
+    this.desk.composer(key, null)
+    if (!newer && card?.text === undefined) return
+    const left: Composer = {
+      ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true, pressed: undefined, ...(base !== undefined && { base: 0 }),
+      ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
+    }
+    // A save under way is of the new one, so its draft is too.
+    const saving = this.saves.get(key)
+    if (saving) {
+      this.saves.delete(key)
+      this.saves.set(left.key, Object.assign(saving, { key: left.key, next: saving.next && composeOf(left) }))
+    }
+    this.desk.composer(left.key, left)
   }
 }

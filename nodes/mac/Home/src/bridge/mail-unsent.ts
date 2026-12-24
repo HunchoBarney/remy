@@ -1,6 +1,6 @@
 import { toast } from "sonner"
 import type { MailFile, MailMessage, MailOut, MailThread } from "@/lib/mail"
-import { onlyDraft, written } from "@/lib/mail-compose"
+import { savedDraft, written } from "@/lib/mail-compose"
 import type { Words } from "./words"
 
 /** A file on a message he's writing. With a `key` it's ready to send. */
@@ -200,7 +200,7 @@ export class UnsentMail {
       for (const place of composer.thread ? [composer.thread] : await this.desk.places(composer)) {
         const thread = await this.desk.thread(composer.account, place, last)
         const message = thread?.messages.find((one) => one.draft === composer.draft)
-        if (message) return { now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && onlyDraft(thread!) && { base: thread!.saved }) } }
+        if (message) return { now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && savedDraft(thread!) === composer.draft && { base: thread!.saved }) } }
         if (!thread || thread.messages.some((one) => one.draft === "")) throw new Error("Gmail didn't say")
       }
     }

@@ -23,7 +23,7 @@ export function SavedReply({ item, disabled, onLeave }: { item: FeedItem; disabl
   return (
     <div role="status" className="mt-2 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
       <div className="min-w-0 flex-1 basis-48">
-        <p className="text-muted-foreground">{text ? "You saved another reply in Mail after this" : `Your unsent reply is in ${inMail ? "Mail" : "Gmail"}`}</p>
+        <p className="text-muted-foreground">{text ? "You saved another reply in Mail after this" : `${behind ? "You have another reply" : "Your unsent reply is"} in ${inMail ? "Mail" : "Gmail"}`}</p>
         {text && <p className="mt-0.5 line-clamp-3 whitespace-pre-line">{text}</p>}
       </div>
       {behind && <Button size="xs" variant="ghost" className="rounded-full" disabled={disabled} onClick={() => client.settleReply(item, true)}>Keep this one</Button>}

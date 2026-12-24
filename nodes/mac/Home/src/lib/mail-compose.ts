@@ -45,11 +45,21 @@ export const forwardSubject = (subject: string) => /^\s*fwd?\s*:/i.test(subject)
 
 export const newKey = () => crypto.randomUUID()
 
-/** The draft in a conversation, when there is just one: only then is it surely the reply its `saved` is about. */
-export const onlyDraft = ({ messages }: MailThread) => {
+/** The draft in a conversation that is the reply its `saved` is about: the one the brain names, or else the only one. */
+export const savedDraft = ({ messages, saved_draft: named }: MailThread) => {
   const drafts = messages.filter((message) => message.draft !== undefined)
+  if (named && drafts.some((message) => message.draft === named)) return named
   return drafts.length === 1 ? drafts[0].draft || undefined : undefined
 }
+
+/** The draft Reply goes on with: the one Home shows, or else the last. */
+export const lastDraft = (thread: MailThread) => {
+  const drafts = thread.messages.filter((message) => message.draft)
+  return drafts.find((message) => message.draft === savedDraft(thread)) ?? drafts.at(-1)
+}
+
+/** Whether its Gmail draft has words from somewhere else that he hasn't turned down, so it isn't this one's to delete. */
+export const theirs = ({ other }: Composer) => other?.version !== undefined
 
 /** A message with the addresses he had typed but not yet entered. */
 export function withTyped(composer: Composer): Composer {

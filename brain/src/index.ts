@@ -5681,9 +5681,23 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             }
             const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
             const tried = used?.tried ? this.feed.unsent(used.tried) : undefined;
-            if (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at))) {
-              failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
-              continue;
+            const unsure = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", reply.text) : undefined;
+            const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
+            if (doubt) {
+              // Sent for an earlier email here, so it counts whatever has come in since.
+              const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+              if (!found) {
+                failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+                continue;
+              }
+              unsure?.settle(Boolean(found.proof));
+              if (used?.tried) this.feed.sure(used.tried);
+              if (found.proof) {
+                answered(found.proof, doubt.text, used && unchanged(used.copies[0], doubt.text) ? used : undefined, false, false);
+                refused = true;
+                failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
+                continue;
+              }
             }
             const started = Date.now();
             settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft) : undefined;

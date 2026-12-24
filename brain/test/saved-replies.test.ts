@@ -859,7 +859,10 @@ test("a reply that may have gone isn't sent again from her next email, also once
     composio.fault = undefined;
     for (const text of between) await save(text);
     const next = await asksAgain(Date.now());
-    assert.ok((await send(next.id, NEW)).failed[0].maybe_sent);
+    composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
+    assert.deepEqual((await send(next.id, NEW)).sent, []);
+    composio.fault = undefined;
+    assert.match((await send(next.id, NEW)).failed[0].error, /did go/);
     assert.deepEqual(replies(), [NEW]);
     assert.deepEqual((await send(next.id, "Yes, still sure.")).sent, [next.id]);
   }
@@ -884,7 +887,7 @@ test("a draft he discarded can't be sent or saved from a window that was away", 
   const draft = await save(NEW);
   await say({ type: "mail.draft.discard", account: work, draft });
   assert.deepEqual((await say({ type: "mail.outbox", writing: ["compose-1", draft] })).over, ["compose-1", draft]);
-  for (const type of ["mail.send", "mail.draft.save"]) assert.match((await say({ type, compose: compose(NEW, { draft }), hold: 0 })).error, /You discarded this reply/);
+  for (const type of ["mail.send", "mail.draft.save"]) assert.match((await say({ type, compose: compose(NEW, { draft }), hold: 0 })).error, /You discarded this draft/);
   assert.equal((await say({ type: "mail.draft.save", compose: compose("Something else", { draft }) })).type, "mail.draft");
   assert.deepEqual(draftsOf(mine), ["Something else"]);
 });
@@ -923,4 +926,99 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
   const next = await asksAgain(Date.now());
   assert.match((await say({ type: "feed.send", replies: [{ item: next.id, text: NEW, seen: [], key: "compose-1" }] })).failed[0].error, /another reply/);
   assert.deepEqual(replies(), ["Call me first."]);
+});
+
+const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
+
+test("a reply that may have gone isn't sent again from her next email, also when Home never heard of a draft of it", async (t) => {
+  for (const drafted of [false, true]) {
+    const { save, say, composio, asksAgain, replies, item } = await both(t);
+    if (drafted) await save(NEW);
+    composio.fault = unclear("lost");
+    assert.ok((await say(fromHome(item, NEW))).failed[0].maybe_sent);
+    composio.fault = undefined;
+    const next = await asksAgain(Date.now() + 5);
+    assert.match((await say(fromHome(next.id, NEW))).failed[0].error, /did go/);
+    assert.deepEqual(replies(), [NEW]);
+  }
+});
+
+test("a reply that may have gone but isn't in Sent goes from her next email", async (t) => {
+  for (const drafted of [false, true]) {
+    const { save, say, composio, asksAgain, item, row, out } = await both(t);
+    if (drafted) await save(NEW);
+    const over = (await row()).saved_reply?.version;
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" || (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && composio.of("GMAIL_REPLY_TO_THREAD").length) ? { status: 500 } : undefined;
+    assert.ok((await say(fromHome(item, NEW, { over }))).failed[0].maybe_sent);
+    composio.fault = undefined;
+    const next = await asksAgain(Date.now());
+    assert.deepEqual((await say(fromHome(next.id, NEW, { over }))).sent, [next.id]);
+    assert.deepEqual(out(), [NEW]);
+  }
+});
+
+test("a reply he begins while the last one is on its way is saved beside it, and stays when that one has gone", async (t) => {
+  const { save, say, compose, inside, mailed, settle, mine, out } = await both(t);
+  const draft = await save(NEW);
+  await say({ type: "mail.send", compose: compose(NEW, { draft }), hold: 10_000 });
+  const second = await say({ type: "mail.draft.save", compose: compose("And one more thing", { key: "compose-2" }), base: 0 });
+  assert.deepEqual([second.changed, second.draft === draft], [undefined, false]);
+  inside.mailDesk.desk.outbox.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+  await inside.mailDesk.desk.outbox.run();
+  await mailed();
+  await settle();
+  assert.deepEqual([out(), draftsOf(mine)], [[NEW], ["And one more thing"]]);
+});
+
+test("of several drafts in a conversation Mail hears which one Home shows, and saving another leaves that one be", async (t) => {
+  const { say, compose, mine, row } = await both(t);
+  mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "lawyer@law.example", body: "To the lawyer" });
+  const lawyer = [...mine.drafts.keys()][0];
+  const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  assert.deepEqual([thread.saved, thread.saved_draft], [version, draft]);
+  assert.equal((await say({ type: "mail.draft.save", compose: compose("To the lawyer again", { key: "compose-2", to: ["lawyer@law.example"], draft: lawyer }) })).draft, lawyer);
+  assert.deepEqual([(await row()).draft, (await row()).saved_reply.version, draftsOf(mine).sort()], [NEW, version, [NEW, "To the lawyer again"].sort()]);
+  assert.ok((await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-3", draft }), base: version - 1 })).changed);
+});
+
+test("sending an old copy leaves the words he has since put in its draft in Gmail", async (t) => {
+  const { say, compose, mine, settle, mailed, out } = await both(t);
+  const { draft, version } = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
+  await say({ type: "mail.send", compose: compose(OLD, { draft, base: version }), hold: 0 });
+  await mailed();
+  await settle();
+  assert.deepEqual([out(), draftsOf(mine)], [[OLD], [NEW]]);
+});
+
+test("an old copy that would go with the draft's files isn't sent over newer words in it", async (t) => {
+  for (const where of ["window", "gmail"]) {
+    const { say, compose, mine, sent, settle, out } = await both(t);
+    const { draft, version } = await say({ type: "mail.draft.save", compose: compose(OLD, { files: [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 5 }] }), base: 0 });
+    if (where === "window") await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2", draft, draft_files: true }), base: version });
+    else mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
+    await say({ type: "mail.send", compose: compose("Older still", { key: "compose-3", draft, draft_files: true, base: version }), hold: 0 });
+    const failed = () => sent.flatMap((one) => one.type === "mail.outbox" ? one.items ?? [] : []).find((one: any) => one.state === "failed");
+    await until(() => Boolean(failed()));
+    await settle();
+    assert.match(failed().error, /changed this draft somewhere else/);
+    assert.deepEqual([out(), draftsOf(mine)], [[], [NEW]]);
+  }
+});
+
+test("a draft of his own he discarded can't be sent from a window that was away, but what he has rewritten can", async (t) => {
+  for (const thread of [undefined, "a"]) {
+    const { say, compose, mine, mailed, said, out } = await both(t);
+    if (thread) mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
+    const mail = compose(NEW, { thread });
+    const draft = thread ? [...mine.drafts.keys()][0] : (await say({ type: "mail.draft.save", compose: mail })).draft;
+    await say({ type: "mail.draft.discard", account: work, draft });
+    assert.equal(said("mail.replied").at(-1).draft, draft);
+    for (const type of ["mail.send", "mail.draft.save"]) assert.match((await say({ type, compose: { ...mail, draft }, hold: 0 })).error, /You discarded this draft/);
+    assert.deepEqual(draftsOf(mine), []);
+    await say({ type: "mail.send", compose: { ...mail, text: "Something else", draft }, hold: 0 });
+    await mailed();
+    assert.deepEqual(out(), ["Something else"]);
+  }
 });
