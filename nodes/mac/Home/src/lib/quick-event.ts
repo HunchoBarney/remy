@@ -40,7 +40,8 @@ const COUNT: Record<string, number> = {
 }
 const AMOUNT = `(${Object.keys(COUNT).join("|")}|\\d+(?:\\.\\d+)?)`
 const UNIT = "(hours?|hrs?|h|minutes?|mins?|m|days?|nights?|weeks?)(?![a-z])"
-const REST = "((?:,? and| &)? a (?:half|quarter)\\b|(?:,? and)? ?\\d{1,2} ?(?:minutes?|mins?|m)\\b|[0-5]\\d\\b| [0-5]\\d(?=$|,))?"
+const rest = (joined: string) => `((?:,? and| &)? a (?:half|quarter)\\b|${joined} ?\\d{1,2} ?(?:minutes?|mins?|m)\\b|[0-5]\\d\\b| [0-5]\\d(?=$|,))?`
+const REST = rest("(?:,? and)?")
 const re = (source: string, flags = "i") => new RegExp(source, flags)
 
 const LENGTH = re(`\\bfor ${AMOUNT}[ -]?${UNIT}${REST}`)
@@ -54,16 +55,19 @@ const PASSED = /\b(?:yesterday|last|ago)\b/i
 const NOT_WHEN = /\b(?:1[:-]1|24\/7|(?<!\bin )\d+(?:\.\d+)?[ -]?(?:hours?|hrs?|h|minutes?|mins?|days?|weeks?))\b(?! (?:from|after|before)\b)/gi
 const ADDRESS = "\\d{1,5} (?:[A-Z0-9][\\w’'.]* ){1,3}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Way|Plaza|Pl|Place|Ct|Court)\\b"
 const PART = "(morning|afternoon|evening|night)"
-/** A time said so plainly it can't be anything else: "8pm", "19:30", "noon", "at 8". */
-const TIMED = `(?:${CLOCK} ?[ap]m\\b|\\d{1,2}:\\d\\d|noon\\b|(?:at|from) \\d{1,2}(?![\\d:/]| ?[ap]m))`
-const BARE = `${AMOUNT}[ -]?(hours?|hrs?|h|minutes?|mins?)(?![a-z])${REST}`
-const DATED = `(?:,? (?:on |this |next )?${DAY}){0,2}`
+/** A time said so plainly it can't be anything else: "8pm", "19:30", "noon", "at 8", but not "at 5 Guys". */
+const TIMED = `(?:(?:(?:at|from) )?(?:${CLOCK} ?[ap]m\\b|\\d{1,2}:\\d\\d|noon\\b)|(?:at|from) \\d{1,2}(?= *$|[,;.()]| ?[–—-] ?\\d| +(?:[(@–—-]|\\d|(?:at|with|for|from|on|in|to|until|and|this|next|every|each|${Object.keys(COUNT).join("|")})\\b|${DAY}))(?! ?[ap]m))`
+const BARE = `${AMOUNT}[ -]?(hours?|hrs?|h|minutes?|mins?)(?![a-z])${rest(",?(?: and)?")}`
+const WHICH = "(?:on |this |next |every |each )?"
+const DATED = `(?:,? ${WHICH}${DAY}){0,2}`
 /** A length straight after a time, or after the day beside it: "8pm, 2 hours", "3pm (1 hour)", "8pm Friday 2h". One that runs into another word is part of a name: "9am 2 hour hike". */
-const BARE_AFTER = re(`((?:${TIMED}|\\b${NEAR},? (?:1[0-2]|[1-9]|[01]\\d[0-5]\\d|2[0-3][0-5]\\d)(?![\\d:/]| ?[ap]m))${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${BARE}\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b| ${DAY})`)
-/** The same just before one: "Yoga, 90 min, 7pm Friday", "Study 2 hours Friday 3pm". A day or more is a name there: "Watch 48 Hours Friday 8pm". */
-const BARE_BEFORE = re(`(?<!\\b(?:in|for|after|before|every|each|the|a|an|within|by|than|next|last|first|or|and|to|about|around|over|under|of|\\d) |[\\w:./–—-])\\(?${BARE}\\)?(?=,?${DATED},? (?:at )?${TIMED})`)
-/** A number before a day that has its own time: "Room 12 Monday 3pm". After a month it is the date, and "4 Jan 12 noon" could be either day. */
-const TITLE_NUMBER = re(`(?<!\\b(?:at|from|to|until|or|and|@|the|between) |${MONTH} |[\\d:./–—-] ?)\\b\\d{1,2}(?! ${MONTH} 12 noon)(?=,? (?:on )?${DAY},? ${TIMED})`, "gi")
+const BARE_AFTER = re(`((?:${TIMED}|\\b${NEAR},? (?:1[0-2]|[1-9]|[01]\\d[0-5]\\d|2[0-3][0-5]\\d)(?![\\d:/]| ?[ap]m))${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${BARE}\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b| ${WHICH}(?:${DAY}|${WEEKDAY}s\\b)| (?:${OFTEN}|weekdays|every (?:day|week|month|year|weekday))(?=$|,))`)
+const before = (start: string, end: string) => re(`(?<!\\b(?:in|for|after|before|every|each|the|within|by|than|next|last|first|or|and|to|about|around|over|under|of|half|couple|\\d|${Object.keys(COUNT).join("|")}) |[\\w:./–—-])${start}\\(?${BARE}\\)?(?=${end},? ${TIMED}(?! ?(?:[-–—]|to\\b|until\\b) ?\\d))`)
+/** The same just before a time, or set apart before its day: "Yoga 90 min 7pm Friday", "Yoga, 90 min, Friday 7pm". Beside only the day it could be a name: "Watch 60 Minutes Sunday 7pm". */
+const BARE_BEFORE = [before("", ""), before("(?:(?<=[,;] )(?<!(?:hours?|hrs?|h)[,;] )|(?=\\())", `,?${DATED}`)]
+/** A number before a day that has its own time: "Room 12 Monday 3pm". After a day or month it is the date. */
+const TITLE_NUMBER = re(`(?<!\\b(?:at|from|to|until|or|and|@|the|between|${NEAR}),? |${MONTH} |[\\d:./–—-] ?)\\b\\d{1,2}(?=,? +(?!${MONTH} 12 noon)${WHICH}${DAY}(?:,? ${DAY})?,? ${TIMED})`, "gi")
+const MONTH_THEN = re(`^ +(${MONTH}) (\\d\\d)\\b`)
 /** What can follow a time or a part of the day that is no part of a name. */
 const NEXT = `(?=$|[,;]| (?:at|with|for|from|on|in|to|until|and|\\d|[-–—]|${DAY}))`
 /** The minutes each part of a day covers, from the midnight before it. A night runs on into the next morning. */
@@ -81,12 +85,27 @@ const MORNING = /\b(?:breakfast|brunch|sunrise|morning)\b/i
 const WHOLE = /\b(?:birthday|anniversary|vacation|holiday|day off|pto|out of office)$/i
 /** Something closed on a day is closed all of it: "School closed January 12". Unlike a birthday, one just gone isn't next year's. */
 const CLOSED = /\bclosed$/i
+/** What makes a day where being closed starts or ends: "Office closed until January 4". */
+const NOT_ON = /\b(?:until|till?|from|since|through|thru|before|after|by|starting)\b/i
 
 /** Says a bare length beside the time as "for 2 hours", unless the line already has one said that way. */
 function bareLength(line: string) {
   if (LENGTH.test(line)) return line
-  const after = line.replace(BARE_AFTER, (said, when: string) => `${when} for ${said.slice(when.length).replace(/^[\s,;(–—-]+|\)$/g, "")}`)
-  return after !== line ? after : line.replace(BARE_BEFORE, (said, ...length) => lengthOf([said, ...length] as unknown as RegExpExecArray).minutes! < 1440 ? `for ${said.replace(/[()]/g, "")}` : said)
+  const plain = (said: string) => `for ${said.replace(/^[\s,;(–—-]+|\)$/g, "").replace(/,(?= ?(?:and )?\d)/, "")}`
+  const after = line.replace(BARE_AFTER, (said, when: string) => `${when} ${plain(said.slice(when.length))}`)
+  if (after !== line) return after
+  // A day or more there is a name: "Watch 48 Hours 8pm Friday"
+  const found = BARE_BEFORE.map(one => one.exec(line)).find(one => one && lengthOf(one).minutes! < 1440)
+  return found ? `${line.slice(0, found.index)}${plain(found[0])}${line.slice(found.index + found[0].length)}` : line
+}
+
+/** Whether "4 Jan 27" is a day with its year: that date is still to come, and the next Jan 27 is in 2027 too. */
+function hasYear(day: string, rest: string, today: Date) {
+  const [, month, year] = MONTH_THEN.exec(rest) ?? []
+  if (!month) return false
+  const thisYear = new Date(`${month} ${year}, ${today.getFullYear()}`)
+  const next = thisYear >= today ? thisYear : new Date(`${month} ${year}, ${today.getFullYear() + 1}`)
+  return next.getFullYear() === 2000 + +year && new Date(`${month} ${day}, 20${year}`) >= today
 }
 
 /** Rewrites ways of saying a day or time that chrono misreads or skips. The part of the day it is in goes to `parts`. */
@@ -203,7 +222,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   if (zone) text = text.replace(zone, "")
 
   const hide = (words: string) => "_".repeat(words.length)
-  const readable = text.replace(NOT_WHEN, hide).replace(re(ADDRESS, "g"), hide).replace(re(`\\b${PART}\\b`, "gi"), hide).replace(TITLE_NUMBER, hide)
+  const readable = text.replace(NOT_WHEN, hide).replace(re(ADDRESS, "g"), hide).replace(re(`\\b${PART}\\b`, "gi"), hide).replace(TITLE_NUMBER, (number, at: number, all: string) => hasYear(number, all.slice(at + number.length), today) ? number : hide(number))
   let found = parse(readable, today, { forwardDate: true }).filter(one => hasDay(one) || VAGUE.test(one.text) || one.start.isCertain("hour"))
   // "Friday report due Monday 3pm": the first day is part of the title
   if (found.length === 2 && found[0].index === 0 && hasDay(found[0]) && !found[0].start.isCertain("hour") && hasDay(found[1]) && found[1].start.isCertain("hour")) found = found.slice(1)
@@ -260,7 +279,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   }
   if (covers !== undefined && !(Number.isInteger(covers) && covers > 0 && covers <= 181)) covers = undefined
   const onDay = day && { day: day.getTime() }
-  if (!timed && (whole || range || length?.days || (day && (WHOLE.test(title) || CLOSED.test(title)) && !length))) {
+  if (!timed && (whole || range || length?.days || (day && (WHOLE.test(title) || (CLOSED.test(title) && !NOT_ON.test(line))) && !length))) {
     if (!covers) missing.add("end")
     return answer({ ...onDay, all_day: true, ...(covers && { days: covers }), ...(day && covers && { start: day.getTime(), end: addDays(day, covers).getTime() }) })
   }
