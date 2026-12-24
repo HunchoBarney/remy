@@ -35,8 +35,8 @@ const stack = (box: Element) => {
   return rows.reduce((sum, row) => sum + px(row, "height"), 0) + px(box, "gap") * Math.max(0, rows.length - 1) + px(box, "paddingBottom")
 }
 
-// 84 px is a cell in his 1263x686 window
-it.each([84, 90, 120, 143, 200])("hides events behind \"more\" only when they don't fit in a %d px day", (cell) => {
+// 84 px is a cell in his 1263x686 window; four rows fill 93 px exactly
+it.each([84, 90, 93, 120, 143, 200])("hides events behind \"more\" only when they don't fit in a %d px day", (cell) => {
   height = cell * 6
   const el = document.body.appendChild(document.createElement("div"))
   const root = createRoot(el)
