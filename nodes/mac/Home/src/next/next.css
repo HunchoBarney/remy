@@ -9,6 +9,8 @@
 @keyframes face-work { 0%, 100% { transform: translateY(0) rotate(0); } 30% { transform: translateY(-3px) rotate(-2deg); } 65% { transform: translateY(0) rotate(2deg); } }
 .face-work { animation: face-work 1.9s ease-in-out infinite; transform-origin: 50% 90%; }
 :root[data-asleep] .face-work { animation-play-state: paused; }
+/* Out of view (out-of-view.ts) they stop. */
+[data-out] .face-work, .work-pulse[data-out] { animation: none; }
 @media (prefers-reduced-motion: reduce) { .face-work { animation: none; } }
 
 /* A conversation or its workspace. */

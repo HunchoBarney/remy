@@ -1,5 +1,6 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
+import { isShown, onShown } from "@/hooks/use-awake"
 import { doneRows } from "@/lib/did"
 import { share } from "@/lib/share"
 import { hasTime, isoDay } from "@/lib/format"
@@ -39,6 +40,8 @@ const RETRY_MS = 2_000
 const STOP_MS = 5_000
 /** Steps and words arrive many times a second; the screen follows ten. */
 const LIVE_MS = 100
+/** How many conversations he left stay as he left them. */
+const LEFT = 8
 const MAX_LOGS = 8
 /** A code is good for ten minutes. Counted here, because this Mac's clock and the brain's can differ. */
 const CODE_MS = 10 * 60_000
@@ -66,6 +69,8 @@ export class CoreSource implements WorkSource {
   private waiting = new Map<string, Waiting>()
   /** The latest edit to each project's repositories, until it ends. */
   private saving = new Map<string, Promise<unknown>>()
+  /** Conversations he left last, the newest at the end. Their lines stay, so he finds his place in one and only what is new is read. */
+  private left = new Set<string>()
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
@@ -100,6 +105,8 @@ export class CoreSource implements WorkSource {
   private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
   private home: number
   private timers = new Map<"live" | "retry" | "people", ReturnType<typeof setTimeout>>()
+  /** Steps or words came while the window was out of sight. */
+  private late = false
   private seen: Seen
   private to?: string | About | null
   /** Names his last move to `to`, which the brain goes by when it hears of it twice. */
@@ -116,7 +123,7 @@ export class CoreSource implements WorkSource {
   start(): () => void {
     const { connection, features } = this.client.state
     this.offered = connection === "online" && features.includes(CORE)
-    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() })]
+    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() }), onShown((shown) => { if (shown && this.late) this.changed() })]
     this.follow()
     return () => {
       off.forEach((stop) => stop())
@@ -237,7 +244,8 @@ export class CoreSource implements WorkSource {
   entries = (thread: string): Entry[] | undefined => {
     if (this.talks.has(thread)) return this.talks.get(thread)
     const log = this.copy.logs.get(thread)
-    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, [...this.lives].filter(([, l]) => l.log === thread))
+    // Words being written come after lines that are still on their way.
+    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, [...this.lives].filter(([, l]) => l.log === thread && !(l.text && this.catching.has(thread))))
     const runs = this.copy.all("run").filter((run) => run.thread === thread && from.active(run))
     if (said && runs.length && runs.every(({ id }) => this.ended.has(id))) said.push({ id: "ended:" + runs[0].id, at: Math.max(this.copy.get("thread", thread)?.last_at ?? 0, said.at(-1)?.at ?? 0), kind: "notice", text: "Stopped" })
     const made = said && share(this.said.get(thread), said)
@@ -256,13 +264,20 @@ export class CoreSource implements WorkSource {
       if (left) return void this.shown.set(log, left)
       this.look(log)
       this.shown.delete(log)
-      this.copy.leave(log)
+      this.part(log)
       this.talks.delete(log)
       this.said.delete(log)
       // Nothing says any more when that message is finished.
       for (const [run, live] of this.lives) if (live.log === log && live.text) this.lives.set(run, { ...live, text: undefined })
       if (this.loaded) void this.watch()
     }
+  }
+
+  private part(log: string) {
+    if (!this.copy.logs.has(log) || !log.startsWith("thr_")) return this.copy.leave(log)
+    this.left.delete(log)
+    this.left.add(log)
+    for (const old of [...this.left].slice(0, -LEFT)) { this.left.delete(old); if (!this.shown.has(old)) this.copy.leave(old) }
   }
 
   earlier = (log: string) => {
@@ -691,6 +706,7 @@ export class CoreSource implements WorkSource {
       this.ended.clear()
       this.bodies.clear()
       this.shown.clear()
+      this.left.clear()
       this.told = undefined
       // Where his words went was the last home's.
       if (this.to !== undefined) (this.to = null, this.aim = uuid())
@@ -735,6 +751,9 @@ export class CoreSource implements WorkSource {
       }
       if (turn !== this.starting) return
       if (fresh) this.copy.clear()
+      // What belongs to these went with it, so they are read whole again.
+      if (fresh) for (const log of this.left) if (!this.shown.has(log)) this.copy.leave(log)
+      if (fresh) this.left.clear()
       if (fresh) {
         this.past = reply.more ? {} : undefined
         this.history = { since: Infinity, whole: new Set() }
@@ -865,8 +884,10 @@ export class CoreSource implements WorkSource {
         this.copy.append(reply.events)
         more = Boolean(reply.more)
       }
+    } finally {
+      this.catching.delete(log)
       this.changed()
-    } finally { this.catching.delete(log) }
+    }
   }
 
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
@@ -901,6 +922,8 @@ export class CoreSource implements WorkSource {
         const had = now?.text ?? "", { text, from: at = had.length } = message
         // Words that begin after what is here belong to a message whose start this window hasn't got. The brain sends all of it once this watches.
         this.lives.set(message.run, { log: message.log, at: now?.at ?? Date.now(), step: message.step ?? now?.step, text: text === undefined || at > had.length ? now?.text : had.slice(0, at) + text })
+        // These are only there to be looked at, so they wait for him. What starts, ends or needs him goes on.
+        if (!isShown()) return void (this.late = true)
         if (!this.timers.has("live")) this.timers.set("live", setTimeout(() => { this.timers.delete("live"); this.changed() }, LIVE_MS))
         return
       }
@@ -951,6 +974,7 @@ export class CoreSource implements WorkSource {
   private changed() {
     // Anything newer from the servers counts instead, except that they lost touch with this Mac, which says nothing about the run.
     for (const [id, revision] of this.ended) { const run = this.copy.get("run", id); if (!run || !from.active(run) || (run.revision !== revision && !run.lost)) this.ended.delete(id) }
+    this.late = false
     this.made = undefined
     this.talks.clear()
     this.listeners.forEach((l) => l())

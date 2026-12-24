@@ -1,13 +1,14 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { motion, useReducedMotionConfig } from "motion/react"
+import { useReducedMotionConfig } from "motion/react"
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square } from "lucide-react"
-import { AnimatePresence } from "@/components/in-place"
 import { Prose, WebLink } from "@/components/prose"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { quick } from "@/lib/motion"
+import { onResize } from "@/lib/on-resize"
 import { cn } from "@/lib/utils"
 import type { Entry, IssueState } from "@/work/model"
 import { useBox, useBoxWords } from "../../ask"
+import { outOfView } from "@/lib/out-of-view"
 import { Since } from "../../bits"
 import { PullIcon, pullState } from "../../pane"
 import { ShortlistCard } from "../../shortlist"
@@ -15,7 +16,7 @@ import type { Look } from "./goals"
 import "./flat.css"
 
 /** A thin ring going round while something works. */
-export const Works = () => <svg viewBox="0 0 12 12" className="goal-works size-3 text-blue" role="img" aria-label="Working" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="6" cy="6" r="4.4" opacity="0.28" /><path d="M6 1.6 A4.4 4.4 0 0 1 10.4 6" /></svg>
+export const Works = () => <svg ref={outOfView} viewBox="0 0 12 12" className="goal-works size-3 text-blue" role="img" aria-label="Working" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="6" cy="6" r="4.4" opacity="0.28" /><path d="M6 1.6 A4.4 4.4 0 0 1 10.4 6" /></svg>
 export function Mark({ state }: { state: Look }) {
   return (
     <span className="grid size-3 shrink-0 place-items-center">
@@ -32,18 +33,18 @@ export function TaskMark({ state, asks, failed }: { state: IssueState; asks?: bo
   )
 }
 
-/** Words that change in place, without the line moving. */
+/** Words that change in place, without the line moving. Out of view they just change. */
 export function Now({ children, className }: { children: string; className?: string }) {
   const reduce = useReducedMotionConfig()
-  // `y` would run on the page's own thread. Motion doesn't leave a transform out by itself for less motion, so this does.
-  const at = (y: number) => (reduce ? {} : { transform: `translateY(${y}px)` })
-  return (
-    <span className={cn("grid min-w-0 flex-1 overflow-hidden", className)} title={children}>
-      <AnimatePresence initial={false}>
-        <motion.span key={children} initial={{ opacity: 0, ...at(5) }} animate={{ opacity: 1, ...at(0) }} exit={{ opacity: 0, ...at(-5) }} transition={quick} className="col-start-1 row-start-1 min-w-0 truncate">{children}</motion.span>
-      </AnimatePresence>
-    </span>
-  )
+  const line = useRef<HTMLSpanElement>(null)
+  const said = useRef(children)
+  useLayoutEffect(() => {
+    if (said.current === children) return
+    said.current = children
+    const el = line.current!
+    if (!reduce && !el.parentElement!.hasAttribute("data-out")) el.animate?.([{ opacity: 0, transform: "translateY(5px)" }, { opacity: 1, transform: "none" }], { duration: quick.duration * 1000, easing: `cubic-bezier(${quick.ease})` })
+  }, [children, reduce])
+  return <span ref={outOfView} className={cn("grid min-w-0 flex-1 overflow-hidden", className)} title={children}><span ref={line} className="min-w-0 truncate">{children}</span></span>
 }
 
 export const Heading = ({ children, count }: { children: ReactNode; count: number }) => <h3 className="flex h-8 items-end gap-1.5 px-3 pb-1.5 text-small font-medium text-foreground/70">{children}<span className="font-normal text-foreground/50 tabular">{count}</span></h3>
@@ -125,6 +126,9 @@ export function Follow({ stamp, earlier, className, label, children }: { stamp: 
   const [below, setBelow] = useState(false)
   const latest = () => { const box = list.current; if (box) box.scrollTop = box.scrollHeight; near.current = true; setBelow(false) }
   useLayoutEffect(() => { if (near.current) latest(); else setBelow(true) }, [stamp])
+  const atEnd = () => { const box = list.current; return Boolean(box?.clientHeight) && box!.scrollHeight - box!.scrollTop - box!.clientHeight < 40 }
+  // A taller window can show the end without a scroll.
+  useLayoutEffect(() => onResize(list.current!, () => { if (atEnd()) { near.current = true; setBelow(false) } }), [])
   const back = async () => {
     const box = list.current!, from = box.scrollHeight - box.scrollTop
     near.current = false
@@ -133,7 +137,7 @@ export function Follow({ stamp, earlier, className, label, children }: { stamp: 
   }
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={list} role="log" aria-label={label} tabIndex={0} onScroll={({ currentTarget: b }) => { near.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40; if (near.current) setBelow(false) }} className={cn("h-full overflow-y-auto outline-none [overflow-anchor:none]", className)}>
+      <div ref={list} role="log" aria-label={label} tabIndex={0} onScroll={({ currentTarget: b }) => { if (!b.clientHeight) return; near.current = atEnd(); if (near.current) setBelow(false) }} className={cn("h-full overflow-y-auto outline-none [overflow-anchor:none]", className)}>
         {earlier && <button className={cn(quiet, "mx-auto flex text-muted-foreground")} onClick={() => void back()}>Earlier</button>}
         {children}
       </div>
