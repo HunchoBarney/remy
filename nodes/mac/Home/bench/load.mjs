@@ -151,7 +151,7 @@ const scenarios = {
   "bots": view("Bots", (page) => page.getByText("Brief writer").first().waitFor({ timeout: 5000 })),
 }
 const hiddenGuard = ["idle-hidden", "notes-graph-hidden"]
-// A screen full of bots at work: only what he can see moves, and a list of them moves as one picture.
+// A screen full of bots at work: only what he can see moves.
 const busyGuard = { "use-next-idle": "idle", "use-next-goal-quiet": "quiet" }
 const guarded = [...hiddenGuard, "idle-reduce-motion", "idle-still", ...Object.keys(busyGuard)]
 scenarios["notes-graph-hidden"] = async (page, measure) => {

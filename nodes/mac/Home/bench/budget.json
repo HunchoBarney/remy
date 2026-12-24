@@ -4,5 +4,5 @@
   "hiddenJsWakeupsPerSec": 0.5,
   "reduceMotionFramesPerSec": 0.5,
   "stillFramesPerSec": 0.5,
-  "busyEndlessAnimations": 5
+  "busyEndlessAnimations": 24
 }

@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useReducedMotionConfig } from "motion/react"
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square } from "lucide-react"
 import { Prose, WebLink } from "@/components/prose"
@@ -14,42 +14,17 @@ import { ShortlistCard } from "../../shortlist"
 import type { Look } from "./goals"
 import "./flat.css"
 
-const ring = { viewBox: "0 0 12 12", className: "size-3 text-blue", role: "img", "aria-label": "Working", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" } as const
-const track = <circle cx="6" cy="6" r="4.4" opacity="0.28" />
-const ARC = "M6 1.6 A4.4 4.4 0 0 1 10.4 6"
 /** A thin ring going round while something works. */
-const Works = () => <svg ref={outOfView} {...ring} className={cn(ring.className, "goal-works")}>{track}<path d={ARC} /></svg>
-
-/** In pixels: a heading, a row, the line between two rows, and a ring, which is `size-3`. */
-export const HEAD = 26, ROW = 30, LINE = 1, RING = 9.75
-const STEPS = 12
-/**
- * What goes round in the rings of a whole list. Each ring on its own is a layer the window puts together again on every
- * frame, which 40 agents at work made most of what it did. Here they are one picture with every step of the turn side
- * by side, and it moves along behind a gap one ring wide. The rows draw the rest of their ring with `<Mark still>`.
- */
-export function Rings({ at }: { at: { id: string; y: number }[] }) {
-  const id = useId()
-  if (!at.length) return null
-  const height = at.at(-1)!.y + RING
-  return (
-    <div aria-hidden className="pointer-events-none absolute top-0 left-5 w-3 overflow-hidden" style={{ height }}>
-      <svg width={STEPS * RING} height={height} className="goal-rings block max-w-none text-blue" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-        <pattern id={id} width={STEPS * RING} height={RING} viewBox={`0 0 ${STEPS * 12} 12`} patternUnits="userSpaceOnUse">{Array.from({ length: STEPS }, (_, n) => <path key={n} d={ARC} transform={`translate(${n * 12} 0) rotate(${(n * 360) / STEPS} 6 6)`} />)}</pattern>
-        {at.map((one) => <rect key={one.id} width={STEPS * RING} height={RING} stroke="none" fill={`url(#${id})`} style={{ transform: `translateY(${one.y}px)` }} />)}
-      </svg>
-    </div>
-  )
-}
-export function Mark({ state, still }: { state: Look; /** `Rings` turns it. */ still?: boolean }) {
+export const Works = () => <svg ref={outOfView} viewBox="0 0 12 12" className="goal-works size-3 text-blue" role="img" aria-label="Working" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="6" cy="6" r="4.4" opacity="0.28" /><path d="M6 1.6 A4.4 4.4 0 0 1 10.4 6" /></svg>
+export function Mark({ state }: { state: Look }) {
   return (
     <span className="grid size-3 shrink-0 place-items-center">
-      {state === "asks" ? <span role="img" aria-label="Needs you" className="size-[7px] rounded-full bg-coral" /> : state === "works" ? (still ? <svg {...ring}>{track}</svg> : <Works />) : state === "failed" ? <CircleAlert aria-label="Couldn’t finish" className="size-3 text-destructive" strokeWidth={2.25} /> : <span className="size-[5px] rounded-full bg-foreground/25" />}
+      {state === "asks" ? <span role="img" aria-label="Needs you" className="size-[7px] rounded-full bg-coral" /> : state === "works" ? <Works /> : state === "failed" ? <CircleAlert aria-label="Couldn’t finish" className="size-3 text-destructive" strokeWidth={2.25} /> : <span className="size-[5px] rounded-full bg-foreground/25" />}
     </span>
   )
 }
-export function TaskMark({ state, asks, failed, still }: { state: IssueState; asks?: boolean; failed?: boolean; still?: boolean }) {
-  if (asks || failed || state === "doing") return <Mark state={asks ? "asks" : failed ? "failed" : "works"} still={still} />
+export function TaskMark({ state, asks, failed }: { state: IssueState; asks?: boolean; failed?: boolean }) {
+  if (asks || failed || state === "doing") return <Mark state={asks ? "asks" : failed ? "failed" : "works"} />
   return (
     <span className="grid size-3 shrink-0 place-items-center text-muted-foreground">
       {state === "done" ? <Check className="size-3 text-lime-600 dark:text-lime-500" strokeWidth={2.75} aria-label="Done" /> : <span className={cn("size-[9px] rounded-full border-[1.5px] border-current", state === "todo" && "opacity-50")}>{state === "review" && <span className="block size-full scale-50 rounded-full bg-current" />}</span>}

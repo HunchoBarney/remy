@@ -15,7 +15,7 @@ import { useStopThread } from "../../stop"
 import { GoOn, names, paneOf } from "../../thread"
 import { NextStep, useHere } from "../here"
 import { PlanDraft } from "../plan"
-import { Follow, HEAD, Heading, LINE, Mark, plain, quiet, RING, Rings, ROW, Row, Stop, Tabs, TaskMark, Words } from "./bits"
+import { Follow, Heading, Mark, plain, quiet, Row, Stop, Tabs, TaskMark, Words } from "./bits"
 import { agentPlace, agentRows, alone, goalPlace, goalsOf, NOTE, short, spentOn, started, workers, type AgentRow, type Goal, type Tab } from "./goals"
 
 const Empty = ({ children }: { children: string }) => <p className="px-4 py-3 text-body text-muted-foreground">{children}</p>
@@ -26,38 +26,25 @@ const Head = memo(function Head({ order, label, count }: { order: string; label:
   return <Line order={order}><Heading count={count}>{label}</Heading></Line>
 })
 /** Lines under their headings, which glide when one moves to another heading. Each is a `Line` that is kept while it says the same, so one that changes doesn’t redraw the rest. */
-function Groups<T>({ groups, id, works, children }: { groups: { label: string; items: T[] }[]; id: (item: T) => string; /** Its mark is a ring going round. */ works: (item: T) => boolean; children: (item: T, order: string) => ReactElement }) {
+function Groups<T>({ groups, id, children }: { groups: { label: string; items: T[] }[]; id: (item: T) => string; children: (item: T, order: string) => ReactElement }) {
   const order = groups.flatMap((g) => [g.label, ...g.items.map(id)]).join()
-  const shown = groups.filter((g) => g.items.length)
-  let y = 0
-  const rings = shown.flatMap((g) => {
-    y += HEAD
-    return g.items.flatMap((item, n) => {
-      const top = y + (n && LINE)
-      y = top + ROW
-      return works(item) ? [{ id: id(item), y: top + (ROW - RING) / 2 }] : []
-    })
-  })
   return (
-    <div className="relative">
-      <ul className="goal-lines px-2 pb-2">
-        <AnimatePresence initial={false} presenceAffectsLayout={false}>
-          {shown.flatMap((g) => [<Head key={"h:" + g.label} order={order} label={g.label} count={g.items.length} />, ...g.items.map((item) => <Fragment key={id(item)}>{children(item, order)}</Fragment>)])}
-        </AnimatePresence>
-      </ul>
-      <Rings at={rings} />
-    </div>
+    <ul className="goal-lines px-2 pb-2">
+      <AnimatePresence initial={false} presenceAffectsLayout={false}>
+        {groups.filter((g) => g.items.length).flatMap((g) => [<Head key={"h:" + g.label} order={order} label={g.label} count={g.items.length} />, ...g.items.map((item) => <Fragment key={id(item)}>{children(item, order)}</Fragment>)])}
+      </AnimatePresence>
+    </ul>
   )
 }
 
 const AgentLine = memo(function AgentLine({ order, id, thread, name, look, group, says, since, wide, open }: { order: string; id: string; thread?: string; name: string; look: AgentRow["look"]; group: AgentRow["group"]; says: string; since?: number; wide: number; open: (thread?: string) => void }) {
-  return <Line order={order} id={id}><Row mark={<Mark state={look} still />} name={name} wide={wide} dim={group === "rests"} asks={group === "asks"} says={says} since={since} onClick={thread || look === "failed" ? () => open(thread) : undefined} /></Line>
+  return <Line order={order} id={id}><Row mark={<Mark state={look} />} name={name} wide={wide} dim={group === "rests"} asks={group === "asks"} says={says} since={since} onClick={thread || look === "failed" ? () => open(thread) : undefined} /></Line>
 })
 function Agents({ rows, open }: { rows: AgentRow[]; open: (thread?: string) => void }) {
   const of = (group: AgentRow["group"]) => rows.filter((r) => r.group === group)
   const wide = Math.min(12, Math.max(...rows.map((r) => r.name.length)))
   return (
-    <Groups id={(r: AgentRow) => r.id} works={(r) => r.look === "works"} groups={[{ label: "Waiting on you", items: of("asks") }, { label: "Working", items: of("works") }, { label: "Idle", items: of("rests") }]}>
+    <Groups id={(r: AgentRow) => r.id} groups={[{ label: "Waiting on you", items: of("asks") }, { label: "Working", items: of("works") }, { label: "Idle", items: of("rests") }]}>
       {({ id, thread, name, look, group, says, since }, order) => <AgentLine thread={thread?.id} {...{ order, id, name, look, group, says, since, wide, open }} />}
     </Groups>
   )
@@ -98,8 +85,8 @@ function Tasks({ goal, route }: { goal: Goal; route: Route }) {
             </div>
           ))}
         </section>
-      ))}</div> : <Groups id={(t: Task) => t.piece.id} works={(t) => t.state === "doing" && !t.asks && !failed(t)} groups={groups}>
-        {(t, order) => <Line order={order} id={t.piece.id}><Row mark={<TaskMark state={t.state} asks={t.asks} failed={failed(t)} still />} name={t.piece.title} dim={t.state === "done"} says={held(t)} onClick={open(t)} act={anyway(t)} end={<>{pull(t)}<span className="shrink-0 text-small text-muted-foreground">{who(t)}</span></>} /></Line>}
+      ))}</div> : <Groups id={(t: Task) => t.piece.id} groups={groups}>
+        {(t, order) => <Line order={order} id={t.piece.id}><Row mark={<TaskMark state={t.state} asks={t.asks} failed={failed(t)} />} name={t.piece.title} dim={t.state === "done"} says={held(t)} onClick={open(t)} act={anyway(t)} end={<>{pull(t)}<span className="shrink-0 text-small text-muted-foreground">{who(t)}</span></>} /></Line>}
       </Groups>}
     </>
   )
