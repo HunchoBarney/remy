@@ -6,7 +6,7 @@ import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastWritten,
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailUpload, MailView } from "@/lib/mail"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf } from "@/lib/mail-rows"
 import { clock } from "@/lib/clock"
-import { subscribeMailFallback } from "@/lib/mail-fallback"
+import { fallbackReady, subscribeMailFallback } from "@/lib/mail-fallback"
 import { important, unansweredAt } from "@/lib/mail-needs"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
@@ -251,6 +251,8 @@ export class MailDesk {
       this.homeMail = home.mail
       /** A newer email takes its conversation's place in Home's rows, so what was said of the older one is kept. */
       this.homeSays = new Map([...this.homeSays, ...verdicts(home.mail ?? [])])
+      /** An email's wait for Remy starts when Home lists it, not when Mail pages back to it, so older mail adds nothing to the number 25 seconds after it loads. */
+      for (const [key, { reply }] of this.homeSays) if (!reply) fallbackReady(key)
       changed = true
     }
     if (changed && on) this.show()

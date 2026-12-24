@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "vitest"
 import type { FeedItem, MailRow as HomeMailRow } from "@/bridge/types"
 import type { MailRow, MailSort } from "./mail"
 import { fallbackReady, MAIL_FALLBACK_MS, resetMailFallback } from "./mail-fallback"
-import { inShort, mailNeedsHim, needsHim, unanswered } from "./mail-needs"
+import { inShort, mailNeedsHim, needsHim, unanswered, unansweredAt } from "./mail-needs"
 
 const now = new Date(2026, 11, 15, 10).getTime()
 const DAY = 86_400_000
@@ -35,6 +35,18 @@ test("an unjudged person waits for Remy, then falls back after the grace period"
   const maya = row("maya", "Maya Ortiz", { kind: "person", matters: true })
   expect(ids(needsHim([maya], now).all)).toEqual([])
   expect(ids(needsHim([maya], now + MAIL_FALLBACK_MS).all)).toEqual(["maya"])
+})
+
+test("until Remy has read it, only this week's mail that Gmail kept out of its other tabs waits for an answer", () => {
+  const person = { kind: "person", matters: true } as const
+  const rows = [
+    row("maya", "Maya Ortiz", person, 6),
+    row("sam", "Sam Lee", person, 9),
+    { ...row("dentist", "Dr. Amari's office", { kind: "appointment", matters: true }), labels: ["INBOX", "CATEGORY_UPDATES"] },
+  ]
+  const waiting = (all: MailRow[]) => ids(all.filter((one) => unansweredAt(one, now, true)))
+  expect(waiting(rows)).toEqual(["maya"])
+  expect(waiting(rows.map((one) => ({ ...one, sort: { ...one.sort!, reply: "yes" } })))).toEqual(["maya", "sam", "dentist"])
 })
 
 test("a promotion, a newsletter or a cold pitch never needs him, whatever it's said to be", () => {

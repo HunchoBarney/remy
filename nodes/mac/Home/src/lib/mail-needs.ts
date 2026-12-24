@@ -5,6 +5,7 @@ import { fallbackReady } from "./mail-fallback"
 import { nameOf, who } from "./mail-words"
 
 const DAY = 86_400_000
+const WEEK = 7 * DAY
 /** Never something he has to deal with, whatever their words claim. */
 const NOISE = new Set(["promotion", "newsletter", "outreach"])
 const PLANS = new Set(["travel", "event", "appointment", "invite"])
@@ -21,10 +22,14 @@ const homeKey = (item: FeedItem, row?: HomeMailRow) => {
   return connection ? connection + ":" + messageOf(item.id) : mailKeyOf(item.id)
 }
 
-/** Somebody's mail he hasn't answered. Until Remy has read it, that's any person's; after, only what wants an answer. */
+/** Gmail filed it as an update, an offer, a list or a social notice, such as a dentist's "Appointment confirmed". Home makes no card of those either. */
+const CLUTTER = ["CATEGORY_UPDATES", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]
+const clutter = (row: MailRow) => CLUTTER.some((label) => row.labels.includes(label))
+
+/** Somebody's mail he hasn't answered. Until Remy has read it, that's any person's from this week, so the number doesn't grow as older mail loads; after, only what wants an answer. */
 export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
   row.sort?.reply === "yes" ? !quiet(row)
-  : row.sort?.reply === undefined && important(row) && (fallback || fallbackReady(rowKey(row), now))
+  : row.sort?.reply === undefined && important(row) && !clutter(row) && row.at > now - WEEK && (fallback || fallbackReady(rowKey(row), now))
 
 export const unanswered = (row: MailRow) => unansweredAt(row)
 
@@ -54,8 +59,8 @@ export function coming(row: MailRow, now: number) {
 export function needsHim(rows: MailRow[], now: number, fallback = false) {
   const dated = rows.filter((row) => coming(row, now)).sort((a, b) => a.sort!.due! - b.sort!.due!)
   const soon = dated.filter((row) => row.sort!.due! < now + 3 * DAY)
-  const people = rows.filter((row) => unansweredAt(row, now, fallback) && row.at > now - 7 * DAY && !soon.includes(row))
-  const bills = rows.filter((row) => row.sort?.kind === "bill" && important(row) && row.at > now - 7 * DAY)
+  const people = rows.filter((row) => unansweredAt(row, now, fallback) && row.at > now - WEEK && !soon.includes(row))
+  const bills = rows.filter((row) => row.sort?.kind === "bill" && important(row) && row.at > now - WEEK)
   return { people, dated, all: [...new Set([...soon, ...people, ...dated, ...bills])] }
 }
 
