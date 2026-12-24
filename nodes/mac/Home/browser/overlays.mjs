@@ -145,6 +145,18 @@ for (const kind of kinds.filter((kind) => kind !== "menu" && kind !== "picker"))
   })
 }
 for (const kind of kinds) {
+  check(`a ${kind} a key opened with the cursor nowhere leaves it on the page, the second time too`, {}, async (me) => {
+    for (const time of ["first", "second"]) {
+      await me.key(keys[kind])
+      await me.opens(kind + "-key")
+      await me.until(async () => (await me.cursor()).in, kind + "-key")
+      await me.page.waitForTimeout(100)
+      await me.key("Escape")
+      await me.until(me.open, [])
+      await me.settle()
+      assert.deepEqual(await me.cursor(), { on: "main" }, time)
+    }
+  })
   check(`a ${kind} opened again as it fades takes the cursor again`, { slow: 500 }, async (me) => {
     const id = kind + "-a"
     await me.press(id)

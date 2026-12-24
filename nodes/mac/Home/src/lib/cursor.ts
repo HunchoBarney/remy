@@ -43,9 +43,9 @@ const over = (el: Element | null) => el?.closest<HTMLElement>("[data-over]")?.da
 
 const opener = (id: string) => document.querySelector<HTMLElement>(`[data-opener="${id}"]`)
 
-/** Where to give the cursor back if it is on `at` now: there, or if what `at` is in has closed by then, where that gave it back. */
+/** Where to give the cursor back if it is on `at` now: there, or if what `at` is in has closed by then, where that gave it back. On the page itself, it is nowhere. */
 const from = (at: Element | null): HTMLElement[] =>
-  !at || at === document.body ? [] : [at as HTMLElement, ...(places.get(over(at) ?? "")?.current ?? [])]
+  !at || at.matches("body, [data-page]") ? [] : [at as HTMLElement, ...(places.get(over(at) ?? "")?.current ?? [])]
 
 /** What he did that is being answered now. Radix wraps a press outside in an event of its own. */
 const doing = (): Event | undefined => (window.event as CustomEvent<{ originalEvent?: Event } | undefined> | undefined)?.detail?.originalEvent ?? window.event
@@ -59,9 +59,9 @@ interface Opens { open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: b
  * it with the cursor nowhere, it goes to the page and not to the button: Enter there would press what he never went to.
  *
  * It goes back at once, so words typed while it fades aren't lost, and again once it has left the page if a press took it
- * nowhere meanwhile. It only gives back a cursor it had, or one that was nowhere when it opened: where he has moved on to
- * something else, that keeps it, because taking the cursor from what he opened next would close it. Opened again before it
- * has faded, it takes the cursor again.
+ * nowhere meanwhile. It only gives back a cursor it had, or one that was nowhere when it opened or on something now
+ * gone: where he has moved on to something else, that keeps it, because taking the cursor from what he opened next would
+ * close it. Opened again before it has faded, it takes the cursor again.
  *
  * Radix holds the cursor in a menu or dialog until just after what he picked there has shown, so a box that takes the
  * cursor as it appears is refused it. That box is where it goes then. Radix also puts the cursor back in a menu that is
@@ -93,7 +93,7 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
 
   const { give, late } = useMemo(() => {
     const give = () => {
-      if (!(had.current || !back.current.length) || !(lost() || around(document.activeElement, back.current[0]))) return
+      if (!(had.current || !back.current.some((el) => el.isConnected)) || !(lost() || around(document.activeElement, back.current[0]))) return
       if (!take(next.current) && !back.current.some(take) && !(back.current.length && take(opener(id))) && !take(other.current?.())) toPage()
     }
     return { give, late: (event: Event) => {

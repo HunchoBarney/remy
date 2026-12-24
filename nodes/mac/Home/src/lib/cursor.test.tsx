@@ -263,6 +263,25 @@ it("goes to the page when a dialog that never took the cursor closes and it was 
   expect(document.activeElement).toBe(el.querySelector("main"))
 })
 
+it("goes to the page when a dialog that never took the cursor closes and what had it is gone", async () => {
+  let gone: () => void
+  function Editor() {
+    const [open, setOpen] = useState(false)
+    const [there, setThere] = useState(true)
+    show = setOpen
+    gone = () => setThere(false)
+    return <>{there && <button>Lunch</button>}<Dialog open={open} onOpenChange={setOpen}><DialogContent aria-describedby={undefined} onOpenAutoFocus={(e) => e.preventDefault()}><DialogTitle>Edit event</DialogTitle></DialogContent></Dialog></>
+  }
+  const el = await draw(<Editor />)
+  el.querySelector("button")!.focus()
+  await act(async () => show(true))
+  await settle()
+  await act(async () => gone())
+  await escape()
+  expect(dialog()).toBeNull()
+  expect(document.activeElement).toBe(el.querySelector("main"))
+})
+
 let card: (id: string | undefined) => void, column: (name: string) => void, chat: (on: boolean) => void
 function Board() {
   const [id, setId] = useState<string>()
