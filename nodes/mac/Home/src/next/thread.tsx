@@ -13,6 +13,7 @@ import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, useToday } from "./bits"
 import { NextStep, useHere } from "./code/here"
+import { ThreadMenu } from "./manage"
 import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
 import { RequestCard } from "./request"
@@ -164,7 +165,10 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
         <section aria-label={thread.title} className="talk-main flex min-w-0 flex-col">
           <header className="mx-auto w-full max-w-[720px] shrink-0 px-6 pb-2">
             {parent && <button onClick={() => route.open(parent)} className="mb-0.5 flex max-w-full items-center gap-1 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><BotFace agent={agentOf(work, parent.agent)} size={14} /><span className="truncate">{parent.title}</span><ChevronRight className="size-3" /></button>}
-            <h2 className="truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]" title={thread.title}>{thread.title}</h2>
+            <div className="flex items-center gap-1">
+              <h2 className="truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]" title={thread.title}>{thread.title}</h2>
+              <ThreadMenu thread={thread} route={route} />
+            </div>
             <div className="mt-0.5 -ml-2 flex flex-wrap items-center gap-0.5">
               {agent?.deleted
                 ? <span className={chip}><BotFace agent={agent} size={15} /> {agent.name}</span>

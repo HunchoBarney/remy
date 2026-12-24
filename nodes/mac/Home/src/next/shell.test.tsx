@@ -271,6 +271,49 @@ it("leaves the search box open on words he typed while a question was still goin
   expect(route.read()).toMatchObject({ page: "chat", id: "second" })
 })
 
+it("runs the row that search shows as chosen, and keeps asking Remy one press away", async () => {
+  const { source, route, pass, press } = await open()
+  const run = vi.spyOn(source, "run")
+  const box = () => document.querySelector<HTMLInputElement>("[cmdk-input]")!
+  const rows = () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].map((o) => o.textContent!.trim())
+  const chosen = () => document.querySelector("[cmdk-item][data-selected=true]")?.textContent?.trim()
+  const search = async (text: string) => {
+    if (!box()) await press("k")
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box(), text)
+      box().dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await pass(400)
+  }
+  const enter = async (more: KeyboardEventInit = {}) => { await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...more })) }); await pass(500) }
+
+  await search("new contact")
+  expect(chosen()).toMatch(/^New contact/)
+  expect(rows().at(-1)).toMatch(/^Ask Remy “new contact”/)
+  await enter()
+  expect(run).not.toHaveBeenCalled()
+  expect(route.read()).toMatchObject({ area: "contacts" })
+  expect(box()).toBeNull()
+
+  // A command comes before what was found, and what was found before asking.
+  for (const [text, first] of [["issues", /^Issues/], ["set", /^Settings/], ["eset", /^Sunday reset/], ["worktrees", /^Accept worktrees/], ["remind me to call mum", /^Ask Remy “/]] as const) {
+    await search(text)
+    expect(chosen(), text).toMatch(first)
+    expect(rows().at(text === "remind me to call mum" ? 0 : -1), text).toMatch(/^Ask Remy “/)
+  }
+  for (const text of ["new contact?", "what are my issues", "what's on my calendar", "how do I stop everything", "is my mail connected", "can you stop everything"]) {
+    await search(text)
+    expect(chosen(), text).toMatch(/^Ask Remy “/)
+  }
+  // Names and commands that only start like a question.
+  for (const text of ["will", "do"]) { await search(text); expect(chosen(), text).not.toMatch(/^Ask Remy “/) }
+
+  await search("new contact")
+  await enter({ metaKey: true })
+  expect(run.mock.calls.map(([c]) => c)).toEqual([{ type: "thread.start", text: "new contact", agent: "remy" }])
+  expect(route.read()).toMatchObject({ area: "home", page: "chat" })
+})
+
 it("shows who an email goes to and what it answers, and sends the words on the card once", async () => {
   const { el, source, pass, button } = await open()
   const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')

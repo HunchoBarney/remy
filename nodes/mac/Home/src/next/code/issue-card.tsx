@@ -16,9 +16,8 @@ import { taker } from "../ask"
 import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, movesOf, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
 import { PullIcon } from "../pane"
 import { issuePlace, threadPlace, type Route } from "../route"
+import { takenBack } from "../undo"
 
-/** How long a removed issue can still be taken back. */
-const UNDO_MS = 6000
 const field = "-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-body outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50"
 
 export function IssueCard({ id, route, container, onClose }: { id?: string; route: Route; container: HTMLElement | null; onClose?: () => void }) {
@@ -52,10 +51,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const rewrite = async (field: "title" | "body", text: string, was: string) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { [field]: text }, was: { [field]: was } }))
   const remove = () => {
     if (running) return void toast.error(`Stop the work on this ${noun} before removing it.`)
-    const undone = new Promise<boolean>((resolve) => {
-      const notice = toast(`Removing ${issue.key || issue.title}`, { duration: Infinity, action: { label: "Undo", onClick: () => { clearTimeout(timer); resolve(true) } }, onDismiss: () => resolve(false) })
-      const timer = setTimeout(() => { resolve(false); toast.dismiss(notice) }, UNDO_MS)
-    })
+    const undone = takenBack("Removing " + (issue.key || issue.title))
     close()
     void run({ type: "issue.delete", issue: issue.id, undone })
   }

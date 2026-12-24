@@ -15,6 +15,11 @@ import { areas, arrange, layoutChoice, projectChoice, settingsArea } from "./nav
 import { newContact } from "./contact-edit"
 import { issuePlace, threadPlace, type Route } from "./route"
 
+/** Words that ask something. Those that also start a name or a title need a third word to count. */
+const question = (text: string) => /\?$|^(who|what|when|where|why|how|which)\b\S*\s+\S|^(is|are|was|were|am|do|does|did|can|could|will|would|should|have|has)\s+\S+\s+\S/i.test(text)
+/** A command shows for the start of any word in it. What was found, and asking, always show. */
+const matches = (value: string, search: string, found?: string[]) => (found?.length || (" " + value).toLowerCase().includes(" " + search.trim().toLowerCase()) ? 1 : 0)
+
 /** One search over everything, and every command. */
 export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox }: { open: boolean; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; feedback: () => void; inbox?: () => void }) {
   const work = useWork()
@@ -42,22 +47,19 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   }
   const { shown } = arrange(layoutChoice.read())
   const inPeople = Boolean(work.contacts) && route.read().area === "contacts"
+  // The first row is what Enter runs: a command, then what was found. A question goes to Remy, whatever it matches.
+  const asks = q && (
+    <CommandGroup className={question(q) ? undefined : "sticky bottom-0 bg-popover"}>
+      <CommandItem value="ask" keywords={[q]} onSelect={() => void ask()}><MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span><CommandShortcut className="tracking-normal">⌘↵</CommandShortcut></CommandItem>
+    </CommandGroup>
+  )
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} title="Search Remy" description="Find anything, or run a command" className="sm:max-w-[620px]">
-      <Command filter={(value, search, keywords) => (keywords?.length ? 1 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 0.5 : 0)}>
+      <Command filter={matches} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) { e.preventDefault(); if (q) void ask() } }}>
         <CommandInput placeholder="Search or ask Remy" value={query} onValueChange={setQuery} />
         <CommandList className="max-h-[min(440px,60vh)]">
           <CommandEmpty>No matches</CommandEmpty>
-          <PaletteGroup heading="Chats and threads" items={work.threads.filter((t) => has(t.title, t.branch, t.pull && "#" + t.pull.number))}>{(t) => <CommandItem key={t.id} value={"thread " + t.id} keywords={[q]} onSelect={() => then(() => route.go(threadPlace(t)))}><Face agent={agentOf(work, t.agent)} size={18} /><span className="truncate">{t.title}</span><CommandShortcut className="tracking-normal">{ago(t.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
-          <PaletteGroup heading="Issues and to-dos" items={work.issues.filter((i) => has(i.title, i.key))}>{(i) => <CommandItem key={i.id} value={"issue " + i.id} keywords={[q]} onSelect={() => then(() => route.go(issuePlace(i)))}><IssueGlyph state={i.state} /><span className="truncate">{i.title}</span><CommandShortcut className="tracking-normal">{i.key}</CommandShortcut></CommandItem>}</PaletteGroup>
-          {open && <MailSearch query={query} run={then} />}
-          {open && <ContactSearch heading="People" query={query} openContacts={(id) => then(() => { client.contacts.select(id); route.go({ area: "contacts" }) })} />}
-          <PaletteGroup heading="Bots" items={work.agents.filter((a) => has(a.name, a.role))}>{(a) => <CommandItem key={a.id} value={"bot " + a.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "bots", id: a.id }))}><Face agent={a} size={18} /> {a.name}<CommandShortcut className="truncate pl-6 tracking-normal">{a.role}</CommandShortcut></CommandItem>}</PaletteGroup>
-          <PaletteGroup heading="Projects" items={work.projects.filter((p) => has(p.name, p.repo))}>{(p) => <CommandItem key={p.id} value={"project " + p.id} keywords={[q]} onSelect={() => then(() => { projectChoice.set(p.id); route.go({ area: "code" }) })}><Folder /> {p.name}</CommandItem>}</PaletteGroup>
-          {open && <EventSearch query={query} run={then} openCalendar={() => route.go({ area: "calendar" })} />}
-          {q && <PaletteGroup heading="Notes" items={matchingNotes(notes, q)}>{(n) => <CommandItem key={n.id} value={"note " + n.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "note", id: n.id }))}><NotebookText /><span className="truncate">{noteTitle(n)}</span></CommandItem>}</PaletteGroup>}
-          <PaletteGroup heading="What Remy knows" items={facts.filter((f) => has(f.text))}>{(f) => <CommandItem key={f.id} value={"fact " + f.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "fact", id: f.id }))}><NotebookText /><span className="truncate">{f.text}</span></CommandItem>}</PaletteGroup>
-          {q && <CommandGroup heading="Remy"><CommandItem value={"ask " + q} keywords={["ask"]} onSelect={() => void ask()}><MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span></CommandItem></CommandGroup>}
+          {question(q) && asks}
           <CommandGroup heading="Go to">{[...areas, settingsArea].map(({ area, label, icon: Icon }) => { const at = shown.findIndex((s) => s.area === area); return <CommandItem key={area} value={"go " + label} onSelect={() => then(() => route.go(route.last(area)))}><Icon /> {label}{at >= 0 && <CommandShortcut>⌘{at + 1}</CommandShortcut>}</CommandItem> })}{inbox && <CommandItem value="go Inbox" onSelect={() => then(inbox)}><Inbox /> Inbox</CommandItem>}</CommandGroup>
           <CommandGroup heading="Do">
             <CommandItem value="New chat task" onSelect={() => then(() => route.go({ area: "home", page: "new" }))}><SquarePen /> New chat{!inPeople && <CommandShortcut>⌘N</CommandShortcut>}</CommandItem>
@@ -71,6 +73,16 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
             <CommandItem value="Send feedback" onSelect={() => then(feedback)}>Send feedback</CommandItem>
             <CommandItem value="Stop everything" onSelect={() => then(stop)}>Stop everything<CommandShortcut>⌘.</CommandShortcut></CommandItem>
           </CommandGroup>
+          <PaletteGroup heading="Chats and threads" items={work.threads.filter((t) => has(t.title, t.branch, t.pull && "#" + t.pull.number))}>{(t) => <CommandItem key={t.id} value={"thread " + t.id} keywords={[q]} onSelect={() => then(() => route.go(threadPlace(t)))}><Face agent={agentOf(work, t.agent)} size={18} /><span className="truncate">{t.title}</span><CommandShortcut className="tracking-normal">{ago(t.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
+          <PaletteGroup heading="Issues and to-dos" items={work.issues.filter((i) => has(i.title, i.key))}>{(i) => <CommandItem key={i.id} value={"issue " + i.id} keywords={[q]} onSelect={() => then(() => route.go(issuePlace(i)))}><IssueGlyph state={i.state} /><span className="truncate">{i.title}</span><CommandShortcut className="tracking-normal">{i.key}</CommandShortcut></CommandItem>}</PaletteGroup>
+          {open && <MailSearch query={query} run={then} />}
+          {open && <ContactSearch heading="People" query={query} openContacts={(id) => then(() => { client.contacts.select(id); route.go({ area: "contacts" }) })} />}
+          <PaletteGroup heading="Bots" items={work.agents.filter((a) => has(a.name, a.role))}>{(a) => <CommandItem key={a.id} value={"bot " + a.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "bots", id: a.id }))}><Face agent={a} size={18} /> {a.name}<CommandShortcut className="truncate pl-6 tracking-normal">{a.role}</CommandShortcut></CommandItem>}</PaletteGroup>
+          <PaletteGroup heading="Projects" items={work.projects.filter((p) => has(p.name, p.repo))}>{(p) => <CommandItem key={p.id} value={"project " + p.id} keywords={[q]} onSelect={() => then(() => { projectChoice.set(p.id); route.go({ area: "code" }) })}><Folder /> {p.name}</CommandItem>}</PaletteGroup>
+          {open && <EventSearch query={query} run={then} openCalendar={() => route.go({ area: "calendar" })} />}
+          {q && <PaletteGroup heading="Notes" items={matchingNotes(notes, q)}>{(n) => <CommandItem key={n.id} value={"note " + n.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "note", id: n.id }))}><NotebookText /><span className="truncate">{noteTitle(n)}</span></CommandItem>}</PaletteGroup>}
+          <PaletteGroup heading="What Remy knows" items={facts.filter((f) => has(f.text))}>{(f) => <CommandItem key={f.id} value={"fact " + f.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "fact", id: f.id }))}><NotebookText /><span className="truncate">{f.text}</span></CommandItem>}</PaletteGroup>
+          {!question(q) && asks}
         </CommandList>
       </Command>
     </CommandDialog>

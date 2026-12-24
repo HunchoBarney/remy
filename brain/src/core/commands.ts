@@ -119,7 +119,7 @@ const changes = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), repo: line(140).optional(), text: words.optional(),
     base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
   z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
-  z.strictObject({ op: z.literal("thread.delete"), thread: id }),
+  z.strictObject({ op: z.literal("thread.delete"), thread: id, helpers: on.optional() }),
   z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),
   z.strictObject({ op: z.literal("issue.create"), issue }),
   z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
@@ -131,7 +131,7 @@ const changes = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("agent.run"), agent: id }),
   z.strictObject({ op: z.literal("project.create"), project }),
   z.strictObject({ op: z.literal("project.update"), project: id, expect, set: patch(project.extend({ archived: on })) }),
-  z.strictObject({ op: z.literal("project.delete"), project: id }),
+  z.strictObject({ op: z.literal("project.delete"), project: id, everything: on.optional() }),
 ]);
 /** What a person can change besides starting and stopping work, by its `op`. Agents get these as tools (tools/work.ts). */
 export const changeSchema = (op: string) => changes.options.find((option) => option.shape.op.value === op)!;
@@ -196,7 +196,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       return { made };
     }
     case "thread.update": return { made: work.updateThread(command.thread, command.set, command.expect).id };
-    case "thread.delete": work.deleteThread(command.thread); return {};
+    case "thread.delete": work.deleteThread(command.thread, command.helpers); return {};
     case "thread.send": {
       const going = command.queue ? undefined : work.taker(command.thread);
       const said = work.say(command.thread, command.text, "me", going, undefined, from === "me");
@@ -230,7 +230,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "agent.run": return { made: runNow(work, command.agent) };
     case "project.create": return { made: work.createProject(command.project).id };
     case "project.update": return { made: work.updateProject(command.project, command.set, command.expect).id };
-    case "project.delete": work.deleteProject(command.project); return {};
+    case "project.delete": work.deleteProject(command.project, command.everything); return {};
     case "contact.create": return { made: work.createContact(command.contact).id };
     case "contact.update": return { made: work.updateContact(command.contact, command.set, command.expect).id };
     case "contact.delete": work.deleteContact(command.contact, command.expect); return {};

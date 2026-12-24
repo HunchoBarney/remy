@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
 import type { ContactEdit } from "@/next/contact-edit"
-import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
+import { editRepo, emptyWork, withHelpers, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -56,6 +56,10 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       return here ? i : { ...i, comments: [...comments, { id: "sending", by: "me", at: now, text: command.text }] }
     })
     case "pull.merge": return { ...work, threads: work.threads.map((t) => (t.id === command.thread ? { ...t, merge: { state: "asking" as const } } : t)) }
+    case "thread.delete": {
+      const gone = new Set(withHelpers(work.threads, command.thread).map((t) => t.id))
+      return { ...work, threads: work.threads.filter((t) => !gone.has(t.id)), requests: work.requests.filter((r) => !r.thread || !gone.has(r.thread)) }
+    }
     case "plan.update": return { ...work, plans: work.plans?.map((p) => (p.id === command.plan ? { ...p, pieces: command.pieces } : p)) }
     case "plan.delete": return { ...work, plans: work.plans?.filter((p) => p.id !== command.plan) }
     case "request.answer": return { ...work, requests: work.requests.filter((r) => r.id !== command.request) }

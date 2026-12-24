@@ -12,7 +12,7 @@ vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResp
 /** The parts of the brain's core this test drives. It is loaded by path, so Home's types never have to cover the brain's. */
 interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
-  createThread(draft: { issue: string }): { id: string }
+  createThread(draft: { issue?: string; title?: string; parent?: string }): { id: string }
   createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
   dispatch(run: Run): void
   told(run: Run, instruction: string): void
@@ -1472,4 +1472,68 @@ it("never takes back another device's change with his own, even when the answer 
   const { undo } = (await mine)!
   expect(await h.store.run(undo!)).toBeUndefined()
   expect(contactsOf(h)).toMatchObject([{ company: "Crane" }])
+})
+
+const DELETES = [CORE, "core.delete"]
+it("offers to delete only where the brain can, and takes a chat's helpers along once he leaves it deleted", async () => {
+  const h = await open()
+  await h.connect()
+  expect(h.read().deletes).toBe(false)
+  h.drop()
+  await h.connect(DELETES)
+  expect(h.read().deletes).toBe(true)
+  const thread = await h.start("Plan the trip")
+  const helper = h.core.change((work) => work.createThread({ title: "Find flights", parent: thread })).value.id
+  await h.store.run({ type: "stop", thread })
+  await settle()
+  let answer!: (back: boolean) => void
+  const remove = () => h.store.run({ type: "thread.delete", thread, undone: new Promise<boolean>((resolve) => { answer = resolve }) })
+  let taken = remove()
+  expect(h.read().threads).toEqual([])
+  answer(true)
+  await taken
+  expect(h.read().threads.map((t) => t.id).sort()).toEqual([thread, helper].sort())
+  taken = remove()
+  answer(false)
+  await taken
+  expect(h.core.store.all("thread")).toEqual([])
+  expect(h.error.mock.calls.map(([why]) => why)).toEqual([])
+})
+
+it("brings a chat back when it can't be deleted after all", async () => {
+  const h = await open()
+  await h.connect(DELETES)
+  const thread = await h.start("Plan the trip")
+  await h.store.run({ type: "thread.delete", thread, undone: Promise.resolve(false) })
+  expect(h.read().threads).toHaveLength(1)
+  await h.store.run({ type: "stop", thread })
+  h.drop()
+  await h.store.run({ type: "thread.delete", thread, undone: Promise.resolve(false) })
+  expect(h.read().threads).toHaveLength(1)
+  expect(h.error.mock.calls.map(([why]) => why)).toEqual(["Stop its work before deleting this thread.", expect.stringMatching(/offline/i)])
+  await h.connect(DELETES)
+  expect(h.core.store.all("thread")).toHaveLength(1)
+})
+
+it("writes a name only over the one he saw, and over anything else that changed", async () => {
+  const h = await open()
+  await h.connect(DELETES)
+  const thread = await h.start("Plan the trip")
+  const project = h.elsewhere({ op: "project.create", project: { name: "Remy", prefix: "REM", repos: [] } }).made!
+  await settle()
+  const { title } = h.read().threads[0]
+  h.elsewhere({ op: "thread.update", thread, set: { pinned: true } })
+  await h.store.run({ type: "thread.rename", thread, title: "Lisbon", was: title })
+  h.elsewhere({ op: "project.update", project, set: { name: "Remy app" } })
+  await h.store.run({ type: "project.rename", project, name: "Mine", was: "Remy" })
+  expect([h.core.store.need("thread", thread), h.core.store.need("project", project)]).toMatchObject([{ title: "Lisbon", pinned: true }, { name: "Remy app" }])
+  expect(h.error.mock.calls.map(([why]) => why)).toEqual(["That was changed somewhere else, so nothing was written over."])
+  await settle()
+  await h.store.run({ type: "project.rename", project, name: "Mine", was: "Remy app" })
+  expect(h.core.store.need("project", project).name).toBe("Mine")
+  await h.store.run({ type: "stop", thread })
+  h.elsewhere({ op: "thread.update", thread, set: { project } })
+  await h.store.run({ type: "project.delete", project })
+  await settle()
+  expect([h.read().projects, h.read().threads, h.core.store.all("thread")]).toEqual([[], [], []])
 })

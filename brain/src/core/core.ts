@@ -9,6 +9,8 @@ import { ACTIVE, Work } from "./work.ts";
 export const CORE = "core.v1";
 /** The home keeps the contacts he saves in Remy. */
 export const CORE_CONTACTS = "core.contacts";
+/** Deleting a thread or a project can take what is in it along. */
+export const CORE_DELETE = "core.delete";
 /** A device that notifies him of what waits for him. */
 export const CORE_ALERTS = "core.alerts.v1";
 /** Changes that come faster than this travel together, so many runs at once cost one frame per window, not one per step. */

@@ -168,11 +168,11 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                   return (
                     <Fragment key={turn.id}>
                       {newConversation && (
-                        <li className="group/conv flex items-center justify-center gap-1 pt-2 pb-1 text-[11.5px] font-medium text-faint">
+                        <li className="flex items-center justify-center gap-1 pt-2 pb-1 text-[11.5px] font-medium text-faint">
                           <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}{turn.conversation.startsWith("mac-local-") ? " · This session" : continued ? " · Continued" : ""}</span>
                           {!continued && <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button size="icon-xs" variant="ghost" aria-label="Conversation options" className="size-5 rounded-full text-faint opacity-0 transition-opacity group-hover/conv:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"><Ellipsis /></Button>
+                              <Button size="icon-xs" variant="ghost" aria-label="Conversation options" className="size-5 rounded-full text-faint"><Ellipsis /></Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="center">
                               <DropdownMenuItem variant="destructive" onSelect={() => setDoomed(turn.conversation)}>Delete this conversation</DropdownMenuItem>

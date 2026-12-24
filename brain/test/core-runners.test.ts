@@ -570,6 +570,43 @@ test("a run comes with its repository's setup and checks, and deleting its threa
   assert.equal(it.core.store.orders(MAC).length, 0);
 });
 
+test("deleting a thread with its helpers clears each one's copy, and nothing goes while a helper still works", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { thread, run } = start(it, "Lead");
+  const child = `run_${crypto.randomUUID()}`, helper = `thr_${crypto.randomUUID()}`;
+  it.mac.begin(child, helper, { parent: run });
+  it.run();
+  it.mac.report(run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.object("thread", helper).parent, thread);
+  const press = (command: object) => it.core.handle({ type: "core.change", id: "1", key: crypto.randomUUID(), command } as never, "app");
+  assert.equal(press({ op: "thread.delete", thread, helpers: true }).type, "error");
+  assert.ok(it.core.store.get("thread", thread));
+  it.mac.report(child, { type: "workspace", id: "w2" }, { type: "state", state: "done" });
+  it.run();
+  it.change({ op: "thread.delete", thread, helpers: true });
+  it.run();
+  assert.deepEqual([it.core.store.get("thread", thread), it.core.store.get("thread", helper), it.core.store.all("run")], [undefined, undefined, []]);
+  const closed = it.mac.told.filter((command) => command.op === "close") as { thread: string; discard?: boolean }[];
+  assert.deepEqual(closed.map(({ thread }) => thread).sort(), [thread, helper].sort());
+  assert.ok(closed.every((command) => !("discard" in command)), "its computer decides whether something there is nowhere else");
+});
+
+test("a project deleted with everything clears its threads' copies and leaves his folders to the computer", () => {
+  const it = online();
+  const project = it.change({ op: "project.create", project: { name: "Remy", folders: [{ runner: MAC, folder: "f1", name: "remy" }] } }).made!;
+  const { thread, run } = start(it, "Fix it", { project });
+  const press = () => it.core.handle({ type: "core.change", id: "1", key: crypto.randomUUID(), command: { op: "project.delete", project, everything: true } } as never, "app");
+  assert.equal(press().type, "error");
+  assert.ok(it.core.store.get("project", project) && it.core.store.get("thread", thread));
+  it.mac.report(run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  const before = it.mac.told.length;
+  assert.equal(press().type, "core");
+  it.run();
+  assert.deepEqual(it.mac.told.slice(before).map((command) => ({ ...command, command: "" })), [{ command: "", run, op: "close", thread, workspace: { runner: MAC, id: "w1" } }]);
+});
+
 test("the Mac may start child runs under its own work only, never deeper or wider than allowed", () => {
   const it = online(new RunnerStandIn("Studio Mac", 9));
   const { thread, run } = start(it, "Lead", { read_only: true });

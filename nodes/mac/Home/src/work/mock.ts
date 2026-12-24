@@ -1,7 +1,7 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, contactDraft, refusal } from "./from-core"
-import { editRepo, live, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
+import { editRepo, live, withHelpers, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -219,7 +219,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true, contacts: [], plans: [] } : { ...work, contacts, threads: work.threads.map(this.going), tells: true, plans: [], parallel: { [BRAIN]: 16, rnr_studio: 4, dev_pc: 2, dev_mac: 3 }, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true, deletes: true, contacts: [], plans: [] } : { ...work, contacts, threads: work.threads.map(this.going), tells: true, deletes: true, plans: [], parallel: { [BRAIN]: 16, rnr_studio: 4, dev_pc: 2, dev_mac: 3 }, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 
@@ -334,6 +334,14 @@ export class MockWork implements WorkSource {
         if (command.about) this.help(id, command.about, command.text)
         else this.play(id, agent.id, code)
         return { id }
+      }
+      case "thread.rename": this.thread(command.thread, { title: command.title }); return {}
+      case "thread.delete": {
+        if (await command.undone) return {}
+        const gone = withHelpers(this.work.threads, command.thread)
+        if (gone.some((t) => live(t.state))) throw new Error("Stop its work before deleting this thread.")
+        this.set({ threads: this.work.threads.filter((t) => !gone.includes(t)) })
+        return {}
       }
       case "thread.say": {
         this.add(command.thread, { kind: "you", text: command.text })
@@ -506,6 +514,17 @@ export class MockWork implements WorkSource {
       case "project.repo":
         this.set({ projects: this.work.projects.map((p) => (p.id === command.project ? editRepo(p, command.repo, command.remove) : p)) })
         return {}
+      case "project.rename": this.set({ projects: this.work.projects.map((p) => (p.id === command.project ? { ...p, name: command.name } : p)) }); return {}
+      case "project.delete": {
+        const { threads, issues, projects, agents, plans } = this.work
+        const its = ({ project }: { project?: string }) => project === command.project
+        if (threads.some((t) => its(t) && live(t.state))) throw new Error("Stop its work before deleting this project.")
+        this.set({
+          projects: projects.filter((p) => p.id !== command.project), threads: threads.filter((t) => !its(t)), issues: issues.filter((i) => !its(i)), plans: plans?.filter((p) => !its(p)),
+          agents: agents.map((a) => (its(a) ? { ...a, project: undefined, paused: true } : a)),
+        })
+        return {}
+      }
       case "contact.create": return this.keep(this.id("con"), command.contact)
       case "contact.restore": return this.keep(command.contact, command.was)
       case "contact.update": {

@@ -54,9 +54,9 @@ function question(core: Core, command: CoreCommand): Ask | undefined {
       const name = command.op === "project.create" ? command.project.name : store.need("project", command.project).name;
       return runs.length ? { title: `Run these commands on his computer for ${name}`, details: runs, yes: "Allow", action } : undefined;
     }
-    case "project.delete": return { title: `Delete the project ${store.need("project", command.project).name}`, details: [], yes: "Delete", action };
+    case "project.delete": return { title: `Delete the project ${store.need("project", command.project).name}`, details: command.everything ? [{ label: "Also deleted", value: "Its threads, issues and plans" }, { label: "Its bots", value: "Paused" }] : [], yes: "Delete", action };
     case "issue.delete": return { title: `Delete ${command.issue}: ${store.need("issue", command.issue).title}`, details: [], yes: "Delete", action };
-    case "thread.delete": return { title: `Delete the thread ${store.need("thread", command.thread).title}`, details: [], yes: "Delete", action };
+    case "thread.delete": return { title: `Delete the thread ${store.need("thread", command.thread).title}`, details: command.helpers ? [{ label: "Also deleted", value: "The threads its helpers worked in" }] : [], yes: "Delete", action };
     default: return undefined;
   }
 }
