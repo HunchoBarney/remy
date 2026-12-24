@@ -698,6 +698,8 @@ describe("an event he moves or stretches", () => {
     await move(view, at(16), at(17), "ok", id)
     await move(view, at(18), at(19), "ok", id)
     await undo()
+    // One event's saves go out one at a time
+    await act(async () => view.push({ type: "ok", id: updates(view).at(-1)!.id } as Inbound))
     await undo()
     expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), at(18), at(16), review.start])
     // The Mac names an event by when it starts
@@ -766,6 +768,96 @@ describe("an event he moves or stretches", () => {
     expect(toast).not.toHaveBeenCalled()
     await undo()
     expect(updates(view)).toHaveLength(3)
+  })
+
+  /** Drags it to this hour, and leaves the save unanswered. */
+  const drop = (hour: number, id = review.id) =>
+    act(() => provider.props.onEventUpdate({ ...review, id: JSON.stringify([work.id, id]), calendarId: work.id, start: new Date(at(hour)), end: new Date(at(hour + 1)), isAllDay: false, conference: { url: review.link } }))
+  const starts = () => provider.props.events.map(({ start }) => start.getTime())
+  const saved = (view: ReturnType<typeof open>) => act(async () => view.push({ type: "ok", id: updates(view).at(-1)!.id } as Inbound))
+
+  it("stays where he drops it, in every place Home keeps it, whatever is read before it is saved", async () => {
+    const view = grid(), { client } = view
+    act(() => client.refreshCalendar())
+    const asked = view.reads().slice(-2)
+    drop(16)
+    const places = () => [starts()[0], client.shown.calendar!.events[0].start, client.shown.calendarGrid!.events[0].start]
+    expect(places()).toEqual([at(16), at(16), at(16)])
+    for (const read of asked) view.answer(read, [review])
+    expect(places()).toEqual([at(16), at(16), at(16)])
+    const before = view.reads().length
+    await saved(view)
+    expect(places()).toEqual([at(16), at(16), at(16)])
+    act(() => client.refreshCalendar())
+    for (const read of view.reads().slice(before)) view.answer(read, [{ ...review, start: at(16), end: at(17) }])
+    expect(places()).toEqual([at(16), at(16), at(16)])
+    expect(provider.props.events).toHaveLength(1)
+    expect(view.el.querySelector('[aria-label="Next"]')!.textContent).toContain("4:00 PM")
+  })
+
+  it("follows a Mac event to the name its new start gives it, and draws it once", async () => {
+    const id = `mac:abc@${review.start}`, view = grid([{ ...review, id }])
+    drop(16, id)
+    act(() => view.client.refreshCalendar())
+    for (const read of view.reads().slice(-2)) view.answer(read, [{ ...review, id: `mac:abc@${at(16)}`, start: at(16), end: at(17) }])
+    expect(starts()).toEqual([at(16)])
+    await saved(view)
+    expect(starts()).toEqual([at(16)])
+  })
+
+  it("goes back when it is refused, and says why where he is", async () => {
+    const view = grid()
+    drop(16)
+    await act(async () => view.push({ type: "error", id: updates(view)[0].id, error: "Read only" }))
+    expect(starts()).toEqual([review.start])
+    expect(view.el.textContent).toContain("Read only")
+    act(() => view.client.closeCalendarGrid())
+    act(() => view.client.edits.save({ ...review, start: at(16), end: at(17) }))
+    await act(async () => view.push({ type: "error", id: updates(view)[1].id, error: "Read only" }))
+    expect(toast.error).toHaveBeenCalledWith("“Review” wasn’t changed. Read only")
+  })
+
+  it("sends a second move only once the first is answered, and shows it meanwhile", async () => {
+    const view = grid()
+    drop(16)
+    drop(18)
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16)])
+    expect(starts()).toEqual([at(18)])
+    await saved(view)
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), at(18)])
+    expect([starts(), said()]).toEqual([[at(18)], []])
+    await saved(view)
+    expect(said()).toEqual(["“Review” is now 6:00 PM – 7:00 PM"])
+    await undo()
+    expect([starts(), updates(view).at(-1)!.event.start]).toEqual([[at(16)], at(16)])
+  })
+
+  it("takes its message down when he moves it again, or it is moved somewhere else", async () => {
+    const view = grid()
+    await move(view, at(16), at(17))
+    expect(toast.dismiss).not.toHaveBeenCalled()
+    drop(18)
+    expect(toast.dismiss).toHaveBeenCalledTimes(1)
+    await undo()
+    expect(updates(view)).toHaveLength(2)
+    await saved(view)
+    vi.mocked(toast.dismiss).mockClear()
+    act(() => view.client.refreshCalendar())
+    for (const read of view.reads().slice(-2)) view.answer(read, [{ ...review, start: at(20), end: at(21) }])
+    expect(toast.dismiss).toHaveBeenCalledTimes(1)
+    expect(starts()).toEqual([at(20)])
+  })
+
+  it("goes back when nobody answers in time, and reads the days again if it lands after all", async () => {
+    const view = grid()
+    drop(16)
+    await act(async () => vi.advanceTimersByTimeAsync(15_000))
+    expect(starts()).toEqual([review.start])
+    expect(view.el.textContent).toContain("didn't answer in time")
+    for (const read of view.reads().slice(-2)) view.answer(read, [review])
+    const before = view.reads().length
+    await saved(view)
+    expect(view.reads().length).toBeGreaterThan(before)
   })
 })
 
@@ -837,7 +929,7 @@ it("adds an all-day event drawn offline as all day", () => {
 
 it("shows an all-day event on its own days, and saves the days he sees", () => {
   const trip = { id: "googlecalendar:trip", calendar: work.id, title: "Trip", start: at(7 * 24), end: at(10 * 24), all_day: true }
-  const { button, reads, answer, sent, creates } = open()
+  const { button, reads, answer, sent, creates, push } = open()
   act(() => button("Next week")!.click())
   answer(reads().at(-1)!, [trip])
   const shown = provider.props.events.find(e => e.title === "Trip")!
@@ -845,6 +937,8 @@ it("shows an all-day event on its own days, and saves the days he sees", () => {
   const updates = () => sent.filter(m => m.type === "calendar.update")
   act(() => provider.props.onEventUpdate({ ...shown, title: "Long trip" }))
   expect(updates().at(-1)).toMatchObject({ event: { title: "Long trip", all_day: true, start: trip.start, end: trip.end } })
+  // One event's saves go out one at a time
+  push({ type: "ok", id: updates().at(-1)!.id } as Inbound)
   act(() => provider.props.onEventUpdate({ ...shown, end: new Date(at(10 * 24)) }))
   expect(updates().at(-1)).toMatchObject({ event: { start: trip.start, end: at(11 * 24) } })
   act(() => provider.props.onEventCreate(drawnEvent("Away", { start: new Date(at(7 * 24)), end: new Date(at(8 * 24)), isAllDay: true })))

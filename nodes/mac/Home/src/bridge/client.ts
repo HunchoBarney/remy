@@ -7,12 +7,12 @@ import { stepWords } from "@/lib/tool-words"
 import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { billingUrl } from "./billing-url"
 import { ContactDirectory } from "./contacts"
-import { EventEdits } from "./event-edits"
+import { EventEdits, type Said } from "./event-edits"
 import { HeldDeletes } from "./held-deletes"
 import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
 import { HomeReplies, keepReplies, typedReplies } from "./home-replies"
 import { MailLoader } from "./mail-loader"
-import { GridRead } from "./grid-read"
+import { GridRead, keptParts } from "./grid-read"
 import { isYear, YearRead } from "./year-read"
 import { TodayRead } from "./today-read"
 import { forgetWords, Words } from "./words"
@@ -277,7 +277,7 @@ export class RemyClient {
   private replies = new HomeReplies({ mail: this.mail, state: () => this.state, set: (patch) => this.set(patch), busy: (id) => this.sending.has(id) || this.sentReplies.has(id) })
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   readonly whoop = new WhoopLink((message) => this.bridge.send(message))
-  readonly edits = new EventEdits((event) => {
+  readonly edits = new EventEdits(this, (patch) => this.set(patch), (said) => this.keepEvents(said, false), (event) => {
     const id = this.send({ type: "calendar.update", event }, "calendar-edit")
     return this.pending.has(id) ? id : undefined
   })
@@ -552,6 +552,7 @@ export class RemyClient {
     this.macReads = {}
     this.requested.clear()
     this.invites.clear()
+    this.edits.forget()
     this.cancelReads("load-memory", "memory-search", "mail-search", "event-search", "event-again", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
     for (const [id, target] of this.pending) {
       const confirmation = target === `confirm-${id}`
@@ -1056,13 +1057,14 @@ export class RemyClient {
     return () => this.listeners.delete(listener)
   }
 
-  /** The state as the screens show it, without the events he is deleting. */
-  get shown() { return this.deletes.shown(this.state) }
+  /** The state as the screens show it: events where he left them, without those he is deleting. */
+  get shown() { return this.deletes.shown(this.edits.shown(this.state)) }
 
   /** Changes the events kept outside the state. */
-  private keepEvents(said: <E extends CalEvent>(events: E[]) => E[], again: boolean) {
-    for (const part of ["mac", "brain"] as const) if (this.calParts[part]) this.calParts[part] = { ...this.calParts[part], events: said(this.calParts[part].events) }
+  private keepEvents(said: Said, again: boolean) {
+    this.calParts = keptParts(this.calParts, said, this.state.calendar)
     this.grid.keep(said)
+    this.year.keep(said)
     this.contacts.answered(said, again)
   }
 
