@@ -10,6 +10,7 @@ import { coderFor, codes, takes } from "@/work/from-core"
 import { BRAIN, draftOf, MAX_PIECES, samePieces, stepsOf, type Plan, type PlanDraftPiece, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { agentChoices, Pick, useLine } from "../bits"
+import { Repositories } from "./repos"
 
 const warn = "text-[color:light-dark(#b54a20,#ffab82)]"
 
@@ -62,7 +63,8 @@ export function outlook(work: Work, pieces: PlanDraftPiece[]): string[] {
 function misplaced(work: Work, piece: PlanDraftPiece, project: string) {
   if (piece.runner === BRAIN) return undefined
   const coder = work.coders.find((c) => c.id === piece.runner)
-  return !coder ? "Choose a computer" : takes(coder, work.projects.find((p) => p.id === project)) ? undefined : coder.name + " doesn’t have this project"
+  const at = work.projects.find((p) => p.id === project)
+  return !coder ? "Choose a computer" : takes(coder, at) ? undefined : at?.folders?.length ? coder.name + " doesn’t have this project" : "Needs a repository"
 }
 
 /** Words in a field that aren't saved, by piece and field, and what was there when he began. */
@@ -131,6 +133,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
     setStarting(false)
   }
   const wrong = pieces.some((p) => misplaced(work, p, plan.project))
+  const project = work.projects.find((p) => p.id === plan.project)
   return (
     <>
       <header className="flex h-9 shrink-0 items-center gap-2 pr-3 pl-4">
@@ -156,6 +159,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         ))}
         {pieces.length < MAX_PIECES && <Line icon={<Plus />} label="Add a task" value={more} write={writeMore} disabled={still} send={() => void sendMore(add)} />}
         </div>
+        {wrong && project && !project.repo && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
           <div className="min-w-40 flex-1 text-small text-muted-foreground">{outlook(work, pieces).map((line) => <p key={line}>{line}</p>)}</div>
           {unsaved ? <Button key="save" size="sm" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
