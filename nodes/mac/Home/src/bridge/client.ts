@@ -1,10 +1,12 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { shownDetail } from "@/lib/detail"
+import { rsvpTarget } from "@/lib/invite"
 import { addNewer, keepAnswering, replyOf } from "@/lib/reply"
 import { stepWords } from "@/lib/tool-words"
 import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
+import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
 import { MailLoader } from "./mail-loader"
 import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
@@ -61,6 +63,8 @@ export interface RemyState {
   eventAccounts: string[] | null
   /** Search results he has opened, so their cards stay open while the search changes. */
   foundEvents: FoundEvent[]
+  /** Answers to invites, by `inviteKey`: on their way to Google, or sent without Google saying they landed. */
+  answers: Record<string, AnswerState>
   /** Mail he opened from a search, kept so its card can fill in while the search moves on. */
   foundMail: MailRow[]
   bots?: BotSnapshot
@@ -155,6 +159,7 @@ const initial: RemyState = {
   eventSearch: null,
   eventAccounts: null,
   foundEvents: [],
+  answers: {},
   foundMail: [],
   updates: [],
   unavailableFeedDetails: {},
@@ -266,6 +271,22 @@ export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
   readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
+  readonly invites = new InviteAnswers({
+    state: () => this.state,
+    set: (patch) => this.set(patch),
+    reading: () => [...this.pending.values()],
+    stopReading: () => this.cancelReads("event-again"),
+    find: (query) => this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query }, "event-again"),
+    write: (message) => this.write(message, rsvpTarget(message.event), "event.answered", RSVP_WAIT_MS),
+    settle: (write, message) => this.writes.get(write)?.(message),
+    refreshCalendar: () => this.refreshCalendar(),
+    searchEvents: (query) => this.searchEvents(query),
+    keep: (said, again) => {
+      for (const parts of [this.calParts, this.gridParts]) if (parts.brain) parts.brain = { ...parts.brain, events: said(parts.brain.events) }
+      this.seenDays = { ...this.seenDays, events: said(this.seenDays.events) }
+      this.contacts.answered(said, again)
+    },
+  })
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -460,7 +481,8 @@ export class RemyClient {
         case "tasks.complete": return stale.tasks !== undefined && !mac("tasks", message.task)
         case "calendar.update": return stale.calendar !== undefined && !mac("calendar", message.event.id)
         case "calendar.delete": return stale.calendar !== undefined && !mac("calendar", typeof message.event === "string" ? message.event : message.event.id)
-        case "event.rsvp": return stale.calendar !== undefined && !mac("calendar", message.event)
+        // The brain compares `shown` with Google before it sends, so a saved row can only be refused
+        case "event.rsvp": return message.shown ? this.state.connection !== "online" : stale.calendar !== undefined && !mac("calendar", message.event)
         default: return false
       }
     })()
@@ -512,7 +534,8 @@ export class RemyClient {
     this.reviewed.clear()
     this.macReads = {}
     this.requested.clear()
-    this.cancelReads("load-memory", "memory-search", "mail-search", "event-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
+    this.invites.clear()
+    this.cancelReads("load-memory", "memory-search", "mail-search", "event-search", "event-again", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
     for (const [id, target] of this.pending) {
       const confirmation = target === `confirm-${id}`
       if (confirmation) this.retiredConfirms.add(id)
@@ -531,7 +554,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
+      feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -631,8 +654,9 @@ export class RemyClient {
     const { connection, features } = this.state
     if (!q || connection !== "online" || !features.includes("calendar.find")) {
       if (this.state.eventSearch) this.set({ eventSearch: null })
-      return
+      return this.invites.readAgain()
     }
+    this.cancelReads("event-again")
     this.set({ eventSearch: { query: q, rows: null } })
     this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query: q }, "event-search")
   }
@@ -1143,6 +1167,7 @@ export class RemyClient {
       }
       const timer = setTimeout(() => finish(), timeout)
       this.writes.set(id, finish)
+      if (message.type === "event.rsvp") this.invites.sentAs(message.event, id)
       if (message.type === "bots.get") this.dropBotsRead = () => {
         if (this.writes.get(id) !== finish) return
         clearTimeout(timer)
@@ -1319,7 +1344,11 @@ export class RemyClient {
   private fail(target: string, error: string) {
     const s = this.state
     if (target === "mail-search") return this.set({ mailSearch: s.mailSearch && { query: s.mailSearch.query, rows: [], failed: true } })
-    if (target === "event-search") return this.set({ eventSearch: s.eventSearch && { query: s.eventSearch.query, rows: [], failed: true } })
+    if (target === "event-search") {
+      this.set({ eventSearch: s.eventSearch && { query: s.eventSearch.query, rows: [], failed: true } })
+      return this.invites.readAgain()
+    }
+    if (target === "event-again") return this.invites.clear()
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -2113,10 +2142,16 @@ export class RemyClient {
         this.pending.delete(message.id)
         this.noteMailboxes(message.items)
         return this.set({ mailSearch: { query: s.mailSearch.query, rows: message.items.filter((row) => this.contacts.mailVisible(row.id)), ...(message.failed ? { failed: true } : {}) } })
+      case "event.answered": return this.invites.answered(message)
       case "calendar.found":
+        if (this.pending.get(message.id) === "event-again") {
+          this.pending.delete(message.id)
+          return this.invites.foundAgain(message.events)
+        }
         if (this.pending.get(message.id) !== "event-search" || !s.eventSearch) return
         this.pending.delete(message.id)
-        return this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) }, ...(message.accounts ? { eventAccounts: message.accounts } : {}) })
+        this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) }, ...(message.accounts ? { eventAccounts: message.accounts } : {}) })
+        return this.invites.readAgain()
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message
