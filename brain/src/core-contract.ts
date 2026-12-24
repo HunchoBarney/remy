@@ -599,8 +599,8 @@ export type RunnerInbound =
 
 /** Brain → runner. */
 export type RunnerOutbound =
-  /** Answers `runner.hello`: its id, the commands it hasn't accepted, and the last report the brain has of each run it named. */
-  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; acked: Record<string, number> }
+  /** Answers `runner.hello`: its id, the commands it hasn't accepted, and the last report the brain has of each run it named. `live`: it reads `from` in `runner.live`. */
+  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; acked: Record<string, number>; live: true }
   | { type: "runner.command"; command: RunnerCommand }
   | { type: "runner.ack"; run: string; seq: number }
   /** Say `runner.hello` again: the brain isn't sure what is still going. */

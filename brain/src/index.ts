@@ -432,6 +432,8 @@ interface Seat { home: string; install?: string; timeZone: string }
 /** `work` names the request for jarvis-keys. A yes that goes on with a request keeps its name. */
 interface RunBudget { handoff: boolean; steps: number; work?: string }
 const SEND_HINTS = ["message", "send"];
+/** What the core calls an install that runs work. */
+const runnerOf = (node: string) => `dev_${node.slice(0, 16)}`;
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
 interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined>; retired?: boolean; busy?: "press" | "send" }
 interface ProposalCheck { target: Run | SendApproval; proposal: MacProposal; wait?: Promise<StopAction | undefined> }
@@ -3118,6 +3120,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       await this.signedOut(ws);
     }
     this.endWork(node);
+    this.retired(node);
     const { [node]: _gone, ...kept } = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
     await this.ctx.storage.put(NODES_SEEN, kept);
     await this.ctx.storage.delete([toolsKey(node), pushKey(node)]);
@@ -4024,7 +4027,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           core: this.coreOn && Boolean(before.home && before.node) && capabilities.includes(CORE),
           coreAlerts: this.coreOn && Boolean(before.home && before.node) && capabilities.includes(CORE) && capabilities.includes(CORE_ALERTS),
           coreReminders: capabilities.includes(CORE_REMINDERS),
-          runner: this.coreOn && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
+          runner: this.coreOn && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? runnerOf(before.node) : undefined,
           github: device.kind === "mac" && capabilities.includes("github.v1"),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
@@ -4972,6 +4975,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   async runnerDropped(runner: string): Promise<void> { this.runnerLeft(runner); }
+
+  /** An install of his is out of his home for good, so nothing more comes of what it was working on. */
+  private retired(node: string): void {
+    if (!this.wiped && this.coreOn) this.core().runners.removed(runnerOf(node));
+  }
 
   /** Where each gated runner's work is going on: the first place its own run names, which it can't change after that. */
   private runnerPlaces(): Record<string, RunnerPlace> { return this.ctx.storage.kv.get<Record<string, RunnerPlace>>(RUNNER_PLACES) ?? {}; }
@@ -6364,6 +6372,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         }
         await this.invalidateGoogleScans(message.device);
         this.endWork(message.device);
+        this.retired(message.device);
         const { [message.device]: _removed, ...kept } = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
         await this.ctx.storage.put(NODES_SEEN, kept);
         await this.ctx.storage.delete([toolsKey(message.device), pushKey(message.device)]);

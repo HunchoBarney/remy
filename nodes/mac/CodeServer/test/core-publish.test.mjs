@@ -43,7 +43,7 @@ const asking = (root = folder()) => {
     journal.add("request", { title: "Publish?", yes: "Publish", details: [{ label: "Changes", value: "Not tested" }] });
     journal.save({ started: true, publish: { state: "asked", seq: 2, offer: { commit: "a" }, mark: "a", tests: "Not tested" } });
   }
-  const run = { root, calls: [], sent: [], at: { threadId: "task", active: false, queued: false, sent: false, agents: false, branch: "b", base: "main", outcome: "completed" } };
+  const run = { root, calls: [], sent: [], live: true, at: { threadId: "task", active: false, queued: false, sent: false, agents: false, branch: "b", base: "main", outcome: "completed" } };
   run.changes = { mark: "a", tests: "Not tested", files: 1, additions: 1, deletions: 0 };
   run.host = {
     idle() {}, log() {}, parallel: 1, look: () => ({ ...run.at }), had: () => false,
@@ -57,7 +57,7 @@ const asking = (root = folder()) => {
   run.core = new CoreRuns({ root, host: run.host, send: (text) => run.sent.push(JSON.parse(text)) });
   run.connect = (publish = true) => run.core.connect("Mac", [], publish);
   run.ready = async (...commands) => {
-    run.core.receive(JSON.stringify({ type: "runner.ready", runner: "m", acked: { [RUN]: 2 }, commands }), false);
+    run.core.receive(JSON.stringify({ type: "runner.ready", runner: "m", acked: { [RUN]: 2 }, commands, live: run.live }), false);
     await tick();
   };
   run.gets = async (one) => {
@@ -511,8 +511,8 @@ const writing = async (root) => {
   await run.ready();
   Object.assign(run.at, { active: true, sent: true });
   run.core.launched("task");
-  run.write = (id, text) => run.core.heard("task", "turn.delta", { turnId: "one", id, text });
-  run.live = () => run.sent.filter(({ type }) => type === "runner.live").map(({ from, text }) => [from, text]);
+  run.write = (id, text, turnId = "one") => run.core.heard("task", "turn.delta", { turnId, id, text });
+  run.shown = () => run.sent.filter(({ type }) => type === "runner.live").map(({ from, text }) => [from, text]);
   run.texts = () => run.told("text").map(({ text }) => text);
   return run;
 };
@@ -521,35 +521,35 @@ const pause = () => new Promise((done) => setTimeout(done, 400));
 test("the Brain gets a message while it is written, a few words at once and each saying where it belongs", async () => {
   const run = await writing();
   for (const word of ["It’s ", "in ", "the "]) run.write("m1", word);
-  assert.deepEqual(run.live(), []);
+  assert.deepEqual(run.shown(), []);
   await pause();
-  assert.deepEqual(run.live(), [[0, "It’s in the "]]);
+  assert.deepEqual(run.shown(), [[0, "It’s in the "]]);
   run.write("m1", "login");
   await pause();
-  assert.deepEqual(run.live().slice(1), [[12, "login"]]);
+  assert.deepEqual(run.shown().slice(1), [[12, "login"]]);
 
   run.core.disconnect();
   run.write("m1", " form");
   await pause();
-  assert.equal(run.live().length, 2, "nothing goes out while the link is gone");
+  assert.equal(run.shown().length, 2, "nothing goes out while the link is gone");
   run.connect();
   await run.ready();
-  assert.deepEqual(run.live().slice(2), [[0, "It’s in the login form"]], "after that the Brain gets all of it");
+  assert.deepEqual(run.shown().slice(2), [[0, "It’s in the login form"]], "after that the Brain gets all of it");
 
   run.core.spoke("task", "m1", "It’s in the login form.");
   run.write("m1", ".");
   await pause();
-  assert.equal(run.live().length, 3, "a finished one is told whole, and only once");
+  assert.equal(run.shown().length, 3, "a finished one is told whole, and only once");
   run.write("m2", "Never");
   await pause();
   run.core.spoke("task", "m2", "");
-  assert.deepEqual(run.live().slice(3), [[0, "Never"], [0, ""]], "one that Codex takes back goes");
+  assert.deepEqual(run.shown().slice(3), [[0, "Never"], [0, ""]], "one that Codex takes back goes");
   assert.deepEqual(run.texts(), ["It’s in the login form."]);
 
   const long = `${"a".repeat(15_999)}😀${"b".repeat(60_000)}`;
   run.write("m3", long);
   await pause();
-  const parts = run.live().slice(5);
+  const parts = run.shown().slice(5);
   assert.ok(parts.every(([, text]) => text.length <= 16_000 && text.isWellFormed()));
   assert.equal(parts.map(([, text]) => text).join(""), long.slice(0, 64_000));
   assert.deepEqual(parts.map(([from]) => from), parts.map((_, at) => parts.slice(0, at).reduce((sum, [, text]) => sum + text.length, 0)));
@@ -564,19 +564,18 @@ test("only what the agent says to him is shown while it is written, never a file
   heard("turn.correction", { id: "m1", text: secret });
   run.write("m1", "Done");
   await pause();
-  assert.deepEqual(run.live(), [[0, "Done"]]);
+  assert.deepEqual(run.shown(), [[0, "Done"]]);
   assert.doesNotMatch(JSON.stringify([run.sent, run.saved()]), /SECRET/);
 });
 
 test("what the agent had written of a message stays, whatever ends it", async () => {
   const finished = (outcome) => (run) => run.core.heard("task", "turn.finished", { turnId: "one", outcome });
-  const ways = { "his Stop": (run) => run.gets(stop), "a Stop of its turn": finished("stopped"), "Codex dying": finished("crashed"), "a failure": finished("failed") };
+  const ways = { "his Stop": (run) => run.gets(stop), "a Stop of its turn": finished("stopped"), "a failure": finished("failed") };
   for (const [what, end] of Object.entries(ways)) {
     const run = await writing();
     run.write("m1", "It’s in the ");
     run.write("m2", " ");
     await end(run);
-    run.core.spoke("task", "m1", "It’s in the login");
     await tick();
     assert.deepEqual(run.texts(), ["It’s in the "], what);
     assert.equal(run.saved().writing, undefined, what);
@@ -590,4 +589,65 @@ test("what the agent had written of a message stays, whatever ends it", async ()
   const next = await writing(killed.root);
   assert.deepEqual(next.texts(), ["It’s in the "], "and the next helper tells it when this one is killed");
   assert.equal((await writing(killed.root)).texts().length, 1);
+});
+
+test("a message whose turn lost the engine is told whole once the task takes that turn up again", async () => {
+  const lost = async () => {
+    const run = await writing();
+    run.write("m1", "It’s in the ");
+    await pause();
+    run.core.heard("task", "turn.finished", { turnId: "one", outcome: "crashed" });
+    assert.deepEqual(run.texts(), []);
+    assert.equal(run.saved().writing.length, 1);
+    return run;
+  };
+  const same = await lost();
+  same.core.launched("task", true);
+  same.write("m1", "It’s in the login", "two");
+  await pause();
+  same.write("m1", " form", "two");
+  await pause();
+  assert.deepEqual(same.shown().slice(1), [[0, "It’s in the login"], [17, " form"]]);
+  same.core.spoke("task", "m1", "It’s in the login form.");
+  await same.finish();
+  assert.deepEqual(same.texts(), ["It’s in the login form."]);
+
+  const killed = await lost();
+  killed.core.shut();
+  const next = asking(killed.root);
+  await next.ready();
+  next.core.launched("task", true);
+  next.core.spoke("task", "m1", "It’s in the login form.");
+  assert.deepEqual(next.told("text").map(({ text }) => text), ["It’s in the login form."], "also by the next helper");
+
+  const other = await lost();
+  other.core.launched("task");
+  other.write("m2", "Again", "two");
+  other.core.spoke("task", "m2", "Again.");
+  assert.deepEqual(other.texts(), ["It’s in the ", "Again."], "and what there was of it comes before what the next turn says");
+
+  const ends = await lost();
+  await ends.gets(stop);
+  assert.deepEqual(ends.texts(), ["It’s in the "]);
+});
+
+test("one message that ends after the next has begun doesn't hold up what is shown of that", async () => {
+  const run = await writing();
+  run.write("m1", "One");
+  run.write("m2", "Two");
+  await pause();
+  run.core.spoke("task", "m1", "One.");
+  run.write("m2", " more");
+  await pause();
+  assert.deepEqual(run.shown(), [[0, "Two"], [0, "Two more"]]);
+});
+
+test("a Brain that can't put live words in their place gets only the finished message", async () => {
+  const run = await writing();
+  run.live = undefined;
+  await run.ready();
+  run.write("m1", "It’s in the ");
+  await pause();
+  run.core.spoke("task", "m1", "It’s in the login form.");
+  assert.deepEqual([run.shown(), run.texts()], [[], ["It’s in the login form."]]);
 });

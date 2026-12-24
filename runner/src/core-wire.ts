@@ -70,7 +70,7 @@ export class CoreWire {
       if (!made) up.push({ type: "runner.accept", command: command.command, error });
       return made ? [made] : [];
     };
-    if (message.type === "runner.ready") down.push({ type: "welcome", protocol: 1, seen: { ...this.unlisted, ...message.acked }, commands: message.commands.flatMap(take) });
+    if (message.type === "runner.ready") down.push({ type: "welcome", protocol: 1, seen: { ...this.unlisted, ...message.acked }, commands: message.commands.flatMap(take), ...(message.live === true && { live: true as const }) });
     else if (message.type === "runner.command") down.push(...take(message.command));
     else if (message.type === "runner.ack") down.push({ type: "seen", runId: message.run, seq: message.seq });
     else if (message.type === "runner.ask") down.push({ type: "again" });

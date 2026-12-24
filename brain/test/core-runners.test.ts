@@ -1682,12 +1682,20 @@ test("a Brain that restarts shows a message again once the Mac says all of it", 
 });
 
 test("what a run had written stays when its Mac is removed or no longer has it", () => {
-  for (const gone of [(it: Pair) => it.core.runners.removed(MAC), (it: Pair) => { it.drop(); it.mac.runs.clear(); it.connect(); it.run(); }]) {
+  const back = (it: Pair) => { it.connect(); it.run(); };
+  const ways: Record<string, (it: Pair, run: string) => void> = {
+    "removed": (it) => it.core.runners.removed(MAC),
+    "it no longer has it": (it) => { it.drop(); it.mac.runs.clear(); back(it); },
+    "removed once it was offline for long": (it) => { it.drop(); it.restart(); it.core.runners.removed(MAC); },
+    "removed after it was back": (it, run) => { it.drop(); back(it); it.mac.report(run, { type: "message", text: "Done." }); it.run(); it.drop(); it.restart(); it.core.runners.removed(MAC); },
+  };
+  for (const [what, gone] of Object.entries(ways)) {
     const it = online();
     const { thread, run } = start(it);
     live(it, run, 0, "It’s in the login");
-    gone(it);
-    assert.equal(it.object("run", run).state, "failed");
-    assert.deepEqual(it.log(thread).slice(-2).map((body) => (body.type === "message" ? body.text : body.type)), ["It’s in the login", "run"]);
+    gone(it, run);
+    assert.equal(it.object("run", run).state, "failed", what);
+    assert.deepEqual(it.log(thread).slice(-2).map((body) => (body.type === "message" ? body.text : body.type)), [what === "removed after it was back" ? "Done." : "It’s in the login", "run"], what);
+    assert.equal(it.core.store.body(`${run}:words`), "", what);
   }
 });

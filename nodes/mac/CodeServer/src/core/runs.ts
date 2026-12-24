@@ -205,6 +205,8 @@ export class CoreRuns {
   private linked = false;
   /** The Brain has answered hello, so reports may go. */
   private welcomed = false;
+  /** The Brain puts live words where they belong. An older one would add all of a message each time it is sent again. */
+  private places = false;
   /** The Brain has said once which runs he stopped. */
   private ready = false;
   private closing = false;
@@ -230,10 +232,8 @@ export class CoreRuns {
       const run = this.add(journal);
       run.fresh = true;
       run.recheck = true;
-      if (journal.ended) continue;
-      this.guard(() => run.writing.keep());
       // The engine asks again if it still needs to know. What he is asked to publish is on disk whole, so that stays.
-      this.close(run);
+      if (!journal.ended) this.close(run);
     }
   }
 
@@ -323,6 +323,7 @@ export class CoreRuns {
         const stops = commands.filter(({ method }) => method === "run.stop");
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
         this.welcomed = true;
+        this.places = message.live === true;
         // An earlier helper may have gone right after their end.
         if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) void (run.journal.saved.stale ? this.recount(run) : this.settle(run));
         this.ready = true;
@@ -482,7 +483,7 @@ export class CoreRuns {
 
   private add(journal: Journal): Run {
     const { runId, saved } = journal;
-    const writing = new Writing(journal, (part) => this.welcomed && this.send({ type: "runner.live", run: runId, ...part }), (work) => this.guard(work));
+    const writing = new Writing(journal, (part) => this.welcomed && this.places && this.send({ type: "runner.live", run: runId, ...part }), (work) => this.guard(work));
     const run: Run = { journal, work: saved.merge?.work ?? saved.spec?.workspace ?? runId, fresh: false, writing, asked: new Map() };
     this.runs.set(runId, run);
     this.sent.set(runId, saved.seen);
@@ -1185,14 +1186,15 @@ export class CoreRuns {
     }
   }
 
-  /** The engine has its message, so the place it works in is settled. */
-  launched(threadId: string) {
+  /** The engine has its message, so the place it works in is settled. `same` when that is the message of a turn that lost the engine. */
+  launched(threadId: string, same = false) {
     const run = this.at(threadId);
     const at = run && this.look(run);
     if (!run || !at) return;
     this.guard(() => {
       if (this.app !== undefined && run.journal.saved.app !== this.app) run.journal.save({ app: this.app });
-      if (run.journal.saved.state !== "queued") return;
+      if (!same) run.writing.keep();
+      if (run.journal.saved.state !== "queued") return this.report(run);
       run.journal.save({ spec: { ...run.journal.saved.spec!, branch: at.branch, base: at.base } });
       run.journal.add("state", { state: "queued" });
       run.journal.add("state", { state: "running" });
@@ -1270,7 +1272,7 @@ export class CoreRuns {
           run.journal.add("waiting", waitsFor(Number(params.position), params.why));
           return this.report(run);
         case "turn.delta":
-          return run.writing.add(String(params.id), String(params.text));
+          return run.writing.add(String(params.id), String(params.text), String(params.turnId));
         case "turn.step":
           this.told(run);
           if (run.journal.told.has(params.id)) return;
@@ -1285,8 +1287,8 @@ export class CoreRuns {
         }
         case "turn.finished": {
           const { outcome } = params;
-          run.writing.keep();
-          this.report(run);
+          // The engine may still be at work on it, and then the task takes that up again.
+          if (outcome !== "crashed") run.writing.keep();
           if (outcome === "completed") this.told(run, true);
           else if (run.journal.saved.cut && outcome !== "crashed" && !this.closing) run.journal.save({ cut: false });
           return this.close(run);

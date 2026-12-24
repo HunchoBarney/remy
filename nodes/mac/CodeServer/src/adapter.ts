@@ -1379,7 +1379,7 @@ export class Adapter {
     this.slots.hold(turn);
     return () => {
       this.emit("turn.thread", { turnId: turn.turnId, threadId });
-      this.follow(turn);
+      this.follow(turn, true);
     };
   }
 
@@ -1523,7 +1523,7 @@ export class Adapter {
   }
 
   /** Streams the thread into the turn until the turn finishes. */
-  private follow(turn: Turn) {
+  private follow(turn: Turn, same = false) {
     const connection = this.connection;
     if (!connection) return turn.finish("crashed");
     const { client } = connection;
@@ -1542,7 +1542,7 @@ export class Adapter {
       },
     );
     this.unsubscribe.set(turn.turnId, cancel);
-    this.core?.launched(turn.threadId);
+    this.core?.launched(turn.threadId, same);
     void turn.finished.then(async () => {
       // Agents it started can go on after it.
       await this.children?.settled(turn.threadId);

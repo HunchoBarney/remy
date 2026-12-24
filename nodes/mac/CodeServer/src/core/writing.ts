@@ -18,7 +18,7 @@ export interface Unfinished {
  * times a second. Only what the agent says to him comes here, never a file, a diff or what a command printed.
  */
 export class Writing {
-  private readonly parts: Map<string, string>;
+  private readonly parts: Map<string, { readonly text: string; readonly turn?: string }>;
   private readonly journal: Journal;
   /** Each part says where in the message it begins, so one that comes again changes nothing. */
   private readonly send: (part: { readonly from: number; readonly text: string }) => void;
@@ -30,18 +30,20 @@ export class Writing {
     this.journal = journal;
     this.send = send;
     this.guard = guard;
-    this.parts = new Map(journal.saved.writing?.map(({ id, text }) => [id, text]));
+    this.parts = new Map(journal.saved.writing?.map(({ id, text }) => [id, { text }]));
   }
 
   private get left(): readonly Unfinished[] {
-    return [...this.parts].map(([id, text]) => ({ id, text }));
+    return [...this.parts].map(([id, { text }]) => ({ id, text }));
   }
 
-  /** There is more of one. */
-  add(id: string, text: string) {
+  /** There is more of one. A turn that takes up where another lost the engine tells it from its start. */
+  add(id: string, text: string, turn: string) {
     // A finished one is told whole, before its last words come here.
     if (this.journal.told.has(id)) return;
-    this.parts.set(id, (this.parts.get(id) ?? "") + text);
+    const had = this.parts.get(id);
+    if (had && had.turn !== turn) this.shown = undefined;
+    this.parts.set(id, { text: (had?.turn === turn ? had.text : "") + text, turn });
     this.timer ??= setTimeout(() => {
       this.timer = undefined;
       this.show();
@@ -76,14 +78,18 @@ export class Writing {
   /** It is finished. One that ends without any words is taken back. */
   finish(id: string, text: string) {
     this.parts.delete(id);
-    if (this.shown?.id !== id) return;
+    const { shown } = this;
+    // Any message that is told ends what was shown, so one that is still being written goes out from its start.
     this.shown = undefined;
-    if (text.trim() === "") this.send({ from: 0, text: "" });
+    if (shown?.id === id && text.trim() === "") this.send({ from: 0, text: "" });
   }
 
-  /** Nothing more comes. Whatever ended it, he keeps what the agent had written by then. */
+  /** Nothing more comes of them. Whatever ended them, he keeps what the agent had written by then. */
   keep() {
-    for (const { id, text } of this.left) if (text.trim() !== "" && !this.journal.told.has(id)) this.journal.add("text", { id, text });
+    for (const { id, text } of this.left) {
+      const part = `${id}:part`;
+      if (text.trim() !== "" && !this.journal.told.has(id) && !this.journal.told.has(part)) this.journal.add("text", { id: part, text });
+    }
     this.parts.clear();
     this.shown = undefined;
     clearTimeout(this.timer);

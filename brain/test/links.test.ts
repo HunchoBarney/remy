@@ -473,6 +473,7 @@ function home(env: Record<string, unknown> = {}) {
         for (const [k, v] of typeof key === "string" ? [[key, value]] : Object.entries(key)) stored.set(k as string, structuredClone(v));
       },
       delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
+      transactionSync: <T>(change: () => T) => change(),
       setAlarm: async () => {},
       getAlarm: async () => null,
     },
@@ -589,6 +590,28 @@ test("device.remove takes another device out and closes it, and its push registr
   assert.deepEqual(last(mac, "devices"), { type: "devices", id: "r1", devices: [{ id: MAC, kind: "mac", name: "Mac", linked_at: 1, online: true, this: true }] });
   await tell(mac, { type: "device.remove", id: "r2", device: PC });
   assert.deepEqual(last(mac, "error"), { type: "error", id: "r2", error: "not_found" });
+});
+
+test("work on a computer ends when that leaves his home, and what it had written stays", async () => {
+  for (const way of ["removed", "signed out"]) {
+    const { instance, tell, connect } = home({ CORE: "on" });
+    const mac = await connect(MAC, { kind: "mac", name: "Mac" });
+    const pc = await connect(PC, { kind: "windows", name: "PC" });
+    for (const ws of [mac, pc]) await tell(ws, { type: "hello", tools: [], time_zone: "UTC", device: { kind: ws === mac ? "mac" : "windows", name: "PC" }, capabilities: ["core.v1", "runner.v1"] });
+    await tell(pc, { type: "runner.hello", name: "PC", engines: ["codex"], parallel: 1, folders: [], runs: [] });
+    const { runner } = last(pc, "runner.ready") as { runner: string };
+    await tell(mac, { type: "core.change", id: "go", key: "press-0001", command: { op: "thread.create", text: "Fix it", runner } });
+    const { run } = (last(pc, "runner.command") as { command: { run: string } }).command;
+    await tell(pc, { type: "runner.report", run, seq: 1, reports: [{ type: "state", state: "running" }] });
+    await tell(pc, { type: "runner.live", run, from: 0, text: "It is in the login" });
+    if (way === "removed") await tell(mac, { type: "device.remove", id: "r1", device: PC });
+    else await instance.installSignedOut(PC);
+    const { store } = (instance as any).core();
+    const { state, thread } = store.need("run", run);
+    assert.equal(state, "failed", way);
+    assert.equal(store.get("runner", runner), undefined, way);
+    assert.deepEqual(store.events(thread, { limit: 9 }).events.flatMap(({ body }: any) => (body.type === "message" ? [body.text] : [])), ["Fix it", "It is in the login"], way);
+  }
 });
 
 test("a signed-out install is retired at the home's door: an upgrade the Worker already let through is refused", async () => {

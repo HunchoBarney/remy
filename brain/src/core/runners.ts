@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
-import { ACTIVE, BRAIN_RUNNER, isActive, type Work } from "./work.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, type Work, wordsOf } from "./work.ts";
 
 export const RUNNER = "runner.v1";
 /** How deep runs may start runs: a lead, its helpers and theirs. */
@@ -160,12 +160,12 @@ export class Runners {
     });
     const orders = store.orders(runner);
     this.sent.set(runner, orders.at(-1)?.n ?? 0);
-    devices.send(runner, { type: "runner.ready", runner, commands: orders.map(({ command }) => command), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])) });
+    devices.send(runner, { type: "runner.ready", runner, commands: orders.map(({ command }) => command), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
   }
 
   /** Nothing more comes of a run, so he keeps what it had written of its last message. */
   private lost(work: Work, run: Run, state: "failed" | "stopped", why: { reason?: string }): void {
-    const words = this.hub.unfinished(run.id);
+    const words = this.hub.unfinished(run.id) ?? (run.lost && this.hub.store.body(wordsOf(run.id)));
     if (words) work.say(run.thread, words, "agent", run);
     work.moveRun(run.id, state, why);
   }
@@ -180,7 +180,10 @@ export class Runners {
     if (!known?.online) return;
     this.hub.change((work) => {
       store.set("runner", known, { online: false, seen_at: store.now });
-      for (const run of work.activeRuns()) if (run.runner === runner && run.sent && !run.lost) store.set("run", run, { lost: true });
+      for (const run of work.activeRuns()) if (run.runner === runner && run.sent && !run.lost) {
+        store.setBody(wordsOf(run.id), this.hub.unfinished(run.id) ?? "");
+        store.set("run", run, { lost: true });
+      }
     });
   }
 
