@@ -151,8 +151,8 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   useLayoutEffect(() => { if (following.current) latest(); else setBelow(true) }, [entries, thread?.state, thread?.step, pane])
   const atEnd = () => { const el = log.current; return Boolean(el?.clientHeight) && el!.scrollHeight - el!.scrollTop - el!.clientHeight < 40 }
   const gone = !thread
-  // A taller window can show the end without a scroll.
-  useLayoutEffect(() => log.current ? onResize(log.current, () => { if (atEnd()) { following.current = true; setBelow(false) } }) : undefined, [gone])
+  // At its end it stays there when the offline notice makes it shorter. A taller window can show the end without a scroll.
+  useLayoutEffect(() => log.current ? onResize(log.current, () => { if (following.current || atEnd()) latest() }) : undefined, [gone])
   if (gone) return <div className="grid h-full place-items-center text-body text-muted-foreground"><span>This chat is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "home", page: "new" })}>New chat</Button></span></div>
 
   const agent = agentOf(work, thread.agent)

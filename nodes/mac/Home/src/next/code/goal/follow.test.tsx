@@ -47,3 +47,14 @@ it("stays where he was reading while another area hides it", async () => {
   expect(host.textContent).toContain("Latest")
   await end()
 })
+
+it("keeps the newest line in sight when the offline notice makes it shorter, but not if he scrolled up", async () => {
+  const { box, scroll, resize, end } = await talk()
+  await scroll(300)
+  await resize(450)
+  expect(box.scrollTop).toBe(800)
+  await scroll(100)
+  await resize(400)
+  expect(box.scrollTop).toBe(100)
+  await end()
+})

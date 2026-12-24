@@ -124,3 +124,21 @@ it("shows no time for a question he has answered, only for his answer", async ()
   ])
   expect([...el.querySelectorAll("[role=log] time")].map((one) => one.textContent)).toEqual(["9:00 AM", "1:00 PM"])
 })
+
+it("keeps the newest line in sight when the offline notice makes it shorter, but not if he scrolled up", async () => {
+  const resized = new Map<Element, () => void>()
+  vi.stubGlobal("ResizeObserver", class { constructor(private then: () => void) {} observe(el: Element) { resized.set(el, this.then) } unobserve() {} disconnect() {} })
+  const el = await show([{ id: "a", at: AT, kind: "you", text: "Fix the login" }])
+  vi.unstubAllGlobals()
+  const log = el.querySelector<HTMLElement>("[role=log]")!
+  let height = 500
+  Object.defineProperties(log, { scrollHeight: { get: () => 800 }, clientHeight: { get: () => height } })
+  const scroll = (top: number) => act(async () => { log.scrollTop = top; log.dispatchEvent(new Event("scroll")) })
+  const resize = (to: number) => act(async () => { height = to; resized.get(log)!() })
+  await scroll(300)
+  await resize(450)
+  expect(log.scrollTop).toBe(800)
+  await scroll(100)
+  await resize(400)
+  expect(log.scrollTop).toBe(100)
+})
