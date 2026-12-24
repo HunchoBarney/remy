@@ -17,6 +17,7 @@ import { candidates, Suggestions } from "../src/suggest.ts";
 import { type CalEvent, Undos } from "../src/calendar.ts";
 import { Transcript } from "../src/transcript.ts";
 import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
+import { GoogleEvents } from "./google-events.ts";
 import { memorySql } from "./sqlite.ts";
 
 /** A model input sent inside untrusted(), without its tags. */
@@ -7993,4 +7994,77 @@ test("Forget says the long-term copy is still being removed only when Supermemor
     const replies = ["one", "all"].map((id) => sent.find((reply) => reply.id === id))
     assert.deepEqual(replies.map((reply) => [reply?.forgotten, reply?.pending]), key ? [[1, true], [0, true]] : [[1, undefined], [0, undefined]])
   }
+});
+
+/** A home on the shared core whose main Google calendar is `google`. */
+async function editing(t: TestContext, { selected = "ca-cal", other, node = "first" }: { selected?: string; other?: string; node?: string } = {}) {
+  const google = new GoogleEvents("me@example.test", "America/Los_Angeles");
+  const at = (hours: number) => ({ dateTime: new Date(Math.floor(Date.now() / HOUR) * HOUR + hours * HOUR).toISOString().replace(".000Z", "Z"), timeZone: "America/Los_Angeles" });
+  google.add({ id: "board", summary: "Board prep", start: at(24), end: at(25), attendees: [{ email: "me@example.test", responseStatus: "accepted" }, { email: "ana@example.test", displayName: "Ana", responseStatus: "tentative" }] });
+  const provider = homeReadProvider(async (tool, args) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "me@example.test", primary: true, accessRole: "owner" }] });
+    try { return done(google.run(tool, args)); } catch (error) { return Response.json({ error: { message: (error as Error).message } }, { status: (error as { status: number }).status }); }
+  }, selected, other);
+  t.after(provider.restore);
+  const window = home({ COMPOSIO_API_KEY: "fixture", CORE: "on" });
+  window.ws.serializeAttachment({ home: "owner", node, conn: node });
+  await window.say({ type: "hello", device: "mac", tools: [], time_zone: "America/Los_Angeles", capabilities: node === "old" ? [] : ["core.v1"] });
+  await window.say({ type: "calendar.get", id: "calendar", from: Date.now(), to: Date.now() + 30 * DAY });
+  const events = window.sent.find((frame) => frame.id === "calendar").events as CalEvent[];
+  const ask = async (message: Record<string, unknown>) => { const id = crypto.randomUUID(); await window.say({ id, ...message }); return window.sent.find((frame) => frame.id === id); };
+  const { id: event, calendar } = events[0];
+  const open = async () => (await ask({ type: "event.open", calendar, event })).details;
+  const was = async () => { const { title, start, end, guests, rule } = await open(); return { title, start, end, guests: guests.map(({ email }: any) => email), ...(rule ? { rule } : {}) }; };
+  const did = async () => (await ask({ type: "did.get" })).items.map((row: any) => [row.text, row.state]);
+  return { ...window, google, event, calendar, ask, open, was, did };
+}
+
+test("he opens an event, saves a guest and is told what was done, and the calendar comes back read again", async (t) => {
+  const { sent, google, event, calendar, ask, open, was, did } = await editing(t);
+  assert.equal(sent.find((frame) => frame.type === "features").types.includes("event.edit"), true);
+  const { guests, can } = await open();
+  assert.deepEqual([can, guests.map(({ name, status }: any) => [name, status])], ["change", [["me@example.test", "yes"], ["Ana", "maybe"]]]);
+  const reply = await ask({ type: "event.save", calendar, event, press: "press-one", scope: "one", tell: true, was: await was(), change: { add: [{ email: "bo@example.test", name: "Bo" }] } });
+  assert.deepEqual([reply.type, reply.event, reply.said, reply.half], ["event.saved", event, 'Updated "Board prep"', undefined]);
+  assert.deepEqual(google.emails.map(({ to, kind }) => [to, kind]), [["bo@example.test", "invite"], ["ana@example.test", "update"]]);
+  assert.deepEqual(sent.findLast((frame) => frame.type === "calendar").events[0].attendees.map(({ name, status }: any) => [name, status]), [["me@example.test", "yes"], ["Ana", "maybe"], ["Bo", "pending"]]);
+  assert.deepEqual(await did(), [["Updated “Board prep”", "done"]]);
+  const gone = await ask({ type: "event.delete", calendar, event, press: "press-two", scope: "one", tell: false, was: await was() });
+  assert.equal(gone.type, "event.saved");
+  assert.deepEqual([google.emails.length, sent.findLast((frame) => frame.type === "calendar").events], [2, []]);
+});
+
+test("a new event whose answer never came is told as unsure, and saving it again adds no second one", async (t) => {
+  const { google, calendar, ask, did } = await editing(t);
+  const start = Math.floor(Date.now() / HOUR) * HOUR + 48 * HOUR;
+  const save = () => ask({ type: "event.save", calendar, press: "one-new-event", scope: "one", tell: true, change: { title: "Dinner", start, end: start + HOUR, add: [{ email: "ana@example.test" }], repeat: { every: "week" } } });
+  google.next.push("lost");
+  const lost = await save();
+  assert.deepEqual([lost.type, lost.error], ["error", "Couldn't confirm that with Google Calendar. Check the event before you save it again."]);
+  assert.deepEqual(await did(), [["Tried to add “Dinner”, but couldn't confirm it", "unconfirmed"]]);
+  google.next.push("land-lost");
+  assert.equal((await save()).type, "event.saved", "the read after it shows it landed");
+  assert.deepEqual((await did()).map(([, state]: string[]) => state), ["done"], "the try that worked takes the place of the one that didn't");
+  assert.equal((await save()).type, "event.saved");
+  assert.equal([...google.rows.values()].filter(({ summary }) => summary === "Dinner").length, 1);
+  assert.equal(google.emails.length, 1);
+});
+
+test("an event on another account or calendar, one that changed, and an old window change nothing", async (t) => {
+  const home = await editing(t);
+  const { google, event, calendar, ask, was } = home;
+  const shown = await was(), save = { type: "event.save", calendar, event, press: "press-one", scope: "one", tell: true, was: shown, change: { title: "Mine" } };
+  const other = "0".repeat(64);
+  for (const [change, error] of [
+    [{ calendar: calendar.replace(/[0-9a-f]{64}/, other) }, /account it uses/], [{ event: event.replace(/[0-9a-f]{64}/, other) }, /isn't on that calendar/], [{ calendar: "remy" }, /account it uses/],
+    [{ was: { ...shown, title: "Older" } }, /has changed since/], [{ was: undefined }, /Refresh/], [{ tell: undefined }, /whether to tell/], [{ change: { add: [{ email: "ana" }] } }, /isn't an email/],
+  ] as const) assert.match((await ask({ ...save, ...change })).error, error);
+  google.down = true;
+  assert.match((await ask({ ...save })).error, /nothing was saved/);
+  assert.deepEqual([google.writes, await home.did()], [[], []]);
+  const old = await editing(t, { node: "old" });
+  assert.equal(old.sent.find((frame) => frame.type === "features").types.includes("event.edit"), false);
+  assert.match((await old.ask({ type: "event.open", calendar: old.calendar, event: old.event })).error, /isn't on/);
 });

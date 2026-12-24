@@ -14,6 +14,7 @@ import { AgendaView } from "@/components/agenda-view"
 import { YearView } from "@/components/year-view"
 import { MiniCalendar } from "@/components/mini-calendar"
 import { EventDraft, QuickEvent } from "@/components/quick-event"
+import { EventDeleter, EventEditor } from "@/components/event-edit"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import { askDay, useAskedDay } from "@/lib/show-day"
@@ -22,6 +23,7 @@ import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
 import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
+import { type EventWords, fieldsOf, isShared, takesGuests, wordsPlace } from "@/lib/event-edit"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
 import { useWords } from "@/hooks/use-words"
@@ -155,8 +157,22 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
       travel: e.travel,
     }))
   }, [events, calendars])
+  // The Google event he is changing or deleting in a window of its own
+  const [open, setOpen] = useState<{ event: CalEvent; deleting?: true }>()
+  const closeOf = (id: string) => () => setOpen((now) => now?.event.id === id ? undefined : now)
+  const inWindow = (id?: string) => takesGuests(calendars.find((c) => c.id === id), state.features)
+  const edit = (id: string) => {
+    const event = byId.get(id)
+    return event && inWindow(event.calendar) ? () => setOpen({ event }) : undefined
+  }
+  const more = (e: { id: string; calendarId?: string }) => inWindow(e.calendarId ?? fallback) ? () => {
+    const event = drawnEvent(e as DetailedCalendarEvent)
+    setTyped(undefined)
+    setDrawn({ id: e.id, home, event }, { id: e.id, event })
+  } : undefined
   const requestDelete = (id: string) => {
     const event = byId.get(id)
+    if (event && inWindow(event.calendar) && isShared(event)) return setOpen({ event, deleting: true })
     if (event) client.send({ type: "calendar.delete", event: eventDeletion(event) }, "calendar-edit")
   }
   /** Its cached guests, and his answer, go once its account needs signing in again, or has left. */
@@ -190,9 +206,17 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           setDrawn({ id: e.id, event, typing: here }, { id: e.id, event })
         }}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
-        onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
+        onEventUpdate={(e) => {
+          const was = byId.get(e.id)
+          if (!was) return
+          if (!inWindow(was.calendar) || !isShared(was)) return client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit")
+          // Other people or other dates hang on it, so a drag only fills in the new time for him to save
+          const words = client.words.get<EventWords>(wordsPlace(was.id))
+          if (!words?.half) client.words.set(wordsPlace(was.id), { ...words, ...fieldsOf(e.start.getTime(), e.end.getTime(), e.isAllDay) })
+          setOpen({ event: was })
+        }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete, offline, guests, invite: signedIn, words: client.words }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline, guests, invite: signedIn, edit, more, words: client.words }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />
@@ -200,6 +224,9 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           </div>
         </HomeEventDetails.Provider>
       </CalendarProvider>
+      <Dialog open={!!open} onOpenChange={(next) => { if (!next) setOpen(undefined) }}>
+        {open && (open.deleting ? <EventDeleter key={open.event.id} event={open.event} close={closeOf(open.event.id)} /> : <EventEditor key={open.event.id} event={open.event} close={closeOf(open.event.id)} />)}
+      </Dialog>
       <Dialog open={!!waiting} onOpenChange={(open) => { if (!open) put() }}>
         {waiting && <EventDraft key={waiting.id} place="event:drawn:typed" drawn={waiting.event} close={put} />}
       </Dialog>

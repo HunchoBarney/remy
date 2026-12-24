@@ -334,6 +334,8 @@ interface CalendarEventDraftValue {
   updateEventDraft: (event: CalendarEvent) => void;
   /** Closes the event's details popover: `closeEventPopover` */
   closePopover: (eventId: string) => void;
+  /** Leaves the draft behind without saving what was typed into it */
+  discard: () => void;
 }
 
 /**
@@ -524,6 +526,7 @@ const NO_EVENT_DRAFT: CalendarEventDraftValue = {
   updateEvent: () => {},
   updateEventDraft: () => {},
   closePopover: () => {},
+  discard: () => {},
 };
 
 const CalendarEventDraftContext =
@@ -1976,13 +1979,17 @@ function CalendarStateProvider({
     [settleEventDraft],
   );
 
+  const discardEventDraft = React.useCallback(() => {
+    closeEventDraft();
+    setDraftOriginId(null);
+    setSelectedEventId(null);
+  }, [closeEventDraft]);
+
   /** Asks for the draft's title to be focused, and reports it as selected */
   const presentEventDraft = React.useCallback(
     (draft: CalendarEvent) => {
       if (takeDraft?.(draft)) {
-        closeEventDraft();
-        setDraftOriginId(null);
-        setSelectedEventId(null);
+        discardEventDraft();
         return;
       }
       setTitleFocusEventId(draft.id);
@@ -1995,7 +2002,7 @@ function CalendarStateProvider({
         ),
       );
     },
-    [takeDraft, closeEventDraft, onEventSelect, announce, hourCycle, locale, displayTimeZone],
+    [takeDraft, discardEventDraft, onEventSelect, announce, hourCycle, locale, displayTimeZone],
   );
 
   const startEventDraft = React.useCallback(
@@ -3376,6 +3383,7 @@ function CalendarStateProvider({
       updateEvent: editEvent,
       updateEventDraft,
       closePopover: closeEventPopover,
+      discard: discardEventDraft,
     }),
     [
       createdEvent,
@@ -3385,6 +3393,7 @@ function CalendarStateProvider({
       editEvent,
       updateEventDraft,
       closeEventPopover,
+      discardEventDraft,
     ],
   );
 

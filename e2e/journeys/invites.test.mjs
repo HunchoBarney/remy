@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, test } from "node:test"
+import { after, before, beforeEach, test } from "node:test"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -24,12 +24,15 @@ before(async () => {
   me.page.setDefaultTimeout(15_000)
   await me.sees("Design review", 30_000)
 })
+// The tests send more in a row than a person does, and the Brain takes 60 messages at once from a home, then one a second.
+beforeEach(() => rig.cloud.rested(rig.account))
 after(async () => { await me?.close(); await rig?.stop() })
 
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 const patches = () => rig.services.calls.filter(({ tool }) => tool === "GOOGLECALENDAR_PATCH_EVENT").map(({ args }) => args)
 const going = (within) => within.getByRole("radiogroup", { name: "Going?" })
-const says = async (within, answer) => { await going(within).getByRole("radio", { name: answer, exact: true, checked: true }).waitFor() }
+/** The card marks his choice before Google has it, so this waits for the answer to be in. */
+const says = async (within, answer) => { await within.locator("[aria-label='Going?']:not([aria-busy])").getByRole("radio", { name: answer, exact: true, checked: true }).waitFor() }
 const row = (title) => me.page.locator("[data-item]").filter({ hasText: title }).first()
 const needsYou = async () => {
   await me.go("Home")

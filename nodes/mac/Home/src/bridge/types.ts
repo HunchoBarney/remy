@@ -1,4 +1,5 @@
 import type { BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
+import type { EventAsk, EventDetails, EventSaved } from "../../../../../brain/src/event-contract"
 import type { MailAnswer, MailRequest } from "../../../../../brain/src/mail-contract"
 import type { MailFileIn, MailFileOut } from "@/lib/mail"
 import type { WhoopIn, WhoopOut } from "./whoop"
@@ -96,7 +97,7 @@ export interface CalendarSource { connection_key?: string; id: string; name: str
 /** Where an event's own calendar puts its place. */
 export interface Pin { lat: number; lon: number }
 export type Answer = "yes" | "no" | "maybe"
-export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; guest_list?: CalEvent["attendees"]; /** His answer to someone else's invite, only where Remy can change it. `series`: the event repeats. */ answer?: { status: Answer | "pending"; series?: string }; lat?: number; lon?: number; prep?: Related[] }
+export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; guest_list?: CalEvent["attendees"]; /** His answer to someone else's invite, only where Remy can change it. `series`: the event repeats. */ answer?: { status: Answer | "pending"; series?: string }; /** It is one date of a repeating event. */ repeats?: true; lat?: number; lon?: number; prep?: Related[] }
 /** One event a ⌘K search found, on any day, with its calendar's name and color. */
 export type FoundEvent = CalEvent & { calendar_name: string; color: string; connection_key: string }
 export interface TaskList { connection_key?: string; id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
@@ -204,6 +205,8 @@ export type BrainIn =
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | { type: "feed.found"; id: string; items: MailRow[]; failed?: true }
   | { type: "event.answered"; id?: string; event: string; answer: Answer; scope: "one" | "all"; series?: string; /** Google hasn't said that it landed. */ unconfirmed?: true; /** It was his answer already, so nothing was sent. */ kept?: true }
+  | { type: "event.opened"; id: string; event: string; details: EventDetails }
+  | EventSaved
   | { type: "calendar.found"; id: string; events: FoundEvent[]; accounts?: string[]; failed?: true }
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "errand"; id?: string; task: string } & Errand)
@@ -292,6 +295,7 @@ export type BrainOut =
   | { type: "task.help"; id: string; task: TaskRef; step?: boolean }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
+  | EventAsk
   | { type: "event.rsvp"; id: string; event: string; answer: Answer; /** With `event.answer` in features: this date or every one, and the event as he saw it. Anything else and the brain sends nothing. */ scope?: "one" | "all"; shown?: { title: string; start: number; end: number; all_day?: boolean; series?: string } }
   | { type: "weather.get"; id: string }
   | { type: "scan.status"; id: string }

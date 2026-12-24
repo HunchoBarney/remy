@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { GoogleEvents } from "../../brain/test/google-events.ts"
 import { ME, SLACK, makeMailbox, makeWorld } from "./life.mjs"
 
 const NAMES = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub", spotify: "Spotify", googledrive: "Google Drive", todoist: "Todoist", asana: "Asana", outlook: "Outlook", figma: "Figma", discord: "Discord" }
@@ -21,7 +22,10 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
   const boxes = new Map(kept?.boxes?.map(([name, all]) => [name, { all, inbox: all.filter((one) => one.labelIds.includes("INBOX")), spam: [] }]))
   /** Whose Gmail the next sign-in is for, and what is in it. */
   const signedIn = { email: ME.email, mailbox: undefined }
-  const state = { rows, calls, faults, world, outbox: kept?.outbox ?? [], /** Calendars shared with him, each with its events as Google lists them. */ calendars: [], brainURL: "", signedIn }
+  const state = { rows, calls, faults, world, outbox: kept?.outbox ?? [], /** Calendars shared with him, each with its events as Google lists them. */ calendars: [], /** His part in his own calendars: "owner" lets Remy change them. */ calendarRole: undefined, brainURL: "", signedIn }
+  /** The events he adds or changes with their guests and repeats live here, with who Google emailed. One of the world's moves in when it is first changed that way. */
+  const google = state.google = new GoogleEvents(ME.email)
+  for (const row of kept?.google ?? []) google.rows.set(row.id, row)
   let made = kept?.made ?? 0
 
   const persona = (text) => text.replaceAll("karan@example.com", ME.email).replaceAll("Karanvir", "Sam").replaceAll("Karan ", "Sam ")
@@ -80,6 +84,15 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
   /** Google lists an invite's organizer among its guests. */
   const invited = (event) => event.organizer?.self || !event.attendees?.length ? event : { ...event, attendees: [{ email: event.organizer.email, organizer: true, responseStatus: "accepted" }, ...event.attendees.filter(({ email }) => email !== event.organizer.email)] }
 
+  const calendarWorld = async (tool_slug, args) => (await (await world.fetch("https://x/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug, arguments: args }) })).json()).data
+  const worldRow = async (id) => {
+    const event = world.events.find((one) => one.id === id && one.status !== "cancelled")
+    if (!event) return undefined
+    const { items } = await calendarWorld("GOOGLECALENDAR_EVENTS_LIST", { timeMin: new Date(event.start).toISOString(), timeMax: new Date(event.end).toISOString(), maxResults: 250 })
+    const row = items.find((one) => one.id === id)
+    return row && invited(JSON.parse(persona(JSON.stringify(row))))
+  }
+
   const said = kept?.said ?? []
   const slackIn = (channel) => [...SLACK.filter(([, , , id]) => id === channel).map(([hours, who, , , text]) => ({ type: "message", user: "U0" + who.toUpperCase(), text, ts: ((now - hours * 3_600_000) / 1000).toFixed(6) })), ...said.filter((one) => one.channel === channel)].sort((a, b) => b.ts - a.ts)
 
@@ -105,14 +118,34 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
       const { data } = await reply.json()
       /** Google's search reads an event's place and people too; the eval world's reads only titles. */
       const found = (event) => !query || query.toLowerCase().split(/\s+/).every((word) => JSON.stringify([event.summary, event.location, event.organizer, event.attendees]).toLowerCase().includes(word))
-      return data?.items ? { ...data, items: data.items.map(invited).filter(found) } : data
+      if (!data?.items) return data
+      const added = args.pageToken ? [] : google.list({ ...args, query }).items
+      return { ...data, items: [...data.items.map(invited).filter(found), ...added].sort((a, b) => Date.parse(a.start.dateTime ?? a.start.date) - Date.parse(b.start.dateTime ?? b.start.date)) }
+    },
+    GOOGLECALENDAR_EVENTS_GET: async (args) => google.rows.has(args.event_id) ? google.run("GOOGLECALENDAR_EVENTS_GET", args) : { response_data: await worldRow(args.event_id) ?? google.get(args.event_id) },
+    GOOGLECALENDAR_BATCH_EVENTS: async (args) => {
+      for (const { event_id } of args.operations) {
+        const row = event_id && await worldRow(event_id)
+        if (!row) continue
+        google.add(row)
+        world.events.splice(world.events.findIndex(({ id }) => id === event_id), 1)
+      }
+      try { return google.run("GOOGLECALENDAR_BATCH_EVENTS", args) } finally { changed() }
     },
     GOOGLECALENDAR_LIST_CALENDARS: async (args) => {
       const reply = await world.fetch("https://x/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: "GOOGLECALENDAR_LIST_CALENDARS", arguments: args }) })
       const { data } = await reply.json()
-      return { ...data, items: [...data.items, ...state.calendars.map(({ events, ...calendar }) => calendar)] }
+      return { ...data, items: [...data.items.map((one) => ({ ...one, ...(state.calendarRole ? { accessRole: state.calendarRole } : {}) })), ...state.calendars.map(({ events, ...calendar }) => calendar)] }
     },
     GOOGLECALENDAR_PATCH_EVENT: async (args) => {
+      if (google.rows.has(args.event_id)) {
+        const { summary, location, description, start_time, end_time, timezone, rsvp_response } = args, time = (at) => /T/.test(at) ? { dateTime: at, timeZone: timezone } : { date: at }
+        const row = google.rows.get(args.event_id)
+        const body = { summary, location, description, ...(start_time ? { start: time(start_time), end: time(end_time) } : {}), ...(rsvp_response ? { attendees: row.attendees?.map((one) => one.self ? { ...one, responseStatus: rsvp_response } : one) } : {}) }
+        google.change({ method: "PATCH", event_id: args.event_id, body: Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined)) })
+        changed()
+        return google.get(args.event_id)
+      }
       /** A series has an id of its own, and an answer to it is the answer to each of its dates. */
       const dates = world.events.filter(({ id, recurring }) => recurring && id.slice(0, 5) + "r" === args.event_id).map(({ id }) => id)
       let data
@@ -170,7 +203,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
       if (error.status) return [error.status, { error: { message: error.message } }]
       throw error
     } finally { world.gmail = usual }
-    if (own[slug]) return [200, { result_type: "completed", data: await answer, error: null }]
+    if (own[slug]) try { return [200, { result_type: "completed", data: await answer, error: null }] } catch (error) { if (!error.status) throw error; return [error.status, { error: { message: error.message } }] }
     const reply = await answer
     const body = await reply.json()
     for (const one of body.data?.messages ?? (body.data?.messageId ? [body.data] : [])) {
@@ -187,7 +220,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     saving = undefined
     if (!file) return
     const { fetch, calls, faults, ...things } = world
-    writeFileSync(file, JSON.stringify({ now, made, rows, said, drafts, outbox: state.outbox, links: [...links], boxes: [...boxes].map(([name, { all }]) => [name, all]), sessions: [...sessions], world: { ...things, gmail: { all: world.gmail.all } } }))
+    writeFileSync(file, JSON.stringify({ now, made, rows, google: [...google.rows.values()], said, drafts, outbox: state.outbox, links: [...links], boxes: [...boxes].map(([name, { all }]) => [name, all]), sessions: [...sessions], world: { ...things, gmail: { all: world.gmail.all } } }))
   }
   const changed = () => { saving ??= setTimeout(save, 300) }
   async function composio(method, path, query, body) {
@@ -207,7 +240,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
       return [200, { items, total_items: items.length, next_cursor: null }]
     }
     if (path === "/auth_configs") return method === "GET" ? [200, { items: [{ id: "ac_" + query.get("toolkit_slug"), status: "ENABLED", toolkit: { slug: query.get("toolkit_slug") } }] }] : [201, { auth_config: { id: "ac_new" } }]
-    if (path.startsWith("/tools/")) { const def = CATALOG.find((tool) => tool.slug === path.slice(7)) ?? (own[path.slice(7)] && { slug: path.slice(7), app: "gmail" }); return def ? [200, { slug: def.slug, toolkit: { slug: def.app, name: NAMES[def.app] } }] : [404, { error: { message: "Tool not found" } }] }
+    if (path.startsWith("/tools/")) { const def = CATALOG.find((tool) => tool.slug === path.slice(7)) ?? (own[path.slice(7)] && { slug: path.slice(7), app: path.slice(7).split("_")[0].toLowerCase() }); return def ? [200, { slug: def.slug, toolkit: { slug: def.app, name: NAMES[def.app] } }] : [404, { error: { message: "Tool not found" } }] }
     const session = /^\/tool_router\/session\/([^/]+)(\/\w+)$/.exec(path)
     if (!session) return [404, { error: { message: "not in the rig: " + path } }]
     const opened = sessions.get(session[1])

@@ -14,7 +14,7 @@ export interface CalendarSource { id: string; name: string; source: string; acco
 
 /** One event; times are epoch ms, and an all-day event ends at the following midnight. `pin` is where its calendar puts the place. `prep` is the last email thread with its guests, for today's next few meetings. `answer` is there only on an invite he can answer in Remy, with the series it repeats in. */
 export interface CalEvent {
-  id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; guests?: boolean;
+  id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; guests?: boolean; repeats?: true;
   attendees?: Attendee[]; guest_list?: Attendee[]; prep?: Related[]; answer?: InviteAnswer;
 }
 
@@ -156,7 +156,7 @@ const GOOGLE_VIEW = "googlecalendar-view:";
 const visibilityId = (id: string) => id.startsWith(GOOGLE_VIEW) ? "googlecalendar:" + id.slice(GOOGLE_VIEW.length) : id;
 
 export type GoogleCalendarRoute = { account: AccountRoute; key: string; run: ScanRead; writable: boolean };
-const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
+export const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
 const calendarKey = (app: string, google?: GoogleCalendarRoute) => google && app === "googlecalendar" ? `cal:${app}:${google.writable ? "" : "view:"}${google.key}` : `cal:${app}`;
 const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
 export const DAY = 24 * 60 * 60 * 1000;
@@ -458,7 +458,7 @@ export function googleEvent(event: Record<string, any>, timeZone: string): Omit<
   return {
     id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
     start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
-    ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
+    ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}), ...(event.recurringEventId ? { repeats: true as const } : {}),
     ...guestList(list(event.attendees).filter((attendee) => !attendee.resource).map((attendee) => ({
       name: String(attendee.displayName || attendee.email || "Guest"), ...optional({ email: text(attendee.email), status: GOOGLE_STATUS[attendee.responseStatus] }),
       ...(attendee.organizer ? { organizer: true } : {}), ...(attendee.self ? { you: true } : {}),

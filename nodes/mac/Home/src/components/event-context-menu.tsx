@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   Monitor,
+  Pencil,
   SquareDashed,
   TabletSmartphone,
   Trash2,
@@ -168,6 +169,7 @@ export function EventContextMenu({
   const { calendars, eventColors } = useCalendarConfig();
   const eventActions = useCalendarEventActions();
   const home = React.useContext(HomeEventDetails);
+  const edit = home?.edit?.(event.id);
   const deleteEvent = home?.requestDelete ?? eventActions?.deleteEvent;
   const currentColor = resolveEventColor(event, calendars);
   const calendarGroups = React.useMemo(
@@ -265,7 +267,7 @@ export function EventContextMenu({
       </div>}
 
       {/* Block on calendar (only when the provider lists calendars) */}
-      {calendarGroups.length > 0 && (
+      {calendarGroups.length > 0 && !edit && (
         <>
           {eventColors.length > 0 && <Separator />}
           <SubMenu
@@ -309,8 +311,12 @@ export function EventContextMenu({
         </>
       )}
 
-      <Separator />
+      {!edit && <Separator />}
 
+      {edit && <MenuItem disabled={home?.offline(event)} onSelect={() => { onClose(); edit(); }}>
+        <Pencil className="size-3.5" />
+        Edit
+      </MenuItem>}
       {!home && <MenuItem
         disabled={!eventActions}
         keyShortcuts={EVENT_ACTION_KEYS.cut.aria}

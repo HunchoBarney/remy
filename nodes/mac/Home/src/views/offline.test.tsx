@@ -196,6 +196,21 @@ it("still shows the days he had when the connection drops with only the Mac's ha
   expect(client.state.calendarGrid?.events).toEqual([review])
 })
 
+it("keeps the days he has on screen while they're read again, and when the brain can't read them", () => {
+  const { client, sent, push, week } = home()
+  week(13, [review])
+  act(() => client.refreshCalendar())
+  const read = sent.filter(m => m.type === "calendar.get").at(-1)!
+  push({ ...read, type: "calendar", part: "mac", calendars: [], events: [], incomplete: [] } as Inbound)
+  expect(client.state.calendarGrid).toMatchObject({ events: [review], calendars: [work], loading: true })
+  push({ type: "error", id: read.id, error: "Too many requests at once. Try again in a moment." })
+  expect(client.state.calendarGrid).toMatchObject({ events: [review], calendars: [work] })
+  expect(client.state.errors["load-grid"]).toBe("Too many requests at once. Try again in a moment.")
+  act(() => client.refreshCalendar())
+  push({ ...sent.filter(m => m.type === "calendar.get").at(-1)!, type: "calendar", part: "brain", calendars: [work], events: [], incomplete: [] } as Inbound)
+  expect(client.state.calendarGrid?.events).toEqual([])
+})
+
 it("shows what the Mac saves to its own calendar offline", () => {
   const { client, push, week } = home()
   week(13, [review])
