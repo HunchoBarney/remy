@@ -316,16 +316,25 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         return window
     }
 
+    /// The page's own background (Home/index.html), so the window shows no other colour while the page loads.
+    static let pageBackground = NSColor(name: nil) {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0x1d / 255, green: 0x1e / 255, blue: 0x22 / 255, alpha: 1)
+            : NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    }
+
     private func loadContent(in window: NSWindow) {
         if let surface {
             if case .setup(let model) = surface.page { model.reopenSetup() }
             switch surface.page {
             case .waiting, .setup:
+                window.backgroundColor = .windowBackgroundColor
                 window.contentView = surface.host(webView: nil)
                 return
             case .home: break
             }
         }
+        window.backgroundColor = Self.pageBackground
         let config = WKWebViewConfiguration()
         if let dataStore { config.websiteDataStore = dataStore }
         config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
