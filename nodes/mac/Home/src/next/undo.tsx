@@ -2,9 +2,27 @@ import { toast } from "sonner"
 
 /** How long something he removed can still be taken back. */
 const UNDO_MS = 6000
+const waiting: ((undone: boolean) => void)[] = []
 
-/** Says what is going, with Undo. Resolves true when he takes it back, and false once that is over. */
+/** Says what is going, with Undo, which ⌘Z presses too. Resolves true when he takes it back, and false once that is over. */
 export const takenBack = (words: string) => new Promise<boolean>((resolve) => {
-  const notice = toast(<span className="line-clamp-2 wrap-anywhere">{words}</span>, { duration: Infinity, action: { label: "Undo", onClick: () => { clearTimeout(timer); resolve(true) } }, onDismiss: () => resolve(false) })
-  const timer = setTimeout(() => { resolve(false); toast.dismiss(notice) }, UNDO_MS)
+  const end = (undone: boolean) => {
+    if (!waiting.includes(end)) return
+    waiting.splice(waiting.indexOf(end), 1)
+    clearTimeout(timer)
+    window.removeEventListener("keydown", key)
+    toast.dismiss(notice)
+    resolve(undone)
+  }
+  const key = (e: KeyboardEvent) => {
+    if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented || waiting.at(-1) !== end) return
+    // In a field it takes back what he typed.
+    if ((e.target as Element).closest?.("input, textarea, [contenteditable]")) return
+    e.preventDefault()
+    end(true)
+  }
+  const notice = toast(<span className="line-clamp-2 wrap-anywhere">{words}</span>, { duration: Infinity, action: { label: "Undo", onClick: () => end(true) }, onDismiss: () => end(false) })
+  const timer = setTimeout(() => end(false), UNDO_MS)
+  waiting.push(end)
+  window.addEventListener("keydown", key)
 })

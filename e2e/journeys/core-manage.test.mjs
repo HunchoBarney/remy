@@ -21,6 +21,16 @@ const area = (name) => me.page.getByRole("navigation", { name: "Areas" }).getByR
 const heading = (name) => me.page.getByRole("heading", { name, exact: true })
 const chat = async (title) => { await area("Home"); await me.page.getByRole("navigation", { name: "Home" }).getByRole("button", { name: title }).first().click(); await button("Chat options").waitFor() }
 const project = async (name) => { await area("Create"); await me.page.getByRole("navigation", { name: "Projects" }).getByRole("button", { name, exact: true }).click(); await button("Project options").waitFor() }
+/** Picks the last thing in a menu with the keyboard alone. */
+const pick = async (menu, name) => {
+  const on = (it) => until(`the keyboard never reached ${it}`, () => item(it).evaluate((el) => el === document.activeElement))
+  await button(menu).focus()
+  await me.page.keyboard.press("Enter")
+  await on("Rename")
+  await me.page.keyboard.press("ArrowDown")
+  await on(name)
+  await me.page.keyboard.press("Enter")
+}
 const search = async (text) => { await me.page.keyboard.press("Meta+k"); await me.page.getByPlaceholder("Search or ask Remy").fill(text); await me.page.locator("[cmdk-item][data-selected=true]").waitFor() }
 
 before(async () => {
@@ -84,8 +94,11 @@ test("a deleted chat goes at once, comes back on Undo, and is deleted once that 
   await heading("Shelves").waitFor()
   await me.page.waitForTimeout(6_500)
   assert.ok(await one("thread", id), "taken back, it stays")
-  await button("Chat options").click()
-  await item("Delete").click()
+  await pick("Chat options", "Delete")
+  await me.page.getByText("Deleting “Shelves”").waitFor()
+  await me.page.keyboard.press("Meta+z")
+  await heading("Shelves").waitFor()
+  await pick("Chat options", "Delete")
   await until("it was never deleted", async () => !(await one("thread", id)))
   await me.reopen()
   await area("Home")
@@ -128,15 +141,30 @@ test("deleting a project says what goes, stops its work first, and keeps its bot
   await card.getByText("Its chats, issues and plans are deleted for good. Its bots stay, paused. Your own folders and GitHub aren’t touched.").waitFor()
   await card.getByRole("button", { name: "Cancel" }).click()
   assert.ok(await one("project", id))
-  await button("Project options").click()
-  await item("Stop and delete…").click()
-  await card.getByRole("button", { name: "Stop and delete" }).click()
+  await pick("Project options", "Stop and delete…")
+  await card.waitFor()
+  await me.page.keyboard.press("Tab")
+  assert.equal(await card.getByRole("button", { name: "Stop and delete" }).evaluate((it) => it === document.activeElement), true)
+  await me.page.keyboard.press("Enter")
   await until("the project was never deleted", async () => !(await one("project", id)))
   assert.deepEqual([await one("thread", thread), await one("issue", issue)], [undefined, undefined])
   assert.ok(await one("issue", spared))
   const { paused, project: its } = await one("agent", bot)
   assert.deepEqual([paused, its], [true, undefined])
   await me.page.getByText("Deleted “Harbour Books shop”").waitFor()
+})
+
+test("the row that search shows as chosen is never under Ask Remy", async () => {
+  await area("Home")
+  await search("s")
+  const chosen = me.page.locator("[cmdk-item][data-selected=true]")
+  for (let down = 0; down < 14; down++) {
+    await me.page.keyboard.press("ArrowDown")
+    if (/^Ask Remy “/.test(await chosen.innerText())) break
+    const row = await chosen.boundingBox(), ask = await me.page.locator("[cmdk-item]").filter({ hasText: "Ask Remy “s”" }).boundingBox()
+    assert.ok(row.y + row.height <= ask.y, `row ${down + 1} is under Ask Remy`)
+  }
+  await me.page.keyboard.press("Escape")
 })
 
 test("search runs the row it shows as chosen, and a question never starts a command", async () => {

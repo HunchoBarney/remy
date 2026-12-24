@@ -3,6 +3,7 @@ import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core
 import { runNow } from "./agents.ts";
 import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
+import { deleteProject } from "./projects.ts";
 import { MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
 /** The most a contact's picture may take, as a data URL. */
@@ -233,7 +234,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "agent.run": return { made: runNow(work, command.agent) };
     case "project.create": return { made: work.createProject(command.project).id };
     case "project.update": return { made: work.updateProject(command.project, command.set, command.expect).id };
-    case "project.delete": work.deleteProject(command.project, command.everything); return {};
+    case "project.delete": deleteProject(work, command.project, command.everything); return {};
     case "contact.create": return { made: work.createContact(command.contact).id };
     case "contact.update": return { made: work.updateContact(command.contact, command.set, command.expect).id };
     case "contact.delete": work.deleteContact(command.contact, command.expect); return {};

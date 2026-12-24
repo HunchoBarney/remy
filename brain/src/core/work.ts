@@ -503,7 +503,7 @@ export class Work {
     if (asked.length) this.store.setBody(askOf(run), JSON.stringify(asked));
   }
 
-  private dropInstruction(name: string): void {
+  dropInstruction(name: string): void {
     this.store.setBody(name, "");
     this.store.remove("instruction", name);
   }
@@ -1086,26 +1086,6 @@ export class Work {
     this.moveFolders(name, changed.folders ?? []);
     if (changed.folders) for (const { runner, folder } of project.folders) this.store.firstSeen(runner, folder);
     return this.store.set("project", project, changed);
-  }
-
-  /** `everything`: its threads and issues go too, and its bots stay, paused, because they were made to work here. */
-  deleteProject(name: string, everything?: true): void {
-    const { store } = this;
-    store.need("project", name);
-    const threads = store.all("thread", { project: name }), issues = store.all("issue", { project: name }), agents = store.all("agent", { project: name });
-    if (!everything && (threads.length || issues.length || agents.length)) throw new CoreError("refused", "This project still has work in it. Archive it instead.");
-    const gone = new Set([...threads, ...issues].map(({ id }) => id));
-    if (this.activeRuns().some(({ thread, issue }) => gone.has(thread) || (issue && gone.has(issue)))) throw new CoreError("refused", "Stop its work before deleting this project.");
-    for (const told of store.all("instruction", { project: name })) this.dropInstruction(told.id);
-    for (const plan of store.all("plan", { project: name })) this.plans.drop(plan);
-    for (const { id } of threads) this.dropThread(id);
-    for (const { id } of issues) this.deleteIssue(id);
-    for (const agent of agents) {
-      // A deleted one is only a name on its threads now, and takes no other change.
-      if (agent.deleted) store.set("agent", agent, { project: undefined });
-      else this.updateAgent(agent.id, { project: null, paused: true });
-    }
-    store.remove("project", name);
   }
 
   createContact(draft: ContactDraft): Contact {

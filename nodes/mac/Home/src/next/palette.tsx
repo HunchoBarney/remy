@@ -57,7 +57,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
     <CommandDialog open={open} onOpenChange={onOpenChange} title="Search Remy" description="Find anything, or run a command" className="sm:max-w-[620px]">
       <Command filter={matches} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) { e.preventDefault(); if (q) void ask() } }}>
         <CommandInput placeholder="Search or ask Remy" value={query} onValueChange={setQuery} />
-        <CommandList className="max-h-[min(440px,60vh)]">
+        <CommandList className="max-h-[min(440px,60vh)] scroll-pb-11">
           <CommandEmpty>No matches</CommandEmpty>
           {question(q) && asks}
           <CommandGroup heading="Go to">{[...areas, settingsArea].map(({ area, label, icon: Icon }) => { const at = shown.findIndex((s) => s.area === area); return <CommandItem key={area} value={"go " + label} onSelect={() => then(() => route.go(route.last(area)))}><Icon /> {label}{at >= 0 && <CommandShortcut>⌘{at + 1}</CommandShortcut>}</CommandItem> })}{inbox && <CommandItem value="go Inbox" onSelect={() => then(inbox)}><Inbox /> Inbox</CommandItem>}</CommandGroup>
@@ -71,7 +71,8 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => then(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Toggle appearance dark light" onSelect={() => then(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => then(feedback)}>Send feedback</CommandItem>
-            <CommandItem value="Stop everything" onSelect={() => then(stop)}>Stop everything<CommandShortcut>⌘.</CommandShortcut></CommandItem>
+            {/* It asks nothing first, so only its own first word finds it: "every" is looking for something else. */}
+            {"stop everything".startsWith(q) && <CommandItem value="Stop everything" onSelect={() => then(stop)}>Stop everything<CommandShortcut>⌘.</CommandShortcut></CommandItem>}
           </CommandGroup>
           <PaletteGroup heading="Chats and threads" items={work.threads.filter((t) => has(t.title, t.branch, t.pull && "#" + t.pull.number))}>{(t) => <CommandItem key={t.id} value={"thread " + t.id} keywords={[q]} onSelect={() => then(() => route.go(threadPlace(t)))}><Face agent={agentOf(work, t.agent)} size={18} /><span className="truncate">{t.title}</span><CommandShortcut className="shrink-0 tracking-normal">{ago(t.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
           <PaletteGroup heading="Issues and to-dos" items={work.issues.filter((i) => has(i.title, i.key))}>{(i) => <CommandItem key={i.id} value={"issue " + i.id} keywords={[q]} onSelect={() => then(() => route.go(issuePlace(i)))}><IssueGlyph state={i.state} /><span className="truncate">{i.title}</span><CommandShortcut className="shrink-0 tracking-normal">{i.key}</CommandShortcut></CommandItem>}</PaletteGroup>

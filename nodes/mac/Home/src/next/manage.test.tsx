@@ -8,7 +8,7 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
-import type { Work } from "@/work/model"
+import { live, type Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { projectChoice } from "./nav"
 import { Route, threadPlace } from "./route"
@@ -103,11 +103,49 @@ it("takes a chat away at once, brings it back on Undo, and deletes it once that 
   expect(thread("folders")).toBeUndefined()
 })
 
+it("takes back the newest delete with ⌘Z, and leaves a field's own undo alone", async () => {
+  const { store, pass, route, menu } = await open("folders")
+  const shown = (id: string) => store.read().threads.some((t) => t.id === id)
+  const undo = (on: Element = document.body) => act(async () => { on.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })) })
+  const other = store.read().threads.find((t) => t.id !== "folders" && !live(t.state) && !store.read().threads.some((c) => c.parent === t.id))!
+  await menu("Chat options", "Delete")
+  act(() => route.go(threadPlace(other)))
+  await pass()
+  await menu("Chat options", "Delete")
+  expect([shown("folders"), shown(other.id)]).toEqual([false, false])
+  await undo(document.body.appendChild(document.createElement("input")))
+  expect(shown(other.id)).toBe(false)
+  await undo()
+  await pass()
+  expect([shown("folders"), shown(other.id)]).toEqual([false, true])
+  await undo()
+  await pass()
+  expect(shown("folders")).toBe(true)
+})
+
+it("leaves him where he went while a chat was being stopped", async () => {
+  const { source, route, pass, menu, press, thread } = await open("ship")
+  const really = source.run.bind(source)
+  let go = () => {}
+  vi.spyOn(source, "run").mockImplementation(async (command) => { if (command.type === "stop") await new Promise<void>((done) => { go = done }); return really(command) })
+  await menu("Chat options", "Stop and delete…")
+  await press("Stop and delete")
+  const place = threadPlace(thread("folders")!)
+  act(() => route.go(place))
+  await act(async () => go())
+  await pass()
+  expect(document.body.textContent).toContain("Deleting “Get reconnecting solid before Friday” and the chats it started")
+  expect(route.read()).toEqual(place)
+  await press("Undo")
+  expect(route.read()).toEqual(place)
+})
+
 it("stops a chat that is working, with everything under it, before it deletes any of it", async () => {
   const { source, errors, pass, menu, press, dialog, thread } = await open("ship")
   const run = vi.spyOn(source, "run")
   await menu("Chat options", "Stop and delete…")
   expect(dialog()!.textContent).toContain("Get reconnecting solid before Friday")
+  expect(dialog()!.textContent).toContain("The chats it started are deleted too.")
   await press("Cancel")
   expect(run).not.toHaveBeenCalled()
   await menu("Chat options", "Stop and delete…")

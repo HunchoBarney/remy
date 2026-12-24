@@ -305,6 +305,11 @@ it("runs the row that search shows as chosen, and keeps asking Remy one press aw
     await search(text)
     expect(chosen(), text).toMatch(/^Ask Remy “/)
   }
+  // It stops all his work without asking, so looking for something else never lands on it.
+  await search("stop")
+  expect(chosen()).toMatch(/^Stop everything/)
+  await search("everything")
+  expect(rows().filter((row) => row.startsWith("Stop everything⌘"))).toEqual([])
   // Names and commands that only start like a question.
   for (const text of ["will", "do"]) { await search(text); expect(chosen(), text).not.toMatch(/^Ask Remy “/) }
 

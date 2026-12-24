@@ -35,7 +35,7 @@ createRoot(document.getElementById("root")!).render(
     <ThemeProvider attribute="class" defaultTheme={isNative() ? "system" : "light"} enableSystem disableTransitionOnChange>
       <TooltipProvider delayDuration={500}>
         {PreviewApp ? <Suspense><PreviewApp /></Suspense> : <NativeApp bridge={bridge!} />}
-        <Toaster position="bottom-center" closeButton={false} />
+        <Toaster position="bottom-center" closeButton={false} expand />
       </TooltipProvider>
     </ThemeProvider>
   </StrictMode>

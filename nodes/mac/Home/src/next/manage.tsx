@@ -86,19 +86,23 @@ export function ThreadMenu({ thread, route }: { thread: Thread; route: Route }) 
   const stop = useStopThread()
   const [open, setOpen] = useState<"rename" | "delete">()
   const close = () => setOpen(undefined)
-  const working = withHelpers(work.threads, thread.id).some((t) => live(t.state))
+  const going = withHelpers(work.threads, thread.id)
+  const working = going.some((t) => live(t.state))
+  const helped = going.length > 1
   const remove = async () => {
     const parent = work.threads.find((t) => t.id === thread.parent)
-    const { area } = route.read()
-    const undone = takenBack(`Deleting “${thread.title}”`)
-    route.go(parent ? threadPlace(parent) : area === "bots" ? { area, id: thread.agent } : { area })
+    const at = route.read()
+    // Stopping takes a while, and he may have gone on to something else.
+    const here = at.page === "chat" && going.some((t) => t.id === at.id)
+    const undone = takenBack(`Deleting “${thread.title}”${helped ? " and the chats it started" : ""}`)
+    if (here) route.go(parent ? threadPlace(parent) : at.area === "bots" ? { area: at.area, id: thread.agent } : { area: at.area })
     void run({ type: "thread.delete", thread: thread.id, undone })
-    if (await undone) route.go(threadPlace(thread))
+    if (await undone && here) route.go(at)
   }
   return <>
     <Menu noun="Chat" working={working} onRename={() => setOpen("rename")} onDelete={work.deletes ? () => (working ? setOpen("delete") : void remove()) : undefined} />
     {open === "rename" && <Rename noun="chat" name={thread.title} max={200} close={close} save={(title, was) => run({ type: "thread.rename", thread: thread.id, title, was })} />}
-    {open === "delete" && <Ask title={`Stop “${thread.title}” and delete it?`} text="What it hasn’t finished is lost." action="Stop and delete" close={close} onYes={() => void stop(thread.id).then((stopped) => { if (stopped) void remove() })} />}
+    {open === "delete" && <Ask title={`Stop “${thread.title}” and delete it?`} text={(helped ? "The chats it started are deleted too. " : "") + "What isn’t finished is lost."} action="Stop and delete" close={close} onYes={() => void stop(thread.id).then((stopped) => { if (stopped) void remove() })} />}
   </>
 }
 
