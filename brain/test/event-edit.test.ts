@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { appRead, asksFirst, ComposioError } from "../src/apps.ts";
 import { Calendar, type GoogleCalendarRoute } from "../src/calendar.ts";
-import { type EventChange, type EventDetails, EventEdits, eventPress, type Scope } from "../src/event-edit.ts";
+import type { EventChange, EventDetails, Scope } from "../src/event-contract.ts";
+import { EventEdits, eventPress } from "../src/event-edit.ts";
 import { GoogleEvents } from "./google-events.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -169,6 +170,26 @@ test("this and following that stops halfway loses nothing, says so, and finishes
   assert.equal(starts("Standup").length, 2);
   assert.equal(starts("Sync").length, 4, "no second copy");
   assert.equal(google.writes.filter(({ method }) => method === "POST").length, 1);
+});
+
+test("this and following from the last date left, whose answer was lost, is settled by looking on the next Save", async () => {
+  const { google, open, save, starts } = rig();
+  weekly(google);
+  const id = "standup_20261221T170000Z", was = await open(id);
+  google.next.push("ok", "land-lost");
+  await save(id, was, { title: "Sync" }, "following").catch(() => undefined);
+  const done = await save(id, was, { title: "Sync" }, "following");
+  assert.equal(done.half, undefined);
+  assert.deepEqual([starts("Standup").length, starts("Sync").length], [2, 4]);
+  assert.equal(google.writes.length, 2);
+  await assert.rejects(save(id, was, { title: "Other" }, "following", true, "press-two"), /has gone/);
+});
+
+test("a repeat that ends before the event is refused before anything is sent", async () => {
+  const { google, open, save } = rig();
+  google.add({ id: "lunch", summary: "Lunch", start: time("2026-12-12T20:00:00Z"), end: time("2026-12-12T21:00:00Z") });
+  await assert.rejects(save("lunch", await open("lunch"), { repeat: { every: "day", until: "2026-12-11" } }), /ends before the event does/);
+  assert.equal(google.writes.length, 0);
 });
 
 test("a new series that never landed leaves the old one alone", async () => {
