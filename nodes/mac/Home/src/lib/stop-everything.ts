@@ -21,7 +21,9 @@ function stillRunning(client: RemyClient) {
 const active = ({ status }: CodeThread) => ["starting", "running", "waiting", "stopping"].includes(status)
 const quoted = (title: string) => `“${title}”`
 const list = (names: string[]) => new Intl.ListFormat("en").format(names)
-const unreached = (names: string[]) => `Couldn’t stop ${list(names)}, because Remy isn’t connected. Try again once it is.`
+const unreached = (what: string) => `Couldn’t ${what}, because Remy isn’t connected. Try again once it is.`
+/** The servers can be reached, but were slow to answer a Stop. It may still get there. */
+const late = (names: string[]) => `Remy didn’t answer in time, so ${list(names)} may still be running. Check before you try again.`
 /** A conversation he can't reach, and the computer it is on once it was sent to one. */
 const away = (thread: Thread) => quoted(thread.title) + (thread.runner && !waits(thread) ? " on " + thread.runner : "")
 /** Remy's servers still hold it, so no computer has it yet. */
@@ -50,29 +52,31 @@ function family(work: Work, ids: string[]) {
 export async function stopHere(say: typeof toast, work: Work, code: CodeClient, ids: string[]) {
   const { here, elsewhere } = await split(family(work, ids), code)
   const ends = await Promise.all(here.map(async ({ thread, task }) => {
-    if (!active(task)) return { thread, end: "over" }
+    // Between turns it may still wait for his answer or publish, and only a task at work can be stopped here.
+    if (!active(task)) return { thread, end: "idle" }
     await code.send({ type: "stop", threadId: task.id }).catch(() => {})
     const now = code.getSnapshot().threads.find(({ id }) => id === task.id)
-    return { thread, end: now && active(now) ? "unsure" : now?.status === "completed" ? "over" : "stopped" }
+    return { thread, end: !now || active(now) ? "unsure" : now.status === "interrupted" ? "stopped" : "idle" }
   }))
   const names = (end: string) => ends.flatMap((one) => (one.end === end ? [quoted(one.thread.title)] : []))
-  const [stopped, over, unsure] = [names("stopped"), names("over"), names("unsure")]
-  const bad = unsure.length + elsewhere.length > 0
+  const [stopped, idle, unsure] = [names("stopped"), names("idle"), names("unsure")]
+  const bad = unsure.length + idle.length + elsewhere.length > 0
   const said = [
     stopped.length && `Stopped ${stopped.length > 3 ? stopped.length + " tasks" : list(stopped)}${bad ? " on this Mac" : ""}.`,
-    over.length && `${over.length > 3 ? over.length + " tasks" : list(over)} had already ended.`,
     unsure.length && `Couldn’t confirm ${list(unsure)} stopped on this Mac. Try again.`,
-    elsewhere.length && unreached(elsewhere.map(away)),
+    ...(work.offline
+      ? [idle.length && unreached(`confirm that ${list(idle)} ended`), elsewhere.length && unreached(`stop ${list(elsewhere.map(away))}`)]
+      : [idle.length + elsewhere.length && late([...idle, ...elsewhere.map(away)])]),
   ].filter(Boolean).join(" ")
   if (bad) say.error(said)
   else if (said) say(said)
 }
 
 /** What Stop everything couldn't stop of the work the servers know. */
-export type Left = { /** Didn't confirm in time. */ unsure: string[]; /** The servers can't be reached to stop it. */ away: string[] }
+export type Left = { /** Didn't confirm in time. */ unsure: string[]; /** The servers didn't stop it. */ away: string[]; /** They can be reached, but were slow to answer. */ late?: boolean; /** What they know never got to this page. */ unknown?: boolean }
 /** The rest, once this Mac's own tasks were asked to stop. */
 export const leftElsewhere = async (work: Work, code: CodeClient): Promise<Left> =>
-  ({ unsure: [], away: (await split(work.threads.filter((thread) => live(thread.state)), code)).elsewhere.map(away) })
+  ({ unsure: [], away: (await split(work.threads.filter((thread) => live(thread.state)), code)).elsewhere.map(away), late: !work.offline, unknown: work.loading })
 
 /**
  * Says everything stopped only when Remy's own work and every coding task confirmed it. Loaded when it's first needed,
@@ -84,14 +88,15 @@ export async function sayStopped(say: typeof toast, client: RemyClient, code: Lo
   const reachable = client.state.paused || client.state.connection === "online"
   const ending = stillRunning(client)
   const [runs, tasks] = await stopped
-  const going = shared ? await shared : { unsure: [], away: [] }
+  const going: Left | undefined = shared ? await shared : { unsure: [], away: [] }
   const passed = runs.status === "fulfilled" && runs.value && (reachable || shared)
   const still = passed ? await ending : []
-  const names = [...(reachable ? still : []), ...(going?.unsure ?? [])], far = [...(reachable ? [] : still), ...(going?.away ?? [])]
+  const names = [...(reachable ? still : []), ...(going?.unsure ?? [])], slow = going?.late ? going.away : [], far = [...(reachable ? [] : still), ...(going?.late ? [] : going?.away ?? [])]
   const left: string[] = names.length ? [`Couldn’t confirm ${names.join(", ")} stopped.`] : []
-  if (far.length) left.push(unreached(far))
+  if (far.length) left.push(unreached(`stop ${list(far)}`))
+  if (slow.length) left.push(late(slow))
   if (runs.status === "rejected" || !runs.value) left.push("Remy didn’t confirm its own work stopped. Try again.")
-  else if (!reachable && !shared) left.push("Remy is offline, so it can’t confirm its own work stopped. Try again once it’s back.")
+  else if (going?.unknown || (!reachable && !shared)) left.push("Remy is offline, so it can’t confirm its own work stopped. Try again once it’s back.")
   // Where Code isn't on this Mac there are no coding tasks to stop.
   if (tasks.status === "rejected" && code.connected()) {
     const running = code.getSnapshot().threads.filter(active)

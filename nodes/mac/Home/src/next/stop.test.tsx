@@ -34,9 +34,9 @@ const said = () => vi.mocked(toast).mock.calls.map(([words]) => words)
 const warned = () => vi.mocked(toast.error).mock.calls.map(([words]) => words)
 
 /** What the page has once the link is down. `answer` is what a Stop to Remy's servers comes back with. */
-function work(threads: Thread[], { answer = { unreached: true }, offline = true }: { answer?: Answer; offline?: boolean } = {}) {
+function work(threads: Thread[], { answer = { unreached: true }, offline = true, loading }: { answer?: Answer; offline?: boolean; loading?: boolean } = {}) {
   const plans: Work["plans"] = [{ id: "pln", at: 1, title: "Launch it", goal: "Launch it", project: "remy", state: "started", pieces: threads.map((t) => ({ id: t.id, title: t.title, text: t.title, agent: t.agent, runner: "brain", after: [], state: "going", thread: t.id })) }]
-  const shown: Work = { ...source.read(), requests: [], threads, plans, told: [], offline }
+  const shown: Work = { ...source.read(), requests: [], threads, plans, told: [], offline, loading }
   vi.spyOn(source, "read").mockImplementation(() => shown)
   vi.spyOn(source, "run").mockImplementation(async (command: Command) => (command.type === "stop" ? answer : {}))
   return new WorkStore(source)
@@ -84,12 +84,12 @@ it("stops here what the servers took a Stop for just before the link went", asyn
   expect(warned()).toEqual([])
 })
 
-it("says so when this Mac doesn't confirm, and when a task was over already", async () => {
+it("says so when this Mac doesn't confirm, and when a task only shows as done here", async () => {
   const { click, on } = await open([thread("a"), thread("b")], [onMac("a"), onMac("b", "completed")])
   on("stop", () => { throw new Error("Action not confirmed. Check Code.") })
   await click("Stop all")
   await click("Stop")
-  await until(() => expect(warned()).toEqual(["“Task b” had already ended. Couldn’t confirm “Task a” stopped on this Mac. Try again."]))
+  await until(() => expect(warned()).toEqual(["Couldn’t confirm “Task a” stopped on this Mac. Try again. Couldn’t confirm that “Task b” ended, because Remy isn’t connected. Try again once it is."]))
 })
 
 it("doesn't call a task stopped whose next message the servers still hold", async () => {
@@ -99,6 +99,30 @@ it("doesn't call a task stopped whose next message the servers still hold", asyn
   expect(stops()).toEqual([])
 })
 
+it("doesn't call a task stopped that is gone from this Mac's list, as after a change of account", async () => {
+  const { click, on, push } = await open([thread("a")], [onMac("a")])
+  on("stop", () => { push({ threads: [] }); throw new Error("Home changed.") })
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Couldn’t confirm “Task a” stopped on this Mac. Try again."]))
+  expect(said()).toEqual([])
+})
+
+it("doesn't call a task stopped that finished its turn by itself", async () => {
+  const { click, on, change } = await open([thread("a")], [onMac("a")])
+  on("stop", ({ threadId }) => { change({ status: "completed" }, threadId) })
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Couldn’t confirm that “Task a” ended, because Remy isn’t connected. Try again once it is."]))
+  expect(said()).toEqual([])
+})
+
+it("doesn't say the link is down when the servers were only slow", async () => {
+  const { click, stops } = await open([thread("a"), thread("b", { runner: "Studio PC" })], [onMac("a")], { offline: false })
+  await click("Stop all")
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Stopped “Task a” on this Mac. Remy didn’t answer in time, so “Task b” on Studio PC may still be running. Check before you try again."]))
+  expect(stops()).toEqual(["mac-a"])
+})
+
 it("leaves a Stop to the servers while they answer", async () => {
   const { click, stops } = await open([thread("a")], [onMac("a")], { answer: { unconfirmed: [] }, offline: false })
   await click("Stop")
@@ -106,14 +130,14 @@ it("leaves a Stop to the servers while they answer", async () => {
   expect([stops(), said(), warned()]).toEqual([[], [], []])
 })
 
-async function everything(threads: Thread[], tasks: CodeThread[], { answer, rejection, chat }: { answer?: Answer; rejection?: string; chat?: string } = {}) {
+async function everything(threads: Thread[], tasks: CodeThread[], { rejection, chat, ...rest }: { answer?: Answer; offline?: boolean; loading?: boolean; rejection?: string; chat?: string } = {}) {
   let now = tasks, revision = codeClient.getSnapshot().revision + 1
   const post = async ({ command }: { command: { type: string } }): Promise<CodeSnapshot & { rejection?: string }> => {
     if (command.type === "stopAll" && !rejection) now = now.map((t) => ({ ...t, status: "interrupted" as const }))
     return { revision: ++revision, codex: "ready", claude: "missing", modes: ["ask"], folders: [], harness: true, threads: now, ...(command.type === "stopAll" && rejection && { rejection }) }
   }
   Object.assign(window, { webkit: { messageHandlers: { remyCode: { postMessage: post } } } })
-  const store = work(threads, { answer }), remy = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const store = work(threads, rest), remy = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
   Object.assign(remy.state, { connection: "offline" })
   if (chat) Object.assign(remy.state, { runs: [{ id: "chat", title: chat, app: "", device: "Mac", state: "running" }] })
   vi.spyOn(remy, "stopRun").mockResolvedValue(true as never)
@@ -130,6 +154,17 @@ it("just says it stopped everything when all of it ran on this Mac, though the l
 it("names only what may still be running when it stops everything with the link down", async () => {
   await everything([thread("a"), thread("b", { runner: "Studio PC" }), thread("c", { state: "done", runner: undefined })], [onMac("a")])
   expect(warned()).toEqual(["Couldn’t stop “Task b” on Studio PC, because Remy isn’t connected. Try again once it is."])
+})
+
+it("doesn't claim everything stopped when it never heard what was running", async () => {
+  await everything([], [], { loading: true })
+  expect(warned()).toEqual(["Remy is offline, so it can’t confirm its own work stopped. Try again once it’s back."])
+  expect(said()).toEqual([])
+})
+
+it("doesn't say the link is down when the servers were only slow to stop everything", async () => {
+  await everything([thread("a"), thread("b", { runner: "Studio PC" })], [onMac("a")], { offline: false })
+  expect(warned()).toEqual(["Remy didn’t answer in time, so “Task b” on Studio PC may still be running. Check before you try again."])
 })
 
 it("believes this Mac over a Stop the servers couldn't confirm before the link went", async () => {
