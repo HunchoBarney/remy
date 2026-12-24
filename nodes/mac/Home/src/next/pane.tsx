@@ -7,7 +7,7 @@ import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { checksState, type Check, type Pull, type Thread, type Workspace } from "@/work/model"
-import { useStore, useWork } from "@/work/store"
+import { useEntries, useStore, useWork } from "@/work/store"
 import { useMinute } from "./bits"
 import { RequestCard } from "./request"
 import { HerePane, type Here } from "./code/here"
@@ -104,11 +104,14 @@ function Sent({ thread, pane }: { thread: Thread; pane: Pane }) {
   const stamp = thread.diff?.revision ?? thread.added
   // What is said about a patch stays with it until the next one is here.
   const title = thread.diff?.title
+  // A new command is a new line of the conversation.
+  const lines = useEntries(pane === "terminal" ? thread.id : undefined)
   useEffect(() => {
+    if (pane === "terminal" && !lines) return
     let current = true
     source.workspace(thread.id, pane === "changes" ? "patch" : "terminal").then((w) => current && setSpace({ ...w, title }), () => current && setSpace({ error: true }))
     return () => { current = false }
-  }, [source, thread.id, pane, stamp, title, again])
+  }, [source, thread.id, pane, stamp, title, again, lines])
   return !space ? <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
     : "error" in space ? <p className="text-body text-muted-foreground">Couldn’t reach {thread.runner ?? "the computer it runs on"}. <Button size="xs" variant="ghost" onClick={() => { setSpace(undefined); setAgain((n) => n + 1) }}>Retry</Button></p>
     : pane === "changes" ? <>{space.title && <p className="mb-2 text-small text-muted-foreground">{space.title}</p>}{space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">{thread.diff && !thread.diff.full ? "Patch unavailable" : "No changes yet"}</p>}</>

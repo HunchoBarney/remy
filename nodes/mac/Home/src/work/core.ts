@@ -4,7 +4,7 @@ import { isShown, onShown } from "@/hooks/use-awake"
 import { doneRows } from "@/lib/did"
 import { share } from "@/lib/share"
 import { hasTime, isoDay } from "@/lib/format"
-import type { About, Contact, ContactDraft, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
+import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
@@ -71,6 +71,8 @@ export class CoreSource implements WorkSource {
   private saving = new Map<string, Promise<unknown>>()
   /** Conversations he left last, the newest at the end. Their lines stay, so he finds his place in one and only what is new is read. */
   private left = new Set<string>()
+  /** The steps older than the lines that are here, and the first of those lines. */
+  private steps = new Map<string, { first: number; events: CoreEvent[] }>()
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
@@ -310,6 +312,7 @@ export class CoreSource implements WorkSource {
 
   private forget(log: string) {
     this.copy.leave(log)
+    this.steps.delete(log)
     this.kept.delete(log)
   }
 
@@ -323,8 +326,24 @@ export class CoreSource implements WorkSource {
     }
   }
 
+  /** The steps from before a conversation's lines that are here. They stay as they are, so they are read once. */
+  private async stepsBefore(log: string): Promise<CoreEvent[]> {
+    const held = this.copy.logs.get(log)
+    if (!held?.more) return []
+    const first = held.events[0].seq, read = this.steps.get(log)
+    if (read?.first === first) return read.events
+    const events: CoreEvent[] = []
+    for (let before: number | undefined = first; before !== undefined;) {
+      const reply: Reply = await this.get({ op: "events", log, before, limit: 200 })
+      events.unshift(...(reply.events ?? []).filter(({ body }) => body.type === "step"))
+      before = reply.more ? reply.events?.at(0)?.seq : undefined
+    }
+    this.steps.set(log, { first, events })
+    return events
+  }
+
   workspace = async (thread: string, what: keyof Workspace): Promise<Workspace> => {
-    if (what !== "patch") return {}
+    if (what === "terminal") return { terminal: from.commands([...await this.stepsBefore(thread), ...(this.copy.logs.get(thread)?.events ?? [])]) }
     const { copy } = this, t = copy.get("thread", thread)
     const diff = t && from.changesOf(t, copy.all("result").filter((r) => r.thread === thread), copy)
     if (!diff?.full) return {}
