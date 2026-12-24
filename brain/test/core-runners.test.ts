@@ -1654,8 +1654,10 @@ test("a window sees a message as it is written, and one that opens halfway gets 
   assert.equal(it.heard.length, before, "a device that says it all again changes nothing");
   live(it, run, 40, "never");
   assert.equal(shown(it, run), "It’s in the login form", "a part with a gap before it isn't shown");
+  it.mac.report(run, { type: "step", id: "s1", title: "Running the tests" });
   it.mac.report(run, { type: "message", text: "It’s in the login form." });
   live(it, run, 0, "Now ");
+  assert.deepEqual(it.heard.slice(-2).map(({ type }) => type), ["core.changed", "core.live"]);
   assert.equal(shown(it, run), "Now ", "the next message shows after the last one ended, however soon it begins");
   live(it, run, 0, "");
   assert.equal(shown(it, run), "");
