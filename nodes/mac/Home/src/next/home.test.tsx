@@ -279,6 +279,35 @@ it("follows now in the hours, except for a while after he scrolls them", async (
   } finally { vi.useRealTimers() }
 })
 
+it("keeps the hours where he scrolled them when the hour turns early in the morning, and at midnight", async () => {
+  const at = (hour: number, minute = 0) => new Date(2026, 11, 23, hour, minute)
+  vi.useFakeTimers({ toFake: ["Date"], now: at(3, 57) })
+  try {
+    const el = await open(undefined, new MockWork("empty"))
+    const hours = el.querySelector<HTMLElement>('[role=region][aria-label="Today"]')!, whole = hours.firstElementChild as HTMLElement
+    const pass = (time: Date) => act(async () => { vi.setSystemTime(time); window.dispatchEvent(new Event("focus")) })
+    const scroll = (top: number) => act(() => { hours.dispatchEvent(new Event("wheel")); hours.scrollTop = top })
+    const seen = (label: string) => parseFloat([...hours.querySelectorAll("span")].find((s) => s.textContent === label)!.parentElement!.style.top) - hours.scrollTop
+    scroll(33)
+    const nine = seen("9 AM"), height = whole.style.height
+    await pass(at(4, 1))
+    expect(seen("9 AM")).toBe(nine)
+    expect(whole.style.height).toBe(height)
+    await pass(at(4, 30))
+    expect(whole.style.height).toBe(`${19 * 44}px`)
+    expect(hours.scrollTop).toBe(3)
+
+    await pass(at(23, 57))
+    scroll(400)
+    const eleven = seen("11 PM")
+    await pass(at(24, 2))
+    expect(seen("11 PM")).toBe(eleven)
+    expect(whole.style.height).toBe(`${24 * 44}px`)
+    await pass(at(24, 30))
+    expect(hours.scrollTop).toBe(3)
+  } finally { vi.useRealTimers() }
+})
+
 it("leaves an event out of the Next line only when the hours in view say what and when", () => {
   const start = new Date(2026, 11, 23).getTime(), at = (hour: number) => start + hour * 3_600_000
   const event = (id: string, from: number, to: number) => ({ id, calendar: "c", title: id, start: at(from), end: at(to) })

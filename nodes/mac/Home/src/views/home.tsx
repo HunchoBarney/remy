@@ -1,7 +1,7 @@
 import { motion, useReducedMotionConfig } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowRight, Bell, Check, ChevronRight } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -209,7 +209,12 @@ export function DayTimeline() {
   const events = timelineEvents(calendar, agenda, start.getTime(), end)
   const allDay = events.filter((e) => e.all_day)
   const timed = events.filter((e) => !e.all_day).sort((a, b) => a.start - b.start)
-  const { first, last } = timelineHours(timed, start.getTime(), now)
+  const needed = timelineHours(timed, start.getTime(), now)
+  const drawn = useRef(needed)
+  // While his place is held no hour goes away, so there is always room to keep it.
+  const held = now - moved.current < HELD
+  const first = held ? Math.min(needed.first, drawn.current.first) : needed.first
+  const last = held ? Math.min((end - start.getTime()) / HOUR, Math.max(needed.last, drawn.current.last)) : needed.last
   const y = (ms: number) => ((Math.min(end, Math.max(start.getTime(), ms)) - start.getTime()) / HOUR - first) * HOUR_PX
   const hoursPx = (last - first) * HOUR_PX
   /** Where a block goes. A short one just before midnight moves up to stay inside the day. */
@@ -220,6 +225,10 @@ export function DayTimeline() {
   const blocks = dayColumns(timed)
   const [more, setMore] = useState<string | null>(null)
   const col = (column: number, columns: number) => ({ left: `calc(44px + (100% - 48px) * ${column / columns})`, width: `calc((100% - 48px) / ${columns} - 2px)` })
+  useLayoutEffect(() => {
+    if (held && scroller.current) scroller.current.scrollTop += (drawn.current.first - first) * HOUR_PX
+    drawn.current = { first, last }
+  }, [held, first, last])
   useEffect(() => {
     const el = scroller.current
     if (!el) return
