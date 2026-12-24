@@ -212,12 +212,16 @@ const CALLS = /\b(?:hang\s+up|(?:phone\s+)?calls?|calling|phone|phoning|ring|rin
 const NOT_CALLING = /\b(?:stop|quit|cancel|end|kill|abort|halt|drop|not|no\s+need|never\s?mind)\b|n['’]?t\b/i;
 /** Whether a message is about stopping calls or asks about stopping, whatever it means. */
 export const speaksOfCalls = (text: string) => (CALLS.test(text) && (NOT_CALLING.test(text) || /\bhang\s+up\b/i.test(text))) || (text.includes("?") && STOP.test(text.trim()));
-/** How people say just that out loud: "um, can you stop", "stop it now, Remy", "stop, stop", "stop working on that". */
+/**
+ * How people say just that out loud: "um, can you stop", "stop it now, Remy", "stop, stop", "stop working on that". After
+ * a yes only a bare "stop" counts: "Yes, stop it" and "Yes, forget it" can answer a question about doing just that. So
+ * can "Can you cancel it?", so only "stop", "never mind" and "forget it" are taken this widely.
+ */
 const SPOKEN_STOP = (() => {
-  const before = "(?:ok(?:ay)?|alright|all right|yes|yeah|so|hey|remy|please|wait|no|oh|um+|uh+|just|actually|(?:can|could|would|will) you|i (?:want|need) you to)";
-  const stop = "(?:(?:stop|cancel|kill|end|abort|halt|quit)(?: (?:it|that|this|that one|this one|the agent|the task|what you(?:'re| are) doing|working(?: on (?:it|that|this))?))?|never ?mind(?: (?:it|that|this))?|forget (?:it|that))";
-  // "Yes, forget it" or "Yes, cancel it" can answer a question about doing just that.
-  return new RegExp(`^(?!(?:.* )?(?:yes|yeah) .*(?:cancel|kill|end|abort|halt|quit|never|forget))(?:${before} )*${stop}(?: (?:${stop}|now|right now|please|remy|thanks|thank you))*$`, "i");
+  const words = "ok(?:ay)?|alright|all right|so|hey|remy|please|wait|no|oh|um+|uh+|just|actually|(?:can|could|would|will) you|i (?:want|need) you to";
+  const stop = "(?:stop(?: (?:it|that|this|that one|this one|the agent|the task|what you(?:'re| are) doing|working(?: on (?:it|that|this))?))?|never ?mind(?: (?:it|that|this))?|forget (?:it|that))";
+  const after = "now|right now|please|remy|thanks|thank you";
+  return new RegExp(`^(?:(?:(?:${words}) )*${stop}(?: (?:${stop}|${after}))*|(?:(?:${words}|yes|yeah) )*stop(?: (?:stop|${after}))*)$`, "i");
 })();
 /** Just "stop" or "never mind", with nothing it names. */
 export const stopsThis = (text: string) => {

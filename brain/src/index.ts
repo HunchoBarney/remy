@@ -3041,7 +3041,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return allowed;
   }
 
-  /** Whether these words tell Remy to stop something: what he is looking at, everything, a call, or work in Chat that he names. A long "name" after "don't call" is a request of its own. */
+  /** Whether these words tell Remy to stop something: what he is looking at, everything, a call, or work in Chat that he names. More than four words after "don't call" count as a request. */
   private stops(text: unknown): boolean {
     if (typeof text !== "string" || text.length > 200) return false;
     const calls = callStop(text);

@@ -10,7 +10,7 @@ test("only words that say just to stop are a bare stop", () => {
     assert.equal(control(text, runs, true), undefined, text);
     assert.deepEqual(pendingReply(text, [], stopAction({ tool: "mail_send", sending: true, mailbox: "dana@example.test" })), { kind: "decline" }, text);
   }
-  for (const text of ["Don't stop", "No, don't stop", "Stop by the shop", "Can you stop the music", "Stop doing that", "Stop everything", "Can you stop by five?", "Should I stop?", "Did it stop", "Stop working on dinner", "Yes, forget it", "Yeah, cancel it", "Remy", "Please", "Now", `Stop${".".repeat(8000)}x`]) assert.equal(stopsThis(text), false, text.slice(0, 40));
+  for (const text of ["Don't stop", "No, don't stop", "Stop by the shop", "Can you stop the music", "Stop doing that", "Stop everything", "Can you stop by five?", "Should I stop?", "Did it stop", "Stop working on dinner", "Yes, forget it", "Yeah, cancel it", "Yes, stop it", "Can you cancel it?", "Just cancel it", "Remy", "Please", "Now", `Stop${".".repeat(8000)}x`]) assert.equal(stopsThis(text), false, text.slice(0, 40));
 });
 
 test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
