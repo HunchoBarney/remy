@@ -1,4 +1,4 @@
-import { Suspense, type ReactNode, useState } from "react"
+import { Suspense, type ReactNode, useEffect, useState } from "react"
 import { ChevronRight, Clock3, RotateCw } from "lucide-react"
 import type { RemyState } from "@/bridge/client"
 import { issues } from "@/bridge/connections"
@@ -11,7 +11,7 @@ import { PressRow } from "@/components/press-row"
 import { later } from "@/components/later"
 import { Proactive, ScanStatus } from "@/components/proactive"
 import { Fresh, StaleLine } from "@/components/stale"
-import type { Held } from "@/components/held"
+import { LATE_MS, type Held } from "@/components/held"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { usePhone } from "@/hooks/use-phone"
@@ -96,7 +96,9 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, dec
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
   const own = working !== undefined
   /** Nothing is known yet of what comes first, so the rest waits for it instead of being pushed down by it. */
-  const first = own && (held?.state === "reading" && !held.room || connection !== "offline" && (!loaded.feed && !errors["load-feed"] || !loaded.apps && !errors["load-apps"]))
+  const [waited, setWaited] = useState(false)
+  useEffect(() => { const timer = setTimeout(() => setWaited(true), LATE_MS); return () => clearTimeout(timer) }, [])
+  const first = own && !waited && (held?.state === "reading" && !held.room || connection !== "offline" && (!loaded.feed && !errors["load-feed"] || !loaded.apps && !errors["load-apps"]))
   /** Offers only to draft a reply that Needs you already shows drafted. */
   const drafted = new Set(own ? inboxItems(state, judged).feed.filter((item) => item.draft).map((item) => "gmail.next:" + item.id) : [])
   const slot = (section: CodeSlot["section"]) => CodeHome && !own ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null

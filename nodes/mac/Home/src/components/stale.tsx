@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react"
 import { RotateCw } from "lucide-react"
+import type { RemyClient } from "@/bridge/client"
 import type { SnapshotPart } from "@/bridge/snapshot"
 import { ago } from "@/lib/format"
 import { useClient, useRemyState } from "@/state"
@@ -53,26 +54,37 @@ export function Fresh({ parts, children }: { parts: readonly SnapshotPart[]; chi
   )
 }
 
-/** How old the Home on screen is, while some of it is the saved one: after a moment, at once when offline or pressed. */
-export function StaleLine({ parts }: { parts: readonly [keyof typeof sections] }) {
-  const client = useClient()
-  const { connection, errors } = useRemyState()
-  const [part] = parts
-  const error = errors[`load-${part}`]
+type Shown = keyof typeof sections
+const refresh = (client: RemyClient, part: Shown) => {
+  switch (part) {
+    case "feed": return client.refreshFeed(true)
+    case "apps": return client.loadApps()
+    case "calendar": return client.refreshCalendar()
+    case "tasks": return client.refreshTasks()
+    case "suggestions": return client.refreshSuggestions()
+  }
+}
+
+/** When these parts were last sent, while it is worth saying: after a moment, at once when offline, failed or `pressed`. */
+function useSaid(parts: readonly Shown[]) {
+  const { connection, errors, stale } = useRemyState()
   const since = useStaleSince(parts)
+  const failed = parts.filter((part) => stale[part] !== undefined && errors[`load-${part}`])
   const [late, setLate] = useState(false)
+  const [pressed, setPressed] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [, tick] = useState(0)
+  const watched = parts.join()
   useEffect(() => {
     if (!retrying) return
     const timer = setTimeout(() => setRetrying(false), 1000)
     return () => clearTimeout(timer)
   }, [retrying])
   useEffect(() => {
-    if (since === null) return setLate(false)
+    if (since === null) { setPressed(false); return setLate(false) }
     const timer = setTimeout(() => setLate(true), STALE_LINE_DELAY_MS)
     const held = (event: Event) => {
-      if ((event as CustomEvent<SnapshotPart[]>).detail.includes(part)) setLate(true)
+      if ((event as CustomEvent<SnapshotPart[]>).detail.some((part) => watched.split(",").includes(part))) setPressed(true)
     }
     const minute = setInterval(() => tick((n) => n + 1), 30_000)
     window.addEventListener(HELD, held)
@@ -81,19 +93,20 @@ export function StaleLine({ parts }: { parts: readonly [keyof typeof sections] }
       clearInterval(minute)
       window.removeEventListener(HELD, held)
     }
-  }, [since, part])
+  }, [since, watched])
   const offline = connection === "offline"
-  if (since === null || (!late && !offline && !error)) return null
-  const retry = () => {
-    setRetrying(true)
-    switch (part) {
-      case "feed": return client.refreshFeed(true)
-      case "apps": return client.loadApps()
-      case "calendar": return client.refreshCalendar()
-      case "tasks": return client.refreshTasks()
-      case "suggestions": return client.refreshSuggestions()
-    }
-  }
+  if (since === null || (!late && !pressed && !offline && !failed.length)) return null
+  return { since, offline, failed, pressed, retrying, setRetrying }
+}
+
+export function StaleLine({ parts }: { parts: readonly [Shown] }) {
+  const client = useClient()
+  const { connection } = useRemyState()
+  const said = useSaid(parts)
+  if (!said) return null
+  const { since, offline, failed, retrying, setRetrying } = said
+  const [part] = parts, error = failed.length > 0
+  const retry = () => { setRetrying(true); refresh(client, part) }
   return (
     <div data-live data-stale-line={part} className="flex shrink-0 items-center justify-between gap-2 px-3 text-small text-muted-foreground">
       <span role="status" className="min-w-0 wrap-anywhere">
@@ -102,6 +115,24 @@ export function StaleLine({ parts }: { parts: readonly [keyof typeof sections] }
         {part !== "apps" && " · Saved items are read-only"}
       </span>
       {connection === "online" && <Button size="xs" variant="ghost" aria-label={`Retry ${sections[part]}`} disabled={retrying} onClick={retry}><RotateCw /> Retry</Button>}
+    </div>
+  )
+}
+
+const onHome = ["feed", "apps", "suggestions", "calendar", "tasks"] as const
+
+/** The same for all of the new Home at once, in the window's bar, so it takes no space from what it is about. */
+export function StaleNote() {
+  const client = useClient()
+  const { connection } = useRemyState()
+  const said = useSaid(onHome)
+  if (!said) return null
+  const { since, offline, failed, pressed, retrying, setRetrying } = said
+  const why = offline ? "Read-only while offline" : failed.length ? "Couldn’t refresh " + failed.map((part) => sections[part]).join(", ") : pressed ? "Read-only until it’s refreshed" : "Refreshing"
+  return (
+    <div data-live data-stale-note className="flex min-w-0 items-center gap-1 text-small text-muted-foreground">
+      <span role="status" className="truncate"><span data-stale>Updated {ago(since, Date.now())}</span> · {why}</span>
+      {connection === "online" && failed.length > 0 && <Button size="xs" variant="ghost" className="pointer-events-auto" disabled={retrying} onClick={() => { setRetrying(true); failed.forEach((part) => refresh(client, part)) }}><RotateCw /> Retry</Button>}
     </div>
   )
 }

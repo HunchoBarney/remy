@@ -18,6 +18,8 @@ declare global {
 export const SNAPSHOT_KEY = "remy.home.snapshot"
 /** The space the new Home's rows took, kept and cleared with the saved Home. */
 export const ROOM_KEY = "remy.home.room"
+/** The new app's bar and areas as they were last drawn, for index.html to show before any code has loaded. */
+export const FRAME_KEY = "remy.home.frame"
 /** Older than this, a part is too old to be worth showing even as stale. */
 export const SNAPSHOT_MAX_AGE_MS = 3 * 86_400_000
 
@@ -98,7 +100,7 @@ export function writeSnapshot(snapshot: Snapshot) {
 }
 
 export function clearSnapshot() {
-  try { localStorage.removeItem(SNAPSHOT_KEY); localStorage.removeItem(ROOM_KEY) } catch {}
+  try { localStorage.removeItem(SNAPSHOT_KEY); localStorage.removeItem(ROOM_KEY); localStorage.removeItem(FRAME_KEY) } catch {}
 }
 
 /** The parts this message brings fresh from the brain: a whole list, not a partial push or the Mac's half alone. */

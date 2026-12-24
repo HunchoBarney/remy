@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { FRAME_KEY } from "@/bridge/snapshot"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
@@ -388,4 +389,31 @@ it("lets a press on the open area's name through to the bar that moves the windo
   expect(moves()).toBe(0)
   await act(async () => { bar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })) })
   expect(moves()).toBe(1)
+})
+
+it("keeps the bar and areas for the next opening with nothing that counts, names or reports anything, and only from Home", async () => {
+  window.remyHomeKey = "home-a"
+  window.webkit = { messageHandlers: { remy: { postMessage: () => {} } } }
+  const app = document.head.appendChild(Object.assign(document.createElement("script"), { type: "module" }))
+  app.setAttribute("src", "data:text/javascript,1")
+  try {
+    const { el, source, route, pass, press } = await open({ native: true })
+    await pass(1100)
+    const saved = () => JSON.parse(localStorage.getItem(FRAME_KEY) ?? "null")
+    expect(saved()).toMatchObject({ key: "home-a", app: app.src })
+    const frame = document.createElement("div")
+    frame.innerHTML = saved().html
+    expect(el.querySelector("header")!.textContent).toMatch(/working|to answer/)
+    expect([...frame.querySelectorAll("nav button")].map((b) => b.getAttribute("aria-label"))).toEqual([...el.querySelectorAll("nav[aria-label=Areas] button")].map((b) => b.getAttribute("aria-label")))
+    expect(frame.querySelector("header")!.textContent).toBe(" Search ⌘K Ask Remy")
+    expect(frame.querySelector("nav")!.textContent).not.toMatch(/\d/)
+    expect(frame.querySelector("main, aside, article, h1, [aria-description]")).toBeNull()
+    for (const thread of source.read().threads) expect(saved().html).not.toContain(thread.title)
+    expect((frame.firstElementChild as HTMLElement).hasAttribute("inert")).toBe(true)
+    localStorage.removeItem(FRAME_KEY)
+    await press("2")
+    expect(route.read().area).not.toBe("home")
+    await pass(1100)
+    expect(saved()).toBeNull()
+  } finally { app.remove(); delete window.remyHomeKey; delete window.webkit }
 })

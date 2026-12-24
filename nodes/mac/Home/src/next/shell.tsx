@@ -11,6 +11,7 @@ import { FeedbackDialog } from "@/components/feedback"
 import { HomeDither } from "@/components/home-dither"
 import { loadAfterHome } from "@/components/later"
 import { PlanEvents } from "@/components/plan-sheet"
+import { StaleNote } from "@/components/stale"
 import { Button } from "@/components/ui/button"
 import { InPlace } from "@/components/in-place"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
@@ -37,6 +38,7 @@ import { carry, focusAsk } from "./ask"
 import { Dock, latestChat, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
 import { newContact } from "./contact-edit"
+import { useKeptFrame } from "./frame"
 import { HomeArea, HomeSide, placeFor, useDueToDos } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
@@ -98,6 +100,7 @@ function Title({ route }: { route: Route }) {
   const work = useWork()
   const place = usePlace(route)
   const page = place.area === "code" ? { issues: "Issues", pulls: "Pull requests" }[place.page ?? ""] ?? "" : place.area === "home" ? { needs: "Needs you", todos: "To-dos", did: "What Remy did", earlier: "Earlier chats", inbox: "Inbox" }[place.page ?? ""] ?? "" : place.area === "bots" ? (place.page === "chat" || work.agents.some((a) => a.id === place.id) ? "" : "Everyone") : place.area === "mail" ? "" : areaInfo(place.area).label
+  if (place.area === "home" && !place.page) return <><h1 className="sr-only">Home</h1><StaleNote /></>
   return <h1 className="truncate text-body font-semibold">{page}</h1>
 }
 
@@ -114,6 +117,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const [visited, setVisited] = useState<Area[]>([place.area])
   if (!visited.includes(place.area)) setVisited([...visited, place.area])
   const wide = sideChoice.use()
+  const layout = layoutChoice.use()
   const narrow = useMediaQuery("(max-width: 940px)")
   const [peek, setPeek] = useState(false)
   const reduce = Boolean(useReducedMotionConfig())
@@ -163,6 +167,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const sides: Partial<Record<Area, ReactNode>> = { home: <HomeSide route={route} />, code: <GoalSide route={route} native={native} />, bots: <BotsSide route={route} />, ...(mail && { mail: <mail.Side /> }) }
   const hasSide = Boolean(sides[place.area])
   const sideOpen = hasSide && (narrow ? peek : wide)
+  useKeptFrame(root, place.area === "home" && !place.page, sideOpen, dither, Boolean(mail), layout)
   const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
   const [at, setAt] = useState(place)
   if (at !== place) { setAt(place); setPeek(false) }
@@ -244,7 +249,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         <Button variant="ghost" size="icon-sm" aria-label={sideOpen ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOpen} title="Sidebar (⌃⌘S)" disabled={!hasSide} onClick={toggleSide} className="text-muted-foreground"><PanelLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Back" title="Back (⌘[)" onClick={() => route.step(-1)} className="text-muted-foreground"><ChevronLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
-        <motion.div style={{ x: titleX, marginLeft: 4 + (sideOpen && !narrow ? TITLE : 0) }} className="pointer-events-none min-w-0 flex-1"><Title route={route} /></motion.div>
+        <motion.div style={{ x: titleX, marginLeft: 4 + (sideOpen && !narrow ? TITLE : 0) }} data-title className="pointer-events-none min-w-0 flex-1"><Title route={route} /></motion.div>
         <Bar route={route} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
       </header>
       <OfflineNotice />

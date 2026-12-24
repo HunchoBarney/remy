@@ -172,7 +172,8 @@ it("reads in one order with his day beside it, and shows each thing once", async
     const work = new MockWork("live")
     const [first] = mockCardOffers(Date.now()), card = { ...first, card: { ...first.card!, ends_at: Date.now() + 86_400_000 } }
     const names = (el: HTMLElement) => [...el.querySelectorAll(".day-work section[aria-label]")].map((s) => s.getAttribute("aria-label")).filter((name) => ["Needs you", "Coming up", "What Remy did"].includes(name!))
-    const el = await open(undefined, work, gmail, { type: "suggestions", suggestions: [card] })
+    const feed = { type: "feed", items: [] }
+    const el = await open(undefined, work, gmail, feed, { type: "suggestions", suggestions: [card] })
     expect(names(el)).toEqual(["Needs you", "Coming up", "What Remy did"])
     const day = el.querySelector('aside[aria-label="Your day"]')!
     expect(el.querySelector(".day-work")!.nextElementSibling).toBe(day)
@@ -182,7 +183,7 @@ it("reads in one order with his day beside it, and shows each thing once", async
     }
     expect(day.querySelector(".day-gap")).toBeNull()
     close()
-    expect(names(await open(undefined, work, gmail, { type: "suggestions", suggestions: [] }))).toEqual(["Needs you", "What Remy did"])
+    expect(names(await open(undefined, work, gmail, feed, { type: "suggestions", suggestions: [] }))).toEqual(["Needs you", "What Remy did"])
   } finally { vi.useRealTimers() }
 })
 

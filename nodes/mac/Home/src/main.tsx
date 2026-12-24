@@ -9,7 +9,7 @@ import { codeClient } from "@/bridge/code"
 import { isNative, nativeBridge } from "@/bridge/native"
 import type { Bridge } from "@/bridge/types"
 import { RemyProvider } from "@/state"
-import { ChosenShell } from "@/next/chosen"
+import { ChosenShell, loadChosen } from "@/next/chosen"
 import { useClientFor } from "@/lib/use-client-for"
 import "./index.css"
 
@@ -30,7 +30,7 @@ function NativeApp({ bridge }: { bridge: Bridge }) {
 
 const PreviewApp = bridge ? null : lazy(() => import("./preview-app"))
 
-createRoot(document.getElementById("root")!).render(
+const draw = () => createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider attribute="class" defaultTheme={isNative() ? "system" : "light"} enableSystem disableTransitionOnChange>
       <TooltipProvider delayDuration={500}>
@@ -40,3 +40,5 @@ createRoot(document.getElementById("root")!).render(
     </ThemeProvider>
   </StrictMode>
 )
+if (bridge) void loadChosen().then(draw, draw)
+else draw()
