@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
-import { act } from "react"
+import { act, type ComponentProps } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
 import type { EventAsk } from "../../../../../brain/src/event-contract"
+import { EventDraft } from "@/components/quick-event"
+import { Dialog } from "@/components/ui/dialog"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { CalendarView } from "./calendar"
@@ -22,7 +24,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function open(id = "mac:work", manual = true) {
+async function open(id = "mac:work", manual = true, given?: Pick<ComponentProps<typeof EventDraft>, "draft" | "drawn">) {
   vi.useFakeTimers().setSystemTime(new Date(2026, 5, 17, 12))
   const sent: Outbound[] = []
   let receive!: (m: Inbound) => void
@@ -37,10 +39,11 @@ async function open(id = "mac:work", manual = true) {
   document.body.append(el)
   const root = createRoot(el)
   cleanup.push(() => { act(() => root.unmount()); client.dispose(); el.remove() })
-  await act(async () => root.render(<RemyProvider client={client}><TooltipProvider><CalendarView /></TooltipProvider></RemyProvider>))
-  expect(el.querySelector('button[aria-label="New event"]')).not.toBeNull()
+  await act(async () => root.render(<RemyProvider client={client}><TooltipProvider>
+    {given ? <Dialog open><EventDraft place="event:given" close={() => {}} {...given} /></Dialog> : <CalendarView />}
+  </TooltipProvider></RemyProvider>))
   const draft = async () => {
-    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.click())
+    if (!given) await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.click())
     const input = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
     const enter = (text: string) => act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
@@ -457,4 +460,78 @@ it("says which guest isn't an email address, and adds nothing", async () => {
   expect(dialog()).toContain("“priya” isn’t an email address.")
   expect(creates()).toHaveLength(0)
   expect(sent.some(m => m.type === "event.save")).toBe(false)
+})
+
+it.each([
+  ["Dentist at 4 PM", "Dentist", [26, 16], [26, 18]],
+  ["Dentist June 29", "Dentist", [29, 15], [29, 17]],
+  ["Dentist Monday at 9am for 30 minutes", "Dentist", [22, 9], [22, 9, 30]],
+  ["Dentist with Mia June 26 at 3:00 PM", "Dentist with Mia", [26, 15], [26, 17]],
+])("changes only what he types over in an event read from a message: %s", async (line, title, from, to) => {
+  const draft = { title: "Dentist", start: +new Date(2026, 5, 26, 15), end: +new Date(2026, 5, 26, 17) }
+  const { enter, confirm, creates } = await open("googlecalendar:work", true, { draft })
+  expect(field("Event title and time")!.value).toBe("Dentist June 26 at 3:00 PM")
+  enter(line)
+  act(() => confirm.click())
+  expect(creates()[0].event).toMatchObject({ title, start: +new Date(2026, 5, ...from as [number]), end: +new Date(2026, 5, ...to as [number]) })
+})
+
+it("asks for the time when he types one it can't read over a message's", async () => {
+  const draft = { title: "Dentist", start: +new Date(2026, 5, 26, 15), end: +new Date(2026, 5, 26, 17) }
+  const { enter, confirm } = await open("googlecalendar:work", true, { draft })
+  enter("Dentist June 26 at 3:00 PM EST")
+  expect(dialog()).toContain("Dentist · Fri, Jun 26")
+  expect(dialog()).toContain("Choose a start time.")
+  expect([field("Time")!.value, confirm.disabled]).toEqual(["", true])
+})
+
+it("keeps the year of an event read from a message when he corrects its title", async () => {
+  const draft = { title: "Reunion", start: +new Date(2028, 0, 5, 15), end: +new Date(2028, 0, 5, 17) }
+  const { enter, confirm, creates } = await open("googlecalendar:work", true, { draft })
+  const input = field("Event title and time")!
+  enter(input.value.replace("Reunion", "Class reunion"))
+  act(() => confirm.click())
+  expect(creates()[0].event).toMatchObject({ title: "Class reunion", start: draft.start, end: draft.end })
+})
+
+it.each([
+  ["Dentist", "Dentist", 15],
+  ["Dentist at 4pm", "Dentist", 16],
+  ["Dentist 4pm or 5pm", "Dentist 4pm or 5pm", 15],
+])("keeps the slot he drew unless his words name another: %s", async (line, title, hour) => {
+  const drawn = { title: "", start: +new Date(2026, 5, 19, 15), end: +new Date(2026, 5, 19, 16), calendar: "googlecalendar:work" }
+  const { enter, confirm, creates } = await open("googlecalendar:work", true, { drawn })
+  enter(line)
+  act(() => confirm.click())
+  expect(creates()[0].event).toMatchObject({ title, start: +new Date(2026, 5, 19, hour), end: +new Date(2026, 5, 19, hour + 1) })
+})
+
+it.each([
+  ["Meeting 2pm to 4pm", "Date", "2026-06-19", 14],
+  ["Review Friday 12 or 1 for 2 hours", "Time", "13:00", 13],
+])("keeps how long it is while he picks what is missing: %s", async (line, name, value, hour) => {
+  const { enter, confirm, creates } = await open()
+  enter(line)
+  expect(confirm.disabled).toBe(true)
+  choose(name, value)
+  act(() => confirm.click())
+  expect(creates()[0].event).toMatchObject({ start: +new Date(2026, 5, 19, hour), end: +new Date(2026, 5, 19, hour + 2) })
+})
+
+it("forgets the other half of the day once he types another hour", async () => {
+  const { enter } = await open()
+  enter("Gym Friday at 6")
+  press("Make it 6:00 AM")
+  enter("Gym Friday at 8")
+  expect(dialog()).toContain("Fri, Jun 19 · 8:00 AM")
+})
+
+it("adds a repeating line just once on a calendar that can't repeat", async () => {
+  const { enter, confirm, creates } = await open("mac:work")
+  enter("Standup every Monday at 9")
+  expect(dialog()).toContain("or add it just once.")
+  expect([field("Repeat"), confirm.disabled]).toEqual([null, true])
+  press("Just once")
+  act(() => confirm.click())
+  expect(creates()[0].event).toMatchObject({ title: "Standup", start: +new Date(2026, 5, 22, 9), end: +new Date(2026, 5, 22, 9, 30) })
 })

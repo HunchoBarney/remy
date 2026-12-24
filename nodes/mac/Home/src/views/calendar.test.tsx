@@ -545,6 +545,44 @@ describe("an event he moves or stretches", () => {
     expect(updates(view)).toHaveLength(2)
   })
 
+  /** Changes the event on the grid to this, and hears it is saved. */
+  const edit = async (view: ReturnType<typeof open>, event: CalEvent) => {
+    act(() => provider.props.onEventUpdate({ ...event, id: JSON.stringify([work.id, event.id]), calendarId: work.id, start: new Date(event.start), end: new Date(event.end), isAllDay: false, location: event.place, description: event.notes, conference: event.link && { url: event.link } }))
+    await act(async () => view.push({ type: "ok", id: updates(view).at(-1)!.id } as Inbound))
+  }
+
+  it.each([["before the calendar is read again", false], ["after it is", true]])("keeps the notes and place he changed since on ⌘Z, %s", async (_, read) => {
+    const row = { ...review, notes: "Old note", place: "Old place" }
+    const view = grid([row])
+    const again = (event: CalEvent) => {
+      if (!read) return
+      const asked = view.reads().length
+      act(() => view.client.refreshCalendar())
+      for (const one of view.reads().slice(asked)) view.answer(one, [event])
+      expect(view.client.state.calendarGrid!.events).toMatchObject([event])
+    }
+    const moved = { ...row, start: at(16), end: at(17) }
+    await edit(view, moved)
+    again(moved)
+    const changed = { ...moved, notes: "New note", place: "New place" }
+    await edit(view, changed)
+    again(changed)
+    await undo()
+    expect(updates(view)).toHaveLength(3)
+    expect(updates(view)[2].event).toMatchObject({ start: review.start, end: review.end, notes: "New note", place: "New place", link: review.link })
+  })
+
+  it.each(["review", `mac:abc@${review.start}`])("takes back one move at a time when %s is dragged twice before the calendar is read again", async (id) => {
+    const view = grid([{ ...review, id }])
+    await move(view, at(16), at(17), "ok", id)
+    await move(view, at(18), at(19), "ok", id)
+    await undo()
+    await undo()
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), at(18), at(16), review.start])
+    // The Mac names an event by when it starts
+    if (id !== "review") expect(updates(view).map(({ event }) => event.id)).toEqual([review.start, at(16), at(18), at(16)].map((start) => `mac:abc@${start}`))
+  })
+
   it("finds a Mac event again under the name its new start gave it", async () => {
     const id = `mac:abc@${review.start}`
     const view = grid([{ ...review, id }])

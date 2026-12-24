@@ -1,5 +1,5 @@
 import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from "react"
-import { addDays, differenceInCalendarDays, format } from "date-fns"
+import { addDays, differenceInCalendarDays, format, isSameYear } from "date-fns"
 import { Plus } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -70,12 +70,15 @@ const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240, 360, 480]
 const midnight = (day: string) => new Date(`${day}T00:00`)
 /** The fields that say when and where a new event is, filled from his line for him to check or change. */
 function WhenRows({ when, place, saving, onChange, children }: { when: When; place: string; saving?: boolean; onChange: (part: WhenWords & SharedWords) => void; children: ReactNode }) {
-  const { allDay, day, repeat, hour, said, minutes, further, either } = when
+  const { allDay, day, repeat, hour, said, minutes, further, either, often } = when
   const lengths = [...new Set([...LENGTHS, minutes, said])].filter((one) => one !== undefined).sort((a, b) => a - b)
   return <>
-    {either && <Button size="sm" variant="outline" className="-mt-2 justify-self-start rounded-full" disabled={saving} onClick={() => onChange({ flipped: !when.flipped || undefined })}>
-      Make it {format(new Date(`2000-01-01T${either}`), "h:mm a")}
-    </Button>}
+    {(either !== undefined || often) && <div className="-mt-2 flex flex-wrap gap-2">
+      {either !== undefined && <Button size="sm" variant="outline" className="rounded-full" disabled={saving} onClick={() => onChange({ flipped: either })}>
+        Make it {format(new Date(2000, 0, 1, 0, either), "h:mm a")}
+      </Button>}
+      {often && <Button size="sm" variant="outline" className="rounded-full" disabled={saving} onClick={() => onChange({ once: true })}>Just once</Button>}
+    </div>}
     <div className="grid grid-cols-2 gap-2">
       <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => onChange({ date: e.target.value, ...(repeat && e.target.value && { repeat: follow(repeat, day, e.target.value) }) })} />
       {allDay ? <Input type="date" aria-label="Last day" min={day} value={day && further !== undefined ? dayOf(addDays(midnight(day), further).getTime()) : ""} disabled={saving || !day}
@@ -104,7 +107,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const { ready, sources } = todaySchedule(state, clock())
   const more = drawn ?? draft
   const seed = seedOf(more)
-  const given = draft && seed && !seed.all_day ? `${draft.title} ${format(seed.start, "MMMM d 'at' h:mm a")}` : more?.title ?? ""
+  const given = draft && seed && !seed.all_day ? `${draft.title} ${format(seed.start, isSameYear(seed.start, clock()) ? "MMMM d 'at' h:mm a" : "MMMM d, yyyy 'at' h:mm a")}` : more?.title ?? ""
   const [mine, keep] = useWords<{ text?: string; target?: string } & WhenWords & Pick<EventWords, "add" | "typing" | "repeat" | "tell" | "press">>(place)
   const change = (part: typeof mine) => { const next = { ...client.words.get<typeof mine>(place), ...part }; keep(Object.values(next).some((value) => value !== undefined) ? next : undefined) }
   const line = useRef<Settles>(null)
@@ -112,15 +115,17 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const text = mine?.text ?? given
   const [first] = useState(() => drawn?.calendar || pickCalendar(sources)?.id)
   const target = mine?.target ?? first
-  const read = useMemo(() => lineOf(text, given, seedOf(drawn ?? draft), clock()), [text, given, drawn, draft])
+  const read = useMemo(() => lineOf(text, given, seedOf(drawn ?? draft), clock(), Boolean(drawn)), [text, given, drawn, draft])
   const begun = Boolean(seed || text.trim())
   const when = whenOf(read, mine ?? {})
   const { allDay, day, repeat, start, end } = when
-  const ask = begun ? whenAsks(when, read.title, clock(), drawn?.start) : drawn ? "Add a title." : "Type what it is and when."
   const known = begun && sayKnown(read.title, when)
   const at = mine?.where ?? read.place ?? more?.place ?? ""
   const calendars = sources.filter(c => c.writable)
   const calendar = calendars.find(c => c.id === (target ?? pickCalendar(sources)?.id))
+  const guests = takesGuests(calendar, state.features)
+  const howOften = when.often ? guests ? "Choose how often it repeats, or add it just once." : "Repeats need the Google Calendar account Remy uses. Choose one of its calendars, or add it just once." : undefined
+  const ask = begun ? whenAsks(when, read.title, clock(), drawn?.start) ?? howOften : drawn ? "Add a title." : "Type what it is and when."
   const labels = calendarLabels(calendars)
   const name = calendar && labels.get(calendar.id)
   const overlap = allDay ? undefined : [state.calendar, state.calendarGrid].flatMap(c => c?.events ?? [])
@@ -132,7 +137,6 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const saving = state.writing[writeTarget]
   const add = mine?.add ?? [], tell = mine?.tell ?? true
   const shared = add.length > 0 || repeat !== null || Boolean(mine?.typing)
-  const guests = takesGuests(calendar, state.features)
   const endsEarly = repeat?.until !== undefined && repeat.until < day
   const canSave = !(shared && !guests) && !endsEarly && ready && begun && !ask && calendar && name && supported && !saving
   /** What ends either kind of add: the words are done with, and the window closes on the day it is on. */
@@ -207,7 +211,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
           onChange={e => {
             const text = e.target.value === given ? undefined : e.target.value
             // An empty title starts over, and what he tried to add before is another event
-            change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, flipped: undefined, whole: undefined, days: undefined, duration: undefined, where: undefined, ...(mine?.press && { press: undefined, add: undefined, typing: undefined, repeat: undefined, tell: undefined }) })
+            change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, flipped: undefined, once: undefined, whole: undefined, days: undefined, duration: undefined, where: undefined, ...(mine?.press && { press: undefined, add: undefined, typing: undefined, repeat: undefined, tell: undefined }) })
             client.clearError(writeTarget)
           }} />
         <DialogDescription aria-live="polite" className="flex flex-col gap-0.5 wrap-anywhere">

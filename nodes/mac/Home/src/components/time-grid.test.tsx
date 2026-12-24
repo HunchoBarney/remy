@@ -56,13 +56,13 @@ function draw(start: Date, end: Date, view: "day" | "week" = "day") {
   const axis = parseFloat((el.querySelector("[style*='grid-template-columns: 1fr']") as HTMLElement).style.width)
   const wide = (WIDTH - axis) / (view === "day" ? 1 : 7)
   const pieces = () => [...el.querySelectorAll<HTMLElement>("[data-event-id='gym']")]
-  /** Presses `into` px below the top of the event (from its bottom when negative) and drags it, running `held` before letting go. */
-  const drag = (into: number, down: number, days = 0, held = () => {}) => {
+  /** Presses `into` px below the top of the event (from its bottom when negative) and drags it, running `held` before letting go. `across` is how far along its width he presses. */
+  const drag = (into: number, down: number, days = 0, held = () => {}, across = 0.5) => {
     const target = pieces()[0]
     const top = (parseFloat(target.style.top) / 100) * 24 * HOUR
     const height = Math.max(20, (parseFloat(target.style.height) / 100) * 24 * HOUR)
     target.getBoundingClientRect = () => new DOMRect(axis, top, wide, height)
-    const x = axis + 0.5 * wide, y = into < 0 ? top + height + into : top + into
+    const x = axis + across * wide, y = into < 0 ? top + height + into : top + into
     const send = (type: string, node: EventTarget, dx = 0, dy = 0) => act(() => { node.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, isPrimary: true, button: 0, pointerId: 1, pointerType: "mouse", clientX: x + dx, clientY: y + dy })) })
     act(() => { target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y })) })
     const cursor = target.style.getPropertyValue("--cursor")
@@ -105,7 +105,7 @@ it.each([["moved", 24], ["stretched from its top", 7], ["stretched from its bott
 
 it("keeps the day of an event dragged straight down from beside the next one", () => {
   const drag = draw(at("17:30"), at("18:30"), "week")
-  expect(drag(24, HOUR, 0.05).times).toEqual(["Wed 6:30 PM to Wed 7:30 PM"])
+  expect(drag(24, HOUR, 0.08, undefined, 0.95).times).toEqual(["Wed 6:30 PM to Wed 7:30 PM"])
 })
 
 it("moves an event that ends at midnight whole", () => {

@@ -16,17 +16,16 @@ import { MiniCalendar } from "@/components/mini-calendar"
 import { EventDraft, QuickEvent } from "@/components/quick-event"
 import { EventDeleter, EventEditor } from "@/components/event-edit"
 import { SidebarProvider } from "@/components/ui/sidebar"
-import { dayLabel, whenRange } from "@/lib/format"
 import { askDay, useAskedDay } from "@/lib/show-day"
-import { takenBack } from "@/next/undo"
 import { among, calendarKeys } from "@/bridge/connections"
 import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
-import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
+import { calendarEventKey, colorName, conferenceProvider, draftEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { type EventWords, fieldsOf, isShared, takesGuests, wordsPlace } from "@/lib/event-edit"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
+import { useEventChanges } from "@/hooks/use-event-changes"
 import { useWords } from "@/hooks/use-words"
 
 const NO_DAYS: Date[] = []
@@ -171,18 +170,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     setTyped(undefined)
     setDrawn({ id: e.id, home, event }, { id: e.id, event })
   } : undefined
-  /** Saves a change, and once it is saved offers the time it had back. */
-  const change = async (next: CalEvent, was: CalEvent) => {
-    const saved = await client.edits.save(next)
-    if (!saved || next.start === was.start && next.end === was.end && Boolean(next.all_day) === Boolean(was.all_day)) return
-    const last = next.all_day ? next.end - 1 : next.end
-    const when = !next.all_day ? whenRange(next.start, last) : [...new Set([dayLabel(next.start), dayLabel(last)])].join(" – ")
-    if (!await takenBack(`“${next.title}” is now ${when}`) || home !== `${client.state.homeGeneration}:${client.state.settings?.epoch}`) return
-    // The Mac names an event by when it starts
-    const id = next.id.startsWith("mac:") ? next.id.replace(/@\d+$/, `@${next.start}`) : next.id
-    const title = client.state.calendarGrid?.events.find((e) => e.id === id && e.calendar === next.calendar)?.title ?? next.title
-    void client.edits.save({ ...next, id, title, start: was.start, end: was.end, all_day: was.all_day })
-  }
+  const change = useEventChanges(byId, home)
   const requestDelete = (id: string) => {
     const event = byId.get(id)
     if (event && inWindow(event.calendar) && isShared(event)) return setOpen({ event, deleting: true })
@@ -222,7 +210,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onEventUpdate={(e) => {
           const was = byId.get(e.id)
           if (!was) return
-          if (!inWindow(was.calendar) || !isShared(was)) return void change(editEvent(e, was), was)
+          if (!inWindow(was.calendar) || !isShared(was)) return void change(e)
           // Other people or other dates hang on it, so a drag only fills in the new time for him to save
           const words = client.words.get<EventWords>(wordsPlace(was.id))
           if (!words?.half) client.words.set(wordsPlace(was.id), { ...words, ...fieldsOf(e.start.getTime(), e.end.getTime(), e.isAllDay) })
