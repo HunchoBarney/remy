@@ -141,7 +141,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const beside = useRef<HTMLElement>(null)
   /** Puts the cursor on the page he picked in search: in its own box, or on the page itself. */
   const land = () => {
-    const box = ownBox(route.read())
+    const box = ownBox(store.read(), route.read())
     toPage()
     if (box) focusAsk(box)
   }

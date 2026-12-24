@@ -5,9 +5,12 @@ import { createRoot } from "react-dom/client"
 import { afterEach, expect, it } from "vitest"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { DetailCard } from "@/components/detail-card"
 import { pick, toPage } from "./cursor"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+// happy-dom cancels Web Animations by rejecting their promise, which Motion leaves unhandled; let Motion animate in JS instead.
+delete (Element.prototype as Partial<Element>).animate
 
 let unmount = () => {}
 afterEach(() => unmount())
@@ -110,4 +113,51 @@ it("moves it to the page a pick opened, and back where it was when the pick open
   await act(async () => pick(() => show(false), () => { at = "notes" }, () => at))
   await settle()
   expect(document.activeElement).toBe(page)
+})
+
+let card: (id: string | undefined) => void, column: (name: string) => void
+function Board() {
+  const [id, setId] = useState<string>()
+  const [at, setAt] = useState("todo")
+  card = setId
+  column = setAt
+  return (
+    <main data-page>
+      <button key={at} data-morph="issue-1">Issue 1</button>
+      {/* Its card, once closed, no longer knows which issue it showed. */}
+      {id
+        ? <DetailCard open onOpenChange={() => setId(undefined)} container={null} layoutId={"issue-" + id} title={"Issue " + id} />
+        : <DetailCard open={false} onOpenChange={() => {}} container={null} layoutId="issue-none" title="" />}
+      <Dialog open={at === "searching"}><DialogContent aria-describedby={undefined}><DialogTitle>Search</DialogTitle></DialogContent></Dialog>
+    </main>
+  )
+}
+async function board() {
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<StrictMode><Board /></StrictMode>))
+  el.querySelector("button")!.focus()
+  await act(async () => card("1"))
+  await settle()
+  expect(document.activeElement!.matches("[data-detail-card]")).toBe(true)
+  return el
+}
+
+it("goes to a card's row where the row is now, when the one that opened it has gone", async () => {
+  const el = await board()
+  await act(async () => column("doing"))
+  await escape()
+  expect(document.activeElement).toBe(el.querySelector("[data-morph=issue-1]"))
+})
+
+it("goes to the card a pick changed, not the page behind it", async () => {
+  await board()
+  let place = "1"
+  await act(async () => column("searching"))
+  await settle()
+  await act(async () => pick(() => column("todo"), () => { place = "2"; card("2") }, () => place))
+  await settle()
+  expect(document.activeElement!.matches("[data-detail-card]")).toBe(true)
+  expect(document.activeElement!.textContent).toContain("Issue 2")
 })

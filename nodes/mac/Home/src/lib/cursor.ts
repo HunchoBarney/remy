@@ -9,16 +9,19 @@ const lost = () => {
   return !at || at === document.body || Boolean(at.closest(closing))
 }
 
-const take = (el?: HTMLElement | null) => {
+const cards = ["[data-detail-card]", "[data-slot=dialog-content]", "[data-slot=alert-dialog-content]"].map((card) => card + "[data-state=open]").join()
+
+const take = (el: HTMLElement | null | undefined) => {
   el?.focus({ preventScroll: true })
   return Boolean(el) && document.activeElement === el
 }
 
 /**
- * Puts the cursor on the page he is looking at. The page can hold it only until he moves on or clicks: a page that always
- * could would take every click on its blank space, and Page Down wouldn't scroll what he clicked in.
+ * Puts the cursor on the page he is looking at, or on the card open over it. The page can hold it only until he moves on
+ * or clicks: a page that always could would take every click on its blank space, and Page Down wouldn't scroll what he clicked in.
  */
 export function toPage() {
+  if ([...document.querySelectorAll<HTMLElement>(cards)].reverse().some(take)) return true
   const page = document.querySelector<HTMLElement>("[data-page]")
   if (!page) return false
   const free = () => page.removeAttribute("tabindex")
@@ -37,6 +40,7 @@ function here() {
 
 /**
  * Remembers where the cursor was when a dialog opened and puts it back when it closes: there, on `or`, or on the page.
+ * `or` is the one from while it was open, because a card that is closing may no longer know what it showed.
  * It goes back at once, so words typed while the dialog fades aren't lost. Where something else has the cursor by then,
  * it stays there. Opened again before it has faded, the dialog takes the cursor again. The handler is for the dialog's `onCloseAutoFocus`, for when it was taken away without closing.
  */
@@ -46,7 +50,7 @@ export function useCursorBack(open: boolean | undefined, or?: () => HTMLElement 
   if (open && !was.current) from.current = here()
   was.current = Boolean(open)
   const other = useRef(or)
-  other.current = or
+  if (open) other.current = or
   const back = useCallback(() => { if (lost() && !take(from.current) && !take(other.current?.())) toPage() }, [])
   const inside = useRef<HTMLElement | null>(null)
   useEffect(() => {
