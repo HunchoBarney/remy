@@ -2,8 +2,7 @@
 :is(a[href], button):not([data-slot="button"], :disabled):active { opacity: 0.7; }
 
 @keyframes work-pulse { 50% { opacity: 0.35; } }
-/* In steps, because a dot that fades smoothly has the whole window drawn again for every frame. */
-.work-pulse { animation: work-pulse 1.6s steps(5, jump-none) infinite; }
+.work-pulse { animation: work-pulse 1.6s ease-in-out infinite; }
 :root[data-asleep] .work-pulse { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) { .work-pulse { animation: none; } }
 
