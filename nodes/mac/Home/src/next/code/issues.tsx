@@ -23,6 +23,8 @@ const showChoice = keptChoice<Show>("remy.issues.show", "all", (v): v is Show =>
 const boardChoice = keptChoice<boolean>("remy.issues.board", false, (v): v is boolean => typeof v === "boolean")
 /** Room at the end of a list to scroll its last row clear of three notices, which cover the bottom of the window. */
 const CLEAR = "pb-[340px]"
+/** The arrow keys bring a row clear of them too. A row under his pointer is already in view, and stays put. */
+const REACH = "[body:has([data-sonner-toast])_&:not(:hover)]:scroll-mb-[340px]"
 const order: IssueState[] = ["review", "doing", "todo", "backlog", "done", "canceled"]
 
 /** His to-dos are everything on his own plate; Code's issues are the ones that belong to a project. */
@@ -74,7 +76,7 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
   const bot = agentOf(work, issue.assignee) ?? taker(work, issue.project)
   const starts = issue.project && issue.state === "todo" && !held && bot && !issue.threads.some((id) => live(work.threads.find((t) => t.id === id)?.state))
   return (
-    <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-[30px] items-center gap-2.5 rounded-lg px-3 text-body", on && "bg-foreground/[0.055]")}>
+    <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-[30px] items-center gap-2.5 rounded-lg px-3 text-body", REACH, on && "bg-foreground/[0.055]")}>
       {isTask(issue) ? <span className="grid size-5 place-items-center"><Priority level={issue.priority} /></span> : <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
         <button aria-label={priorities[issue.priority]} onClick={(e) => e.stopPropagation()} className="relative grid size-5 place-items-center rounded outline-none after:absolute after:-inset-1 hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><Priority level={issue.priority} /></button>
       </Pick>}

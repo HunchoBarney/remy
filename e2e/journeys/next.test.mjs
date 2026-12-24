@@ -215,6 +215,11 @@ test("in the new app three notices at once leave every to-do within reach, in To
     await settle(1_000)
     assert.equal(await notices.count(), 3)
     assert.deepEqual(await covered(rows.getByRole("button", { name: "Move" })), [], "covered in To-dos")
+    await me.page.mouse.move(5, 5)
+    for (let n = await rows.count(); n > 0; n--) await me.page.keyboard.press("ArrowDown")
+    await settle(500)
+    assert.equal(await rows.last().getAttribute("aria-selected"), "true")
+    assert.ok(await rows.last().evaluate((row) => { const box = row.getBoundingClientRect(); return [0.1, 0.5, 0.9].every((at) => row.contains(document.elementFromPoint(box.x + box.width * at, box.y + box.height / 2))) }), "the arrow keys left the last to-do covered")
     const last = rows.last(), title = (await last.innerText()).match(/Pack box \d+/)[0]
     await last.getByRole("button", { name: "Move" }).click()
     await me.page.getByRole("dialog", { name: "Move to" }).getByRole("option", { name: "Done" }).click()
