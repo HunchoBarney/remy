@@ -23,9 +23,9 @@ const VALUE = /^[\w-]{43}$/;
 const EVENT_BYTES = 5 * 1024 * 1024;
 const PATHS: Record<string, string> = { "/v1/github/start": "start", "/v1/github/created": "created", "/v1/github/callback": "callback", "/v1/github/installed": "installed" };
 
-const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-const STYLE = `:root{color-scheme:light dark}body{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:3em auto;max-width:28em;padding:0 1em}h1{font-size:1.35em;font-weight:600}
+export const STYLE = `:root{color-scheme:light dark}body{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:3em auto;max-width:28em;padding:0 1em}h1{font-size:1.35em;font-weight:600}
 ul{padding-left:1.2em}.more{color:#666}button,a.button{display:inline-block;font:inherit;font-weight:600;color:#fff;background:#111;border:0;border-radius:12px;padding:.7em 1.3em;text-decoration:none;cursor:pointer}
 @media(prefers-color-scheme:dark){body{background:#111;color:#eee}.more{color:#aaa}button,a.button{color:#111;background:#eee}}`;
 

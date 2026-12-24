@@ -1,532 +1,53 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-import { test, type TestContext } from "node:test";
+import { afterEach, beforeEach, mock, test } from "node:test";
 import { ComposioApps } from "../src/apps.ts";
 import { Catalog } from "../src/catalog.ts";
-import { PersonalWhoop, type Host } from "../examples/whoop/server.ts";
-import { sha256 } from "../src/homes.ts";
+import { Whoop, type WhoopReading, type WhoopStatus } from "../src/whoop.ts";
+import { lastNight, offsetOf } from "../src/whoop-api.ts";
 import { memorySql } from "./sqlite.ts";
+import { night, recovery, StandInWhoop } from "./whoop-server.ts";
 
-const workers = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}";
-registerHooks({
-  resolve: (name, context, next) => name === "cloudflare:workers"
-    ? { url: `data:text/javascript,${encodeURIComponent(workers)}`, shortCircuit: true } : next(name, context),
+const BASE = "https://brain.example.test";
+const MINUTE = 60_000, HOUR = 60 * MINUTE;
+/** Noon in UTC, so "today" is the same day on both sides of a night. */
+const NOON = Date.UTC(2027, 0, 15, 12);
+
+const logged: string[] = [];
+beforeEach(() => {
+  logged.length = 0;
+  for (const level of ["log", "warn", "error"] as const) mock.method(console, level, (...args: unknown[]) => { logged.push(args.map(String).join(" ")); });
 });
-const { default: worker } = await import("../src/index.ts");
-const origin = "https://owner.example";
-const callback = `${origin}/oauth/whoop/callback`;
-const grantFor = (account = "owner") => JSON.stringify([account, `https://${account}.example`]) + ":whoop:grant";
-const scopes = "read:sleep read:recovery offline";
-const tokens = { token_type: "bearer", access_token: "fixture-bearer", refresh_token: "fixture-renewal", scope: scopes, expires_in: 3600 };
+afterEach(() => mock.restoreAll());
 
-test("the shared Brain has no WHOOP browser callback, even if the old switch is set", async () => {
-  for (const path of ["/v1/apps/whoop/start", "/v1/apps/whoop/callback", "/oauth/whoop/start", "/oauth/whoop/callback"]) {
-    const response = await worker.fetch(new Request("https://remy-brain.gokayakusa.workers.dev" + path), {
-      DIRECTORY: { idFromName: () => "directory", get: () => ({}) },
-      WHOOP: "on", HOME: { idFromName() { throw new Error("A private callback must not select a shared Home"); } },
-    } as never);
-    assert.equal(response.status, 404);
-  }
-});
-
-async function fixture(_t: TestContext, owner = "owner", stored = new Map<string, unknown>()) {
-  const origin = `https://${owner}.example`;
-  const callback = `${origin}/oauth/whoop/callback`;
-  const calls: Request[] = [];
-  const provider = { reply: async (_request: Request) => Response.json(tokens) };
-  const directory = { home: async () => owner };
-  const env = {
-    simulate: true, owner, origin, clientId: `fixture-${owner}`, clientSecret: `fixture-credential-${owner}`,
-    tokenKey: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
-  };
-  const sessions: { link: Record<string, any>; sent: any[] }[] = [];
-  const sharing = new Set<string>();
-  const host: Host = {
-    session(conn) {
-      const link = sessions.find(s => s.link.conn === conn)?.link;
-      if (!link) return;
-      return {
-        conn, account: link.home, node: link.node,
-        verifiedMac: link.keyed && link.kind === "mac" && link.registered === "mac",
-        sharing: sharing.has(link.node) || link.share?.send === true,
-      };
-    },
-    admitted: async source => !stored.get(`retiredNode:${source.node}`) && await directory.home() === source.account,
-    notify: (conn, status) => sessions.find(s => s.link.conn === conn)?.sent.push({ status }),
-    simulate(request) {
-      calls.push(request);
-      assert.equal(new URL(request.url).origin, "https://provider.example");
-      assert.equal(request.redirect, "manual");
-      return provider.reply(request);
-    },
-  };
-  const server = new PersonalWhoop(env, host, stored);
-  const node = await sha256("fixture-install");
-  function device(overrides: Record<string, unknown> = {}) {
-    const link = { node, conn: crypto.randomUUID(), home: owner, kind: "mac", registered: "mac", keyed: true, ...overrides };
-    const sent: any[] = [];
-    sessions.push({ link, sent });
-    const ask = async (action: Parameters<PersonalWhoop["action"]>[1]) => {
-      const reply = await server.action(link.conn, action);
-      sent.push(reply);
-      return sent.at(-1);
-    };
-    return { link, sent, ask };
-  }
-  const mac = device();
-  const browser = (url: string, cookie = "") => server.browser(new Request(url, { headers: { cookie } }));
-  const begin = async () => {
-    const { url, status } = await mac.ask("connect");
-    assert.equal(status, "pending");
-    assert.equal(new URL(url).origin, origin);
-    const start = await browser(url);
-    assert.equal(start.status, 302);
-    const location = new URL(start.headers.get("location")!);
-    assert.equal(location.origin + location.pathname, "https://provider.example/oauth/oauth2/auth");
-    assert.equal(location.searchParams.get("scope"), scopes);
-    assert.equal(location.searchParams.get("redirect_uri"), callback);
-    assert.equal(location.searchParams.get("response_type"), "code");
-    const state = location.searchParams.get("state")!;
-    assert.match(state, /^[a-zA-Z0-9_-]{8}$/);
-    const cookie = start.headers.get("set-cookie")!;
-    for (const flag of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"]) assert.ok(cookie.includes(flag));
-    return { url, cookie: cookie.split(";")[0], state, complete: `${callback}?state=${state}&code=sample` };
-  };
-  const authorize = async () => {
-    const { complete, cookie } = await begin();
-    assert.equal((await browser(complete, cookie)).status, 200);
-    assert.equal(mac.sent.at(-1).status, "connected");
-  };
-  return { env, directory, provider, stored, calls, server, sharing, device, mac, browser, begin, authorize };
+function setup(options: { id?: string; secret?: string } = {}) {
+  const hub = new StandInWhoop();
+  hub.now = NOON;
+  hub.app.redirects = [`${BASE}/v1/whoop/callback`];
+  const sleep = night(NOON);
+  hub.sleeps = [sleep];
+  hub.recoveries.set(sleep.cycle_id, recovery(sleep));
+  const sql = memorySql(), told: WhoopStatus[] = [];
+  const scheduled = { times: 0 };
+  const make = (secret = hub.app.secret) => new Whoop({ sql, base: BASE, id: hub.app.id, secret, fetch: hub.fetch, now: () => hub.now, timeout: 40, changed: (status) => told.push(status), schedule: () => { scheduled.times++; }, ...options });
+  const kept = () => JSON.stringify(["whoop_grant", "whoop_flows", "whoop_revoke"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()));
+  return { hub, sql, told, make, kept, scheduled, whoop: make() };
 }
+type Setup = ReturnType<typeof setup>;
 
-test("only an explicitly configured, verified owner Mac can start WHOOP; ordinary app reads do not fetch health data", async (t) => {
-  const { mac, env, calls, device } = await fixture(t);
-  env.simulate = false;
-  await mac.ask("status");
-  assert.ok(mac.sent.some((result) => result.status === "setup"));
-  assert.equal((await mac.ask("connect")).url, undefined);
-  env.simulate = true;
-  for (const key of ["clientId", "clientSecret", "tokenKey", "origin"] as const) {
-    const previous = env[key];
-    env[key] = "";
-    assert.equal((await mac.ask("connect")).status, "setup");
-    env[key] = previous;
-  }
-  for (const source of [{ keyed: false }, { home: "acct_other" }, { kind: "tv" }, { registered: "ios" }]) {
-    const other = device(source);
-    assert.equal((await other.ask("connect")).url, undefined);
-    assert.equal((await other.ask("latest")).latest, undefined);
-  }
-  assert.equal(calls.length, 0);
-});
-
-test("the offline example refuses real hosts, non-HTTPS origins and callback overrides", async (t) => {
-  const { env, mac, calls } = await fixture(t);
-  for (const host of ["https://remy-brain.gokayakusa.workers.dev", "http://owner.example", "https://owner.example/path", "https://owner.example?next=/", "https://owner.example.evil.test"]) {
-    env.origin = host;
-    assert.equal((await mac.ask("connect")).status, "setup");
-  }
-  assert.equal(calls.length, 0);
-});
-
-test("two members on the same device cannot exchange callbacks, read or remove one another’s grants", async (t) => {
-  const stored = new Map<string, unknown>();
-  const a = await fixture(t, "mira", stored);
-  const b = await fixture(t, "kai", stored);
-  const [first, second] = await Promise.all([a.begin(), b.begin()]);
-  assert.equal((await b.browser(first.complete, first.cookie)).status, 400);
-  assert.equal((await b.browser(first.complete.replace(a.env.origin, b.env.origin), first.cookie)).status, 400);
-  assert.equal((await a.browser(first.complete, second.cookie)).status, 400);
-  assert.equal((await a.browser(first.complete, first.cookie)).status, 200);
-  assert.equal((await b.mac.ask("latest")).latest, undefined);
-  assert.equal((await b.browser(second.complete, second.cookie)).status, 200);
-  for (const member of [a, b]) {
-    const params = new URLSearchParams(await member.calls[0].text());
-    assert.equal(params.get("client_id"), member.env.clientId);
-    assert.equal(params.get("client_secret"), member.env.clientSecret);
-    assert.equal(params.get("redirect_uri"), member.env.origin + "/oauth/whoop/callback");
-    assert.doesNotMatch(JSON.stringify(member.mac.sent), /fixture-|client_secret|access_token|refresh_token/);
-  }
-  const stolen = a.device({ home: "kai" });
-  assert.equal((await stolen.ask("disconnect")).type, "error");
-  await assert.rejects(b.server.wipe("mira"), /Wrong account/);
-  a.provider.reply = async req => req.method === "DELETE" ? new Response(null, { status: 204 })
-    : req.url.includes("/activity/sleep") ? Response.json({ records: [night()] }) : Response.json(recovery);
-  assert.equal((await a.mac.ask("latest")).latest.hrvMs, 64.3);
-  assert.equal(b.calls.length, 1);
-  assert.doesNotMatch(JSON.stringify([...stored, ...b.mac.sent]), /"hrvMs"|"recovery"|fixture-credential|fixture-renewal|fixture-bearer/);
-  const untouched = stored.get(grantFor("kai"));
-  assert.equal((await a.mac.ask("disconnect")).status, "ready");
-  assert.deepEqual(stored.get(grantFor("kai")), untouched);
-  assert.equal((await b.mac.ask("status")).status, "connected");
-  assert.equal(b.calls.length, 1);
-});
-
-test("the browser exchange is single use, tied to this browser and Mac, and never trusts a callback's choice of home", async (t) => {
-  const { mac, calls, stored, begin, browser, device } = await fixture(t);
-  const other = device({ kind: "tv" });
-  const { cookie, state, url, complete } = await begin();
-  for (const bad of [url, complete.replace(origin, "https://untrusted.test"), complete.replace(state, "abcdefgh"),
-    `${complete}&state=${state}`, `${complete}&code=more`, `${complete}&error=access_denied`, `${complete}&home=owner`, `${callback}?state=${state}`]) {
-    assert.equal((await browser(bad, cookie)).status, 400);
-  }
-  assert.equal((await browser(complete)).status, 400);
-  assert.equal((await browser(complete, cookie + "x")).status, 400);
-  assert.equal(calls.length, 0);
-  const responses = await Promise.all([browser(complete, cookie), browser(complete, cookie)]);
-  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 400]);
-  for (const response of responses) {
-    assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
-    assert.doesNotMatch(await response.text(), /sample|fixture/);
-  }
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://provider.example/oauth/oauth2/token");
-  assert.equal(calls[0].method, "POST");
-  assert.equal(new URLSearchParams(await calls[0].text()).get("redirect_uri"), callback);
-  assert.equal(mac.sent.at(-1).status, "connected");
-  assert.equal(other.sent.length, 0);
-  assert.doesNotMatch(JSON.stringify([...stored, ...mac.sent]), /fixture-bearer|fixture-renewal|fixture-credential|sample/);
-  assert.equal((await mac.ask("connect")).url, undefined);
-});
-
-test("denial, overwritten attempts, expiry, closed sockets and unbound installs cannot become a grant", async (t) => {
-  const { calls, mac, begin, directory, browser } = await fixture(t);
-  const first = await begin();
-  const next = await begin();
-  assert.equal((await browser(first.complete, first.cookie)).status, 400);
-  const denied = await browser(next.complete.replace("code=sample", "error=access_denied"), next.cookie);
-  assert.match(await denied.text(), /declined/);
-  assert.equal(mac.sent.at(-1).status, "denied");
-  assert.equal((await browser(next.complete, next.cookie)).status, 400);
-  const expired = await begin();
-  const now = Date.now();
-  const clock = t.mock.method(Date, "now", () => now + 601_000);
-  assert.equal((await browser(expired.complete, expired.cookie)).status, 400);
-  clock.mock.restore();
-  const closed = await begin();
-  mac.link.conn = crypto.randomUUID();
-  assert.equal((await browser(closed.complete, closed.cookie)).status, 400);
-  const moved = await begin();
-  directory.home = async () => "acct_other";
-  assert.equal((await browser(moved.complete, moved.cookie)).status, 400);
-  assert.equal(calls.length, 0);
-});
-
-test("broader or unverified scopes do not connect, even with a successful token response", async (t) => {
-  const { calls, mac, provider, browser, begin, stored } = await fixture(t);
-  for (const scope of [undefined, "read:sleep offline", `${scopes} read:profile`]) {
-    provider.reply = async (req) => req.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ ...tokens, scope });
-    const { complete, cookie } = await begin();
-    await browser(complete, cookie);
-    assert.equal(mac.sent.at(-1).status, "failed");
-    assert.equal(calls.at(-1)?.method, "DELETE");
-    assert.equal(stored.has(grantFor()), false);
-  }
-  assert.equal((await mac.ask("latest")).latest, undefined);
-});
-
-test("a rejected grant stays encrypted and unusable until a failed revocation can be retried", async (t) => {
-  const { calls, mac, provider, browser, begin, stored } = await fixture(t);
-  for (const rejected of [{ scope: undefined }, { scope: `${scopes} read:profile` }, { refresh_token: undefined, expires_in: 1 }]) {
-    const { complete, cookie } = await begin();
-    provider.reply = async (req) => {
-      if (req.method !== "DELETE") return Response.json({ ...tokens, ...rejected });
-      if (rejected.scope) throw new Error("Lost connection");
-      return new Response(null, { status: 503 });
-    };
-    await browser(complete, cookie);
-    assert.equal(mac.sent.at(-1).status, "revoking");
-    assert.equal(calls.at(-1)?.method, "DELETE");
-    const saved = stored.get(grantFor()) as { revoking: boolean; data: ArrayBuffer };
-    assert.equal(saved.revoking, true);
-    assert.doesNotMatch(JSON.stringify([...stored, ...mac.sent]) + Buffer.from(saved.data).toString(), /fixture-bearer|fixture-renewal/);
-    const count = calls.length;
-    assert.equal((await mac.ask("latest")).latest, undefined);
-    assert.equal((await mac.ask("connect")).url, undefined);
-    assert.equal(calls.length, count);
-    provider.reply = async () => new Response(null, { status: 204 });
-    assert.equal((await mac.ask("disconnect")).status, "ready");
-    assert.equal(calls.length, count + 1);
-    assert.equal(calls.at(-1)?.method, "DELETE");
-    assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer fixture-bearer");
-    assert.equal(stored.has(grantFor()), false);
-  }
-});
-
-test("a rejected refresh retains the rotated grant, not the invalidated one, for a revocation retry", async (t) => {
-  const { mac, calls, authorize, provider } = await fixture(t);
-  await authorize();
-  const now = Date.now();
-  t.mock.method(Date, "now", () => now + 3600_000);
-  provider.reply = async (req) => req.method === "DELETE" ? new Response(null, { status: 503 })
-    : Response.json({ ...tokens, access_token: "rotated-access", refresh_token: "rotated-renewal", scope: `${scopes} read:profile` });
-  const read = await mac.ask("latest");
-  assert.equal(read.status, "revoking");
-  assert.equal(read.latest, undefined);
-  provider.reply = async () => new Response(null, { status: 204 });
-  assert.equal((await mac.ask("disconnect")).status, "ready");
-  assert.deepEqual(calls.map((req) => req.method), ["POST", "POST", "DELETE", "DELETE"]);
-  assert.ok(calls.slice(-2).every((req) => req.headers.get("authorization") === "Bearer rotated-access"));
-});
-
-test("a rejected response containing only a refresh credential can only be renewed to revoke it", async (t) => {
-  const { mac, calls, begin, browser, provider, stored } = await fixture(t);
-  const { complete, cookie } = await begin();
-  provider.reply = async () => Response.json({ ...tokens, access_token: undefined, scope: `${scopes} read:profile` });
-  await browser(complete, cookie);
-  assert.equal(mac.sent.at(-1).status, "revoking");
-  const saved = stored.get(grantFor()) as { revoking: boolean; data: ArrayBuffer };
-  assert.equal(saved.revoking, true);
-  assert.doesNotMatch(JSON.stringify([...stored, ...mac.sent]) + Buffer.from(saved.data).toString(), /fixture-renewal/);
-  assert.equal((await mac.ask("latest")).latest, undefined);
-  assert.equal((await mac.ask("connect")).url, undefined);
-  assert.equal(calls.length, 1);
-  provider.reply = async (req) => req.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(tokens);
-  assert.equal((await mac.ask("disconnect")).status, "ready");
-  assert.deepEqual(calls.map((req) => req.method), ["POST", "POST", "DELETE"]);
-  assert.equal(new URLSearchParams(await calls[1].text()).get("refresh_token"), "fixture-renewal");
-  assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer fixture-bearer");
-  assert.equal(stored.has(grantFor()), false);
-});
-
-test("an empty successful refresh is not proof that the existing grant was revoked", async (t) => {
-  const { mac, calls, authorize, provider } = await fixture(t);
-  await authorize();
-  const now = Date.now();
-  t.mock.method(Date, "now", () => now + 3600_000);
-  provider.reply = async () => Response.json({});
-  assert.equal((await mac.ask("latest")).status, "revoking");
-  assert.equal((await mac.ask("connect")).url, undefined);
-  provider.reply = async (req) => req.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(tokens);
-  assert.equal((await mac.ask("disconnect")).status, "ready");
-  assert.deepEqual(calls.map((req) => req.method), ["POST", "POST", "POST", "DELETE"]);
-  assert.equal(new URLSearchParams(await calls[2].text()).get("refresh_token"), "fixture-renewal");
-});
-
-test("a provider redirect is never followed with client credentials or bearer tokens", async (t) => {
-  const { provider, calls, mac, begin, browser } = await fixture(t);
-  provider.reply = async () => Response.redirect("https://untrusted.test", 307);
-  const { complete, cookie } = await begin();
-  await browser(complete, cookie);
-  assert.equal(mac.sent.at(-1).status, "failed");
-  assert.deepEqual(calls.map((request) => request.redirect), ["manual"]);
-});
-
-function night(hoursAgo = 5) {
-  return { id: "main", cycle_id: 43, user_id: 12, end: new Date(Date.now() - hoursAgo * 3600_000).toISOString(),
-    nap: false, score_state: "SCORED", score: { stage_summary: { total_light_sleep_time_milli: 240 * 60_000,
-      total_slow_wave_sleep_time_milli: 65 * 60_000, total_rem_sleep_time_milli: 130 * 60_000 }, sleep_performance_percentage: 88, respiratory_rate: 17 } };
+/** The browser's part: opens the link, allows it at WHOOP and comes back. */
+async function toWhoop({ whoop }: Setup, cookie?: string) {
+  const ticket = new URL(await whoop.connect()).searchParams.get("ticket")!;
+  const step = await whoop.start(ticket, cookie);
+  assert.ok("go" in step, JSON.stringify(step));
+  return { ticket, go: step.go, browser: step.cookie! };
 }
-const recovery = { sleep_id: "main", cycle_id: 43, user_id: 12, score_state: "SCORED",
-  score: { recovery_score: 82, resting_heart_rate: 47, hrv_rmssd_milli: 64.26, spo2_percentage: 95, skin_temp_celsius: 33 } };
-
-test("latest is an explicit read on the authorizing Mac: one bounded sleep page, matching cycle only, no shared view or stored results", async (t) => {
-  const { mac, provider, stored, calls, authorize, device, sharing } = await fixture(t);
-  await authorize();
-  const other = device({ node: "another" });
-  await mac.ask("status");
-  assert.equal((await other.ask("latest")).latest, undefined);
-  sharing.add(mac.link.node);
-  assert.equal((await mac.ask("latest")).latest, "private");
-  sharing.clear();
-  assert.equal(calls.length, 1);
-  const record = night(38);
-  provider.reply = async (req) => req.url.includes("/activity/sleep")
-    ? Response.json({ records: [{ ...record, nap: true, id: "nap" }, record], next_token: "more" }) : Response.json(recovery);
-  const { latest } = await mac.ask("latest");
-  assert.deepEqual(latest, { ended: Date.parse(record.end), sleep: 435, light: 240, deep: 65, rem: 130,
-    performance: 88, recovery: 82, hrvMs: 64.3, restingBpm: 47 });
-  assert.deepEqual(calls.slice(1).map((r) => new URL(r.url).pathname), ["/developer/v2/activity/sleep", "/developer/v2/cycle/43/recovery"]);
-  assert.equal(new URL(calls[1].url).searchParams.get("limit"), "5");
-  assert.ok(new URL(calls[1].url).searchParams.get("start"));
-  assert.ok(calls.slice(1).every((r) => r.method === "GET" && r.headers.get("authorization") === "Bearer fixture-bearer"));
-  assert.doesNotMatch(JSON.stringify([...stored, ...other.sent]), /"recovery"|respiratory_rate|resting_heart_rate|435,|"hrvMs"|"restingBpm"|"performance"|"light"|"deep"|"rem"/);
-  assert.doesNotMatch(JSON.stringify(mac.sent), /respiratory_rate|resting_heart_rate|hrv_rmssd_milli|spo2_percentage|skin_temp|fixture-bearer|fixture-renewal/);
-  assert.equal(mac.sent.filter((frame) => frame.latest && typeof frame.latest === "object").length, 1);
-});
-
-test("screen sharing, retired installs and failed final admission cannot expose a WHOOP result", async (t) => {
-  const { mac, provider, stored, directory, calls, authorize } = await fixture(t);
-  await authorize();
-  Object.assign(mac.link, { share: { send: true, view: false } });
-  assert.equal((await mac.ask("latest")).latest, "private");
-  Object.assign(mac.link, { share: undefined });
-  const key = `retiredNode:${mac.link.node}`;
-  stored.set(key, true);
-  assert.equal((await mac.ask("latest")).type, "error");
-  stored.delete(key);
-  assert.equal(calls.length, 1);
-  provider.reply = async (req) => {
-    if (req.url.includes("/activity/sleep")) return Response.json({ records: [night()] });
-    directory.home = async () => { throw new Error("Directory unavailable"); };
-    return Response.json(recovery);
-  };
-  assert.equal((await mac.ask("latest")).latest, "unavailable");
-  assert.equal(calls.length, 3);
-  assert.doesNotMatch(JSON.stringify(mac.sent), /"sleep":435|"recovery":82|"hrvMs"|"restingBpm"|"performance"|"light"|"deep"|"rem"/);
-});
-
-test("missing, unscored, mismatched, invalid, and pending measurements do not turn into old or zero scores", async (t) => {
-  const { mac, provider, authorize } = await fixture(t);
-  await authorize();
-  const sleep = night();
-  const read = async (records: object[], answer: object | null = recovery) => {
-    provider.reply = async (req) => req.url.includes("/activity/sleep") ? Response.json({ records })
-      : answer ? Response.json(answer) : new Response(null, { status: 404 });
-    return (await mac.ask("latest")).latest;
-  };
-  assert.equal(await read([]), "missing");
-  assert.equal(await read([{ ...sleep, nap: true }]), "missing");
-  assert.equal(await read([night(96)]), "unavailable");
-  assert.equal((await read([sleep], null)).recovery, "missing");
-  assert.equal((await read([{ ...sleep, score: {} }])).sleep, "missing");
-  for (const mismatch of [{ user_id: 987 }, { cycle_id: 99 }, { sleep_id: "previous" }, { score: { recovery_score: 123 } }]) {
-    const result = await read([sleep], { ...recovery, ...mismatch });
-    assert.equal(result.recovery, "missing");
-    assert.equal(result.restingBpm, undefined);
-    assert.equal(result.hrvMs, undefined);
-  }
-  const pending = await read([{ ...sleep, score_state: "PENDING_SCORE" }, night(25)], { ...recovery, score_state: "UNSCORABLE" });
-  assert.equal(pending.sleep, "pending");
-  assert.equal(pending.recovery, "unscorable");
-  assert.deepEqual(pending, { ended: Date.parse(sleep.end), sleep: "pending", recovery: "unscorable" });
-  assert.equal((await read([sleep], { ...recovery, score: { recovery_score: 0 } })).recovery, 0);
-});
-
-test("a partial sleep page cannot prove that three days had no main sleep or that an older sleep is the latest", async (t) => {
-  const { mac, calls, provider, authorize } = await fixture(t);
-  await authorize();
-  const naps = Array.from({ length: 5 }, (_, i) => ({ ...night(i + 1), nap: true }));
-  for (const page of [{ records: naps, next_token: "another-page" }, { records: [null, night(24)] }]) {
-    provider.reply = async () => Response.json(page);
-    assert.equal((await mac.ask("latest")).latest, "unavailable");
-  }
-  assert.deepEqual(calls.slice(1).map((req) => new URL(req.url).pathname), Array(2).fill("/developer/v2/activity/sleep"));
-});
-
-test("sleep stage minutes add up; incomplete or invalid fields never manufacture a total, a score or a heart measurement", async (t) => {
-  const { mac, provider, authorize } = await fixture(t);
-  await authorize();
-  const sleep = night();
-  const stage = sleep.score.stage_summary;
-  const read = async (record: object, answer: Response) => {
-    provider.reply = async (req) => req.url.includes("/activity/sleep") ? Response.json({ records: [record] }) : answer;
-    return (await mac.ask("latest")).latest;
-  };
-  const record = { ...sleep, score: { ...sleep.score, stage_summary: {
-    total_light_sleep_time_milli: 240 * 60_000, total_slow_wave_sleep_time_milli: 84 * 60_000, total_rem_sleep_time_milli: 120 * 60_000,
-  } } };
-  const complete = await read(record, Response.json({ ...recovery, score: { recovery_score: 72, resting_heart_rate: 52, hrv_rmssd_milli: 64 } }));
-  assert.deepEqual(complete, { ended: Date.parse(sleep.end), sleep: 444, light: 240, deep: 84, rem: 120,
-    performance: 88, recovery: 72, restingBpm: 52, hrvMs: 64 });
-  const rounded = await read({ ...sleep, score: { stage_summary: Object.fromEntries(Object.entries(stage).map(([k, v]) => [k, v + 31_000])) } }, Response.json(recovery));
-  assert.equal(rounded.sleep, 437);
-  assert.equal(rounded.light + rounded.deep + rounded.rem, rounded.sleep);
-  const partial = await read({ ...sleep, score: { stage_summary: { ...stage, total_slow_wave_sleep_time_milli: -1 }, sleep_performance_percentage: 101 } },
-    Response.json({ ...recovery, score: { recovery_score: 74, hrv_rmssd_milli: -2, resting_heart_rate: "51" } }));
-  assert.deepEqual(partial, { ended: Date.parse(sleep.end), sleep: "missing", light: 240, rem: 130, recovery: 74 });
-  const absent = await read(sleep, new Response(null, { status: 503 }));
-  assert.equal(absent.recovery, "unavailable");
-  assert.equal(absent.sleep, 435);
-  assert.equal(absent.hrvMs, undefined);
-  const malformed = await read(sleep, Response.json(null));
-  assert.equal(malformed.sleep, 435);
-  assert.equal(malformed.recovery, "unavailable");
-  const pending = await read({ ...sleep, score_state: "UNSCORABLE" }, Response.json({ ...recovery, score_state: "PENDING_SCORE" }));
-  assert.deepEqual(pending, { ended: Date.parse(sleep.end), sleep: "unscorable", recovery: "pending" });
-});
-
-test("rejected Recovery access withholds even the scored sleep and revokes the renewed grant", async (t) => {
-  const { mac, provider, calls, authorize } = await fixture(t);
-  await authorize();
-  provider.reply = async (req) => {
-    if (req.method === "POST") return Response.json({ ...tokens, access_token: "new-access", refresh_token: "new-renewal" });
-    if (req.method === "DELETE") return new Response(null, { status: 204 });
-    if (req.url.includes("/activity/sleep")) return Response.json({ records: [night()] });
-    return new Response(null, { status: 403 });
-  };
-  const result = await mac.ask("latest");
-  assert.equal(result.status, "reconnect");
-  assert.equal(result.latest, undefined);
-  assert.equal(calls.at(-1)?.method, "DELETE");
-  assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer new-access");
-  assert.doesNotMatch(JSON.stringify(mac.sent), /"sleep":435|"recovery"|"hrvMs"|"restingBpm"|"performance"|"light"|"deep"|"rem"/);
-});
-
-test("renewal is serialized, rotates both tokens, and a lost grant needs reconnect", async (t) => {
-  const { mac, provider, authorize, calls } = await fixture(t);
-  await authorize();
-  const now = Date.now();
-  t.mock.method(Date, "now", () => now + 3600_000);
-  const renewals: string[] = [];
-  provider.reply = async (req) => {
-    if (req.method === "POST") {
-      const body = new URLSearchParams(await req.text());
-      renewals.push(body.get("refresh_token")!);
-      assert.equal(body.get("scope"), "offline");
-      assert.equal(body.get("grant_type"), "refresh_token");
-      return Response.json({ ...tokens, access_token: "rotated-access", refresh_token: "rotated-renewal" });
-    }
-    return Response.json({ records: [] });
-  };
-  await Promise.all([mac.ask("latest"), mac.ask("latest")]);
-  assert.deepEqual(renewals, ["fixture-renewal"]);
-  assert.deepEqual(calls.slice(-2).map((req) => req.headers.get("authorization")), ["Bearer rotated-access", "Bearer rotated-access"]);
-  t.mock.method(Date, "now", () => now + 7200_000);
-  provider.reply = async (req) => {
-    assert.equal(new URLSearchParams(await req.text()).get("refresh_token"), "rotated-renewal");
-    return Response.json({ error: "invalid_grant" }, { status: 400 });
-  };
-  assert.equal((await mac.ask("latest")).status, "reconnect");
-  assert.equal((await mac.ask("connect")).status, "pending");
-});
-
-test("disconnect cancels an unfinished sign-in, disables reads immediately, and does not claim unconfirmed provider revocation", async (t) => {
-  const { mac, browser, begin, provider, authorize, calls, stored } = await fixture(t);
-  const { complete, cookie } = await begin();
-  await mac.ask("disconnect");
-  assert.equal((await browser(complete, cookie)).status, 400);
-  await authorize();
-  provider.reply = async () => new Response(null, { status: 503 });
-  assert.equal((await mac.ask("disconnect")).status, "revoking");
-  assert.equal((await mac.ask("latest")).latest, undefined);
-  assert.equal((await mac.ask("connect")).url, undefined);
-  assert.equal(calls.length, 2);
-  provider.reply = async () => new Response(null, { status: 204 });
-  assert.equal((await mac.ask("disconnect")).status, "ready");
-  assert.equal(calls.at(-1)?.method, "DELETE");
-  assert.equal(calls.at(-1)?.url, "https://provider.example/developer/v2/user/access");
-  assert.equal(stored.has(grantFor()), false);
-});
-
-test("a queued revocation is not confirmation: keep the sealed grant disabled until WHOOP returns 204", async (t) => {
-  const { mac, provider, calls, authorize, stored } = await fixture(t);
-  await authorize();
-  provider.reply = async () => new Response(null, { status: 202 });
-  assert.equal((await mac.ask("disconnect")).status, "revoking");
-  assert.equal((stored.get(grantFor()) as { revoking: boolean }).revoking, true);
-  assert.equal((await mac.ask("latest")).latest, undefined);
-  assert.equal((await mac.ask("connect")).url, undefined);
-  provider.reply = async () => new Response(null, { status: 204 });
-  assert.equal((await mac.ask("disconnect")).status, "ready");
-  assert.deepEqual(calls.map((req) => req.method), ["POST", "DELETE", "DELETE"]);
-  assert.equal(stored.has(grantFor()), false);
-});
-
-test("owner wipe keeps the revocation handle on failure and retries even after the feature flag is removed", async (t) => {
-  const { server, provider, calls, authorize, stored, env } = await fixture(t);
-  await authorize();
-  Reflect.deleteProperty(env, "simulate");
-  provider.reply = async () => new Response(null, { status: 503 });
-  await assert.rejects(server.wipe("owner"), /revocation not confirmed/);
-  assert.equal((stored.get(grantFor()) as { revoking: boolean }).revoking, true);
-  provider.reply = async () => new Response(null, { status: 204 });
-  await server.wipe("owner");
-  assert.deepEqual(calls.map((req) => req.method), ["POST", "DELETE", "DELETE"]);
-  assert.equal(stored.size, 0);
-});
+const back = (whoop: Whoop, url: string, browser?: string) => whoop.callback(Object.fromEntries(new URL(url).searchParams), browser);
+async function signIn(f: Setup) {
+  const { go, browser } = await toWhoop(f);
+  return back(f.whoop, f.hub.allow(go), browser);
+}
+const said = (step: unknown) => (step as { say: string }).say;
+const ok = (reading: WhoopReading) => { assert.equal(reading.state, "ok"); return reading as Extract<WhoopReading, { state: "ok" }>; };
 
 test("the generic connector cannot start WHOOP or dispatch a WHOOP tool", async () => {
   let dispatches = 0;
@@ -582,89 +103,301 @@ test("a WHOOP toolkit returned by Composio stays out of the catalog, connections
   assert.doesNotMatch(tools, /whoop/i);
 });
 
-test("a replaced socket during the token exchange cannot claim the grant", async (t) => {
-  const { mac, provider, stored, calls, browser, begin } = await fixture(t);
-  const { complete, cookie } = await begin();
-  provider.reply = async (request) => {
-    if (request.method === "DELETE") return new Response(null, { status: 204 });
-    mac.link.conn = crypto.randomUUID();
-    return Response.json(tokens);
-  };
-  assert.equal((await browser(complete, cookie)).status, 400);
-  assert.equal(stored.has(grantFor()), false);
-  assert.deepEqual(calls.map((r) => r.method), ["POST", "DELETE"]);
-  assert.ok(!mac.sent.some((frame) => frame.status === "connected"));
+test("before setup it names the secrets that are missing, and starts nothing", async () => {
+  const f = setup({ id: " ", secret: undefined });
+  assert.deepEqual(f.whoop.status(), { state: "needs_setup", missing: ["WHOOP_CLIENT_ID", "WHOOP_CLIENT_SECRET"] });
+  assert.deepEqual(await f.whoop.answer({ type: "whoop.connect", id: "1" }, "UTC"), { type: "whoop", id: "1", state: "needs_setup", missing: ["WHOOP_CLIENT_ID", "WHOOP_CLIENT_SECRET"] });
+  assert.equal(said(await f.whoop.start("x", undefined)), "WHOOP isn't set up yet.");
+  assert.deepEqual(await f.whoop.day("UTC"), { state: "signed_out" });
+  await f.whoop.sweep();
+  assert.equal(f.hub.calls.length, 0);
 });
 
-test("failed admission after exchange retains the sealed grant for a revocation retry", async (t) => {
-  const { mac, provider, stored, directory, calls, browser, begin } = await fixture(t);
-  const { complete, cookie } = await begin();
-  provider.reply = async (request) => {
-    if (request.method === "DELETE") return new Response(null, { status: 503 });
-    directory.home = async () => { throw new Error("Directory unavailable"); };
-    return Response.json(tokens);
-  };
-  await browser(complete, cookie);
-  assert.deepEqual(calls.map((r) => r.method), ["POST", "DELETE"]);
-  const saved = stored.get(grantFor()) as { revoking: boolean; data: ArrayBuffer };
-  assert.equal(saved.revoking, true);
-  assert.doesNotMatch(Buffer.from(saved.data).toString(), /fixture-bearer|fixture-renewal/);
-  directory.home = async () => "owner";
-  assert.equal((await mac.ask("latest")).status, "revoking");
-  assert.equal((await mac.ask("connect")).url, undefined);
-  provider.reply = async () => new Response(null, { status: 204 });
-  assert.equal((await mac.ask("disconnect")).status, "ready");
-  assert.deepEqual(calls.map((r) => r.method), ["POST", "DELETE", "DELETE"]);
-  assert.equal(stored.has(grantFor()), false);
+test("he signs in once, asking for sleep, recovery and renewal only, at the exact address", async () => {
+  const f = setup();
+  assert.deepEqual(f.whoop.status(), { state: "signed_out" });
+  const { go, browser } = await toWhoop(f);
+  const query = new URL(go).searchParams;
+  assert.equal(query.get("scope"), "read:sleep read:recovery offline");
+  assert.equal(query.get("redirect_uri"), `${BASE}/v1/whoop/callback`);
+  assert.equal(go.includes(f.hub.app.secret), false);
+  const step = await back(f.whoop, f.hub.allow(go), browser);
+  assert.equal(said(step), "WHOOP is connected.");
+  assert.deepEqual(f.told, [{ state: "connected" }]);
+  assert.equal(/standin/.test(f.kept() + logged.join()), false, "no token is kept in the open or logged");
 });
 
-test("one early unauthorized read can recover with rotated credentials; a second rejection never shows a score", async (t) => {
-  const { mac, provider, calls, authorize } = await fixture(t);
-  await authorize();
-  let count = 0;
-  provider.reply = async (req) => {
-    if (req.method === "POST") return Response.json({ ...tokens, access_token: "next-access", refresh_token: "next-renewal" });
-    if (req.method === "DELETE") return new Response(null, { status: 204 });
-    return ++count === 2 ? Response.json({ records: [] }) : new Response(null, { status: 401 });
-  };
-  assert.equal((await mac.ask("latest")).latest, "missing");
-  assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer next-access");
-  const after = await mac.ask("latest");
-  assert.equal(after.status, "reconnect");
-  assert.equal(after.latest, undefined);
-  assert.equal(calls.filter((r) => r.method === "GET").length, 4);
+test("a sign-in counts once, in time, and only in the browser that opened the link", async () => {
+  const f = setup();
+  const { ticket, go, browser } = await toWhoop(f);
+  assert.match(said(await f.whoop.start(ticket, "another-browser")), /already been used/);
+  assert.ok("go" in await f.whoop.start(ticket, browser), "his own browser may reload it");
+  const url = f.hub.allow(go);
+  for (const [name, cookie] of [["another", "x"], ["none", undefined]]) assert.match(said(await back(f.whoop, url, cookie)), /couldn't match/, name);
+  assert.equal(f.hub.seen("/token"), 0);
+  assert.equal(said(await back(f.whoop, url, browser)), "WHOOP is connected.");
+  assert.match(said(await back(f.whoop, url, browser)), /couldn't match/, "used once");
+  const late = setup(), next = await toWhoop(late);
+  const answer = late.hub.allow(next.go);
+  late.hub.now += 10 * MINUTE;
+  assert.match(said(await back(late.whoop, answer, next.browser)), /couldn't match/);
+  assert.equal(late.whoop.status().state, "signed_out");
+  assert.match(said(await late.whoop.start("made-up", undefined)), /already been used/);
 });
 
-test("disconnect across a live read suppresses both the answer and further data requests", async (t) => {
-  const { mac, provider, stored, calls, authorize } = await fixture(t);
-  await authorize();
-  const started = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  provider.reply = async (request) => {
-    if (request.method === "DELETE") return new Response(null, { status: 204 });
-    started.resolve();
-    await resume.promise;
-    return Response.json({ records: [night()] });
-  };
-  const read = mac.ask("latest");
-  await started.promise;
-  const disconnect = mac.ask("disconnect");
-  await new Promise((done) => setImmediate(done));
-  resume.resolve();
-  const [result, removed] = await Promise.all([read, disconnect]);
-  assert.equal(result.latest, undefined);
-  assert.equal(removed.status, "ready");
-  assert.equal(stored.has(grantFor()), false);
-  assert.equal(calls.filter((r) => r.method === "GET").length, 1);
+test("a no, a refused app, a lost answer and a missing permission leave nothing connected and offer another try", async () => {
+  const no = setup(), asked = await toWhoop(no);
+  const step = await back(no.whoop, no.hub.allow(asked.go, "no"), asked.browser);
+  assert.equal(said(step), "You didn't allow it, so nothing changed.");
+  assert.ok("again" in step && step.again);
+
+  const app = setup();
+  app.hub.fault = (_, path) => path.endsWith("/token") ? { status: 401, body: { error: "invalid_client" } } : undefined;
+  assert.match(said(await signIn(app)), /didn't accept Remy's Client ID/);
+
+  const lost = setup();
+  lost.hub.fault = (_, path) => path.endsWith("/token") ? "lost" : undefined;
+  assert.equal(said(await signIn(lost)), "WHOOP didn't finish the sign-in.");
+
+  for (const left of ["read:sleep offline", "read:sleep read:recovery"]) {
+    const short = setup();
+    short.hub.grants = () => left;
+    assert.match(said(await signIn(short)), /didn't let Remy read/, left);
+    assert.equal(short.hub.signedIn, false, "what it was given is handed back");
+    assert.equal(short.whoop.status().state, "signed_out");
+  }
+  for (const f of [no, app, lost]) assert.equal(f.whoop.status().state, "signed_out");
 });
 
-test("the grant is bound to the original app and install, including after a storage copy", async (t) => {
-  const { mac, stored, calls, authorize } = await fixture(t);
-  await authorize();
-  const saved = stored.get(grantFor()) as { node: string; data: ArrayBuffer };
-  assert.doesNotMatch(Buffer.from(saved.data).toString(), /fixture-bearer|fixture-renewal/);
-  mac.link.node = "new-device";
-  stored.set(grantFor(), { ...saved, node: mac.link.node });
-  assert.equal((await mac.ask("latest")).status, "revoking");
-  assert.equal(calls.length, 1);
+test("last night and today's recovery come from WHOOP each time and are kept nowhere", async () => {
+  const f = setup();
+  await signIn(f);
+  const before = f.kept();
+  const reading = ok(await f.whoop.day("UTC"));
+  assert.deepEqual(reading, {
+    state: "ok", sleep: { state: "scored", start: NOON - 10 * HOUR, end: NOON - 2 * HOUR, offset: 0, asleep: 441, light: 231, deep: 92, rem: 118, awake: 33, performance: 91 },
+    recovery: { state: "scored", score: 67, hrv: 62, resting: 53 },
+  });
+  await f.whoop.day("UTC");
+  assert.equal(f.hub.seen("/activity/sleep"), 2);
+  assert.equal(f.kept(), before, "reading changed nothing in storage");
+  assert.equal(/\d{2,}/.test(logged.join("\n")), false, logged.join("\n"));
+});
+
+test("naps, other days and a night still going aren't last night; time zones don't lose it", async () => {
+  const at = (sleeps: unknown[], zone = "UTC", now = NOON) => lastNight({ records: sleeps }, now, zone);
+  const main = night(NOON), nap = night(NOON, { id: "nap", ago: 0.5, long: 1, nap: true });
+  assert.equal(at([nap, main])?.id, main.id);
+  assert.equal(at([nap]), undefined);
+  assert.equal(at([night(NOON, { ago: 26 })]), undefined, "yesterday's");
+  assert.equal(at([night(NOON, { ago: -2 })]), undefined, "not over yet");
+  assert.equal(at([]), undefined);
+  // Awake at 11 PM on the 14th in Los Angeles; WHOOP recorded the sleep there, and he's in London when he looks.
+  const flown = { ...night(NOON), start: "2027-01-14T23:00:00Z", end: "2027-01-15T07:00:00Z", timezone_offset: "-08:00" };
+  assert.equal(at([flown], "Europe/London")?.id, flown.id);
+  // He slept in Tokyo until 7 AM on the 16th, and it's still the 15th in Los Angeles where he looks from.
+  const tokyo = { ...night(NOON), start: "2027-01-15T14:00:00Z", end: "2027-01-15T22:00:00Z", timezone_offset: "+09:00" };
+  assert.equal(at([tokyo], "America/Los_Angeles", Date.UTC(2027, 0, 16, 1))?.sleep.offset, 540);
+  assert.deepEqual(["+05:30", "-08:00", "Z", "nonsense", undefined].map(offsetOf), [330, -480, 0, 0, 0]);
+  assert.throws(() => lastNight({ nothing: true }, NOON, "UTC"));
+});
+
+test("a night with no score, no recovery or another night's recovery says so and never shows a made-up number", async () => {
+  const f = setup();
+  await signIn(f);
+  const [scored] = f.hub.sleeps;
+  const day = async (sleep: any, found?: any) => {
+    f.hub.sleeps = sleep ? [sleep] : [];
+    f.hub.recoveries.clear();
+    if (found) f.hub.recoveries.set(sleep.cycle_id, found);
+    return f.whoop.day("UTC");
+  };
+  assert.deepEqual(await day(undefined), { state: "none" });
+  const pending = ok(await day(night(NOON, { state: "PENDING_SCORE" })));
+  assert.deepEqual([pending.sleep.state, pending.sleep.asleep, pending.recovery.state], ["pending", undefined, "pending"]);
+  assert.equal(ok(await day(night(NOON, { state: "UNSCORABLE" }))).sleep.state, "unscorable");
+  assert.deepEqual(ok(await day(scored)).recovery, { state: "none" });
+  assert.deepEqual(ok(await day(scored, recovery(scored, "PENDING_SCORE"))).recovery, { state: "pending" });
+  assert.deepEqual(ok(await day(scored, recovery({ ...scored, id: "another" }))).recovery, { state: "none" });
+  assert.deepEqual(ok(await day(scored, { ...recovery(scored), score: { recovery_score: 140 } })).recovery, { state: "unscorable" });
+  const calibrating = recovery(scored);
+  calibrating.score!.user_calibrating = true;
+  assert.equal(ok(await day(scored, calibrating)).recovery.calibrating, true);
+  const { score: _, ...bare } = scored;
+  assert.deepEqual([ok(await day(bare)).sleep.state, ok(await day(bare)).sleep.asleep], ["unscorable", undefined]);
+});
+
+test("many windows asking at once renew the sign-in once, and the new pair replaces the old", async () => {
+  const f = setup();
+  await signIn(f);
+  f.hub.now += HOUR;
+  const readings = await Promise.all(Array.from({ length: 5 }, () => f.whoop.day("UTC")));
+  assert.deepEqual(readings.map(({ state }) => state), Array(5).fill("ok"));
+  assert.equal(f.hub.calls.filter(({ grant }) => grant === "refresh_token").length, 1);
+  f.hub.now += HOUR;
+  assert.equal((await f.make().day("UTC")).state, "ok", "a restarted home renews with the pair it kept");
+  assert.equal(f.whoop.status().state, "connected");
+});
+
+test("a token WHOOP turns down is renewed once; ended at WHOOP, he's signed out and told", async () => {
+  const f = setup();
+  await signIn(f);
+  f.hub.access.clear();
+  assert.equal((await f.whoop.day("UTC")).state, "ok");
+  f.hub.revokeAll();
+  assert.deepEqual(await f.whoop.day("UTC"), { state: "signed_out" });
+  assert.deepEqual(f.told.at(-1), { state: "expired" });
+  const calls = f.hub.calls.length;
+  await f.whoop.day("UTC");
+  assert.equal(f.hub.calls.length, calls, "and WHOOP isn't asked again");
+  assert.equal(said(await signIn(f)), "WHOOP is connected.");
+  assert.equal((await f.whoop.day("UTC")).state, "ok");
+
+  const always = setup();
+  await signIn(always);
+  always.hub.fault = (method, path) => method === "GET" && path.includes("/developer/") ? { status: 401 } : undefined;
+  assert.deepEqual(await always.whoop.day("UTC"), { state: "signed_out" });
+  assert.equal(always.whoop.status().state, "expired");
+});
+
+test("no answer, a fault or a limit says unavailable and keeps him signed in", async () => {
+  for (const fault of ["hang", "lost", { status: 503 }, { status: 403 }] as const) {
+    const f = setup();
+    await signIn(f);
+    f.hub.fault = (_, path) => path.endsWith("/activity/sleep") ? fault : undefined;
+    assert.deepEqual(await f.whoop.day("UTC"), { state: "unavailable" });
+    assert.equal(f.whoop.status().state, "connected");
+  }
+  const half = setup();
+  await signIn(half);
+  half.hub.fault = (_, path) => path.endsWith("/recovery") ? { status: 500 } : undefined;
+  const reading = ok(await half.whoop.day("UTC"));
+  assert.deepEqual([reading.sleep.asleep, reading.recovery], [441, { state: "unavailable" }]);
+
+  const f = setup();
+  await signIn(f);
+  f.hub.fault = (_, path) => path.endsWith("/activity/sleep") ? { status: 429, headers: { "x-ratelimit-reset": "42" } } : undefined;
+  assert.deepEqual(await f.whoop.day("UTC"), { state: "unavailable", retry_after: 42 });
+  const calls = f.hub.calls.length;
+  f.hub.fault = () => undefined;
+  f.hub.now += 10_000;
+  assert.deepEqual(await f.whoop.day("UTC"), { state: "unavailable", retry_after: 32 });
+  assert.equal(f.hub.calls.length, calls, "WHOOP is left alone for as long as it asked");
+  f.hub.now += 32_000;
+  assert.equal((await f.whoop.day("UTC")).state, "ok");
+});
+
+test("a renewal that never arrives keeps the working token, and one whose answer was lost ends honestly", async () => {
+  const f = setup();
+  await signIn(f);
+  f.hub.now += 57 * MINUTE;
+  f.hub.fault = (_, __, ___, grant) => grant === "refresh_token" ? { status: 503 } : undefined;
+  assert.equal((await f.whoop.day("UTC")).state, "ok", "the old token still has three minutes");
+  f.hub.now += 5 * MINUTE;
+  assert.equal((await f.whoop.day("UTC")).state, "unavailable");
+  f.hub.fault = () => undefined;
+  assert.equal((await f.whoop.day("UTC")).state, "ok");
+
+  const lost = setup();
+  await signIn(lost);
+  lost.hub.now += HOUR;
+  lost.hub.fault = (_, __, nth, grant) => grant === "refresh_token" && nth === 2 ? "lost" : undefined;
+  assert.equal((await lost.whoop.day("UTC")).state, "unavailable");
+  assert.equal((await lost.whoop.day("UTC")).state, "signed_out");
+  assert.equal(lost.whoop.status().state, "expired");
+  assert.deepEqual(await lost.whoop.disconnect(), { state: "unconfirmed", lost: true }, "WHOOP still has a pair Remy never got");
+  assert.deepEqual(await lost.whoop.disconnect(true), { state: "signed_out" });
+});
+
+test("disconnecting ends it at WHOOP, and says so only when WHOOP answered 204", async () => {
+  const f = setup();
+  await signIn(f);
+  assert.deepEqual(await f.whoop.disconnect(), { state: "signed_out" });
+  assert.equal(f.hub.signedIn, false);
+  assert.deepEqual(await f.whoop.day("UTC"), { state: "signed_out" });
+
+  for (const fault of ["hang", { status: 500 }, { status: 200 }, { status: 404 }, { status: 429 }] as const) {
+    const g = setup();
+    await signIn(g);
+    g.hub.fault = (method) => method === "DELETE" ? fault : undefined;
+    assert.deepEqual(await g.whoop.disconnect(), { state: "unconfirmed" }, JSON.stringify(fault));
+    assert.deepEqual(await g.whoop.day("UTC"), { state: "signed_out" }, "Remy stopped reading at once");
+    assert.ok(g.scheduled.times > 0);
+    const due = g.whoop.nextSweep()!;
+    assert.equal(due, g.hub.now + 5 * MINUTE);
+    g.hub.fault = () => undefined;
+    g.hub.now = due;
+    await g.whoop.sweep();
+    assert.deepEqual(g.whoop.status(), { state: "signed_out" });
+    assert.deepEqual(g.told.at(-1), { state: "signed_out" });
+    assert.equal(g.hub.signedIn, false);
+    assert.equal(g.whoop.nextSweep(), undefined);
+  }
+});
+
+test("a disconnect left waiting renews to finish, gives up after a week, and signing in again clears it", async () => {
+  const f = setup();
+  await signIn(f);
+  f.hub.fault = (method) => method === "DELETE" ? { status: 500 } : undefined;
+  await f.whoop.disconnect();
+  f.hub.now += 3 * HOUR;
+  f.hub.fault = () => undefined;
+  await f.whoop.sweep();
+  assert.equal(f.hub.signedIn, false, "its token had expired, so it renewed to end it");
+
+  const stuck = setup();
+  await signIn(stuck);
+  stuck.hub.fault = (method) => method === "DELETE" ? { status: 500 } : undefined;
+  await stuck.whoop.disconnect();
+  for (let next = stuck.whoop.nextSweep(); next !== undefined; next = stuck.whoop.nextSweep()) { stuck.hub.now = next; await stuck.whoop.sweep(); }
+  assert.deepEqual(stuck.whoop.status(), { state: "unconfirmed", lost: true });
+  assert.equal(/standin/.test(stuck.kept()), false);
+
+  const again = setup();
+  await signIn(again);
+  again.hub.fault = (method) => method === "DELETE" ? { status: 500 } : undefined;
+  await again.whoop.disconnect();
+  again.hub.fault = () => undefined;
+  assert.equal(said(await signIn(again)), "WHOOP is connected.");
+  again.hub.now += 10 * MINUTE;
+  await again.whoop.sweep();
+  assert.equal((await again.whoop.day("UTC")).state, "ok", "the old goodbye doesn't end the new sign-in");
+});
+
+test("disconnecting during a sign-in, a renewal or a read leaves nothing connected and hands no reading back", async () => {
+  const gate = () => { let open = () => {}; const wait = new Promise<void>((done) => { open = done; }); return { open, wait }; };
+  const f = setup(), { go, browser } = await toWhoop(f), one = gate();
+  const url = f.hub.allow(go);
+  f.hub.hold = (path) => path.endsWith("/token") ? one.wait : undefined;
+  const coming = back(f.whoop, url, browser);
+  while (!f.hub.seen("/token")) await new Promise((done) => setTimeout(done));
+  const left = f.whoop.disconnect();
+  one.open();
+  assert.match(said(await coming), /was disconnected/);
+  await left;
+  assert.deepEqual([f.whoop.status().state, f.hub.signedIn], ["signed_out", false]);
+
+  for (const path of ["/token", "/activity/sleep", "/recovery"]) {
+    const g = setup(), two = gate();
+    await signIn(g);
+    if (path === "/token") g.hub.now += HOUR;
+    const seen = g.hub.seen(path);
+    g.hub.hold = (at) => at.endsWith(path) ? two.wait : undefined;
+    const reading = g.whoop.day("UTC");
+    while (g.hub.seen(path) === seen) await new Promise((done) => setTimeout(done));
+    const ended = g.whoop.disconnect();
+    await new Promise((done) => setTimeout(done, 5));
+    two.open();
+    assert.deepEqual(await reading, { state: "signed_out" }, path);
+    assert.deepEqual([await ended, g.hub.signedIn], [{ state: "signed_out" }, false], path);
+  }
+});
+
+test("with another client secret the sign-in can't be opened: he signs in again, and Remy says WHOOP may still list it", async () => {
+  const f = setup();
+  await signIn(f);
+  const changed = f.make("another-secret-".repeat(4));
+  assert.equal((await changed.day("UTC")).state, "signed_out");
+  assert.equal(changed.status().state, "expired");
+  assert.deepEqual(await changed.disconnect(), { state: "unconfirmed", lost: true });
 });
