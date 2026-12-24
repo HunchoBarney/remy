@@ -17,7 +17,7 @@ import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { useKnown } from "@/lib/known"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { answerable, reviewMail } from "@/lib/inbox"
-import { replyOf, withNewer } from "@/lib/reply"
+import { remysWords, replyOf, withNewer } from "@/lib/reply"
 import { acceptInvite, eventInvite, feedInvite, inviteWhen, oldRsvp } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
@@ -135,7 +135,10 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const searched = !listed && foundMail.some((row) => row.id === item.id)
   const replyable = (item.kind === "reply" && (answerable(item) || !reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const replyExpected = item.reply_expected !== false
-  const { text, base, behind } = replyOf(replyExpected || item.saved_reply ? item : { ...item, draft: undefined }, state)
+  const [held, setHeld] = useState<string>()
+  if (!open && held !== undefined) setHeld(undefined)
+  const answered = replyExpected || item.saved_reply ? item : { ...item, draft: undefined }
+  const { text, base, behind } = replyOf(answered, state, held)
   const target = `feed-${item.id}`
   const invite = feedInvite(item, features)
   const draftTarget = `draft-${item.id}`
@@ -162,6 +165,11 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
     if (result?.sent?.includes(item.id)) closeDetail(detail)
   }
   const draft = async () => {
+    setHeld(undefined)
+    if (item.draft) {
+      if (replyEdits[item.id] !== undefined) client.setReplyDraft(item.id, item.draft)
+      return
+    }
     const written = await client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
     if (written && foundMail.some((row) => row.id === item.id)) client.loadFeedDetail(item.id, true)
   }
@@ -240,9 +248,9 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           {drafting ? (
             <div className="grid min-h-28 place-items-start rounded-card border px-3 py-2.5"><TextShimmer as="span" duration={1.4} className="text-body">Drafting</TextShimmer></div>
           ) : (
-            <DraftBox draft={{ app: item.app, to: from ? [from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
+            <DraftBox draft={{ app: item.app, to: from ? [from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} onFocus={() => setHeld((was) => was ?? remysWords(answered, state))} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
-          {stale.feed === undefined && !unavailable && replyExpected && !drafting && !item.draft && !item.saved_reply && replyEdits[item.id] === undefined && !item.maybe_sent && (
+          {stale.feed === undefined && !unavailable && replyExpected && !drafting && !text && !item.saved_reply && (item.draft || replyEdits[item.id] === undefined) && !item.maybe_sent && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>
               <PenLine /> Draft
             </Button>
