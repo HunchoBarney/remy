@@ -45,6 +45,17 @@ it("offers Start on an issue in progress whose work was stopped, failed or never
   expect(run.mock.calls.map(([command]) => command)).toEqual([{ type: "issue.update", issue: "Stopped", patch: { assignee: "remy", state: "doing" } }])
 })
 
+it("takes Start away while a press is on its way, and doesn't offer it when the work isn't here to look at", async () => {
+  const { run, button, row } = await open({ threads: [], issues: [issue("New", { state: "todo" }), issue("Older", { threads: ["not loaded"] })] })
+  expect(button(row("Older"), "Start")).toBeUndefined()
+  let answer = (_: object) => {}
+  run.mockReturnValue(new Promise((done) => { answer = done }))
+  await act(async () => button(row("New"), "Start")!.click())
+  expect(button(row("New"), "Start")).toBeUndefined()
+  await act(async () => answer({}))
+  expect(button(row("New"), "Start")).toBeDefined()
+})
+
 it("shows an issue's labels and date on its board card, and takes a date on any issue of his", async () => {
   const tomorrow = new Date()
   tomorrow.setDate(tomorrow.getDate() + 1)

@@ -15,7 +15,8 @@ export function Repositories({ project }: { project: Project }) {
   const run = useRun()
   const { offline } = useWork()
   const [typed = "", setTyped] = useWords<string>("repo:" + project.id)
-  const [adding, setAdding] = useState(Boolean(typed))
+  const [opening, setAdding] = useState(false)
+  const adding = opening || Boolean(typed)
   const [wrong, setWrong] = useState("")
   const [asked, setAsked] = useState("")
   const opened = useRef(0)
@@ -54,7 +55,7 @@ export function Repositories({ project }: { project: Project }) {
           <form className="px-3" onSubmit={(e) => { e.preventDefault(); void add() }}>
             <div className="flex h-10 items-center gap-2.5">
               <Plus className="size-4 shrink-0 text-faint" />
-              <input autoFocus aria-label="Repository" aria-invalid={Boolean(wrong)} aria-describedby={wrong ? "repo-wrong" : undefined} placeholder="owner/name" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={typed} onChange={(e) => { setTyped(e.target.value); setWrong("") }} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); close() } }} onBlur={(e) => { if (!typed.trim()) afterPress(e.currentTarget, close) }} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
+              <input autoFocus aria-label="Repository" aria-invalid={Boolean(wrong)} aria-describedby={wrong ? "repo-wrong" : undefined} placeholder="owner/name" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={typed} onChange={(e) => { setAdding(true); setTyped(e.target.value); setWrong("") }} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); close() } }} onBlur={(e) => { if (!typed.trim()) afterPress(e.currentTarget, close) }} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
               <Button size="xs" disabled={!typed.trim() || offline} className="rounded-full px-3">Add</Button>
             </div>
             {wrong && <p id="repo-wrong" role="alert" className="pb-2.5 pl-[26px] text-small text-destructive">{wrong}</p>}

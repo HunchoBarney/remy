@@ -9,14 +9,18 @@ export function readWhen(text: string, now: number): { title: string; start: num
   if (!when || another || when.end || when.index + when.text.length !== line.length) return
   if (!when.start.isCertain("day") && !when.start.isCertain("weekday")) return
   if (when.start.isCertain("timezoneOffset") || /\blast\b/i.test(when.text) || /^(?:sun|sat|wed)$|\bweek(?:end)?$/.test(when.text)) return
-  const title = line.slice(0, when.index).replace(/[\s,:–—-]+$/, "").replace(/\s+(?:due(?: by| on)?|by|on|at)$/i, "")
+  const before = line.slice(0, when.index)
+  // “Buy plywood 3/4” is a size, and Black Friday a name.
+  if ((/^\d{1,2}\/\d{1,2}$/.test(when.text) && !/\b(?:by|due|on)\s+$/i.test(before)) || /\b(?:ash|black|cyber|easter|fat|freaky|good|palm|ruby|shrove|super)\s+$/i.test(before)) return
+  const title = before.replace(/[\s,:–—-]+$/, "").replace(/\s+(?:due(?: by| on)?|by|on|at)$/i, "")
   // “Move lunch to Friday” or “every Friday” says more than when it is due.
   if (!/[\p{L}\p{N}]/u.test(title) || /\b(?:about|after|and|before|between|every(?: other)?|for|from|in|next|of|or|since|than|the|this|through|till?|to|until|with)$/i.test(title)) return
 
   // A day with no year that has just gone by reads as next year's, which he is unlikely to mean.
   if (!when.start.isCertain("year") && when.start.date() > addDays(now, 300)) return
 
-  const day = when.start.date(), timed = when.start.isCertain("hour")
+  // “By midnight Friday” is until Friday ends.
+  const day = when.start.date(), timed = when.start.isCertain("hour") && !/\bmidnight\b/i.test(when.text)
   if (!timed) {
     // “Tonight” is more than a day, so the title keeps it.
     const part = /\b(?:tonight|morning|noon|afternoon|evening|night)\b/i.test(when.text)

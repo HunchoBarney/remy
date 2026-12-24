@@ -159,7 +159,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         ))}
         {pieces.length < MAX_PIECES && <Line icon={<Plus />} label="Add a task" value={more} write={writeMore} disabled={still} send={() => void sendMore(add)} />}
         </div>
-        {wrong && project && !project.repo && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
+        {project && !project.repo && pieces.some((p) => misplaced(work, p, project.id) && work.coders.some((c) => c.id === p.runner)) && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
           <div className="min-w-40 flex-1 text-small text-muted-foreground">{outlook(work, pieces).map((line) => <p key={line}>{line}</p>)}</div>
           {unsaved ? <Button key="save" size="sm" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>

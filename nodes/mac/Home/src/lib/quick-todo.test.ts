@@ -15,6 +15,9 @@ it.each([
   ["Pay rent by Friday", "Pay rent", june(19, 23, 59, 59)],
   ["Buy bread, tomorrow.", "Buy bread", june(18, 23, 59, 59)],
   ["Send the form June 30", "Send the form", june(30, 23, 59, 59)],
+  ["Send the form by 6/30", "Send the form", june(30, 23, 59, 59)],
+  ["Submit it by midnight Friday", "Submit it", june(19, 23, 59, 59)],
+  ["Submit it tomorrow at midnight", "Submit it", june(18, 23, 59, 59)],
   ["Take the bins out tonight", "Take the bins out tonight", june(17, 23, 59, 59)],
 ])("takes the day off the end of “%s”", (text, title, due) => {
   expect(quickTodo(text, now)).toEqual({ title, due })
@@ -23,7 +26,7 @@ it.each([
 it.each([
   "Buy stamps", "Read 1984", "Call the 24 hour vet", "Upgrade node to 24.1", "Ask May", "Look at the sun", "Friday",
   "Move lunch to Friday", "Water the plants every Friday", "Prepare slides for tomorrow", "Fix what broke yesterday", "Friday dinner plans",
-  "Send notes today at 9am", "Vacation Friday to Sunday", "Call Ann Friday or Monday", "Finish taxes next week", "Send the form June 1",
+  "Send notes today at 9am", "Vacation Friday to Sunday", "Call Ann Friday or Monday", "Finish taxes next week", "Buy plywood 3/4", "Get size 6 1/2", "Rate the film 10/10", "Shop Black Friday", "Watch Freaky Friday", "Send the form June 1",
 ])("leaves “%s” as he typed it", (text) => {
   expect(quickTodo(text, now)).toEqual({ title: text })
 })

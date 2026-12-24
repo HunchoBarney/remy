@@ -242,6 +242,7 @@ it("says how many more there are beside his to-dos than it shows, and shows them
   await press(el, "2 more")
   expect(part("You promised")).toContain("Promise 7")
   expect(part("You promised")).not.toContain("more")
+  expect(document.activeElement!.textContent).toMatch(/^Promise 6/)
 })
 
 const press = (el: ParentNode, text: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.includes(text))!.click() })

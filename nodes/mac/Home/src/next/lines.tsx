@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
+import { flushSync } from "react-dom"
 import type { FeedItem } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 import { Button } from "@/components/ui/button"
@@ -8,14 +9,15 @@ import { AppMark } from "./bits"
 /** One short list under its name. Past `max` lines it says how many more there are, and shows them when he asks. */
 export function Part({ title, children, max = Infinity }: { title: string; children: ReactNode[]; max?: number }) {
   const [all, setAll] = useState(false)
+  const lines = useRef<HTMLDivElement>(null)
   if (!children.length) return null
   const more = all ? 0 : Math.max(children.length - max, 0)
   return (
     <section aria-label={title} className="mt-5">
       <h3 className="mb-1 text-meta font-medium text-muted-foreground">{title}</h3>
-      <div className="-mx-2">
+      <div ref={lines} className="-mx-2">
         {more ? children.slice(0, max) : children}
-        {more > 0 && <Button size="xs" variant="ghost" className="ml-[30px] text-muted-foreground" onClick={() => setAll(true)}><span className="tabular">{more}</span> more</Button>}
+        {more > 0 && <Button size="xs" variant="ghost" className="ml-[30px] text-muted-foreground" onClick={(e) => { flushSync(() => setAll(true)); if (!e.detail) (lines.current?.children[max] as HTMLElement | undefined)?.focus() }}><span className="tabular">{more}</span> more</Button>}
       </div>
     </section>
   )

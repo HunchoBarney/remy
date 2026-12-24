@@ -72,7 +72,7 @@ export class CoreSource implements WorkSource {
   /** Conversations he left last, the newest at the end. Their lines stay, so he finds his place in one and only what is new is read. */
   private left = new Set<string>()
   /** The steps older than the lines that are here, and the first of those lines. */
-  private steps = new Map<string, { first: number; events: CoreEvent[] }>()
+  private steps = new Map<string, { first: number; events: Promise<CoreEvent[]> }>()
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
@@ -327,18 +327,24 @@ export class CoreSource implements WorkSource {
   }
 
   /** The steps from before a conversation's lines that are here. They stay as they are, so they are read once. */
-  private async stepsBefore(log: string): Promise<CoreEvent[]> {
+  private stepsBefore(log: string): Promise<CoreEvent[]> {
     const held = this.copy.logs.get(log)
-    if (!held?.more) return []
+    if (!held?.more) return Promise.resolve([])
     const first = held.events[0].seq, read = this.steps.get(log)
     if (read?.first === first) return read.events
+    const events = this.readSteps(log, first)
+    this.steps.set(log, { first, events })
+    events.catch(() => { if (this.steps.get(log)?.events === events) this.steps.delete(log) })
+    return events
+  }
+
+  private async readSteps(log: string, first: number) {
     const events: CoreEvent[] = []
     for (let before: number | undefined = first; before !== undefined;) {
       const reply: Reply = await this.get({ op: "events", log, before, limit: 200 })
       events.unshift(...(reply.events ?? []).filter(({ body }) => body.type === "step"))
       before = reply.more ? reply.events?.at(0)?.seq : undefined
     }
-    this.steps.set(log, { first, events })
     return events
   }
 

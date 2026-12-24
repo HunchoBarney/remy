@@ -472,6 +472,17 @@ it("keeps the box for a new to-do in place until a press beside it has landed", 
   expect(box()).toBeNull()
 })
 
+it("closes the empty box for a new to-do after a press of the other button, which may never end", async () => {
+  const work = new MockWork("empty")
+  const el = await open("todos", work)
+  await act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim() === "New to-do")!.click() })
+  const box = () => el.querySelector<HTMLInputElement>('input[aria-label="New to-do"]')
+  box()!.focus()
+  await act(async () => { el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 })) })
+  await act(async () => box()!.blur())
+  expect(box()).toBeNull()
+})
+
 it("saves a to-do's date as its field first shows it, which is today", async () => {
   const work = new MockWork("empty")
   work.delay = 0

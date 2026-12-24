@@ -1,7 +1,7 @@
 let pressing = false
 const ends = ["pointerup", "pointercancel", "dragend"] as const
 if (typeof window !== "undefined") {
-  window.addEventListener("pointerdown", () => { pressing = true }, true)
+  window.addEventListener("pointerdown", (e) => { pressing = !e.button && !e.ctrlKey }, true)
   for (const end of ends) window.addEventListener(end, () => { pressing = false }, true)
 }
 
