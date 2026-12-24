@@ -470,10 +470,25 @@ test("words a helper had set aside before it died are taken from the task by the
   assert.deepEqual([run.saved().state, run.saved().left, run.calls], ["stopped", ["Unread"], [["one"]]]);
 });
 
+test("the Brain knows that a run took his words before it hears that closing cut that run off", async () => {
+  const again = command("message", { text: "One more thing" });
+  const run = closed({ cut: true, said: [{ key: again.command, text: again.text }] });
+  const heard = () => run.sent.flatMap(({ type, reports }) => (reports ?? [{ type }]).map((report) => report.state ?? report.type)).filter((what) => what === "runner.accept" || what === "stopped");
+  await run.ready(again);
+  assert.deepEqual([run.saved().state, run.saved().left.at(-1)], ["stopped", "One more thing"]);
+  assert.deepEqual(heard(), ["runner.accept"]);
+  await run.ready();
+  assert.deepEqual(heard(), ["runner.accept", "stopped"]);
+});
+
 test("a run whose agents were cut off is stopped, not done", async () => {
   const lost = closed({}, { outcome: "completed", lost: true });
   await lost.ready();
   assert.equal(lost.saved().state, "stopped");
+
+  const alone = closed({ app: "opening-2" }, { outcome: "completed", lost: true });
+  await alone.ready();
+  assert.deepEqual([alone.saved().state, alone.calls], ["running", ["Go on."]], "it goes on when only the helper died");
 
   const works = closed({}, { outcome: "completed", agents: true });
   await works.ready();

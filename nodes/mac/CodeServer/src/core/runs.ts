@@ -365,9 +365,9 @@ export class CoreRuns {
     this.timer.unref();
   }
 
-  /** The Brain gives words that it thinks nobody took to a new run when this one ends. So it has to know first that they were. */
+  /** The Brain gives words that it thinks nobody took to a new run when this one ends, unless he stopped it. So it has to know first that they were. */
   private holds({ journal }: Run) {
-    return this.unsure.has(journal.runId) && journal.ended && journal.saved.state !== "stopped" && journal.owed.length > 0;
+    return this.unsure.has(journal.runId) && journal.ended && (journal.saved.state !== "stopped" || journal.saved.left !== undefined) && journal.owed.length > 0;
   }
 
   private acked(runId: string, seq: number) {
@@ -664,7 +664,7 @@ export class CoreRuns {
       if (!at.active) {
         if (run.fresh) {
           run.fresh = false;
-          if (cutOff(at)) {
+          if (cutOff(at) || at.lost) {
             if (saved.attempts >= ATTEMPTS) return this.fail(run, "This was cut off too often.");
             journal.save({ cut: true, attempts: saved.attempts + 1 });
           }
