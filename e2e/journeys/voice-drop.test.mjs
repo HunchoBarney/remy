@@ -137,6 +137,7 @@ test("a second drop that loses where he went doesn't send his next words to wher
   await answer
   assert.equal((await his(there)).length, words)
   assert.deepEqual(await Promise.all((await since(before)).map(({ id }) => his(id))), [["What's on my calendar tomorrow?"]])
+  await until("the new conversation never opened", aim)
   rig.mac.talk("standby")
 })
 

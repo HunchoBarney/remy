@@ -821,7 +821,7 @@ const CALLS_REFUSED = {
 /** A client that lists this in `hello` gets `reply.partial` frames: the answer to a request so far, replaced by its turn. */
 const PARTIALS = "reply.partial.v1";
 const PARTIAL_MS = 100;
-/** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. Words that stop work have their own, so what he asked before never uses up his Stop. */
+/** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. Words that stop work have their own, so the requests before it don't use up his Stop. */
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, stop: { burst: 30, perMinute: 30 }, mail: { burst: 120, perMinute: 240 } };
 /** Every home's runners share this one (src/runner-gate.ts). */
 const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
@@ -3041,9 +3041,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return allowed;
   }
 
-  /** Whether these words tell Remy to stop something: what he is looking at, everything, a call, or work he names. */
+  /** Whether these words tell Remy to stop something: what he is looking at, everything, a call, or work in Chat that he names. A long "name" after "don't call" is a request of its own. */
   private stops(text: unknown): boolean {
-    return typeof text === "string" && (stopsThis(text) || stopsEverything(text) || callStop(text) !== undefined || control(text, this.steeringRuns())?.kind === "stop");
+    if (typeof text !== "string" || text.length > 200) return false;
+    const calls = callStop(text);
+    return stopsThis(text) || stopsEverything(text) || (calls !== undefined && (calls.who ?? "").split(/\s+/).length <= 4) || control(text, this.steeringRuns())?.kind === "stop";
   }
 
   /** Writes to the record of what Remy did. One that can't be written never fails what it is about. `wiping`: also while the home is being removed, since a removal that fails keeps the record. */
