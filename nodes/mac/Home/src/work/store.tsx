@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { Words } from "@/bridge/words"
-import type { ContactEdit } from "@/next/contact-edit"
 import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
@@ -104,8 +103,6 @@ export class WorkStore {
   private pending: Pending[] = []
   /** Requests he has closed for good. */
   private dropped = new Set<string>()
-  /** A contact he is adding or changing, by the form it is in. */
-  readonly contacts = new Map<string, ContactEdit>()
   private listeners = new Set<() => void>()
   private base?: Work
   private filled = false
@@ -132,8 +129,7 @@ export class WorkStore {
     if (base !== this.base) {
       this.base = base
       // Once there was something, only another home starts empty again, and nothing he typed follows.
-      if (base.loading && this.filled) for (const [id] of this.edits()) this.words().set("request:" + id, undefined)
-      if (base.loading) this.contacts.clear()
+      if (base.loading && this.filled) for (const kind of ["request:", "contact:"]) for (const [id] of this.words().all(kind)) this.words().set(kind + id, undefined)
       this.filled = !base.loading
       this.shown = this.pending.reduce(ahead, withEdits(base, new Map(this.edits()), this.dropped))
     }
