@@ -14,6 +14,9 @@ export const gridTimes = ({ start, end, all_day }: Pick<CalEvent, "start" | "end
 export const calendarTimes = ({ start, end, isAllDay }: Pick<DetailedCalendarEvent, "start" | "end" | "isAllDay">) =>
   isAllDay ? { start: startOfDay(start).getTime(), end: addDays(startOfDay(end), 1).getTime() } : { start: start.getTime(), end: end.getTime() }
 
+/** When an event on the grid is over: an all-day one lasts until its last day is. */
+export const overAt = (event: Pick<DetailedCalendarEvent, "start" | "end" | "isAllDay">) => new Date(calendarTimes(event).end)
+
 /** The days an all-day event covers: "Tomorrow", or "Dec 22 – Dec 24". */
 export function daysLabel(start: number, end: number, now: number, say = (at: number) => dayLabel(at, now)) {
   const first = say(start), last = say(lastDay(start, end).getTime())

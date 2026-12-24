@@ -2,6 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { useIsPast } from "@/hooks/use-now";
+import { overAt } from "@/lib/whole-days";
 import { isPrimaryPress } from "@/hooks/use-pointer-gesture";
 import {
   EventContentSlot,
@@ -78,7 +79,7 @@ export function MonthViewEventItem({
   const { calendars, hourCycle, locale, timeZone } = useCalendarConfig();
   const colorStyle = resolveEventColorStyle(event, calendars);
   // `false` on the server and during hydration, so the markup matches
-  const eventIsPast = useIsPast(event.end, timeZone);
+  const eventIsPast = useIsPast(overAt(event), timeZone);
   // "9 AM" / "2:30 PM", or "09:00" / "14:30" on a 24-hour clock
   const startTimeLabel = formatTime(event.start, hourCycle, locale);
   /** Declined by the viewer: no color accent, struck-through text */

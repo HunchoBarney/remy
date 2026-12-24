@@ -23,6 +23,7 @@ import { CalendarCheckIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useEventKeyboard } from "@/hooks/use-event-keyboard";
 import { useIsPast, useNow, useToday } from "@/hooks/use-now";
+import { overAt } from "@/lib/whole-days";
 import { EventContextMenu } from "./event-context-menu";
 import { EventDetailPopover } from "./event-detail-popover";
 import {
@@ -545,7 +546,7 @@ function AgendaEventRow({
   const colorStyle = resolveEventColorStyle(event, calendars);
   const styles = EVENT_COLOR_CLASSES;
   // `false` on the server and during hydration, so the markup matches
-  const eventIsPast = useIsPast(event.end, timeZone);
+  const eventIsPast = useIsPast(overAt(event), timeZone);
   // Every field is optional: plain events read as details without any
   const { location }: DetailedCalendarEvent = event;
   const timeLabel = formatAgendaTime(entry, hourCycle, locale);
