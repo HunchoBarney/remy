@@ -120,9 +120,20 @@ export function MonthViewGrid({
 
   const maxSlots = getMonthSlotCount(cellHeight);
 
+  const visibleWeekRows = useMemo(
+    () =>
+      showWeekends
+        ? weekRows
+        : weekRows.map((row) => ({
+            ...row,
+            days: row.days.filter((d) => d.date.getDay() !== 0 && d.date.getDay() !== 6),
+          })),
+    [weekRows, showWeekends],
+  );
+
   const cellLayouts = useMemo(
-    () => calculateMonthCellLayout(weekRows, events, maxSlots),
-    [weekRows, events, maxSlots],
+    () => calculateMonthCellLayout(visibleWeekRows, events, maxSlots),
+    [visibleWeekRows, events, maxSlots],
   );
 
   const columnCount = showWeekends ? 7 : 5;
@@ -142,18 +153,12 @@ export function MonthViewGrid({
             gridTemplateRows: `repeat(${weekRows.length}, ${cellHeight || 0}px)`,
           }}
         >
-          {weekRows.map((weekRow, rowIndex) => {
+          {visibleWeekRows.map((weekRow, rowIndex) => {
             // Rows above and below the screen are scroll buffer: inert, so
             // their events can't be tabbed to or read out
             const isOnScreen =
               rowIndex >= visibleRowStart &&
               rowIndex < visibleRowStart + (visibleRowCount ?? weekRows.length);
-            const visibleDays = showWeekends
-              ? weekRow.days
-              : weekRow.days.filter(
-                  (d) => d.date.getDay() !== 0 && d.date.getDay() !== 6,
-                );
-
             const weekNumberCol = showWeekNumbers ? "2rem " : "";
             const dayCols = `repeat(${columnCount}, minmax(0, 1fr))`;
             const gridTemplateColumns = `${weekNumberCol}${dayCols}`;
@@ -171,7 +176,7 @@ export function MonthViewGrid({
                   </div>
                 )}
 
-                {visibleDays.map((day) => {
+                {weekRow.days.map((day) => {
                   const key = startOfDay(day.date).toISOString();
                   const layout = cellLayouts.get(key);
 
@@ -182,7 +187,6 @@ export function MonthViewGrid({
                       currentMonth={currentMonth}
                       barSlots={layout?.barSlots ?? []}
                       eventSlots={layout?.eventSlots ?? []}
-                      totalEvents={layout?.totalEvents ?? 0}
                       onEventClick={onEventClick}
                       onContextMenu={onContextMenu}
                       onMoreClick={onMoreClick}
