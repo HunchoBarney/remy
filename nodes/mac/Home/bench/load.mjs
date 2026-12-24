@@ -40,7 +40,7 @@ const { build } = await import("vite")
 if (!flag("no-build")) await build({ root, configFile: join(root, "vite.config.ts"), logLevel: "warn" })
 const brainDir = await mkdtemp(join(tmpdir(), "remy-load-brain-"))
 await build({
-  root, configFile: join(root, "vite.config.ts"), logLevel: "warn",
+  root, configFile: join(root, "vite.config.ts"), logLevel: "warn", define: { "process.env.NODE_ENV": '"production"' },
   build: { outDir: brainDir, emptyOutDir: true, copyPublicDir: false, lib: { entry: join(root, "bench/brain.ts"), formats: ["iife"], name: "RemyBenchBrain", fileName: () => "brain.js" } },
 })
 const brainJs = await readFile(join(brainDir, "brain.js"), "utf8")

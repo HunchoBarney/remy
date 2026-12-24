@@ -24,6 +24,7 @@ export function frameOf(shell: HTMLElement) {
 
 /** Keeps the frame while Home is open, for this home and this build only: index.html shows it until the app draws. */
 export function useKeptFrame(shell: HTMLElement | null, home: boolean, ...looks: unknown[]) {
+  const look = JSON.stringify(looks)
   useEffect(() => {
     if (!shell || !home) return
     const timer = setTimeout(() => {
@@ -32,5 +33,5 @@ export function useKeptFrame(shell: HTMLElement | null, home: boolean, ...looks:
       try { localStorage.setItem(FRAME_KEY, JSON.stringify({ key, app, html: frameOf(shell) })) } catch { /* Next time opens on the background alone. */ }
     }, 1000)
     return () => clearTimeout(timer)
-  }, [shell, home, ...looks])
+  }, [shell, home, look])
 }
