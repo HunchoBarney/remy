@@ -401,13 +401,13 @@ it("adds the range and the place his line names", async () => {
   expect(creates()[0].event).toEqual({ title: "Dinner with Priya", start: +new Date(2026, 5, 20, 19), end: +new Date(2026, 5, 20, 21), place: "Nopa", calendar: "googlecalendar:work" })
 })
 
-it.each([["googlecalendar:work", +new Date(2026, 6, 3)], ["mac:work", +new Date(2026, 6, 3) - 1]])("adds several whole days, through the last one he names (%s)", async (id, end) => {
+it.each(["googlecalendar:work", "mac:work"])("adds several whole days, through the last one he names (%s)", async (id) => {
   const { enter, confirm, creates } = await open(id)
   enter("Vacation Jun 28 to Jul 2")
   expect(dialog()).toContain("Vacation · Sun, Jun 28 – Thu, Jul 2 · All day")
   expect([field("Date")!.value, field("Last day")!.value, field("Time")]).toEqual(["2026-06-28", "2026-07-02", null])
   act(() => confirm.click())
-  expect(creates()[0].event).toMatchObject({ title: "Vacation", start: +new Date(2026, 5, 28), end, all_day: true })
+  expect(creates()[0].event).toMatchObject({ title: "Vacation", start: +new Date(2026, 5, 28), end: +new Date(2026, 6, 3), all_day: true })
 })
 
 it("keeps the part of an unclear line it understood and asks only for the rest", async () => {

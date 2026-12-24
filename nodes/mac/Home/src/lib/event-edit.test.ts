@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import type { CalEvent } from "@/bridge/types"
-import { type EventDetails, fieldsOf, follow, isShared, namesOf, planOf, startAt, startsOn, takesGuests } from "./event-edit"
+import { type EventDetails, fieldsOf, follow, isShared, namesOf, planOf, startAt, startsOn, switchDay, takesGuests } from "./event-edit"
 
 const at = (day: number, hour = 0, minute = 0) => new Date(2027, 0, day, hour, minute).getTime()
 const ana = { name: "Ana Ruiz", email: "ana@example.com", status: "yes" as const }
@@ -20,6 +20,15 @@ it("names everyone Google would email, with whoever is taken off, and never him"
   expect(told.map(({ email, gone }) => [email, gone])).toEqual([["bo@example.com", undefined], ["ana@example.com", true]])
   expect(guests.map(({ email }) => email)).toEqual(["me@example.com", "bo@example.com"])
   expect(namesOf([{ name: "Al", email: "a@x.co" }, { name: "Al", email: "b@x.co" }])).toBe("Al (a@x.co) and Al (b@x.co)")
+})
+
+it("makes an event that ends at midnight all day on its own day, and gives its hours back", () => {
+  for (const [start, end, last] of [[at(5, 22), at(6), 5], [at(5, 22), at(7), 6], [at(5, 9), at(5, 10), 5], [at(5, 22), at(6, 1), 6]]) {
+    const late = { ...once, start, end }
+    const on = switchDay(planOf({}, late), true)
+    expect(planOf(on, late).change).toEqual({ start: at(5), end: at(last + 1), all_day: true })
+    expect(planOf(switchDay(planOf(on, late), false), late).change).toEqual({})
+  }
 })
 
 it("keeps the event as long as it was when its start moves, over a day too", () => {

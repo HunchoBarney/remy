@@ -12,6 +12,7 @@ import {
   SIDEWAYS_THRESHOLD_PX,
   snapMoved,
 } from "@/lib/event-utils";
+import { toWholeDays } from "@/lib/whole-days";
 import type {
   CalendarEvent,
   EventResizeState,
@@ -484,12 +485,16 @@ export function useEventResize({
       const isLongerThan24h =
         resize.currentEnd.getTime() - resize.currentStart.getTime() > MS_IN_24H;
 
-      onEventChangeRef.current?.({
+      const resized = {
         ...event,
         start: resize.currentStart,
         end: resize.currentEnd,
-        isAllDay: isLongerThan24h,
-      });
+      };
+      onEventChangeRef.current?.(
+        isLongerThan24h
+          ? toWholeDays(resized)
+          : { ...resized, isAllDay: false },
+      );
     };
 
     // The browser took the pointer over (e.g. for a system gesture): drop

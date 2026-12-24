@@ -3,9 +3,10 @@ import type { NewEvent } from "@/bridge/types"
 import type { MailEventDraft } from "@/lib/mail"
 import { dayOf, type EventWords, startsOn } from "@/lib/event-edit"
 import { type Missing, type QuickLine, readQuickEvent, repeatedHour } from "@/lib/quick-event"
+import { daysLabel } from "@/lib/whole-days"
 
 /** What he chose himself in the New event window, over what his line says. */
-export interface WhenWords { date?: string; time?: string; flipped?: number; once?: true; whole?: boolean; days?: number; duration?: number; where?: string }
+export interface WhenWords { date?: string; time?: string; flipped?: number; once?: string; whole?: boolean; days?: number; duration?: number; where?: string }
 
 const listed = new Intl.ListFormat("en-US")
 const clockAt = (minutes: number) => format(new Date(2000, 0, 1, 0, minutes), "HH:mm")
@@ -30,13 +31,14 @@ export function lineOf(text: string, given: string, seed: ReturnType<typeof seed
   // He chose the slot he drew, so words that can't be read there stay in the title
   const open = (one: Missing) => typed.missing.includes(one) && (drawn || !typed.unsure.includes(one))
   const { all_day, days, time, minutes, start: _start, end: _end, ...said } = typed
-  const whole = all_day || (open("time") && slot.all_day)
+  // A box he drew in the all-day row stays there, with any hour he types kept for when he turns All day off
+  const whole = all_day || ((drawn || open("time")) && slot.all_day)
   const ended = !typed.missing.includes("end") || open("end")
   const read: Omit<QuickLine, "missing"> = {
     ...said,
     ...(drawn && typed.unsure.some((one) => one === "day" || one === "time" || one === "end") && { title: text.trim() }),
     day: open("day") ? slot.day : typed.day,
-    ...(whole ? { all_day: true as const, days: days ?? (ended ? slot.days : undefined) } : { time: open("time") ? slot.time : time, minutes: minutes ?? (ended ? slot.minutes : undefined) }),
+    ...(whole ? { all_day: true as const, days: days ?? (ended ? slot.days : undefined), ...(time !== undefined && { time, ...(minutes && { minutes }) }) } : { time: open("time") ? slot.time : time, minutes: minutes ?? (ended ? slot.minutes : undefined) }),
   }
   const filled = { day: read.day, time: whole || read.time, end: whole ? read.days : read.minutes }
   return { ...read, missing: typed.missing.filter((one) => one === "title" || one === "repeat" || filled[one] === undefined) }
@@ -59,13 +61,14 @@ export function whenOf(read: QuickLine, words: WhenWords & Pick<EventWords, "rep
   const further = words.days ?? (read.days !== undefined ? read.days - 1 : noEnd ? undefined : 0)
   // A whole day ends on the midnight after it
   const end = !Number.isFinite(start) ? NaN : allDay ? startOfDay(addDays(start, (further ?? NaN) + 1)).getTime() : start + (minutes ?? NaN) * 60_000
+  const slot = `${read.day} ${read.time}`
   const asks = [
     !day && "the day", !allDay && !hour && "a start time", (allDay ? further : minutes) === undefined && (allDay ? "the last day" : "how long it is"),
   ].filter((one) => one !== false)
   return {
     allDay, day, repeat, hour, start, end, said: read.minutes, minutes, further, asks,
-    /** His line speaks of repeating, and he hasn't said how often. */
-    often: read.missing.includes("repeat") && !repeat && !words.once,
+    /** His line speaks of repeating, and he hasn't said how often. "Just once" holds for the day and hour he chose it for. */
+    often: read.missing.includes("repeat") && !repeat && words.once !== slot ? slot : undefined,
     /** The same hour in the other half of the day, in minutes, when his line could mean either. */
     either: !allDay && words.time === undefined && other !== undefined ? flipped ? read.time : other : undefined,
   }
@@ -74,7 +77,7 @@ export type When = ReturnType<typeof whenOf>
 
 /** The days it is on, and the time it starts when it has one. */
 export const sayWhen = ({ allDay, start, end }: When) =>
-  !allDay ? format(start, "EEE, MMM d · h:mm a") : [...new Set([start, end - 1].map((at) => format(at, "EEE, MMM d")))].join(" – ")
+  !allDay ? format(start, "EEE, MMM d · h:mm a") : daysLabel(start, end, start, (at) => format(at, "EEE, MMM d"))
 
 /** As much of the event as is known, before anything is asked for. */
 export function sayKnown(title: string, when: When) {

@@ -2,6 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { useIsPast } from "@/hooks/use-now";
+import { overAt } from "@/lib/whole-days";
 import { isPrimaryPress } from "@/hooks/use-pointer-gesture";
 import {
   EventContentSlot,
@@ -87,7 +88,7 @@ export function MonthViewEventBar({
   const isDeclined = isDeclinedByViewer(event);
   const showsDeclined = isDeclined && !isSelected;
   // `false` on the server and during hydration, so the markup matches
-  const eventIsPast = useIsPast(event.end, timeZone);
+  const eventIsPast = useIsPast(overAt(event), timeZone);
 
   function handleClick(e: React.MouseEvent) {
     e.stopPropagation();

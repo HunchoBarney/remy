@@ -1,3 +1,4 @@
+import { overAt } from "@/lib/whole-days";
 import { addDays, startOfDay } from "date-fns";
 
 import type {
@@ -84,10 +85,11 @@ export function getBusyTimes(
   const spans: TimeSpan[] = [];
   for (const event of expandRecurringEvents(events, range, timeZone)) {
     if (!isBusyEvent(event)) continue;
-    if (event.end <= range.start || event.start >= range.end) continue;
+    const end = overAt(event);
+    if (end <= range.start || event.start >= range.end) continue;
     spans.push({
       start: event.start < range.start ? range.start : event.start,
-      end: event.end > range.end ? range.end : event.end,
+      end: end > range.end ? range.end : end,
     });
   }
   return mergeTimeSpans(spans);

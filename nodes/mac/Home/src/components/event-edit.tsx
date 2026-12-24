@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { X } from "lucide-react"
 import { toast } from "sonner"
+import { deleteTarget } from "@/bridge/held-deletes"
 import type { CalEvent } from "@/bridge/types"
 import { useNamedGuests } from "@/components/contact-search"
 import { InlineError } from "@/components/inline-error"
@@ -13,7 +14,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useWords } from "@/hooks/use-words"
-import { addDays, asDetails, dayOf, type EventDetails, type EventGuest, type EventPlan, type EventWords, namesOf, patternOf, planOf, type Repeat, SAVE_WAIT_MS, sayRepeat, type Scope, seenOf, startAt, usualRepeats, WEEK, type Weekday, weekdayOf, wordsPlace } from "@/lib/event-edit"
+import { addDays, asDetails, dayOf, type EventDetails, type EventGuest, type EventPlan, type EventWords, namesOf, patternOf, planOf, type Repeat, SAVE_WAIT_MS, sayRepeat, type Scope, seenOf, startAt, switchDay, unsaid, usualRepeats, WEEK, type Weekday, weekdayOf, wordsPlace } from "@/lib/event-edit"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 
@@ -253,7 +254,7 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
             <Input type="date" aria-label="End date" min={plan.from[0]} disabled={!mine} value={plan.to[0]} onChange={(e) => change({ to: [e.target.value, plan.to[1]] })} className={cn(plan.all_day && "col-start-2")} />
             {!plan.all_day && <Input type="time" aria-label="End time" disabled={!mine} value={plan.to[1]} onChange={(e) => change({ to: [plan.to[0], e.target.value] })} />}
           </div>
-          <label className="flex w-fit items-center gap-2.5"><Switch size="sm" checked={plan.all_day} disabled={!mine} aria-label="All day" onCheckedChange={(all_day) => change({ all_day, from: all_day ? plan.from : [plan.from[0], details?.all_day ? "09:00" : plan.from[1]], to: all_day ? plan.to : [plan.to[0], details?.all_day ? "10:00" : plan.to[1]] })} />All day</label>
+          <label className="flex w-fit items-center gap-2.5"><Switch size="sm" checked={plan.all_day} disabled={!mine} aria-label="All day" onCheckedChange={(all_day) => change(switchDay(plan, all_day, details?.all_day))} />All day</label>
         </Row>
         {shown.rule && !shown.repeat
           ? <Row label="Repeat"><p className="pt-1.5 text-body">{shown.says ? shown.says[0].toUpperCase() + shown.says.slice(1) : "On its own dates"}. <span className="text-muted-foreground">Change how it repeats in Google Calendar.</span></p></Row>
@@ -285,7 +286,7 @@ export function EventDeleter({ event, close }: { event: CalEvent; close: () => v
   const [wanted, setScope] = useState<Scope>()
   const [tell, setTell] = useState(true)
   const here = useOpen()
-  const target = `event-delete-${event.id}`
+  const target = deleteTarget(event)
   const deleting = Boolean(writing[target])
   const scopes = details?.scopes?.delete ?? []
   const scope = wanted && scopes.includes(wanted) ? wanted : scopes[0] ?? "one"
@@ -314,6 +315,45 @@ export function EventDeleter({ event, close }: { event: CalEvent; close: () => v
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost">{deleting ? "Close" : "Cancel"}</Button></DialogClose>
         <Button size="sm" variant="destructive" className="rounded-full" disabled={!details || deleting || connection !== "online"} onClick={() => void remove()}>{deleting ? "Deleting…" : "Delete"}</Button>
+      </DialogFooter>
+    </DialogContent>
+  )
+}
+
+/** Deleting an event Google isn't asked about first, when others are on it or it repeats: an Outlook one, or the Mac's own. */
+export function SharedDeleter({ event, close }: { event: CalEvent; close: () => void }) {
+  const client = useClient()
+  const { writing, connection } = useRemyState()
+  const [wrong, setWrong] = useState<string>()
+  const here = useOpen()
+  const mac = event.id.startsWith("mac:")
+  const teller = mac ? "Calendar" : event.id.startsWith("outlook:") && "Outlook"
+  const people = event.guest_list ?? event.attendees ?? []
+  const others = useNamedGuests(people.filter((one) => !one.you))
+  const theirs = people.some((one) => one.organizer && !one.you)
+  const deleting = Boolean(writing[deleteTarget(event)])
+  const remove = async () => {
+    setWrong(undefined)
+    const wrong = await client.deletes.send(event, false)
+    if (!here.current) return void (wrong && toast.error(`“${event.title}”: ${wrong}`))
+    if (wrong) setWrong(wrong)
+    else close()
+  }
+  return (
+    <DialogContent className="grid-cols-1 sm:max-w-lg">
+      <DialogTitle className="pr-8 wrap-anywhere">Delete “{event.title}”?</DialogTitle>
+      <DialogDescription className="wrap-anywhere">
+        {!mac && connection !== "online" ? "Offline. Changes need a connection." : [
+          event.repeats && "This only deletes this date.",
+          unsaid(event) && "If it repeats, this only deletes this date. If others are invited, Calendar may tell them it’s cancelled.",
+          teller && others.length > 0 && !theirs && `${teller} may tell ${namesOf(others)} it’s cancelled.`,
+          "Remy can’t undo this.",
+        ].filter(Boolean).join(" ")}
+      </DialogDescription>
+      <InlineError message={wrong} />
+      <DialogFooter>
+        <DialogClose asChild><Button size="sm" variant="ghost">{deleting ? "Close" : "Cancel"}</Button></DialogClose>
+        <Button size="sm" variant="destructive" className="rounded-full" disabled={deleting || (!mac && connection !== "online")} onClick={() => void remove()}>{deleting ? "Deleting…" : "Delete"}</Button>
       </DialogFooter>
     </DialogContent>
   )

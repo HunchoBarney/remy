@@ -77,7 +77,7 @@ function WhenRows({ when, place, saving, onChange, children }: { when: When; pla
       {either !== undefined && <Button size="sm" variant="outline" className="rounded-full" disabled={saving} onClick={() => onChange({ flipped: either })}>
         Make it {format(new Date(2000, 0, 1, 0, either), "h:mm a")}
       </Button>}
-      {often && <Button size="sm" variant="outline" className="rounded-full" disabled={saving} onClick={() => onChange({ once: true })}>Just once</Button>}
+      {often && <Button size="sm" variant="outline" className="rounded-full" disabled={saving} onClick={() => onChange({ once: often })}>Just once</Button>}
     </div>}
     <div className="grid grid-cols-2 gap-2">
       <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => onChange({ date: e.target.value, ...(repeat && e.target.value && { repeat: follow(repeat, day, e.target.value) }) })} />
@@ -168,8 +168,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
     const now = client.words.get<typeof mine>(place)
     const words = { title: read.title, start, end, ...(allDay && { all_day: true }), ...(at.trim() && { place: at.trim() }), ...(more?.notes && { notes: more.notes }) }
     if (now?.add?.length || now?.repeat) return saveShared({ ...now, repeat: repeat ?? undefined, press: now.press ?? crypto.randomUUID() }, words, calendar.id)
-    // The Mac's Calendar counts the day an all-day event ends on, so it ends just before that midnight there
-    const event = { ...words, end: allDay && calendar.id.startsWith("mac:") ? end - 1 : end, calendar: calendar.id, ...(drawn?.link && { link: drawn.link }) }
+    const event = { ...words, calendar: calendar.id, ...(drawn?.link && { link: drawn.link }) }
     const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
     client.refreshCalendar()

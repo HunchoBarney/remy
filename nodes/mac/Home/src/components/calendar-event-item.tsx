@@ -3,6 +3,7 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { useIsPast } from "@/hooks/use-now";
+import { overAt } from "@/lib/whole-days";
 import { EventDetailPopover } from "./event-detail-popover";
 import { useCalendarPopoverBoundary } from "./calendar-popover-context";
 import {
@@ -233,7 +234,7 @@ export function CalendarEventItem({
   const isDeclined = isDeclinedByViewer(event);
   const showsDeclined = isDeclined && !isSelected;
   // `false` on the server and during hydration, so the markup matches
-  const endIsPast = useIsPast(event.end, timeZone);
+  const endIsPast = useIsPast(overAt(event), timeZone);
   const eventIsPast = isPastProp ?? endIsPast;
   const { view, boundaryRight, headerBottom } = useCalendarPopoverBoundary();
   const isDayView = view === "day";
@@ -806,7 +807,7 @@ export function AllDayEventItem({
   const { view, boundaryRight, headerBottom } = useCalendarPopoverBoundary();
   const isDayView = view === "day";
   // `false` on the server and during hydration, so the markup matches
-  const endIsPast = useIsPast(event.end, timeZone);
+  const endIsPast = useIsPast(overAt(event), timeZone);
   const eventIsPast = isPastProp ?? endIsPast;
   /** Declined by the viewer: an outline only, struck-through text */
   const isDeclined = isDeclinedByViewer(event);

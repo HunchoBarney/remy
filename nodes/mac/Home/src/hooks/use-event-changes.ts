@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react"
 import type { CalEvent } from "@/bridge/types"
 import { calendarEventKey, editEvent } from "@/lib/calendar-adapt"
-import { dayLabel, whenRange } from "@/lib/format"
+import { clock } from "@/lib/clock"
+import { whenRange } from "@/lib/format"
+import { daysLabel } from "@/lib/whole-days"
 import { takenBack } from "@/next/undo"
 import { useClient } from "@/state"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
@@ -13,39 +15,59 @@ const sameTimes = (a: CalEvent, b: CalEvent) => a.start === b.start && a.end ===
 /** The Mac names an event by when it starts. */
 const named = (event: CalEvent) => event.id.startsWith("mac:") ? { ...event, id: event.id.replace(/@\d+$/, `@${event.start}`) } : event
 
-function saysWhen({ start, end, all_day }: CalEvent) {
-  if (!all_day) return whenRange(start, end)
-  return [...new Set([dayLabel(start), dayLabel(end - 1)])].join(" – ")
+const saysWhen = ({ start, end, all_day }: CalEvent) => all_day ? daysLabel(start, end, clock()) : whenRange(start, end)
+
+/** An event he is changing, by the row the calendar still shows. */
+interface Change {
+  row: CalEvent
+  /** As last saved, and as he last left it, saved or not. */
+  kept: CalEvent; now: CalEvent
+  /** What Undo goes back to once every save is answered. */
+  back?: CalEvent
+  waiting: number
 }
 
 /** Saves what he changes on the grid, and once a new time is saved offers the old one back. */
 export function useEventChanges(byId: Map<string, CalEvent>, home: string) {
   const client = useClient()
-  // What he changed that the calendar hasn't read back yet, by the row it still shows
-  const ahead = useRef(new Map<string, { row: CalEvent; now: CalEvent }>())
+  const rows = useRef(byId)
+  // What he changed that the calendar hasn't read back yet
+  const ahead = useRef(new Map<string, Change>())
   useEffect(() => {
-    for (const [key, { row }] of ahead.current) {
+    rows.current = byId
+    for (const [key, { row, waiting }] of ahead.current) {
       const read = byId.get(key)
-      if (read && !same(read, row)) ahead.current.delete(key)
+      // A read that lands while a save is out may be from before it
+      if (waiting ? read && !same(read, row) : read !== row) ahead.current.delete(key)
     }
   }, [byId])
   const latest = (key: string) => ahead.current.get(key)?.now ?? client.state.calendarGrid?.events.find((e) => calendarEventKey(e) === key)
+  /** Resolves with the event as saved and as it was before, once nothing more he did to it is waiting. */
   const save = async (key: string, row: CalEvent, sent: CalEvent) => {
-    const before = ahead.current.get(key)
-    const change = { row: before?.row ?? row, now: named({ ...(before?.now ?? row), ...sent }) }
+    const change = ahead.current.get(key) ?? { row, kept: row, now: row, waiting: 0 }
     ahead.current.set(key, change)
+    const now = change.now = named({ ...change.now, ...sent })
+    change.waiting++
     const saved = await client.edits.save(sent)
-    const over = ahead.current.get(key)
-    if (!saved && over === change) if (before) ahead.current.set(key, before); else ahead.current.delete(key)
-    // One he has changed again since offers only the later change back
-    return saved && (!over || over === change) ? change.now : undefined
+    change.waiting--
+    if (saved) { change.back = change.kept; change.kept = now }
+    if (change.waiting) return
+    const { kept, back } = change
+    change.now = kept
+    change.back = undefined
+    if (ahead.current.get(key) === change) {
+      const read = rows.current.get(key)
+      if (read && same(read, change.row)) change.row = read
+      else ahead.current.delete(key)
+    }
+    return back && { now: kept, was: back }
   }
   return async (event: DetailedCalendarEvent) => {
     const row = byId.get(event.id)
     if (!row) return
-    const was = ahead.current.get(event.id)?.now ?? row
-    const now = await save(event.id, row, editEvent(event, was))
-    if (!now || sameTimes(now, was)) return
+    const saved = await save(event.id, row, editEvent(event, ahead.current.get(event.id)?.now ?? row))
+    if (!saved || sameTimes(saved.now, saved.was)) return
+    const { now, was } = saved
     if (!await takenBack(`“${now.title}” is now ${saysWhen(now)}`) || home !== `${client.state.homeGeneration}:${client.state.settings?.epoch}`) return
     const key = calendarEventKey(now)
     const found = latest(key) ?? latest(event.id) ?? now

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
-import { CalendarRail } from "@/components/calendar-rail"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
+import { CalendarRail } from "@/components/calendar-rail"
 import { NextEvent, useNextEvent } from "@/components/next-up"
 import { isDeclinedByViewer } from "@/lib/event-utils"
 import { RemyProvider } from "@/state"
@@ -14,14 +14,14 @@ import { CalendarView } from "./calendar"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
-vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }))
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() }) }))
 // The rolling figure needs a real browser, and would arrive partway through a test.
 vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => value }))
-const provider = vi.hoisted(() => ({ props: {} as { takeDraft: (e: object) => boolean; onEventCreate: (e: object) => void; onEventUpdate: (e: object) => void } }))
+const provider = vi.hoisted(() => ({ details: {} as { requestDelete: (id: string) => void }, props: {} as { events: DetailedCalendarEvent[]; takeDraft: (e: object) => boolean; onEventCreate: (e: object) => void; onEventUpdate: (e: object) => void } }))
 vi.mock("@/components/calendar-provider", async (load) => ({
   ...await load<typeof import("@/components/calendar-provider")>(),
-  CalendarProvider: (props: typeof provider.props & { onVisibleRangeChange: (range: { start: Date; end: Date }) => void; events: CalEvent[] }) =>
-    (provider.props = props) && <button onClick={() => props.onVisibleRangeChange({ start: new Date(at(7 * 24)), end: new Date(at(14 * 24)) })}>Next week: {props.events.map(e => e.title).join(", ")}</button>,
+  CalendarProvider: (props: typeof provider.props & { children: { props: { value: typeof provider.details } }; onVisibleRangeChange: (range: { start: Date; end: Date }) => void }) =>
+    (provider.props = props) && (provider.details = props.children.props.value) && <button onClick={() => props.onVisibleRangeChange({ start: new Date(at(7 * 24)), end: new Date(at(14 * 24)) })}>Next week: {props.events.map(e => e.title).join(", ")}</button>,
 }))
 
 const at = (hour: number, minute = 0) => new Date(2026, 11, 15, hour, minute).getTime()
@@ -522,6 +522,107 @@ it("keeps card receipts but checks both ranges when a card creates an event else
 })
 
 /** Answers the latest read of today, as the brain does for one that can be added to by hand. */
+it("loads the week again when the Brain finds the days it had saved were behind", () => {
+  const { client, el, push, reads, answer } = open([])
+  act(() => client.browseCalendar(at(-24), at(144)))
+  answer(reads().at(-1)!, [])
+  act(() => client.refreshCalendar())
+  const [check, week] = reads().slice(-2)
+  answer(week, [])
+  const before = reads().length
+  push({ ...check, type: "calendar", calendars: [work], events: [review], incomplete: [], behind: true })
+  expect(reads()).toHaveLength(before + 1)
+  expect(reads().at(-1)).toMatchObject({ from: at(-24), to: at(144) })
+  answer(reads().at(-1)!, [review])
+  expect(client.state.calendarGrid?.events).toEqual([review])
+  expect(client.state.calendar?.conflicting).toBe(false)
+  expect(el.textContent).toContain("Next week: Review")
+  expect(reads()).toHaveLength(before + 1)
+})
+
+it("loads the week again when today's check differs from it, though the Brain no longer had the week saved", () => {
+  const { client, el, reads, answer } = open([])
+  act(() => client.browseCalendar(at(-24), at(144)))
+  const later = { ...review, id: "later", start: at(100), end: at(101) }
+  answer(reads().at(-1)!, [later])
+  const until = (count: number) => { for (let i = 0; i < 1000 && reads().length < count; i++) act(() => vi.advanceTimersByTime(1000)) }
+  for (const today of [[review], [{ ...review, title: "Moved review", end: at(16) }], []]) {
+    const before = reads().length
+    until(before + 1)
+    answer(reads().at(-1)!, today)
+    expect(reads()).toHaveLength(before + 2)
+    expect(reads().at(-1)).toMatchObject({ from: at(-24), to: at(144) })
+    answer(reads().at(-1)!, [...today, later])
+    expect(client.state.calendarGrid?.events).toEqual([...today, later])
+    expect(client.state.calendar?.conflicting).toBe(false)
+    expect(el.textContent).toContain("Next week: " + [...today, later].map(e => e.title).join(", "))
+    expect(reads()).toHaveLength(before + 2)
+  }
+  // The same day again, and one cut short, leave the week alone
+  const before = reads().length
+  until(before + 1)
+  answer(reads().at(-1)!, [])
+  expect(reads()).toHaveLength(before + 1)
+})
+
+it("doesn't load a year again at every check when its answer never reaches today, only when today changes", () => {
+  const { client, reads, answer } = open([review])
+  act(() => client.browseCalendar(at(-200 * 24), at(165 * 24)))
+  answer(reads().at(-1)!, [])
+  const checked = (today: CalEvent[]) => {
+    const before = reads().length
+    for (let i = 0; i < 1000 && reads().length === before; i++) act(() => vi.advanceTimersByTime(1000))
+    answer(reads().at(-1)!, today)
+    const again = reads().length - before - 1
+    if (again) answer(reads().at(-1)!, [])
+    return again
+  }
+  const moved = { ...review, title: "Moved review" }
+  expect([[review], [review], [review], [moved], [moved]].map(checked)).toEqual([1, 0, 0, 1, 0])
+})
+
+it("reads the week once more at most when its answer and today's keep disagreeing", () => {
+  const { client, push, reads, answer } = open([])
+  act(() => client.browseCalendar(at(-24), at(144)))
+  answer(reads().at(-1)!, [review])
+  const before = reads().length
+  push({ ...reads().at(-1)!, type: "calendar", calendars: [work], events: [], incomplete: [], behind: true })
+  expect(reads()).toHaveLength(before)
+  expect(client.state.calendar?.conflicting).toBe(true)
+})
+
+it("checks today again after fifteen minutes in sight, and changes nothing on screen until it answers", () => {
+  const { el, push, reads, answer } = open([review])
+  const next = el.querySelector('[aria-label="Next"]')!
+  const before = reads().length
+  act(() => vi.advanceTimersByTime(14 * 60_000))
+  expect(reads()).toHaveLength(before)
+  const until = (count: number) => { for (let i = 0; i < 75 && reads().length < count; i++) act(() => vi.advanceTimersByTime(1000)) }
+  until(before + 1)
+  expect(reads()).toHaveLength(before + 1)
+  expect(next.textContent).toContain("Review")
+  // One that fails says nothing, and the next is a quarter of an hour later
+  push({ type: "error", id: reads().at(-1)!.id, error: "Couldn't check." })
+  expect(next.textContent).toContain("Review")
+  act(() => vi.advanceTimersByTime(14 * 60_000))
+  expect(reads()).toHaveLength(before + 1)
+  until(before + 2)
+  expect(reads()).toHaveLength(before + 2)
+  const check = reads().at(-1)!
+  push({ ...check, type: "calendar", part: "mac", calendars: [], events: [] })
+  expect(next.querySelector('[data-slot="skeleton"]')).toBeNull()
+  push({ ...check, type: "calendar", part: "brain", calendars: [work], events: [{ ...review, title: "Moved review" }], incomplete: [] })
+  expect(next.textContent).toContain("Moved review")
+  const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  act(() => vi.advanceTimersByTime(60 * 60_000))
+  expect(reads()).toHaveLength(before + 2)
+  hidden.mockReturnValue("visible")
+  act(() => { window.dispatchEvent(new Event("focus")) })
+  expect(reads()).toHaveLength(before + 3)
+  hidden.mockRestore()
+  answer(reads().at(-1)!, [])
+})
+
 const today = ({ push, reads }: ReturnType<typeof open>, rows: CalEvent[]) =>
   push({ ...reads().filter(m => m.from === at(0)).at(-1)!, type: "calendar", calendars: [{ ...work, manual: true }], events: rows, incomplete: [] })
 const drawnEvent = (title: string, more = {}) => ({ id: "drawn", title, start: new Date(at(16)), end: new Date(at(17)), ...more })
@@ -679,7 +780,7 @@ it("adds an all-day event drawn offline as all day", () => {
   const view = open()
   const { push, client, creates } = view
   push({ type: "connection", state: "offline" })
-  act(() => void provider.props.takeDraft(drawnEvent("", { start: new Date(at(0)), end: new Date(at(24)), isAllDay: true })))
+  act(() => void provider.props.takeDraft(drawnEvent("", { start: new Date(at(0)), end: new Date(at(0)), isAllDay: true })))
   expect(dialog()!.querySelector('[aria-label="Time"]')).toBeNull()
   type(field("Event title and time"), "Away")
   push({ type: "connection", state: "online" })
@@ -687,4 +788,155 @@ it("adds an all-day event drawn offline as all day", () => {
   today(view, [])
   act(() => press("Add event").click())
   expect(creates()).toMatchObject([{ event: { title: "Away", all_day: true, start: at(0), end: at(24) } }])
+})
+
+it("shows an all-day event on its own days, and saves the days he sees", () => {
+  const trip = { id: "googlecalendar:trip", calendar: work.id, title: "Trip", start: at(7 * 24), end: at(10 * 24), all_day: true }
+  const { button, reads, answer, sent, creates } = open()
+  act(() => button("Next week")!.click())
+  answer(reads().at(-1)!, [trip])
+  const shown = provider.props.events.find(e => e.title === "Trip")!
+  expect([shown.start.getTime(), shown.end.getTime()]).toEqual([at(7 * 24), at(9 * 24)])
+  const updates = () => sent.filter(m => m.type === "calendar.update")
+  act(() => provider.props.onEventUpdate({ ...shown, title: "Long trip" }))
+  expect(updates().at(-1)).toMatchObject({ event: { title: "Long trip", all_day: true, start: trip.start, end: trip.end } })
+  act(() => provider.props.onEventUpdate({ ...shown, end: new Date(at(10 * 24)) }))
+  expect(updates().at(-1)).toMatchObject({ event: { start: trip.start, end: at(11 * 24) } })
+  act(() => provider.props.onEventCreate(drawnEvent("Away", { start: new Date(at(7 * 24)), end: new Date(at(8 * 24)), isAllDay: true })))
+  expect(creates().at(-1)).toMatchObject({ event: { title: "Away", all_day: true, start: at(7 * 24), end: at(9 * 24) } })
+})
+
+it("keeps an all-day event drawn offline to its day when he types a time in its title", () => {
+  const view = open()
+  const { push, client, creates } = view
+  push({ type: "connection", state: "offline" })
+  act(() => void provider.props.takeDraft(drawnEvent("", { start: new Date(at(72)), end: new Date(at(72)), isAllDay: true })))
+  type(field("Event title and time"), "Offsite Friday at 3pm")
+  push({ type: "connection", state: "online" })
+  act(() => client.loadCalendar(at(0), at(24)))
+  today(view, [])
+  act(() => press("Add event").click())
+  expect(creates()).toMatchObject([{ event: { title: "Offsite", all_day: true, start: at(72), end: at(96) } }])
+})
+
+describe("deleting an event", () => {
+  beforeEach(() => localStorage.clear())
+  const gym = { id: "googlecalendar:gym", calendar: work.id, title: "Gym", start: at(180), end: at(181) }
+  const outlook = { ...work, id: "outlook:mine", source: "outlook" }
+  const mac = { ...work, id: "mac:home", source: "mac" }
+  const undo = () => (vi.mocked(toast).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }).action.onClick()
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+  async function press(event: CalEvent, calendar = work, features = ["event.edit"]) {
+    const page = open()
+    page.push({ type: "features", types: features })
+    act(() => page.button("Next week")!.click())
+    page.push({ ...page.reads().at(-1)!, type: "calendar", calendars: [calendar], events: [event], incomplete: [] })
+    const shown = () => provider.props.events.map((e) => e.title)
+    expect(shown()).toEqual([event.title])
+    const actions = () => page.sent.filter((m) => m.type === "calendar.delete" || m.type === "event.delete")
+    act(() => provider.details.requestDelete(provider.props.events[0].id))
+    const dialog = () => document.querySelector("[role=dialog]")
+    const yes = () => act(async () => [...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Delete")!.click())
+    return { ...page, shown, actions, dialog, yes }
+  }
+
+  it("takes his own event away at once, and tells Google only once Undo is over", async () => {
+    const { shown, actions, push, dialog } = await press(gym)
+    expect([shown(), actions(), dialog()]).toEqual([[], [], null])
+    expect(vi.mocked(toast)).toHaveBeenCalledTimes(1)
+    await pass(5900)
+    expect(actions()).toEqual([])
+    await pass(200)
+    expect(actions()).toMatchObject([{ type: "event.delete", calendar: work.id, event: gym.id, scope: "one", tell: false, was: { title: "Gym", start: gym.start, end: gym.end, guests: [] } }])
+    expect(shown()).toEqual([])
+    await act(async () => push({ type: "event.saved", id: actions()[0].id, event: gym.id, said: "Deleted" }))
+    expect(shown()).toEqual([])
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("puts it back on Undo, and Google never hears of it", async () => {
+    const { shown, actions } = await press(gym)
+    await act(async () => undo())
+    expect(shown()).toEqual(["Gym"])
+    await pass(60_000)
+    expect(actions()).toEqual([])
+  })
+
+  it("puts it back and says why when Google's copy has changed", async () => {
+    const { shown, actions, push } = await press(gym)
+    await pass(6100)
+    await act(async () => push({ type: "error", id: actions()[0].id, error: "That event has changed." }))
+    expect(shown()).toEqual(["Gym"])
+    expect(toast.error).toHaveBeenCalledWith("“Gym”: That event has changed.")
+  })
+
+  it("deletes nothing when the link is lost before Undo is over, and says so", async () => {
+    const { shown, actions, push } = await press(gym)
+    push({ type: "connection", state: "offline" })
+    await pass(6100)
+    expect([shown(), actions()]).toEqual([["Gym"], []])
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("isn’t connected"))
+  })
+
+  it("hides it in the left column and on Home too while Undo is there", async () => {
+    const { el, push, reads, client } = open([review])
+    push({ type: "features", types: ["event.edit"] })
+    let decide = (_undone: boolean) => {}
+    act(() => { void client.deletes.remove(review, true, new Promise((resolve) => { decide = resolve })) })
+    expect(el.querySelector("output")!.textContent).toBe("")
+    expect(el.querySelector('[aria-label="Next"]')?.textContent ?? "").not.toContain("Review")
+    expect(reads()).toHaveLength(1)
+    await act(async () => decide(true))
+    expect(el.querySelector("output")!.textContent).toBe("Review")
+  })
+
+  it("asks in a window first when others are on it, naming who Outlook tells", async () => {
+    const lunch = { id: "outlook:l", calendar: outlook.id, title: "Lunch", start: at(180), end: at(181), attendees: [{ name: "Me", email: "me@example.test", you: true, organizer: true }, { name: "Ana", email: "ana@example.test" }] }
+    const { shown, actions, dialog, yes, push } = await press(lunch, outlook)
+    expect(shown()).toEqual(["Lunch"])
+    expect(dialog()!.textContent).toContain("Outlook may tell Ana it’s cancelled.")
+    await pass(60_000)
+    expect(actions()).toEqual([])
+    await yes()
+    expect(actions()).toMatchObject([{ type: "calendar.delete", event: { id: "outlook:l" }, seen: ["me@example.test", "ana@example.test"] }])
+    await act(async () => push({ type: "calendar", id: actions()[0].id, from: 0, to: 1, calendars: [], events: [], deleted: true }))
+    expect([dialog(), shown()]).toEqual([null, []])
+  })
+
+  it("asks before deleting someone else's invite, even one that lists only him", async () => {
+    const { shown, actions, dialog } = await press({ ...gym, attendees: [{ name: "Me", email: "me@example.test", you: true }], answer: { status: "pending" } })
+    expect(dialog()).not.toBeNull()
+    await pass(60_000)
+    expect([shown(), actions()]).toEqual([["Gym"], []])
+  })
+
+  it("doesn't say Outlook tells the guests of a Google event", async () => {
+    const guests = [{ name: "Me", email: "me@example.test", you: true, organizer: true }, { name: "Ana", email: "ana@example.test" }]
+    const { dialog } = await press({ ...gym, attendees: guests }, work, [])
+    expect(dialog()!.textContent).toContain("Delete “Gym”?")
+    expect(dialog()!.textContent).not.toContain("Outlook")
+  })
+
+  it("asks before one date of a repeating Mac event, and deletes a plain one with Undo", async () => {
+    const standup = { id: "mac:s@1", calendar: mac.id, title: "Standup", start: at(180), end: at(181), repeats: true as const }
+    const asked = await press(standup, mac)
+    expect(asked.dialog()!.textContent).toContain("This only deletes this date.")
+    expect(asked.actions()).toEqual([])
+    cleanup.splice(0).forEach((fn) => fn())
+    const plain = await press({ ...standup, repeats: undefined, guest_list: [] }, mac)
+    expect([plain.dialog(), plain.shown()]).toEqual([null, []])
+    await pass(6100)
+    expect(plain.actions()).toMatchObject([{ type: "calendar.delete", event: "mac:s@1" }])
+  })
+
+  it("asks before any event from a Mac that doesn't say who is on it", async () => {
+    const { dialog, actions, shown } = await press({ id: "mac:r@1", calendar: mac.id, title: "Review", start: at(180), end: at(181) }, mac)
+    expect(dialog()!.textContent).toContain("If others are invited, Calendar may tell them it’s cancelled.")
+    await pass(6100)
+    expect([actions(), shown().length]).toEqual([[], 1])
+    act(() => [...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Delete")!.click())
+    await pass(0)
+    expect(actions()).toMatchObject([{ type: "calendar.delete", event: "mac:r@1" }])
+  })
 })

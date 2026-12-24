@@ -14,19 +14,21 @@ import { AgendaView } from "@/components/agenda-view"
 import { YearView } from "@/components/year-view"
 import { MiniCalendar } from "@/components/mini-calendar"
 import { EventDraft, QuickEvent } from "@/components/quick-event"
-import { EventDeleter, EventEditor } from "@/components/event-edit"
+import { EventDeleter, EventEditor, SharedDeleter } from "@/components/event-edit"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { askDay, useAskedDay } from "@/lib/show-day"
 import { among, calendarKeys } from "@/bridge/connections"
 import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
-import { calendarEventKey, colorName, conferenceProvider, declined, draftEvent, eventDeletion, href } from "@/lib/calendar-adapt"
+import { calendarEventKey, colorName, conferenceProvider, declined, draftEvent, href } from "@/lib/calendar-adapt"
 import { type EventWords, fieldsOf, isShared, takesGuests, wordsPlace } from "@/lib/event-edit"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
 import { useEventChanges } from "@/hooks/use-event-changes"
 import { useWords } from "@/hooks/use-words"
+import { calendarTimes, gridTimes } from "@/lib/whole-days"
+import { takenBack } from "@/next/undo"
 
 const NO_DAYS: Date[] = []
 const NO_EVENT_COLORS = [] as const
@@ -146,8 +148,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     return events.filter((e) => shown.has(e.calendar)).map((e) => ({
       id: calendarEventKey(e),
       title: e.title,
-      start: new Date(e.start),
-      end: new Date(e.end),
+      ...gridTimes(e),
       isAllDay: e.all_day,
       calendarId: e.calendar,
       location: e.place,
@@ -175,8 +176,10 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   const change = useEventChanges(byId, home)
   const requestDelete = (id: string) => {
     const event = byId.get(id)
-    if (event && inWindow(event.calendar) && isShared(event)) return setOpen({ event, deleting: true })
-    if (event) client.send({ type: "calendar.delete", event: eventDeletion(event) }, "calendar-edit")
+    if (!event) return
+    // A question is asked where he pressed; a plain event of his own just goes, with Undo
+    if (isShared(event) || offline({ calendarId: event.calendar })) return setOpen({ event, deleting: true })
+    void client.deletes.remove(event, inWindow(event.calendar), takenBack(`Deleting “${event.title}”`))
   }
   /** Its cached guests, and his answer, go once its account needs signing in again, or has left. */
   const signedIn = (id: string) => {
@@ -214,8 +217,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           if (!was) return
           if (!inWindow(was.calendar) || !isShared(was)) return void change(e)
           // Other people or other dates hang on it, so a drag only fills in the new time for him to save
-          const words = client.words.get<EventWords>(wordsPlace(was.id))
-          if (!words?.half) client.words.set(wordsPlace(was.id), { ...words, ...fieldsOf(e.start.getTime(), e.end.getTime(), e.isAllDay) })
+          const words = client.words.get<EventWords>(wordsPlace(was.id)), { start, end } = calendarTimes(e)
+          if (!words?.half) client.words.set(wordsPlace(was.id), { ...words, ...fieldsOf(start, end, e.isAllDay) })
           setOpen({ event: was })
         }}
       >
@@ -228,7 +231,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         </HomeEventDetails.Provider>
       </CalendarProvider>
       <Dialog open={!!open} onOpenChange={(next) => { if (!next) setOpen(undefined) }}>
-        {open && (open.deleting ? <EventDeleter key={open.event.id} event={open.event} close={closeOf(open.event.id)} /> : <EventEditor key={open.event.id} event={open.event} close={closeOf(open.event.id)} />)}
+        {open && (open.deleting ? inWindow(open.event.calendar) ? <EventDeleter key={open.event.id} event={open.event} close={closeOf(open.event.id)} /> : <SharedDeleter key={open.event.id} event={open.event} close={closeOf(open.event.id)} /> : <EventEditor key={open.event.id} event={open.event} close={closeOf(open.event.id)} />)}
       </Dialog>
       <Dialog open={!!waiting} onOpenChange={(open) => { if (!open) put() }}>
         {waiting && <EventDraft key={waiting.id} place="event:drawn:typed" drawn={waiting.event} close={put} />}

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { getMonthShown, getMostShownMonth, getPeriodStart } from "@/lib/event-utils"
 import { Calendar } from "./calendar"
 import type { CalendarEvent } from "./calendar-types"
+import { getVisibleEventIds } from "@/lib/event-selection"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -138,6 +139,20 @@ it("shows an event that starts on a hidden Sunday on the weekdays after it", () 
   height = 84 * 6
   const days = read(show([allDay("Trip", 6, 8), allDay("Weekend", 11, 12)], false), 84)
   expect([7, 8, 9, 11].map((day) => [...days.get(day)!.rows.keys()])).toEqual([["Trip"], ["Trip"], [], ["Weekend"]])
+})
+
+it("fades an all-day event only once its last day is over", () => {
+  height = 143 * 6
+  const day = (id: string, from: number, to: number) => ({ id, title: id, start: at(from, 0), end: at(to, 0), isAllDay: true })
+  const el = show([day("yesterday", 15, 15), day("today", 16, 16), day("ends today", 14, 16)])
+  const faded = (id: string) => /(^|\s)opacity-50/.test([...el.querySelectorAll(`[data-event-id="${id}"], [data-event-id="${id}"] *`)].map((node) => node.getAttribute("class")).join(" "))
+  expect(["yesterday", "today", "ends today"].map(faded)).toEqual([true, false, false])
+})
+
+it("selects an all-day event on the first day in view with the rest", () => {
+  const first = { id: "first", title: "Off", start: at(13, 0), end: at(13, 0), isAllDay: true }
+  expect(getVisibleEventIds([first], { start: at(13, 0), end: at(20, 0) })).toEqual(["first"])
+  expect(getVisibleEventIds([first], { start: at(14, 0), end: at(21, 0) })).toEqual([])
 })
 
 const title = (el: Element) => el.querySelector("h2")!.textContent!.trim()
