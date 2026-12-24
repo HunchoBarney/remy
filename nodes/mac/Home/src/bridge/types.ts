@@ -241,7 +241,7 @@ export type NodeIn =
   | { type: "activity"; item: ActivityItem }
   | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[]; taught?: TaughtSender[] }
   | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[]; made?: CardMade }
-  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; deleted?: true }
+  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; /** How long ago the oldest of these days was read from its app, in ms. */ age?: number; /** The other days asked for were read again too. */ also_read?: true; deleted?: true }
   | { type: "quick"; items: QuickAction[] }
   | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }
@@ -276,7 +276,7 @@ export type BrainOut =
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string; taught?: string }
-  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; retry?: true }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; /** Other days to read again with these. */ also?: { from: number; to: number }; /** These are the days open in Calendar. */ open?: true; retry?: true }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }
   | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }

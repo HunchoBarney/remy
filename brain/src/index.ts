@@ -334,7 +334,7 @@ type Inbound =
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
-  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; retry?: true }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; also?: { from: number; to: number }; open?: true; retry?: true }
   | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string; seen?: string[] }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "did.get"; id: string; before?: number; agent?: string }
@@ -6044,20 +6044,24 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         await this.ctx.storage.put("learning", message.on === true);
         if (message.on !== true) for (const run of this.runs.values()) run.turn.learning = false;
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home)) });
-      case "calendar.get": {
-        const current = this.calendar.cache.guard();
+      case "calendar.get": return this.calendar.cache.settled(async (current) => {
         const { apps, run, google, calendarUnavailable } = await this.cloudReads(home);
         current();
         if (calendarUnavailable) throw new Refusal("Couldn't check Google Calendar on this connection. Try again.");
         const from = Number(message.from);
         const to = Number(message.to);
         const checkToday = message.check_today === true;
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, checkToday, message.retry === true);
+        // The days he has open are checked with today, and today is then taken from that read when it is among them
+        const { also } = message;
+        const both = checkToday && also ? await this.calendar.get(apps, run, Number(also.from), Number(also.to), timeZone, true, google, undefined, true).then(() => true, () => false) : false;
+        // The list was often read for today a moment before the days open in Calendar are read again
+        const check = both ? "just_read" : checkToday && message.open === true ? "days" : checkToday;
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true);
         if (!checkToday) await this.ctx.storage.put("calendarRange", { from, to });
         current();
         if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));
-        return send({ type: "calendar", id: message.id, from, to, ...calendar });
-      }
+        return send({ type: "calendar", id: message.id, from, to, ...calendar, ...(both ? { also_read: true } : {}) });
+      });
       case "calendar.find": {
         if (!this.coreOn || !attached(ws).core) throw new Refusal("Calendar search isn't on.");
         this.eventSearches.get(ws)?.abort();
@@ -6588,8 +6592,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** The brain's half of the calendar, for the range the window last asked for. */
-  private async calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
-    const current = this.calendar.cache.guard();
+  private calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> { return this.calendar.cache.settled(async (current) => {
     const today = startOfDay(localDay(Date.now(), timeZone), timeZone);
     const { from, to } = (await this.ctx.storage.get<{ from: number; to: number }>("calendarRange")) ?? { from: today, to: today + CALENDAR_DAYS * 24 * 60 * 60 * 1000 };
     const { apps, run, google } = await this.cloudReads(home);
@@ -6600,7 +6603,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         this.pushToSocket(ws, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(ws) }));
       }
     })) };
-  }
+  }); }
 
   private async inviteRoute(home: string | undefined, id: string, timeZone: string) {
     const { apps, run, google } = await this.cloudReads(home);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Calendar } from "../src/calendar.ts";
+import type { Check } from "../src/calendar-behind.ts";
 import { memorySql } from "./sqlite.ts";
 
 const PACIFIC = "America/Los_Angeles";
@@ -12,24 +13,24 @@ type Row = { id: string; summary: string; description?: string; location?: strin
 const event = (id: string, at: number, summary = id): Row => ({ id, summary, start: { dateTime: new Date(at).toISOString() }, end: { dateTime: new Date(at + HOUR).toISOString() } });
 
 function open(rows: Row[], extra: object = {}) {
-  const google = { rows, extra, reads: 0 };
+  const google = { rows, extra, reads: 0, lists: 0, cut: "" };
   const at = { now: NOW };
   const calendar = new Calendar(memorySql(), () => at.now);
   const patches: Record<string, unknown>[] = [];
   const run = async (tool: string, args: { timeMin: string; timeMax: string; event_id: string }) => {
     if (tool === "GOOGLECALENDAR_PATCH_EVENT") { patches.push(args); return {}; }
     if (tool === "GOOGLECALENDAR_EVENTS_GET") return { response_data: google.rows.find((e) => e.id === args.event_id) };
-    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "me@example.com", summary: "me", primary: true, accessRole: "owner" }] };
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return google.lists++, google.cut === "calendars" ? { items: [], nextPageToken: "more" } : { items: [{ id: "me@example.com", summary: "me", primary: true, accessRole: "owner" }] };
     google.reads++;
-    return { ...google.extra, items: google.rows.filter((e) => Date.parse(e.start.dateTime) < Date.parse(args.timeMax) && Date.parse(e.end.dateTime) > Date.parse(args.timeMin)) };
+    return { ...google.extra, ...(google.cut === "events" && { nextPageToken: "more" }), items: google.rows.filter((e) => Date.parse(e.start.dateTime) < Date.parse(args.timeMax) && Date.parse(e.end.dateTime) > Date.parse(args.timeMin)) };
   };
-  const get = (from: number, to: number, checkToday: boolean) => calendar.get(["googlecalendar"], run as never, from, to, PACIFIC, true, undefined, undefined, checkToday);
+  const get = (from: number, to: number, checkToday: Check) => calendar.get(["googlecalendar"], run as never, from, to, PACIFIC, true, undefined, undefined, checkToday);
   const titles = async () => (await get(...WEEK, false)).events.map((e) => e.title);
   const move = async (id: string) => {
     const shown = (await get(...WEEK, false)).events.find((e) => e.id === "googlecalendar:" + id)!;
     return async () => { await calendar.update(["googlecalendar"], run as never, { ...shown, start: shown.start + HOUR, end: shown.end + HOUR }, PACIFIC); return patches.at(-1)!; };
   };
-  return { google, at, move, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
+  return { google, at, calendar, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
 }
 
 test("a meeting the left column finds reaches the week on its next read", async () => {
@@ -123,4 +124,116 @@ test("an Outlook event that has gained guests is never moved, whichever of his s
     await assert.rejects(calendar.update(["outlook"], run as never, { ...shown, start: shown.start + HOUR, end: shown.end + HOUR }, "UTC"), /has guests/);
     assert.deepEqual(writes, []);
   }
+});
+
+const NEXT = [NOW + 4 * DAY, NOW + 11 * DAY] as const;
+
+test("days read again show in every other view of them on its next read, whichever view he looked at", async () => {
+  for (const [looked, other] of [[NEXT, MONTH], [MONTH, NEXT]] as const) for (const fresh of [true, false]) {
+    const { google, at, get } = open([event("kickoff", NOW + 6 * DAY)]);
+    await get(...other, false);
+    if (fresh) await get(...looked, false);
+    google.rows.push(event("school closed", NOW + 5 * DAY));
+    at.now += 6 * 60_000;
+    const titles = async (days: readonly [number, number], check = false) => (await get(...days, check)).events.map((e) => e.title);
+    assert.deepEqual(await titles(looked, fresh), ["school closed", "kickoff"]);
+    assert.deepEqual(await titles(other), ["school closed", "kickoff"]);
+    const before = google.reads;
+    for (const days of [looked, other]) assert.deepEqual(await titles(days), ["school closed", "kickoff"]);
+    assert.equal(google.reads, before);
+  }
+});
+
+test("a read says how old its days are, and days read again are new wherever they show next", async () => {
+  const { at, google, get } = open([event("kickoff", NOW + 6 * DAY)]);
+  assert.equal((await get(...NEXT, false)).age, 0);
+  at.now += 6 * 60_000;
+  assert.equal((await get(...NEXT, false)).age, 6 * 60_000);
+  await get(...NEXT, true);
+  at.now += 60_000;
+  const before = google.reads;
+  assert.equal((await get(...NEXT, false)).age, 60_000);
+  assert.equal(google.reads, before);
+});
+
+test("a reminder with no length doesn't hide that another event of those days was cancelled", async () => {
+  const ping = event("ping", NOW + 5 * DAY);
+  ping.end = ping.start;
+  const { google, get } = open([ping, event("cancelled", NOW + 6 * DAY)]);
+  await get(...MONTH, false);
+  google.rows = [ping];
+  assert.equal((await get(...NEXT, true)).behind, true);
+  assert.deepEqual((await get(...MONTH, false)).events.map((e) => e.title), ["ping"]);
+  assert.deepEqual((await get(NOW + 5 * DAY - HOUR, NOW + 5 * DAY + HOUR, true)).incomplete, ["Google Calendar"]);
+});
+
+test("today is taken from the days just read around it, and asked for when they don't hold it or were cut short", async () => {
+  const { google, get } = open([event("standup", NOW + 2 * HOUR), event("later", NOW + 3 * DAY + 5 * HOUR)]);
+  const today = async () => (await get(NOW, NOW + 3 * DAY, "just_read")).events.map((e) => e.title);
+  await get(...WEEK, true);
+  assert.deepEqual([await today(), google.reads], [["standup"], 1]);
+  await get(...NEXT, true);
+  assert.deepEqual([await today(), google.reads], [["standup"], 2]);
+  const other = open([event("standup", NOW + 2 * HOUR)]);
+  other.google.extra = { nextPageToken: "more" };
+  await other.get(...WEEK, true);
+  await other.get(NOW, NOW + 3 * DAY, "just_read");
+  assert.equal(other.google.reads, 2);
+});
+
+test("a check cut short, or that brings no list, takes nothing away from the days saved before it", async () => {
+  for (const cut of ["events", "calendars"]) {
+    const { google, get, week, titles } = open([event("a", NOW + 2 * HOUR), event("b", NOW + 4 * HOUR)]);
+    await week();
+    google.cut = cut;
+    if (cut === "events") google.rows = [event("b", NOW + 5 * HOUR, "b moved"), event("c", NOW + 6 * HOUR)];
+    assert.deepEqual((await get(...WEEK, true)).incomplete, ["Google Calendar"]);
+    google.cut = "";
+    const before = google.reads;
+    assert.deepEqual(await titles(), cut === "events" ? ["a", "b moved", "c"] : ["a", "b"]);
+    assert.equal(google.reads, before);
+  }
+});
+
+test("days read with nothing saved before are read again when a check of them was cut short", async () => {
+  const { google, get, titles } = open([event("a", NOW + 2 * HOUR)]);
+  google.cut = "events";
+  await get(...WEEK, true);
+  google.cut = "";
+  assert.deepEqual(await titles(), ["a"]);
+  assert.equal(google.reads, 2);
+});
+
+test("the days open in Calendar are read again without asking for a list read a moment ago", async () => {
+  const { at, google, get, check } = open([event("a", NOW + 2 * HOUR)]);
+  await check();
+  await get(...WEEK, "days");
+  assert.deepEqual([google.reads, google.lists], [2, 1]);
+  at.now += 60_000;
+  await get(...WEEK, "days");
+  assert.deepEqual([google.reads, google.lists], [3, 2]);
+});
+
+test("a read that a change to his events cuts across is made again, and one that fails by itself or loses its account isn't", async () => {
+  const { calendar } = open([]);
+  let reads = 0;
+  const got = await calendar.cache.settled(async (current) => {
+    if (++reads === 1) calendar.cache.drop("cal:googlecalendar:events:");
+    current();
+    return reads;
+  });
+  assert.equal(got, 2);
+  await assert.rejects(calendar.cache.settled(async () => { reads++; throw new Error("down"); }), /down/);
+  await assert.rejects(calendar.cache.settled(async (current) => { reads++; calendar.invalidate("googlecalendar"); current(); }), /apps changed/);
+  assert.equal(reads, 4);
+});
+
+test("an event found deleted doesn't come back when a later check is cut short", async () => {
+  const { google, get, week, titles } = open([event("a", NOW + 2 * HOUR), event("b", NOW + 4 * HOUR)]);
+  await week();
+  google.rows = [event("a", NOW + 2 * HOUR)];
+  assert.equal((await get(...WEEK, true)).behind, true);
+  google.cut = "events";
+  await get(...WEEK, true);
+  assert.deepEqual(await titles(), ["a"]);
 });

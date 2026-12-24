@@ -17,7 +17,7 @@ export function calendarConflict(observed: CalEvent[], today: Pick<Today, "calen
 const said = ({ id, calendar, title, start, end, all_day, place, link, notes }: CalEvent) => JSON.stringify([id, calendar, title, start, end, all_day, place, link, notes])
 
 /** Where the grid shows other events than today's fresh read on the days they share, or "". What a cut-short read leaves out says nothing. */
-function gridGap(grid: NonNullable<RemyState["calendarGrid"]>, today: Pick<Today, "from" | "to" | "calendars" | "events">, whole: boolean) {
+export function gridGap(grid: NonNullable<RemyState["calendarGrid"]>, today: Pick<Today, "from" | "to" | "calendars" | "events">, whole: boolean) {
   const from = Math.max(grid.from, today.from), to = Math.min(grid.to, today.to)
   if (from >= to || grid.loading) return ""
   const both = new Set(today.calendars.filter(c => c.shown && grid.calendars.some(g => g.id === c.id && g.shown)).map(c => c.id))
@@ -36,6 +36,8 @@ export class TodayRead {
   private readonly halves = new Set<"mac" | "brain">()
   private incomplete?: string[]
   private behind = false
+  /** The Brain asked its apps for the grid's days in this same read. */
+  private alsoRead = false
 
   private readonly at = clock()
 
@@ -57,14 +59,15 @@ export class TodayRead {
       this.halves.add("brain")
       this.incomplete = message.incomplete
       this.behind = message.behind === true
+      this.alsoRead = message.also_read === true
     }
     return this.halves.size === 2
   }
 
-  /** The grid's days are out of date: the Brain found that the ones it had saved are, or the grid shows other events than this read. */
+  /** The grid's days are out of date: the Brain read them again or found that the ones it had saved are old, or the grid shows other events than this read. */
   outdates(grid: RemyState["calendarGrid"], today: Pick<Today, "from" | "to" | "calendars" | "events">) {
     const gap = grid ? gridGap(grid, today, this.incomplete?.length === 0) : ""
-    const outdated = !!grid && !this.byGrid && (this.behind || (!!gap && gap !== this.gap))
+    const outdated = !!grid && !this.byGrid && (this.alsoRead || this.behind || (!!gap && gap !== this.gap))
     if (outdated || (!gap && !grid?.loading)) this.gap = gap
     return outdated
   }
