@@ -113,9 +113,14 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         window.makeKeyAndOrderFront(nil)
     }
 
-    func showSettings() {
+    func showSettings() { open(.settings) }
+
+    /// Where due reminders wait, from a notification of one.
+    func showHome() { open(.home) }
+
+    private func open(_ view: View) {
         showRevision += 1
-        requestedView = (.settings, { true })
+        requestedView = (view, { true })
         show()
         deliverViewRequest()
     }
@@ -253,6 +258,14 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         if let controller = webView?.configuration.userContentController { installSavedHomeKey(controller) }
         send(["type": "snapshot.clear"])
         forgetStoredPage()
+    }
+
+    /// Tells the open page the key of the home just signed in to, so words
+    /// typed before it came are kept too, also after that page loads again.
+    /// Tests replace it.
+    lazy var sendHomeKey: @MainActor (String) -> Void = { [weak self] key in
+        if let self, let controller = webView?.configuration.userContentController { installSavedHomeKey(controller) }
+        self?.send(["type": "home.key", "key": key])
     }
 
     /// What a press on the page's title areas does, as on any title bar: one

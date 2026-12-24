@@ -48,7 +48,7 @@ export type KnownName = Pick<ContactWork, "app" | "id" | "handle" | "name">
 export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[]; title?: string; labels?: Record<string, string> }
 /** One text in his one-on-one chat with `handle`, read from Messages on this Mac and never sent to the brain. */
 export interface ChatMessage { id: string; at: number; text: string; handle: string; you?: true }
-export type ContactLink = "call" | "facetime" | "facetime-audio" | "message" | "settings"
+export type ContactLink = "call" | "facetime" | "facetime-audio" | "message" | "card" | "settings"
 /** A file Remy found or a message carries; preview is a thumbnail URL when the app gives one. */
 export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; pages?: number; modified?: number; url?: string; preview?: string }
 /** One message as it was written, where it was written. */
@@ -63,7 +63,9 @@ export interface TaughtSender { /** The mailbox he taught it in, as mail ids sta
 export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true; needed?: "said" | "sender"; /** He put it off, marked it done or answered it from Remy. */ dealt?: true }
 /** The version of his own unsent reply that a reply from Home is (`saved`, and `edited` once he changed it here), or that he saw and is answering over (`over`). */
 export interface ReplyBase { saved?: number; edited?: true; over?: number }
-export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; /** For an invite: when it ends, whether it takes whole days (midnight UTC), and his own event at the same time. */ end_at?: number; all_day?: boolean; clash?: string; /** The invite is one date of an event that repeats. */ series?: string; url?: string; why?: string; ask?: string; draft?: string; /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. */ saved_reply?: { version: number; thread: string }; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
+/** Mail that came into a card's conversation after the email on it. `seen` is every message there he has been shown, by Gmail's id. */
+export interface NewerMail { seen: string[]; messages: Message[] }
+export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; /** For an invite: when it ends, whether it takes whole days (midnight UTC), and his own event at the same time. */ end_at?: number; all_day?: boolean; clash?: string; /** The invite is one date of an event that repeats. */ series?: string; url?: string; why?: string; ask?: string; draft?: string; /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. */ saved_reply?: { version: number; thread: string }; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[]; /** With `thread`, for an email: every message its conversation had then. */ seen?: string[]; /** For an email, its conversation: a newer email in it takes this one's place. */ conversation?: string }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned"; fromNote?: boolean }
 /** breakdown: a bulk change's biggest groups with their counts, such as a Gmail cleanup's senders. */
@@ -137,7 +139,7 @@ export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events" 
 export interface OfferAlertSettings { notify: boolean; speak: boolean; quiet_nights: boolean; permission: "on" | "off" | "ask"; focus_readable: boolean }
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
 /** The epoch names the Home this Mac is signed in to now; a card write carries the one its yes was given in. */
-export interface Settings { /** macOS already lets Remy read Contacts, so Home may read them without asking. */ contacts?: boolean; epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean; /** The app-only window: this Mac waits for “Hey Remy” right now. */ listening?: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
+export interface Settings { /** macOS already lets Remy read Contacts, so Home may read them without asking. */ contacts?: boolean; epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean; /** The app-only window: this Mac waits for “Hey Remy” right now. */ listening?: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** The app-only window: he turned notifications off for Remy in System Settings, so nothing reaches him outside it. */ notifications_off?: true; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -190,7 +192,7 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; connection_key?: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; checks?: SourceCheck[]; id?: string; /** The invite he just answered, which leaves. */ accepted?: string; /** Google hasn't said that yes landed. */ unconfirmed?: true; items?: FeedItem[]; mail?: MailRow[]; /** His inbox holds more than `mail` lists. */ mail_more?: true; contacts?: ContactWork[]; names?: KnownName[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; /** The sender whose mail his last answer settled. */ taught?: TaughtSender; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "feed"; checks?: SourceCheck[]; id?: string; /** The invite he just answered, which leaves. */ accepted?: string; /** Google hasn't said that yes landed. */ unconfirmed?: true; items?: FeedItem[]; mail?: MailRow[]; /** His inbox holds more than `mail` lists. */ mail_more?: true; contacts?: ContactWork[]; names?: KnownName[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; /** The sender whose mail his last answer settled. */ taught?: TaughtSender; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true; /** Someone wrote before it could go: what he hasn't been shown yet. */ newer?: NewerMail }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
@@ -224,6 +226,8 @@ export type NodeIn =
   | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
   | { type: "snapshot.clear" }
+  /** The signed-in home's key, once this Mac knows whose it is. */
+  | { type: "home.key"; key: string }
   | { type: "voice"; state: VoiceState; level?: number; partial?: string; /** What he asked for in this talk, by the brain's names for those requests, oldest first. */ said?: string[]; error?: string }
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }
@@ -261,7 +265,7 @@ export type BrainOut =
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true; check?: true; mail?: true }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; needs?: boolean | null; /** The invite as its row showed it; without it, Remy asks before accepting. */ shown?: { title: string; start?: number; end?: number; all_day?: boolean; from?: string } }
-  | { type: "feed.send"; id: string; replies: ({ item: string; text: string } & ReplyBase)[] }
+  | { type: "feed.send"; id: string; replies: ({ item: string; text: string; seen?: string[] } & ReplyBase)[] }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string; taught?: string }
@@ -278,7 +282,7 @@ export type BrainOut =
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string; shape?: 2 }
-  | { type: "feed.detail"; id: string; item: string }
+  | { type: "feed.detail"; id: string; item: string; fresh?: true }
   | { type: "feed.find"; id: string; query: string }
   | { type: "calendar.find"; id: string; query: string }
   | { type: "catchup.get"; id: string; suggestion: string }

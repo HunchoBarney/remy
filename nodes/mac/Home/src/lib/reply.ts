@@ -1,5 +1,5 @@
 import type { RemyState } from "@/bridge/client"
-import type { FeedItem, ReplyBase } from "@/bridge/types"
+import type { FeedItem, Message, NewerMail, ReplyBase } from "@/bridge/types"
 
 export interface HomeReply {
   /** What the box holds: what he typed here, else his own from Mail, else Remy's. */
@@ -18,4 +18,39 @@ export function replyOf(item: FeedItem, { replyEdits, replyBases }: Pick<RemySta
   if (edit === undefined || (item.draft && edit.trim() === item.draft.trim())) return { text, base: item.draft ? { saved: version } : { over: version }, behind: false }
   const { saved, over } = replyBases[item.id] ?? {}
   return { text, base: saved !== undefined ? { saved, edited: true } : over !== undefined ? { over } : {}, behind: (saved ?? over) !== version }
+}
+
+const sameMessage = (a: Message, b: Message) => a.at === b.at && a.from.name === b.from.name
+
+/** A card's messages with the ones that came since, each once. */
+export const withNewer = (messages: Message[], { messages: newer }: Pick<NewerMail, "messages"> = { messages: [] }) =>
+  [...messages, ...newer.filter((one) => !messages.some((had) => sameMessage(had, one)))]
+
+/** What came since, once `next` is known too: its words are the fuller ones. */
+export const addNewer = (held: NewerMail | undefined, next: NewerMail): NewerMail => ({
+  seen: [...new Set([...held?.seen ?? [], ...next.seen])],
+  messages: withNewer(next.messages, held).sort((a, b) => a.at - b.at),
+})
+
+const box = (item: FeedItem) => item.id.slice(0, item.id.lastIndexOf(":"))
+const messageOf = (item: FeedItem) => item.id.slice(item.id.lastIndexOf(":") + 1)
+
+/**
+ * A newer email in a conversation takes its card's place, but not from under a reply he is writing: that card stays, and
+ * the new email goes on it. When someone else wrote it, their own card shows too, so his words can't go to them by mistake.
+ */
+export function keepAnswering<T extends FeedItem>(before: T[], after: T[], newerMail: Record<string, NewerMail>, answering: (item: T) => boolean): { items: T[]; newerMail: Record<string, NewerMail> } {
+  let items = after
+  for (const old of before) {
+    if (!old.conversation || after.some((item) => item.id === old.id) || !answering(old)) continue
+    const newer = after.filter((item) => item.conversation === old.conversation && box(item) === box(old))
+    const held = newerMail[old.id]
+    if (!newer.length && !held?.messages.length) continue
+    const fresh = newer.filter((item) => item.from && !held?.seen.includes(messageOf(item)) && !held?.messages.some((one) => one.at === item.at))
+    if (fresh.length) newerMail = { ...newerMail, [old.id]: addNewer(held, { seen: [], messages: fresh.map((item) => ({ from: item.from!, at: item.at, text: item.snippet ?? item.title, app: item.app })) }) }
+    const replaced = newer.filter((item) => item.from?.handle?.toLowerCase() === old.from?.handle?.toLowerCase())
+    const at = newer.length ? items.indexOf(newer[0]) : 0
+    items = [...items.slice(0, at), fresh.length ? { ...old, thread: undefined } : old, ...items.slice(at)].filter((item) => !replaced.includes(item))
+  }
+  return { items, newerMail }
 }

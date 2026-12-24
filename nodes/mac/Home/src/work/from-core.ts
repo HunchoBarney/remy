@@ -1,8 +1,9 @@
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import { dueAt } from "@/lib/format"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, Spent, Thread, Told } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Thread, Told } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -37,6 +38,10 @@ export function coderFor(coders: Coder[], project?: Project, agent?: Agent): Cod
   const has = (c: Coder) => Number(project?.folders?.some((f) => f.runner === c.id) ?? false)
   return coders.find((c) => c.id === agent?.runner_id && takes(c, project)) ?? [...coders].sort((a, b) => has(b) - has(a) || Number(b.online) - Number(a.online))[0]
 }
+
+export const contact = ({ revision: _, created_at: _c, updated_at: _u, ...card }: Contact): SavedContact => card
+/** All of a contact as it is written, with its picture itself. */
+export const contactDraft = ({ name, title, company, emails, phones, birthday, address, notes, accounts }: Omit<SavedContact, "id">, photo?: string): ContactDraft => ({ name, title, company, emails, phones, birthday, address, notes, accounts, ...(photo && { photo }) })
 
 export function agent(a: CoreAgent, from: Lookup): Agent {
   const kind = kindOf(a)
@@ -133,7 +138,7 @@ export const request = (r: CoreRequest, from: Lookup): Request => ({
 export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[]): Issue => ({
   id: i.id, key: i.project || i.source ? i.id : "", title: i.title, body: body ?? (i.excerpt || undefined), ...(body === undefined && i.excerpt && { partial: true as const }), state: states[i.state], priority: corePriority.indexOf(i.priority), labels: i.labels,
   assignee: i.assignee === "me" ? "me" : i.assignee?.agent ?? (i.project ? undefined : "me"), project: i.project, parent: i.parent, blocked_by: i.blocked_by.length ? i.blocked_by : undefined,
-  threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"), url: i.source?.url,
+  threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due_day ? dueAt(i.due_day, "") : i.due, remind_at: i.remind_at, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"), url: i.source?.url,
   comments: events?.flatMap(({ seq, at, body }) => (body.type === "message" ? [{ id: i.id + ":" + seq, by: body.from === "me" ? "me" : body.agent, name: body.name, at, text: body.text }] : [])),
 })
 

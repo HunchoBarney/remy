@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { AnimatePresence, motion, useIsPresent } from "motion/react"
+import { motion, useIsPresent } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
+import { MovingRow } from "@/components/moving-row"
 import { ArrowUpRight, Check, ListPlus, Phone, TriangleAlert } from "lucide-react"
 import type { PhoneCall, PhoneQuestion, PhoneRequest } from "@/bridge/types"
 import { Button } from "@/components/ui/button"
@@ -12,10 +14,11 @@ import { morphId, openDetail } from "@/lib/detail"
 import { countdown } from "@/lib/format"
 import { duration, onLine, openCalls, outcomeText, over, phoneNeeds, says, showNumber, sourceSite, talked } from "@/lib/phone"
 import { cn } from "@/lib/utils"
-import { spring, useClient, useRemyState } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { toDoList } from "./add-todo"
 import { reveal } from "./connection-notice"
 import { InlineError } from "./inline-error"
+import { useWords } from "@/hooks/use-words"
 
 const pill = "rounded-full px-3.5 active:scale-[0.97]"
 
@@ -112,7 +115,7 @@ export function FollowUps({ call }: { call: PhoneCall }) {
 /** What the other side asked, with a box to answer it before the time runs out. */
 function Question({ call, question, now }: { call: PhoneCall; question: PhoneQuestion; now: number }) {
   const { line, busy, errors, ready } = usePhone()
-  const [text, setText] = useState(() => line.typing.get(question.id) ?? "")
+  const [text = "", setText] = useWords<string>("answer:" + question.id)
   const [sent, setSent] = useState("")
   const target = `reply-${question.id}`
   const answer = question.answer ?? sent
@@ -120,7 +123,7 @@ function Question({ call, question, now }: { call: PhoneCall; question: PhoneQue
   const send = async (event: FormEvent) => {
     event.preventDefault()
     const reply = text.trim()
-    if (reply && open && ready && await line.reply(call.id, question.id, reply)) setSent(reply)
+    if (reply && open && ready && await line.reply(call.id, question.id, reply)) (setSent(reply), setText(undefined))
   }
   return (
     <div className="mt-2.5 rounded-[10px] bg-muted/60 px-3 py-2.5">
@@ -132,7 +135,7 @@ function Question({ call, question, now }: { call: PhoneCall; question: PhoneQue
         : !open ? <p className="mt-1 text-small text-muted-foreground">Not answered in time</p>
         : (
           <form onSubmit={send} className="mt-2 flex gap-2">
-            <Input value={text} onChange={(event) => { setText(event.target.value); line.typing.set(question.id, event.target.value) }} maxLength={300} aria-label={`Answer: ${question.text}`} placeholder="Answer" autoComplete="off" className="h-7 bg-background text-[13px]" />
+            <Input value={text} onChange={(event) => setText(event.target.value || undefined)} maxLength={300} aria-label={`Answer: ${question.text}`} placeholder="Answer" autoComplete="off" className="h-[26px] bg-background text-[13px]" />
             <Button type="submit" size="sm" className={pill} disabled={!text.trim() || !ready || busy[target]}>{busy[target] ? "Sending…" : "Send"}</Button>
           </form>
         )}
@@ -264,18 +267,16 @@ export function RequestCard({ request, now }: { request: PhoneRequest; now: numb
   )
 }
 
-const enter = { layout: "position", initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, scale: 0.97, transition: { duration: 0.16 } }, transition: spring } as const
-
-/** Home's phone cards, in Needs you: requests first since they expire, then calls. */
-export function PhoneCards() {
+/** Home's phone cards, in Needs you: requests first since they expire, then calls. `onGone` once the last one has left. */
+export function PhoneCards({ onGone }: { onGone?: () => void }) {
   const { phone, dismissed } = usePhone()
   const ticking = Boolean(phone?.requests.length || phone?.calls.some((c) => c.state === "starting" || c.state === "live"))
   const now = useSecond(ticking)
   const { requests, calls } = phoneNeeds(phone, dismissed, now)
   return (
-    <AnimatePresence initial={false} mode="popLayout">
-      {requests.map((r) => <motion.div key={r.id} className="px-3 pb-2" {...enter}><RequestCard request={r} now={now} /></motion.div>)}
-      {calls.map((c) => <motion.div key={c.id} className="px-3 pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
+    <AnimatePresence initial={false} onExitComplete={onGone}>
+      {requests.map((r) => <MovingRow key={r.id}><div className="px-3 pb-2"><RequestCard request={r} now={now} /></div></MovingRow>)}
+      {calls.map((c) => <MovingRow key={c.id}><div className="px-3 pb-2"><CallCard call={c} now={now} /></div></MovingRow>)}
     </AnimatePresence>
   )
 }
@@ -288,8 +289,8 @@ export function ChatCalls({ results = true }: { results?: boolean }) {
   const { calls } = phoneNeeds(phone, dismissed, now)
   for (const c of calls) if (!over(c)) watched.current.add(c.id)
   return (
-    <AnimatePresence initial={false} mode="popLayout">
-      {calls.filter((c) => watched.current.has(c.id) && (results || !over(c))).map((c) => <motion.div key={c.id} className="pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
+    <AnimatePresence initial={false}>
+      {calls.filter((c) => watched.current.has(c.id) && (results || !over(c))).map((c) => <MovingRow key={c.id}><div className="pb-2"><CallCard call={c} now={now} /></div></MovingRow>)}
     </AnimatePresence>
   )
 }

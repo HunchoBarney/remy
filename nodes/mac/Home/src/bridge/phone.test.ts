@@ -145,9 +145,7 @@ describe("the phone line", () => {
 
   it("forgets everything when it's cleared for another account", () => {
     const { line, state } = connect(undefined, phone({ calls: [call()] }))
-    line.typing.set("q", "half an answer")
     line.clear()
     expect(state()).toEqual({ phone: null, detail: null, busy: {}, errors: {}, dismissed: [] })
-    expect(line.typing.size).toBe(0)
   })
 })

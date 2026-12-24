@@ -66,13 +66,13 @@ export default function NextPreview() {
     route.subscribe(() => { const p = route.read(); history.replaceState(null, "", "#/" + [p.area, p.page ?? (p.id && "-"), p.id].filter(Boolean).map((x) => encodeURIComponent(x!)).join("/")) })
     return route
   })
-  const [store] = useState(() => new WorkStore(source, sayRefused(() => route)))
   const client = useClientFor(() => {
     const mock = new MockBrain()
     mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")
     const bridge = withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty"))
     return new RemyClient(withPhoneFixtures(desk ? withMailDesk(bridge, desk) : bridge, params.get("phone") ?? ""))
   }, [])
+  const [store] = useState(() => new WorkStore(source, sayRefused(() => route), undefined, () => client.words))
   const [code] = useState(() => (import.meta.env.DEV && codeHere(params.get("code") ?? "")) || codeClient)
   return (
     <MotionConfig reducedMotion="user">

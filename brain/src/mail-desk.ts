@@ -218,8 +218,14 @@ export class MailDesk {
 
   private async deliver(mail: MailCompose): Promise<string | undefined> {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
-    const unsent = mail.thread && mail.seen && await unseen(this.reader(route), mail.thread, mail.seen);
-    if (unsent) throw new Refusal(unsent);
+    const { thread, seen, shown } = mail;
+    if (thread && seen) {
+      const unsent = await unseen(this.reader(route), thread, seen);
+      if (unsent) throw new Refusal(unsent.text);
+    } else if (thread && shown) {
+      const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
+      if (unsent) throw new Refusal(unsent.why);
+    }
     return deliver(this.writer(route), mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 
@@ -420,7 +426,7 @@ export class MailDesk {
 
   private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void): Promise<void> {
     const { id } = message;
-    const outbox = () => send({ type: "mail.outbox", id, items: this.outbox.items() });
+    const outbox = (keys?: unknown) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(keys ? { spent: this.outbox.spent(keys) } : {}) });
     switch (message.type) {
       case "mail.change": {
         const change = changeOf(message.change);
@@ -446,7 +452,7 @@ export class MailDesk {
         const mail = composeOf(message.compose);
         await this.route(mail.account);
         this.outbox.hold(mail, message.hold);
-        return outbox();
+        return outbox([mail.key]);
       }
       case "mail.unsend":
         this.outbox.undo(String(message.key));
@@ -455,7 +461,7 @@ export class MailDesk {
         this.outbox.clear(String(message.key));
         return outbox();
       case "mail.outbox":
-        return outbox();
+        return outbox(message.keys);
       case "mail.outbox.item":
         return send({ type: "mail.outbox.item", id, item: this.outbox.item(String(message.key)) });
       case "mail.draft.save": {

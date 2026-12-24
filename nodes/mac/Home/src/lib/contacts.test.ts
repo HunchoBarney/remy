@@ -1,6 +1,7 @@
 import { expect, it } from "vitest"
 import type { CalendarSource, CalEvent, ConnectedApp, ContactWork, MacContact } from "@/bridge/types"
 import type { MailRow } from "@/lib/mail"
+import type { SavedContact } from "@/work/model"
 import { addressNames, directory, findContacts, mailWork, meetingWork, namedPeople, nameGuests, phoneKey } from "./contacts"
 import { byName, firstNames, isTheirs, letterOf, mailQuery, mentions } from "./person"
 
@@ -117,4 +118,13 @@ it("shows someone known only by an address by name, without changing who he can 
 it("asks Gmail for plain addresses only", () => {
   expect(mailQuery(["ana@example.com"])).toBe("{from:ana@example.com to:ana@example.com cc:ana@example.com}")
   expect(mailQuery(["ana@example.com} in:trash", "a b@example.com", "", "nobody"])).toBe("")
+})
+
+it("knows someone he saved by their addresses and accounts, and never by their name alone", () => {
+  const dana: SavedContact = { id: "con_dana", name: "Dana Fox", emails: [{ value: "dana@example.com" }], phones: [], accounts: ["slack:@dana"] }
+  const work = [mail("m", "dana@example.com", "Someone"), mail("n", "other@example.org", "Dana Fox"), { app: "slack", id: "s", handle: "@dana", name: "D", title: "s", at: 1 }]
+  const people = directory([], work, apps, 10, [dana])
+  expect(people.find((p) => p.saved)).toMatchObject({ name: "Dana Fox", emails: ["dana@example.com"] })
+  expect(people.find((p) => p.saved)!.work.map((row) => row.id).sort()).toEqual(["m", "s"])
+  expect(people.filter((p) => p.emails.includes("other@example.org")).map((p) => Boolean(p.saved))).toEqual([false])
 })

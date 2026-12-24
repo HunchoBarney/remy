@@ -84,7 +84,7 @@ const Row = memo(function Row({ row, top, current, cursor, selected, picking, no
       onPointerEnter={() => { hover.current = setTimeout(() => desk.prefetch(row), 90) }} onPointerLeave={() => clearTimeout(hover.current)}
       className="group absolute inset-x-0 px-1.5 [content-visibility:auto]" style={{ top, height: ROW }}
     >
-      <div className={cn("relative h-[68px] rounded-xl transition-colors duration-75", current || selected ? "bg-foreground/[0.08] dark:bg-foreground/[0.1]" : cursor ? "bg-foreground/[0.045]" : "group-hover:bg-foreground/[0.04]", cursor && !current && "shadow-[inset_0_0_0_1.5px_var(--border-strong)]")}>
+      <div className={cn("relative h-[68px] rounded-xl transition-colors", current || selected ? "bg-foreground/[0.08] dark:bg-foreground/[0.1]" : cursor ? "bg-foreground/[0.045]" : "group-hover:bg-foreground/[0.04]", cursor && !current && "shadow-[inset_0_0_0_1.5px_var(--border-strong)]")}>
         <button type="button" tabIndex={cursor || current ? 0 : -1} aria-current={current ? "true" : undefined} aria-label={[row.unread && "Unread", text, row.subject || "No subject", mark?.text, when(row.at, now)].filter(Boolean).join(", ")} onClick={press}
           className="absolute inset-0 flex items-start gap-2.5 rounded-xl py-2 pr-2.5 pl-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
           {row.unread && <span aria-hidden className="absolute top-[19px] left-[5px] size-1.5 rounded-full bg-blue" />}

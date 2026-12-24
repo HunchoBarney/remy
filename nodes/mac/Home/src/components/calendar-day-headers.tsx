@@ -35,8 +35,7 @@ export function CalendarDayHeaders({
           <div
             key={day.date.toISOString()}
             className={cn(
-              "flex items-center justify-center py-2 text-sm",
-              day.isToday ? "gap-0.5 " : "gap-0",
+              "flex items-center justify-center gap-1 py-2 text-sm",
               highlightedDate &&
                 isSameDay(day.date, highlightedDate) &&
                 "column-highlight",
@@ -86,8 +85,7 @@ export function CalendarDayHeaders({
           <div
             key={day.date.toISOString()}
             className={cn(
-              "flex items-center justify-center py-2 text-sm",
-              day.isToday ? "gap-0.5 " : "gap-0",
+              "flex items-center justify-center gap-1 py-2 text-sm",
               highlightedDate &&
                 isSameDay(day.date, highlightedDate) &&
                 "column-highlight",

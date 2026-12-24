@@ -1,8 +1,8 @@
 import { ArrowUp, Check, CircleAlert, Clock, X } from "lucide-react"
-import { useLayoutEffect, useReducer, useRef, type ReactNode } from "react"
+import { useLayoutEffect, useRef, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { homeCache } from "@/lib/home-cache"
+import { useWords } from "@/hooks/use-words"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { live, MAX_TOLD, type Command, type Thread, type Told, type Work } from "@/work/model"
@@ -24,8 +24,6 @@ interface Kept {
   told?: string
 }
 const none: Kept = { on: false, picked: [], text: "" }
-/** By the project on screen, so what he picked in one never goes out from another. */
-const drafts = homeCache(() => new Map<string, Kept>())
 
 /** Why this task can't be told anything with others now. */
 export const unable = (t?: Thread) =>
@@ -41,14 +39,20 @@ export function canTellSeveral(work: Work, threads: Thread[]) {
   return Boolean(work.tells) && able.some((t) => able.some((other) => other !== t && other.project === t.project))
 }
 
+/** `view` is the project on screen, so what he picked in one never goes out from another. */
 export function useSeveral(view: string) {
   const work = useWork()
   const store = useStore()
   const run = useRun()
-  const kept = drafts(useClient())
-  const [, redraw] = useReducer((n: number) => n + 1, 0)
-  const it = kept.get(view) ?? none
-  const set = (patch: Partial<Kept>) => { kept.set(view, { ...(kept.get(view) ?? none), ...patch }); redraw() }
+  const { words } = useClient()
+  const place = "several:" + view
+  const [kept] = useWords<Kept>(place)
+  const it = kept ?? none
+  const set = (patch: Partial<Kept>) => {
+    const now = { ...(words.get<Kept>(place) ?? none), ...patch }
+    const { sending: _, told: __, ...next } = now
+    words.set(place, now, next.text || next.picked.length ? next : undefined)
+  }
   const edit = (patch: Partial<Kept>) => set({ sent: undefined, ...patch })
   const project = it.picked[0]?.project
   const able = it.sent ? it.picked.filter((p) => it.sent!.runs.includes(p.run)) : it.picked.filter((p) => !now(work, p))

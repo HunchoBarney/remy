@@ -109,7 +109,11 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[][] = [[
   upgradeMessages,
 ]];
 
-const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const KEY_TTL_MS = 7 * DAY_MS;
+/** What Home may press again from words it kept, which it does for 90 days: pressed again, it's still made once. */
+const MADE = "'issue.create', 'issue.comment', 'agent.create', 'project.create', 'plan.create', 'thread.create', 'thread.send', 'run.tell', 'contact.create'";
+const MADE_TTL_MS = 100 * DAY_MS;
 /** Past this many changes, opening again is cheaper than catching up. */
 const SYNC_LIMIT = 500;
 export const PAGE = 50;
@@ -117,7 +121,7 @@ export const MAX_PAGE = 200;
 
 export interface Filter {
   state?: readonly string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string;
-  ready?: boolean; archived?: boolean; about?: string; text?: string; cursor?: string; limit?: number;
+  ready?: boolean; remind?: true; archived?: boolean; about?: string; text?: string; cursor?: string; limit?: number;
 }
 /** `ordered`: a device has a new command to hear. */
 export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean }
@@ -191,6 +195,11 @@ export class CoreStore {
     const found = this.get(kind, id);
     if (!found) throw new CoreError("not_found", `That ${kind} is gone.`);
     return found;
+  }
+
+  /** Whether it was here and he deleted it. */
+  removed(kind: CoreKind, id: string): boolean {
+    return this.sql.exec("SELECT 1 FROM core_objects WHERE kind = ? AND id = ? AND data IS NULL", kind, id).toArray().length > 0;
   }
 
   /** The issue or thread imported from `app`'s `source`, unless it was deleted here. */
@@ -268,6 +277,7 @@ export class CoreStore {
       bound.push(filter.about);
     }
     if (filter.ready) where.push("json_extract(data, '$.ready') = 1");
+    if (filter.remind) where.push("json_extract(data, '$.remind_at') IS NOT NULL");
     if (filter.archived !== undefined) where.push(`json_extract(data, '$.archived') IS ${filter.archived ? "NOT " : ""}NULL`);
     if (filter.text) {
       where.push("(instr(lower(title), lower(?)) > 0 OR id = ? COLLATE NOCASE)");
@@ -461,6 +471,6 @@ export class CoreStore {
   }
 
   prune(): void {
-    this.sql.exec("DELETE FROM core_keys WHERE at < ?", this.clock() - KEY_TTL_MS);
+    this.sql.exec(`DELETE FROM core_keys WHERE at < ? AND (at < ? OR op NOT IN (${MADE}))`, this.clock() - KEY_TTL_MS, this.clock() - MADE_TTL_MS);
   }
 }

@@ -93,7 +93,7 @@ export interface MailMessage {
   /** A draft: its Gmail draft id, which mail.send and mail.draft.* take as `draft`; "" when Gmail didn't say. */
   draft?: string;
 }
-export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort }
+export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[] }
 
 /** `untrash` and `not_spam` put it back in the inbox. */
 export type MailChange = "archive" | "inbox" | "read" | "unread" | "star" | "unstar" | "trash" | "untrash" | "spam" | "not_spam" | { label: string; on: boolean };
@@ -115,6 +115,8 @@ export interface MailCompose {
   thread?: string;
   /** The messages `thread` had when he agreed to this reply. With another there by the time it goes, it isn't sent. */
   seen?: string[];
+  /** The same for a reply he wrote in Mail: the messages `thread` had on his screen. */
+  shown?: string[];
   /** Forwards this message, its files included. */
   forward?: string;
   files?: MailUpload[];
@@ -160,7 +162,8 @@ export type MailRequest =
   | { type: "mail.change"; id: string; account: string; threads: string[]; change: MailChange }
   | { type: "mail.send"; id: string; compose: MailCompose; /** How long Undo works, in ms. */ hold?: number }
   | { type: "mail.unsend"; id: string; key: string }
-  | { type: "mail.outbox"; id: string }
+  /** `keys`: messages he pressed Send on that Home never heard about. */
+  | { type: "mail.outbox"; id: string; keys?: string[] }
   | { type: "mail.outbox.item"; id: string; key: string }
   | { type: "mail.outbox.clear"; id: string; key: string }
   | { type: "mail.draft.save"; id: string; compose: MailCompose }
@@ -181,7 +184,7 @@ export type MailAnswer =
   /** A draft was discarded. */
   | { type: "ok"; id: string }
   /** Answers a send, an undo, a mail.outbox or a mail.outbox.clear; pushed without an id whenever a message moves on. Newest first. */
-  | { type: "mail.outbox"; id?: string; items: MailOut[] }
+  | { type: "mail.outbox"; id?: string; items: MailOut[]; /** Which of the `keys` asked about, or the one just sent, are used up: that message went before, or he dealt with it elsewhere. */ spent?: string[] }
   | { type: "mail.outbox.item"; id: string; item: MailOut }
   /** Pushed, never an answer: a reply he sent from Home is in this conversation now. `draft` is the one it was saved as, which is gone. */
   | { type: "mail.replied"; id?: undefined; account: string; thread: string; draft?: string }

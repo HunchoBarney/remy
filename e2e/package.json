@@ -5,7 +5,7 @@
   "scripts": {
     "start": "node rig.mjs",
     "test": "node --test --test-concurrency=1 --test-timeout=240000 $(ls journeys/*.test.mjs | grep -v /code)",
-    "test:code": "node --test --test-concurrency=1 --test-timeout=240000 journeys/code.test.mjs journeys/code-harness.test.mjs"
+    "test:code": "node --test --test-concurrency=1 --test-timeout=240000 journeys/code.test.mjs journeys/code-harness.test.mjs journeys/code-create.test.mjs"
   },
   "engines": { "node": ">=24" }
 }

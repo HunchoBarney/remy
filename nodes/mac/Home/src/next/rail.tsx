@@ -45,9 +45,9 @@ export function Rail({ route, unread }: { route: Route; unread: Partial<Record<A
     const count = unread[area]
     const node = (
       <button key={area} onClick={() => route.enter(area)} aria-current={current ? "page" : undefined} aria-label={label} aria-description={count ? count + " new" : undefined}
-        className="group/area relative flex h-[46px] w-full shrink-0 flex-col items-center justify-center gap-[3px] rounded-xl text-sidebar-foreground/75 outline-none transition-colors duration-100 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:text-sidebar-foreground [@media(max-height:600px)]:h-9">
+        className="group/area relative flex h-[46px] w-full shrink-0 flex-col items-center justify-center gap-[3px] rounded-xl text-sidebar-foreground/75 outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:text-sidebar-foreground [@media(max-height:600px)]:h-9">
         {current && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
-        <span className="relative transition-transform duration-150 ease-out group-active/area:scale-90">
+        <span className="relative transition-transform group-active/area:scale-90">
           <Icon className="size-[18px]" strokeWidth={current ? 2.1 : 1.75} />
           {count ? <span className="absolute -top-1.5 left-3 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-coral px-[3.5px] text-[9.5px] leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
             : running[area] && <span role="img" aria-label="Working" className="work-pulse absolute -top-0.5 -right-1 size-[7px] rounded-full bg-blue shadow-[0_0_0_1.5px_var(--background)]" />}

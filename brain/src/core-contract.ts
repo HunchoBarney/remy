@@ -171,6 +171,10 @@ export interface Issue extends Row {
   ready: boolean;
   links: IssueLink[];
   due?: number;
+  /** The calendar day (YYYY-MM-DD) of a due with no time, which stays that day in any time zone. `due` is then its end where it was set. */
+  due_day?: string;
+  /** When to remind him, a fixed moment. It rings from then on while the issue is open, until it is done, snoozed to a new time or cleared. */
+  remind_at?: number;
   /** Where it was imported from. */
   source?: { app: string; id: string; url?: string };
   closed_at?: number;
@@ -293,6 +297,26 @@ export interface Instruction extends Row {
 /** `waiting`: on its way, or the run ended first and its device hasn't said whether it got there. `taken`: the run has it. `missed`: it didn't get it and won't, for `reason`. `unconfirmed`: its device is gone, so nothing can say. `thread` is left out when it was gone already. */
 export interface InstructionTarget { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }
 
+export interface ContactValue { value: string; label?: string }
+/** Someone he saved in Remy. Those in Mac Contacts, his mail and his meetings stay there and are never copied here by themselves. */
+export interface Contact extends Row {
+  /** Empty when it only has a company. */
+  name: string;
+  /** What they do, such as "Dentist". */
+  title?: string;
+  company?: string;
+  emails: ContactValue[];
+  phones: ContactValue[];
+  /** `1990-04-02`, or `--04-02` without the year. */
+  birthday?: string;
+  address?: string;
+  notes?: string;
+  /** Who he added this from, as `app:handle` (`slack:@sam`), so what that account does is this person's. */
+  accounts?: string[];
+  /** It has a picture, which only `read` returns, as `body`. The number changes with the picture. */
+  photo?: number;
+}
+
 /**
  * One goal of a project, split into pieces for several agents. Remy drafts it in `thread`, where it can start nothing, and he changes
  * what he likes. Nothing runs until he starts the exact copy he sees. From then on the pieces stay as they are.
@@ -326,7 +350,7 @@ export interface PlanDraftPiece {
 export interface PlanPiece extends PlanDraftPiece { state?: "waiting" | "going" | "blocked" | "done" | "failed" | "stopped"; reason?: string; thread?: string }
 
 export interface CoreObjects {
-  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; plan: Plan;
+  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; contact: Contact; plan: Plan;
 }
 export type CoreKind = keyof CoreObjects;
 
@@ -360,7 +384,9 @@ export type CoreQuery =
 
 export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first" | "ask_always" | "read_only" | "glance">>;
 export type ProjectDraft = Pick<Project, "name"> & Partial<Pick<Project, "prefix" | "repos" | "folders">>;
-export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due">>;
+export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due" | "due_day">>;
+/** `photo` is a small JPEG, PNG or WebP as a data URL. */
+export type ContactDraft = Pick<Contact, "name"> & Partial<Pick<Contact, "title" | "company" | "emails" | "phones" | "birthday" | "address" | "notes" | "accounts">> & { photo?: string };
 /**
  * An issue as another app has it. `parent` and `blocked_by` are that app's ids of issues already here or earlier in the
  * same import. `key` keeps its name, such as REMY-12, unless another issue has it.
@@ -424,6 +450,8 @@ export type CoreCommand =
   | { op: "issue.create"; issue: IssueDraft }
   | { op: "issue.update"; issue: string; expect?: number; set: Patch<IssueDraft> }
   | { op: "issue.comment"; issue: string; text: string }
+  /** Reminds him at `at`, or not at all with null. `was` is the reminder he answered: if it has another time by now, nothing changes. Bots can't. */
+  | { op: "issue.remind"; issue: string; at: number | null; was?: number }
   /** All or none. One that is already here from the same `source` is left as it is, so an import can always be sent again. */
   | { op: "issue.import"; issues: ImportedIssue[] }
   | { op: "issue.delete"; issue: string; expect?: number }
@@ -436,7 +464,12 @@ export type CoreCommand =
   | { op: "agent.run"; agent: string }
   | { op: "project.create"; project: ProjectDraft }
   | { op: "project.update"; project: string; expect?: number; set: Patch<ProjectDraft & { archived: true }> }
-  | { op: "project.delete"; project: string };
+  | { op: "project.delete"; project: string }
+  | { op: "contact.create"; contact: ContactDraft }
+  | { op: "contact.update"; contact: string; expect?: number; set: Patch<ContactDraft> }
+  | { op: "contact.delete"; contact: string; expect?: number }
+  /** Puts back one he deleted, under the same id. The home keeps nothing of a deleted contact, so all of it comes from the client. */
+  | { op: "contact.restore"; contact: string; was: ContactDraft };
 
 /** Client → brain. `key` names one press: sending it again returns what the first made and changes nothing more. */
 export type CoreInbound =
@@ -476,11 +509,15 @@ export type CoreOutbound =
    * For a device that lists `core.alerts.v1`: everything that waits for him, oldest first, when it connects and each time
    * that changes. It notifies him once for each new `id` and takes away the notifications of those that are gone.
    */
-  | { type: "core.alerts"; open: CoreAlert[] }
+  | { type: "core.alerts"; open: CoreAlert[];
+      /** Only for a device that also lists `core.reminders.v1`: every reminder of an open issue, soonest first. It keeps those to come itself, so they reach him offline too. */
+      reminders?: CoreReminder[] }
   | { type: "error"; id: string; error: string; code: CoreErrorCode; current?: CoreChange };
 
 /** One open request, by its `id`. `agent` is the bot's id. `text` names the bot and never what the request is about, so it may show on a locked screen. */
 export interface CoreAlert { id: string; thread?: string; agent?: string; text: string; at: number }
+/** One reminder. Its `id` changes with its time, so each is told once. `text` is the issue's title. */
+export interface CoreReminder { id: string; issue: string; text: string; at: number }
 
 /**
  * The runner protocol (`runner.v1`, docs/core-protocol.md): how a device that executes runs, such as the Mac's coding

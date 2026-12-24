@@ -66,7 +66,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var recoveryItem = menuItem("Sign In…", #selector(recoverSignIn))
     private lazy var feedback = FeedbackWindow()
     private var started = false
-    private lazy var brain = BrainLink(tools: appOnly ? nil : tools, chatTools: appOnly ? ChatTools() : nil)
+    lazy var brain = BrainLink(tools: appOnly ? nil : tools, chatTools: appOnly ? ChatTools() : nil)
     private lazy var connectionWatch = ConnectionWatch { [weak self] cause in
         self?.brain.reconnect(cause)
         if cause == .wake { self?.talk?.listen() }
@@ -82,11 +82,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var buddyConfirmation = BuddyConfirmation()
     private var buddyStatus: RemyState = .idle
     private var relinkTask: Task<Void, Never>?
-    private lazy var home: HomeLink = {
+    lazy var home: HomeLink = {
         let home = HomeLink(brain: brain)
         home.window.codeHost.terminal = ClaudeTerminalPane()
         if home.window.codeHost.harness() {
             home.window.codeHost.github = brain.offerGitHub()
+            let work = brain.offerWork { CodeHost.terms() }
+            work.account = { [weak window = home.window] in window?.codeAccount() }
+            home.window.codeHost.brain = work
             codingTasks.open = { [weak window = home.window] in window?.show() }
             codingTasks.stop = { [weak window = home.window] in Task { await window?.stopCode() } }
             home.window.codeHost.tasksChanged = { [codingTasks] in codingTasks.show($0) }
@@ -95,8 +98,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }()
     private lazy var nextEvent = NextEventItem()
     private let codingTasks = CodingTasksItem()
-    private lazy var offerAlerts = OfferAlerts()
-    private lazy var needsAlerts = NeedsAlerts()
+    lazy var offerAlerts = OfferAlerts()
+    lazy var needsAlerts = NeedsAlerts()
+    lazy var reminderAlerts = ReminderAlerts()
+    /// Notifications need an app bundle, which the tests don't run in.
+    var registerAlerts: @MainActor () -> Void = { OfferAlerts.register() }
     private lazy var localSpeech = LocalSpeech()
     private lazy var place = MacPlace.shared
     private lazy var eyes = Eyes()
@@ -180,7 +186,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
                 || self.onboarding.fromBrainLink(object) { return }
-            if let object = message.foundation as? [String: Any], self.offerAlerts.fromBrain(object) || self.needsAlerts.fromBrain(object) { return }
+            if let object = message.foundation as? [String: Any], self.alerted(object) || self.offerAlerts.fromBrain(object) { return }
             if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
         }
@@ -363,12 +369,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         restoreAccount()
     }
 
-    private func wireWindow() {
+    func wireWindow() {
         guard let surface = home.window.surface else { return }
         surface.installMenus(settings: menuItem("Settings…", #selector(openSettings), key: ","),
                              updates: updates.available ? menuItem("Check for Updates…", #selector(checkForUpdates)) : nil,
                              reopen: menuItem("Open Remy", #selector(openRemy), key: "n"))
         wireOnboarding()
+        wireAlerts()
         wireTV()
         wireSettings()
         home.paused(paused)
@@ -395,7 +402,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, !held, !paused else { return }
             if let object = message.foundation as? [String: Any],
                surface.confirmations.fromBrain(object) || surface.joins.fromBrain(object) || surface.resumes.fromBrain(object)
-                || onboarding.fromBrainLink(object) { return }
+                || onboarding.fromBrainLink(object) || alerted(object) { return }
             home.fromBrain(message)
         }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
@@ -433,12 +440,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 brain.stop(pausing: true)
             } else { startServices() }
         }
-        home.native = {
+        home.native = { [weak self] in
             SettingsSnapshot(mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
                              version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
                              login: OpenAtLogin.state,
                              crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
-                             floating: false, menuEvents: false)
+                             floating: false, menuEvents: false, alerts: .init(permission: self?.offerAlerts.permission ?? "ask"))
         }
         home.setNative = { [weak self] key, on in
             switch key {
@@ -643,6 +650,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let message = status.signInMessage else { return }
         signInProblem = status
         onboarding.forgetAccount()
+        reminderAlerts.forget()
         if appOnly {
             home.accountChanged()
             return
@@ -791,6 +799,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if appOnly {
             onboarding.cameBack()
             home.refreshPermissions()
+            Task { await offerAlerts.refreshPermission(); reminderAlerts.refresh(); home.settingsChanged() }
             if started { talk?.listen() }
             return
         }
@@ -1049,16 +1058,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : "Mic off. Open Remy with ⌃⌥Space."
     }
 
-    /// Important offers: notifications whose Open shows the offer in Home, and one spoken line when the moment allows.
-    private func wireOfferAlerts() {
-        OfferAlerts.register()
-        NotificationRouter.shared.onOpenOffer = { [weak self] id in
+    /// Reminders and what a bot needs from him, told the same in both ways Remy starts.
+    private func alerted(_ frame: [String: Any]) -> Bool { reminderAlerts.fromBrain(frame) || needsAlerts.fromBrain(frame) }
+
+    private func wireAlerts() {
+        registerAlerts()
+        NotificationRouter.shared.onReminder = { [weak self] reminder, press in
             guard let self, !self.held else { return }
-            self.home.window.showOffer(id)
+            if press == .open { self.home.window.showHome() } else { self.reminderAlerts.answer(reminder, press) }
         }
-        offerAlerts.paused = { [weak self] in self.map { $0.paused || $0.held } ?? true }
-        offerAlerts.conversing = { [weak self] in self.map { $0.voice.conversing || $0.localSpeech.speaking } ?? true }
-        offerAlerts.speak = { [weak self] line in self?.localSpeech.say(line) }
+        reminderAlerts.held = { [weak self] in self?.held ?? true }
+        reminderAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted, always: true) ?? false }
+        reminderAlerts.send = { [weak self] message in
+            guard let self, self.brain.connected else { return }
+            self.brain.forward(message) {}
+        }
         NotificationRouter.shared.onOpenNeeds = { [weak self] target in
             guard let self, !self.held else { return }
             self.home.window.showNeeds(target)
@@ -1066,7 +1080,23 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         needsAlerts.held = { [weak self] in self?.held ?? true }
         needsAlerts.onScreen = { [weak self] thread in self?.home.window.isShowing(thread: thread) ?? false }
         needsAlerts.quiet = { [weak self] in self.map { $0.offerAlerts.settings.quietNights && SpeechGate.night(Date()) } ?? true }
-        needsAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted) ?? false }
+        // The window has no switch for offers, so an old one that is off says nothing there.
+        needsAlerts.allowed = { [weak self] wanted in
+            guard let self else { return false }
+            return await offerAlerts.allowed(wanted, always: appOnly)
+        }
+    }
+
+    /// Important offers: notifications whose Open shows the offer in Home, and one spoken line when the moment allows.
+    private func wireOfferAlerts() {
+        wireAlerts()
+        NotificationRouter.shared.onOpenOffer = { [weak self] id in
+            guard let self, !self.held else { return }
+            self.home.window.showOffer(id)
+        }
+        offerAlerts.paused = { [weak self] in self.map { $0.paused || $0.held } ?? true }
+        offerAlerts.conversing = { [weak self] in self.map { $0.voice.conversing || $0.localSpeech.speaking } ?? true }
+        offerAlerts.speak = { [weak self] line in self?.localSpeech.say(line) }
         Task { await offerAlerts.refreshPermission() }
     }
 

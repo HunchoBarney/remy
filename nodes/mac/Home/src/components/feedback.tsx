@@ -4,13 +4,14 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/textarea"
 import { InlineError } from "@/components/inline-error"
+import { useWords } from "@/hooks/use-words"
 import { useClient, useRemyState } from "@/state"
 
 /** Send feedback: the text goes to the Mac, which adds the last request ids and posts it to the brain. */
 export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const client = useClient()
   const { errors, sent } = useRemyState()
-  const [text, setText] = useState("")
+  const [text = "", setText] = useWords<string>("feedback")
   const [sending, setSending] = useState(false)
   const since = useRef(0)
   const target = `feedback-${useId()}`
@@ -19,7 +20,7 @@ export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     if (!sending) return
     if ((sent[target] ?? 0) > since.current) {
       setSending(false)
-      setText("")
+      setText(undefined)
       onOpenChange(false)
       toast("Feedback sent")
     } else if (errors[target]) {
@@ -44,7 +45,7 @@ export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           autoFocus
           value={text}
           maxLength={4000}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => setText(e.target.value || undefined)}
           onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) { e.preventDefault(); send() } }}
           placeholder="What happened?"
           className="min-h-28 max-h-64 resize-none"

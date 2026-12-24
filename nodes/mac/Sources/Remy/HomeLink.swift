@@ -216,6 +216,7 @@ final class HomeLink {
         answers.removeAll()
         place = nil
         window.forgetSavedHome()
+        brain.runner?.accountChanged()
         window.send(["type": "activity", "items": activity])
     }
 
@@ -223,9 +224,10 @@ final class HomeLink {
     /// another account is forgotten before it could show.
     func savedHome(account: String) {
         if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
-        _ = savedHomeKey()
+        if let key = savedHomeKey() { window.sendHomeKey(key) }
         defaults.set(account, forKey: Self.savedHomeAccountName)
         window.codeAccountChanged()
+        brain.runner?.accountChanged()
     }
 
     /// Code's history follows the Remy account, not one sign-in: signing back
@@ -608,7 +610,7 @@ final class HomeLink {
                 return
             case "eyes.settings", "eyes.calibrate": allowed = false
             case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
-            case "permission.request": allowed = ["Calendar", "Reminders"].contains(message["app"] as? String ?? "")
+            case "permission.request": allowed = ["Calendar", "Reminders", "Notifications"].contains(message["app"] as? String ?? "")
             default: allowed = true
             }
             guard allowed else { return window.send(["type": "error", "id": id, "error": "That setting isn't available in this version of Remy."]) }
@@ -849,6 +851,7 @@ final class HomeLink {
             }
             Task {
                 if let permission = Permission.allCases.first(where: { $0.title == app }) { await permission.ask() }
+                else if app == "Notifications" { await OfferAlerts.ask() }
                 else if app == "Calendar" || app == "Reminders" { _ = await AppIntegrations.store(for: app == "Calendar" ? .event : .reminder) }
                 refreshPermissions()
                 ok(id)
@@ -1011,7 +1014,7 @@ final class HomeLink {
         return !web.isEmpty && URL(string: web).map { workspace.open($0) } == true
     }
 
-    private func settings() -> [String: Any] {
+    func settings() -> [String: Any] {
         var apps = brain.appOnly ? [] : Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
         apps.append(["app": "Calendar", "granted": eventKit.calendarAllowed])
         apps.append(["app": "Reminders", "granted": eventKit.remindersAllowed])
@@ -1034,7 +1037,9 @@ final class HomeLink {
             native.account = signedIn
             settings.merge(native.fields) { $1 }
         }
-        if brain.appOnly { settings["alerts"] = nil }
+        if brain.appOnly {
+            if (settings.removeValue(forKey: "alerts") as? [String: Any])?["permission"] as? String == "off" { settings["notifications_off"] = true }
+        }
         if talk?.available() == true { settings["talk"] = true }
         return settings
     }

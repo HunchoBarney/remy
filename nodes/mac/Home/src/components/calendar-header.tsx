@@ -81,8 +81,8 @@ export function CalendarHeader({
                 <TooltipTrigger asChild>
                   <Button
                     variant="ghost"
-                    size="icon"
-                    className="size-7 text-muted-foreground"
+                    size="icon-sm"
+                    className="text-muted-foreground"
                     onClick={onToggleSidebar}
                   >
                     <PanelLeftIcon />
@@ -123,8 +123,8 @@ export function CalendarHeader({
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
-                  size="icon"
-                  className="size-7 text-muted-foreground"
+                  size="icon-sm"
+                  className="text-muted-foreground"
                   onClick={onToggleContextPanel}
                 >
                   <PanelRightIcon />
