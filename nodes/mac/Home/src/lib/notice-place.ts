@@ -22,7 +22,7 @@ export function clearLeft(size: { width: number; height: number }, page: Box, mi
 const boxes = (selector: string) => [...document.querySelectorAll(selector)].filter((el) => !el.closest("[data-radix-popper-content-wrapper]")).map((el) => el.getBoundingClientRect()).filter((box) => box.width && box.height && box.bottom > 0 && box.top < innerHeight)
 
 /**
- * Keeps notices off everything marked `data-clear`, which is what he is asked and his day, and then off the boxes he types in too.
+ * Keeps notices off everything marked `data-clear`, which is what he is asked, a card or dialog he opened, and his day, and then off the boxes he types in too.
  * They move beside it. With no room there they fold into one pile, and the page ends above it until they go or its width changes. True while folded.
  */
 export function useNoticePlace(notices: RefObject<HTMLElement | null>) {

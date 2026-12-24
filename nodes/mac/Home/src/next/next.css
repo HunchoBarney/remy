@@ -29,6 +29,8 @@
 @media (min-width: 601px) {
   :root:has([data-shell="next"]) [data-sonner-toaster][data-x-position="center"] { left: var(--notice-middle, 50%); }
 }
+/* With no room beside it, a dialog keeps to what is left above them. */
+:root[style*="--notice-room"]:has([data-shell="next"]) :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) { margin-top: calc(var(--notice-room) / -2); max-height: calc(100dvh - var(--notice-room) - 32px); overflow-y: auto; }
 /* A menu he opens is over the notices, never under one. */
 body:has(> [data-radix-popper-content-wrapper]) [data-sonner-toaster] { z-index: 50; }
 

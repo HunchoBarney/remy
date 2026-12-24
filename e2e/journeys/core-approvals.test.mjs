@@ -41,9 +41,9 @@ test("two emails asked for at once wait on a card each, and a yes to one sends o
   assert.deepEqual(me.errors, [])
 })
 
-test("three notices at once cover nothing he is asked to approve, on Home and in the conversation", async () => {
+test("three notices at once cover nothing he is asked to approve, on Home, in the conversation and in a card he opens", async () => {
   const { page } = me
-  const main = page.getByRole("main"), notices = page.locator("[data-sonner-toast]")
+  const main = page.getByRole("main"), notices = page.locator("[data-sonner-toast]").filter({ hasText: "Removing Wash van" })
   const text = Array.from({ length: 24 }, (_, n) => "Line " + (n + 1) + " of what Sam will read.").join("\n")
   rig.model.override = (body) => {
     const input = JSON.stringify(body.input)
@@ -59,6 +59,7 @@ test("three notices at once cover nothing he is asked to approve, on Home and in
     const said = await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "issue.create", issue: { title: "Wash van " + n, assignee: "me" } } })
     assert.ok(said.made, said.error)
   }
+  assert.ok((await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "issue.create", issue: { title: "Paint the van", assignee: "me" } } })).made)
   await me.go("Tasks")
   // Undo stays for 6 seconds, which is too short to look at every page on a busy machine.
   await page.evaluate(() => { const real = window.setTimeout; window.setTimeout = (run, ms, ...rest) => real(run, ms === 6000 ? 600_000 : ms, ...rest) })
@@ -70,7 +71,7 @@ test("three notices at once cover nothing he is asked to approve, on Home and in
   }
 
   /** What of the card he can't reach by scrolling: its buttons, and the first and last of what he would send. */
-  const covered = () => card.first().evaluate(async (card) => {
+  const covered = (on) => on.evaluate(async (card) => {
     const reach = (box) => { const at = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2); return at && card.contains(at) }
     const missed = []
     for (const button of card.querySelectorAll("button")) {
@@ -79,7 +80,7 @@ test("three notices at once cover nothing he is asked to approve, on Home and in
       if (!reach(button.getBoundingClientRect())) missed.push(button.innerText)
     }
     const words = [...card.querySelectorAll("*")].findLast((el) => /Line 1 of/.test(el.value ?? el.textContent) && /Line 24 of/.test(el.value ?? el.textContent))
-    for (const block of ["start", "end"]) {
+    for (const block of words ? ["start", "end"] : []) {
       words.scrollIntoView({ block, behavior: "instant" })
       await new Promise((done) => setTimeout(done, 300))
       const box = words.getBoundingClientRect(), y = block === "start" ? box.top + 6 : box.bottom - 6
@@ -92,16 +93,20 @@ test("three notices at once cover nothing he is asked to approve, on Home and in
     }
     return missed
   })
-  const looks = async (where) => {
-    await card.first().waitFor()
+  const looks = async (where, on = card.first()) => {
+    await on.waitFor()
     await page.mouse.move(5, 5)
     for (const [width, height] of [[1263, 686], [1000, 686], [1600, 900]]) {
       await page.setViewportSize({ width, height })
       await page.waitForTimeout(700)
       assert.equal(await notices.count(), 3)
-      assert.deepEqual(await covered(), [], where + " at " + width)
+      assert.deepEqual(await covered(on), [], where + " at " + width)
     }
   }
+  await page.getByRole("option", { name: "Paint the van" }).click()
+  await looks("in a to-do he opened", page.getByRole("dialog"))
+  await page.keyboard.press("Escape")
+  await page.getByRole("dialog").waitFor({ state: "detached" })
   await me.go("Home")
   await page.getByRole("button", { name: /^Needs you/ }).first().click()
   await looks("in Needs you")
