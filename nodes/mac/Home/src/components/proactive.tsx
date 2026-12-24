@@ -15,6 +15,7 @@ import { appName } from "./evidence"
 import { clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems } from "@/lib/inbox"
+import { useKnown } from "@/lib/known"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
@@ -27,10 +28,11 @@ import { TicketDate, TypedCardView } from "./typed-card"
 function originOf(s: Suggestion) {
   /** A calendar offer's source is only its own title again, so its line about the day says more. */
   const m = s.rule?.id === "calendar.connect" ? undefined : s.source?.at(-1)
-  return m && { text: `${m.from.you ? "You" : m.from.name.split(" ")[0]}: “${m.text}”`, app: m.app, at: m.at }
+  return m && { from: m.from, text: m.text, app: m.app, at: m.at }
 }
 
 function Origin({ s, className }: { s: Suggestion; className?: string }) {
+  const known = useKnown()
   const o = originOf(s)
   if (!o) return null
   const day = (ms: number) => new Date(ms).toDateString()
@@ -40,7 +42,7 @@ function Origin({ s, className }: { s: Suggestion; className?: string }) {
     <p className={cn("flex min-w-0 items-start gap-1.5 text-meta text-muted-foreground", className)}>
       <AppLogo src={logoOf(o.app)} name={appName(o.app)} className="mt-px size-3.5 shrink-0 rounded-[3px]" />
       <span className="min-w-0">
-        <span className="line-clamp-2 text-pretty">{o.text}</span>
+        <span className="line-clamp-2 text-pretty">{o.from.you ? "You" : known(o.from).name.split(" ")[0]}: “{o.text}”</span>
         <span className="block truncate tabular text-faint">{appName(o.app).replace(/^./, (c) => c.toUpperCase())}, {at}</span>
       </span>
     </p>
@@ -49,7 +51,8 @@ function Origin({ s, className }: { s: Suggestion; className?: string }) {
 
 /** A catch-up's header: who needs him, as faces, then the app and the newest message's time. */
 function People({ s }: { s: Suggestion }) {
-  const people = [...new Map((s.source ?? []).filter((m) => !m.from.you).map((m) => [m.from.name, m.from])).values()].slice(0, 3)
+  const known = useKnown()
+  const people = [...new Map((s.source ?? []).filter((m) => !m.from.you).map((m) => known(m.from)).map((from) => [from.name, from])).values()].slice(0, 3)
   const newest = s.source?.at(-1)
   return (
     <p className="flex min-w-0 items-center gap-2 text-meta text-muted-foreground">
@@ -125,6 +128,7 @@ export function Feedback({ s }: { s: Suggestion }) {
 
 /** Home's From Remy: a card per suggestion, led by the person or file it's about. */
 function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
+  const known = useKnown()
   const accept = useAccept(s)
   if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
   if (s.ticket_needs_date) return <TicketDate s={s} feedback={<Feedback s={s} />} />
@@ -137,7 +141,7 @@ function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
     <PressRow label={`${mail ? appName(app) : k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       <Feedback s={s} />
       <div className="flex min-w-0 flex-1 flex-col self-stretch">
-        {mail ? <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><Mail className="size-3.5 shrink-0" aria-hidden />{appName(app)}</p> : s.catchup ? <People s={s} /> : originOf(s) ? <Origin s={s} /> : <p className="flex items-center gap-1.5 text-meta text-muted-foreground">{face ? <PersonAvatar person={face.from} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>}
+        {mail ? <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><Mail className="size-3.5 shrink-0" aria-hidden />{appName(app)}</p> : s.catchup ? <People s={s} /> : originOf(s) ? <Origin s={s} /> : <p className="flex items-center gap-1.5 text-meta text-muted-foreground">{face ? <PersonAvatar person={known(face.from)} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>}
         <p className="mt-1.5 line-clamp-2 text-body font-medium wrap-anywhere text-pretty">{s.title}</p>
         {mail ? (
           <>
@@ -161,6 +165,7 @@ function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
 }
 
 function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
+  const known = useKnown()
   const accept = useAccept(s)
   if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
   if (s.ticket_needs_date) return <TicketDate s={s} feedback={<Feedback s={s} />} />
@@ -170,7 +175,7 @@ function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
   return (
     <PressRow label={`${mail ? appName(face?.app ?? "gmail") : k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="items-center">
       <Feedback s={s} />
-      {face ? <PersonAvatar person={face.from} app={face.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden /></span>}
+      {face ? <PersonAvatar person={known(face.from)} app={face.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden /></span>}
       <div className="min-w-0 flex-1">
         <p className="truncate text-body font-medium">{s.title}</p>
         {!mail && originOf(s) ? <Origin s={s} className="mt-0.5" /> : s.detail && <p className="truncate text-small text-muted-foreground">{s.detail}</p>}

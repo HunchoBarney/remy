@@ -30,7 +30,7 @@ import { clock as timeOf, whenOf, whenRange } from "@/lib/format"
 import { dueText, nextToDos, openTasksOn, undatedCount } from "@/lib/todos"
 import { clock as currentTime } from "@/lib/clock"
 import { dayWindow, leaveFor } from "@/lib/day-strip"
-import { timelineEvents } from "@/lib/calendar-adapt"
+import { declined, timelineEvents } from "@/lib/calendar-adapt"
 import { dayColumns } from "@/lib/day-columns"
 import { openDetail } from "@/lib/detail"
 import { useClient, useRemyState } from "@/state"
@@ -297,16 +297,17 @@ export function DayTimeline() {
             const began = e.start < start.getTime(), goesOn = e.end > end
             const when = began || goesOn ? whenRange(e.start, e.end, now) : timeOf(e.start)
             const past = e.end < now
-            const leave = leaveFor(e, travel[e.id], now)
+            const no = declined(e)
+            const leave = no ? undefined : leaveFor(e, travel[e.id], now)
             return (
               <PressRow
                 key={e.id}
-                label={began || goesOn ? `${e.title}, ${when}` : `${e.title} at ${when}`}
+                label={(began || goesOn ? `${e.title}, ${when}` : `${e.title} at ${when}`) + (no ? ", declined" : "")}
                 detail={{ kind: "event", id: e.id }}
-                className={cn("absolute flex-col gap-0 overflow-hidden border-l-[3px] px-2 py-1 hover:brightness-[0.98]", past && "text-muted-foreground")}
-                style={{ top, height, ...col(block.column, block.columns), background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: `${began ? "0 0" : "6px 6px"} ${goesOn ? "0 0" : "6px 6px"}` }}
+                className={cn("absolute flex-col gap-0 overflow-hidden px-2 py-1 hover:brightness-[0.98]", no ? "border border-dashed border-muted-foreground/50 text-muted-foreground" : "border-l-[3px]", past && "text-muted-foreground")}
+                style={{ top, height, ...col(block.column, block.columns), borderRadius: `${began ? "0 0" : "6px 6px"} ${goesOn ? "0 0" : "6px 6px"}`, ...(no ? { background: "var(--background)" } : { background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color }) }}
               >
-                <span className="w-full truncate text-small font-medium" title={e.title}>{e.title}</span>
+                <span className={cn("w-full truncate text-small font-medium", no && "line-through")} title={e.title}>{e.title}</span>
                 {height > TIME_PX && <span className="w-full truncate text-meta text-muted-foreground tabular">{when}{e.place ? ` · ${e.place}` : ""}</span>}
                 {leave && height >= 54 && <span className="w-full truncate text-meta tabular">Leave {timeOf(leave.at)}{leave.travel && ` · ${leave.travel}`}</span>}
               </PressRow>

@@ -228,6 +228,18 @@ for (const from of ["menu", "picker"]) for (const to of ["dialog", "sheet", "con
     assert.deepEqual(await me.cursor(), { on: id })
   })
 }
+check("a box in a card that asks for the cursor has it every time the card opens", {}, async (me) => {
+  for (const time of ["first", "second", "third"]) {
+    await me.press("writes")
+    await me.opens("writes")
+    await me.page.waitForTimeout(150)
+    assert.deepEqual(await me.cursor(), { on: "Words", in: "writes" }, time)
+    await me.key("Escape")
+    await me.until(me.open, [])
+    await me.settle()
+    assert.deepEqual(await me.cursor(), { on: "writes" }, time)
+  }
+})
 for (const from of kinds) check(`a box that a pick in a ${from} puts on the page keeps the cursor`, { slow: 300 }, async (me) => {
   await me.press(from + "-reply")
   await me.opens(from + "-reply")

@@ -4288,6 +4288,18 @@ test("Home connections: scoped browser returns distinguish verified, failed and 
   assert.equal(inside.startGoogleConnectScan.mock.callCount(), 1);
 });
 
+test("Home connections: a sign-in he refused reaches the Home window for any app", async (t) => {
+  const { sent, instance, stored, ws } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test", CORE: "on" });
+  stored.set("appsKey", "fixture-key");
+  stored.set("homeName", "owner");
+  ws.serializeAttachment({ home: "owner", core: true });
+  t.mock.method(globalThis, "fetch", async (url: string) => Response.json({ items: new URL(url).pathname.endsWith("/connected_accounts") ? [{ ...connectionFixture("ca_no", "FAILED"), toolkit: { slug: "notion" } }] : [] }));
+  const reply = await worker.fetch(new Request("https://brain.test/v1/apps/connected?home=owner&key=fixture-key&app=notion&status=failed&connected_account_id=ca_no"),
+    { HOME: { idFromName: () => "owner", get: () => instance } } as never);
+  assert.match(await reply.text(), /sign-in failed/i);
+  assert.deepEqual(sent.filter((frame: any) => frame.signin).map((frame: any) => [frame.apps, frame.signin]), [[[], { slug: "notion", result: "failed", key: await connectionKey("notion", "ca_no") }]]);
+});
+
 test("Home connections: Add another account never leaves a second copy of an address, and says so or that it failed", async (t) => {
   const { say, sent, instance, stored, ws } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test", CORE: "on" });
   stored.set("appsKey", "fixture-key");

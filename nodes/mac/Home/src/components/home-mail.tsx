@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { clock } from "@/lib/clock"
 import { useMailFallback } from "@/lib/mail-fallback"
 import { clock as timeOf, dayLabel } from "@/lib/format"
+import { useKnown } from "@/lib/known"
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
 import { Empty, Section, ShowMore } from "./cards"
@@ -26,12 +27,13 @@ const when = (at: number) => {
 }
 
 function Row({ row }: { row: MailRow }) {
-  const from = row.from?.name ?? row.app
+  const person = useKnown()(row.from)
+  const from = person?.name ?? row.app
   const tag = row.answered ? "Replied" : labels[row.mail_kind]
   return (
     <PressRow label={`${row.unread ? "Unread, " : ""}${from}: ${row.title}`} detail={{ kind: "feed", id: row.id }} className="items-center gap-2.5 py-1.5">
       <span aria-hidden className={cn("-mr-1 size-1.5 shrink-0 rounded-full", row.unread && "bg-blue")} />
-      <PersonAvatar person={row.from ?? { name: from }} app={row.app} size="sm" />
+      <PersonAvatar person={person ?? { name: from }} app={row.app} size="sm" />
       <span className={cn("w-[24%] max-w-40 shrink-0 truncate text-body", row.unread ? "font-semibold" : "text-muted-foreground")}>{from}</span>
       <span className="min-w-0 flex-1 truncate text-body">
         <span className={cn(row.unread && "font-medium")}>{row.title}</span>

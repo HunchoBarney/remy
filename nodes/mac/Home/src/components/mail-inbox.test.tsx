@@ -8,6 +8,7 @@ import { openDetail, useDetail } from "@/lib/detail"
 import { applyCard, cardRef, saveApplied } from "@/lib/card-apply"
 import { RemyProvider } from "@/state"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { DetailHost } from "./details"
 import { NeedsYou } from "./needs-you"
 import { appliedLine } from "./typed-card"
 import { Proactive } from "./proactive"
@@ -45,6 +46,7 @@ function mount(items: FeedItem[], suggestions: Suggestion[] = [], full = false) 
     <NeedsYou cards={!full} full={full} onSeeAll={go} />
     <Proactive cards={!full} onChat={() => {}} />
     <Detail />
+    <DetailHost container={document.body} go={() => {}} />
   </TooltipProvider></RemyProvider>))
   const button = (text: string) => [...el.querySelectorAll("button")].find((btn) => btn.textContent === text)
   return { client, el, button, go, sent, push, receive }
@@ -205,4 +207,27 @@ it("keeps a lost Add reply unconfirmed in the toast line and the reopened card, 
   expect(el.textContent).toMatch(/not confirmed/i)
   expect(el.textContent).not.toMatch(/didn.t go through|Add 1 item/)
   expect(sent.some((m) => m.type === "calendar.create")).toBe(false)
+})
+
+it.each([true, false])("someone he renamed goes by that name in Needs you and in Remy's offers (cards: %s)", (cards) => {
+  const from = { name: "Marcus Bell", id: "marcus@example.com" }
+  const { el, client } = mount([{ ...pending, from, reply_expected: true, draft: "Tuesday works." }], [{ ...offer("intro"), mail_actions: undefined, source: [{ app: "gmail", at: Date.now(), from: { name: "Marcus Bell", email: "marcus@example.com" }, text: "Intro call?" }] }], !cards)
+  expect(el.textContent).toContain("Marcus Bell")
+  expect(el.textContent).toContain("Marcus: “Intro call?”")
+  const keep = (saved?: Parameters<typeof client.contacts.keep>[0]) => act(() => client.contacts.keep(saved))
+  keep([{ id: "con", name: "Zelda Quill", emails: [{ value: "Marcus@example.com" }], phones: [] }])
+  const renamed = () => {
+    expect(el.textContent).toContain("Zelda Quill")
+    expect(el.textContent).toContain("Zelda: “Intro call?”")
+    expect(el.innerHTML).not.toContain("Marcus Bell")
+  }
+  renamed()
+  keep(undefined)
+  renamed()
+  act(() => openDetail({ kind: "feed", id: pending.id }))
+  const card = document.querySelector("[role=dialog]")!
+  expect(card.textContent).toMatch(/ToZ+Q?Zelda Quill/)
+  expect(card.textContent).not.toContain("Marcus Bell")
+  act(() => { openDetail(null); client.contacts.clear() })
+  expect(el.textContent).not.toContain("Zelda")
 })

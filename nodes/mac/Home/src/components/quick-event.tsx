@@ -10,7 +10,7 @@ import { InlineError } from "@/components/inline-error"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { pickCalendar } from "@/lib/card-apply"
-import { calendarAdd, todaySchedule } from "@/lib/calendar-adapt"
+import { calendarAdd, declined, todaySchedule } from "@/lib/calendar-adapt"
 import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
 import type { CalendarSource, NewEvent } from "@/bridge/types"
@@ -107,7 +107,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const labels = calendarLabels(calendars)
   const name = calendar && labels.get(calendar.id)
   const overlap = [state.calendar, state.calendarGrid].flatMap(c => c?.events ?? [])
-    .find(e => !e.all_day && e.start < end && e.end > start && sources.some(c => c.id === e.calendar))
+    .find(e => !e.all_day && !declined(e) && e.start < end && e.end > start && sources.some(c => c.id === e.calendar))
   const epoch = state.settings?.epoch
   const isCurrent = () => epoch === client.state.settings?.epoch && state.homeGeneration === client.state.homeGeneration
   const supported = calendar && (calendar.id.startsWith("mac:") || calendar.manual === true)

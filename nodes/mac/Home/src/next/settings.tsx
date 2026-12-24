@@ -9,7 +9,7 @@ import { Group, SettingsView, type SettingsSection } from "@/views/settings"
 import { useWork } from "@/work/store"
 import { Allowed } from "./connections"
 import { placeFor } from "./home"
-import type { Route } from "./route"
+import { memory, type Route } from "./route"
 
 export function Settings({ route }: { route: Route }) {
   const { connections } = useWork()
@@ -17,7 +17,7 @@ export function Settings({ route }: { route: Route }) {
     const connection = connections.find((c) => c.slug === slug && c.account_key === key)
     return connection && <Allowed connection={connection} />
   }
-  return <SettingsView uses={uses} glance={(pick) => <Glance pick={pick} route={route} />} go={(view) => route.go(placeFor(view))} />
+  return <SettingsView uses={uses} glance={(pick) => <Glance pick={pick} route={route} />} go={(view) => route.go(view === "memory" ? memory() : placeFor(view))} />
 }
 
 /** How this home stands, each line leading to where it is changed. */
@@ -43,7 +43,7 @@ function Glance({ pick, route }: { pick: (section: SettingsSection) => void; rou
       {loaded.apps && row(Blocks, "Apps", stopped.length ? (stopped.length === 1 ? stopped[0] : stopped.length + " apps") + " stopped" : connected + " connected", () => pick("apps"), stopped.length > 0)}
       {devices.length > 0 && row(MonitorSmartphone, "Devices", onlineWords(devices, coders), () => route.go({ area: "devices" }))}
       {bots.length > 0 && row(Bot, "Bots", bots.length + (paused ? " · " + paused + " paused" : ""), () => route.go({ area: "bots" }))}
-      {loaded.memory && row(Lightbulb, "Remembered", facts.length, () => route.go({ area: "notes" }))}
+      {loaded.memory && row(Lightbulb, "Remembered", facts.length, () => route.go(memory()))}
       {!appOnly && asked > 0 && row(ShieldCheck, "Permissions", allowed + " of " + asked + " allowed", () => pick("permissions"), allowed < asked)}
       {usage && row(Sparkles, "Plan", planName(usage.plan) + " · " + planPercent(usage) + "% used", () => pick("plan"))}
     </Group>

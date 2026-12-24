@@ -194,14 +194,17 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
   return found;
 }
 
+/** Whether he said no to it. On someone else's calendar `attendees` marks its holder as him, and `guest_list` marks him. */
+const declined = ({ answer, attendees, guest_list }: CalEvent) => (answer?.status ?? (guest_list ?? attendees)?.find((guest) => guest.you)?.status) === "no";
+
 /** The morning brief: today's events still ahead, the top suggestions, and the day's weather. */
 export function brief(found: Candidate[], events: (CalEvent & { app: string; connection_key?: string })[], forecast: Forecast | undefined, now: number, timeZone: string): Candidate {
   const day = localDay(now, timeZone);
-  const timed = events.filter((event) => !event.all_day && localDay(event.start, timeZone) === day);
+  const timed = events.filter((event) => !event.all_day && !declined(event) && localDay(event.start, timeZone) === day);
   const items = [
     ...timed.filter((event) => event.start > now).map((event) => {
       const clash = timed.find((other) => other !== event && !(other.title === event.title && other.start === event.start)
-        && other.attendees?.find((attendee) => attendee.you)?.status !== "no" && other.start < event.end && other.end > event.start);
+        && other.start < event.end && other.end > event.start);
       return { app: event.app, title: event.title, why: `At ${clock(event.start, timeZone)}${clash ? `, when you also have ${clash.title}` : ""}`, ...(event.link ? { url: event.link } : {}), due_at: event.start,
         ...(event.connection_key ? { connection_key: event.connection_key } : {}) };
     }),

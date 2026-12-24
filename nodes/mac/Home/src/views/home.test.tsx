@@ -45,6 +45,17 @@ describe("Home's day timeline (KAR-502)", () => {
     expect(parseFloat(flight.style.top)).toBeGreaterThan(0)
   })
 
+  it("tells a meeting he said no to from one he is going to", () => {
+    const el = mountDay([
+      { id: "no", calendar: "cal", title: "Vendor pitch", start: at(9), end: at(10), answer: { status: "no" } },
+      { id: "yes", calendar: "cal", title: "Kickoff", start: at(11), end: at(12), answer: { status: "yes" } },
+    ])
+    const struck = [...el.querySelectorAll(".line-through")].map((s) => s.textContent)
+    expect(struck).toEqual(["Vendor pitch"])
+    expect(el.querySelector('[aria-label^="Vendor pitch"]')!.getAttribute("aria-label")).toMatch(/, declined$/)
+    expect(el.querySelector('[aria-label^="Kickoff"]')!.getAttribute("aria-label")).not.toMatch(/declined/)
+  })
+
   it("keeps the line at now inside the hours it draws, at every hour, also on the days the clocks change", () => {
     const zone = process.env.TZ
     process.env.TZ = "America/Los_Angeles"

@@ -21,7 +21,7 @@ import { among, calendarKeys } from "@/bridge/connections"
 import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
-import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
+import { calendarEventKey, colorName, conferenceProvider, declined, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { type EventWords, fieldsOf, isShared, takesGuests, wordsPlace } from "@/lib/event-edit"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
@@ -154,6 +154,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
       description: e.notes,
       leaveBy: e.leave_by ? new Date(e.leave_by) : undefined,
       travel: e.travel,
+      // Only his no: the card reads who else is invited from the event itself.
+      ...(declined(e) && { participants: [{ email: "", self: true, response: "declined" as const }] }),
     }))
   }, [events, calendars])
   // The Google event he is changing or deleting in a window of its own
