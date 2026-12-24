@@ -157,6 +157,27 @@ it.each(Object.keys(kinds))("gives the cursor back to the button of a %s, and le
   expect(document.activeElement).toBe(button(next))
 })
 
+it("gives the cursor to a menu's new button when what he picked drew the menu and its button anew", async () => {
+  let pickOne: () => void
+  function Box() {
+    const [open, setOpen] = useState(false)
+    const [to, setTo] = useState("Everyone")
+    pickOne = () => setTo("Ada")
+    return <main data-page><DropdownMenu key={to} open={open} onOpenChange={setOpen}><DropdownMenuTrigger>{to}</DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem>Ada</DropdownMenuItem></DropdownMenuContent></DropdownMenu></main>
+  }
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<Box />))
+  await act(async () => { el.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) })
+  await act(async () => pickOne())
+  await settle()
+  expect(over()).not.toBeNull()
+  await escape()
+  expect(document.activeElement).toBe(el.querySelector("button"))
+  expect(document.activeElement!.textContent).toBe("Ada")
+})
+
 it("leaves the cursor alone when what closes never had it, as with the choices under a box he types in", async () => {
   const taken: Element[] = []
   let choices: (open: boolean) => void

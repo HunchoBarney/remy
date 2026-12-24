@@ -41,6 +41,8 @@ const places = new Map<string, { current: HTMLElement[] }>()
 
 const over = (el: Element | null) => el?.closest<HTMLElement>("[data-over]")?.dataset.over
 
+const opener = (id: string) => document.querySelector<HTMLElement>(`[data-opener="${id}"]`)
+
 /** Where to give the cursor back if it is on `at` now: there, or if what `at` is in has closed by then, where that gave it back. */
 const from = (at: Element | null): HTMLElement[] =>
   !at || at === document.body ? [] : [at as HTMLElement, ...(places.get(over(at) ?? "")?.current ?? [])]
@@ -52,8 +54,8 @@ interface Opens { open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: b
 
 /**
  * For anything that opens over the page. Gives the cursor back when it closes: to the button that opened it, else to where
- * the cursor was, else to `or`, else to the page. `or` is the one from while it was open, because a card that is closing
- * may no longer know what it showed.
+ * the cursor was, else to its button as it is now, which a pick may have drawn anew, else to `or`, else to the page. `or`
+ * is the one from while it was open, because a card that is closing may no longer know what it showed.
  *
  * It goes back at once, so words typed while it fades aren't lost, and again once it has left the page if a press took it
  * nowhere meanwhile. It only gives back a cursor it had: where he has moved on to something else, that keeps it, because
@@ -78,7 +80,7 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
   if (shown && !was.current) {
     next.current = undefined
     seen.current = true
-    back.current = from(pressed.current ? document.querySelector(`[data-opener="${id}"]`) : document.activeElement)
+    back.current = from(pressed.current ? opener(id) : document.activeElement)
     pressed.current = false
   }
   was.current = shown
@@ -90,14 +92,14 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
   const { give, late } = useMemo(() => {
     const give = () => {
       if (!had.current || !(lost() || around(document.activeElement, back.current[0]))) return
-      if (!take(next.current) && !back.current.some(take) && !take(other.current?.())) toPage()
+      if (!take(next.current) && !back.current.some(take) && !take(opener(id)) && !take(other.current?.())) toPage()
     }
     return { give, late: (event: Event) => {
       if (event.defaultPrevented) return
       event.preventDefault()
       give()
     } }
-  }, [])
+  }, [id])
 
   useEffect(() => {
     places.set(id, back)
