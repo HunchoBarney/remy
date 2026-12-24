@@ -384,8 +384,9 @@ test("disconnecting during a sign-in, a renewal or a read leaves nothing connect
   await left;
   assert.deepEqual([f.whoop.status().state, f.hub.signedIn], ["signed_out", false]);
 
-  for (const path of ["/token", "/activity/sleep", "/recovery"]) {
-    const g = setup(), two = gate();
+  // WHOOP answers right as he disconnects, or once the sign-in is gone from here.
+  for (const path of ["/token", "/activity/sleep", "/recovery"]) for (const gone of [false, true]) {
+    const g = setup(), two = gate(), when = `${path}, ${gone ? "gone" : "right away"}`;
     await signIn(g);
     if (path === "/token") g.hub.now += HOUR;
     const seen = g.hub.seen(path);
@@ -393,10 +394,10 @@ test("disconnecting during a sign-in, a renewal or a read leaves nothing connect
     const reading = g.whoop.day("UTC");
     while (g.hub.seen(path) === seen) await new Promise((done) => setTimeout(done));
     const ended = g.whoop.disconnect();
-    await new Promise((done) => setTimeout(done, 5));
+    while (gone && g.whoop.status().state === "connected") await new Promise((done) => setTimeout(done));
     two.open();
-    assert.deepEqual(await reading, { state: "signed_out" }, path);
-    assert.deepEqual([await ended, g.hub.signedIn], [{ state: "signed_out" }, false], path);
+    assert.deepEqual(await reading, { state: "signed_out" }, when);
+    assert.deepEqual([await ended, g.hub.signedIn], [{ state: "signed_out" }, false], when);
   }
 });
 

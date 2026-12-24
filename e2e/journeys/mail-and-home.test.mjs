@@ -137,8 +137,12 @@ test("at his window's size every drafted reply can be read with Send and Cancel 
     const dialog = own.page.getByRole("dialog", { name: "Review drafts" }), written = dialog.getByRole("textbox")
     // The card keeps the replies it opened with, so open it again until there are four.
     await until(async () => {
-      await dialog.getByRole("button", { name: "Cancel" }).click({ timeout: 1_000 }).catch(() => {})
+      if (await dialog.count()) {
+        await dialog.getByRole("button", { name: "Cancel" }).click()
+        await dialog.waitFor({ state: "detached" })
+      }
       await own.page.getByRole("button", { name: /^(Draft \d+ replies|Review drafts)$/ }).click({ timeout: 20_000 })
+      await dialog.waitFor()
       return await dialog.getByRole("listitem").count() >= 4
     }, 60_000)
     await until(async () => await written.count() >= 4)
@@ -153,6 +157,9 @@ test("at his window's size every drafted reply can be read with Send and Cancel 
     for (const name of [/^Send/, "Cancel"]) assert.equal(await inView(name), true, String(name))
     await written.last().scrollIntoViewIfNeeded()
     for (const name of [/^Send/, "Cancel"]) assert.equal(await inView(name), true, name + " beside the last reply")
+    const send = dialog.getByRole("button", { name: /^Send/ })
+    await until(() => send.isEnabled(), 60_000)
+    assert.equal(await send.isEnabled(), true, "a reply was never written")
     assert.deepEqual(own.errors, [])
   } finally { await own?.close(); await more.stop() }
 })
