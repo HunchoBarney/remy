@@ -74,8 +74,8 @@ const refusedApp = ({ data }: WhoopReply) => data?.error === "invalid_client";
 
 function tokensIn({ status, data }: WhoopReply, now: number): { tokens: Tokens; expires: number; scope?: string } | undefined {
   const { access_token: access, refresh_token: refresh, expires_in, scope } = data ?? {};
-  if (status !== 200 || typeof access !== "string" || !access || !(expires_in > 0)) return undefined;
-  return { tokens: { access, refresh: typeof refresh === "string" ? refresh : "" }, expires: now + expires_in * 1000, ...(typeof scope === "string" ? { scope } : {}) };
+  if (status !== 200 || typeof access !== "string" || !access || !(Number(expires_in) > 0)) return undefined;
+  return { tokens: { access, refresh: typeof refresh === "string" ? refresh : "" }, expires: now + Number(expires_in) * 1000, ...(typeof scope === "string" ? { scope } : {}) };
 }
 
 export class Whoop {

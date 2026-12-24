@@ -65,6 +65,7 @@ button.day-whoop:focus-visible { outline: 2px solid var(--event-blue-strong); ou
 @media (min-width: 680px) {
   [data-day="right"] { grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: minmax(0, 1fr); }
   [data-day="right"] .day-column { padding: 0 20px 12px 8px; }
+  [data-day="right"] .day-whoop { width: calc(100% + 4px); margin-left: 0; }
   [data-day="right"] .day-work { padding-inline: max(20px, (100% - 820px) / 2); }
   [data-day="right"] .day-strip { justify-content: space-between; padding: 0 0 10px 8px; }
 }

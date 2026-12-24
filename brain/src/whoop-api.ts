@@ -29,7 +29,13 @@ export class WhoopError extends Error {
 }
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
-export interface WhoopReply { status: number; data: any }
+interface SleepRow { id?: unknown; cycle_id?: unknown; start?: unknown; end?: unknown; timezone_offset?: unknown; nap?: unknown; score_state?: unknown; score?: { stage_summary?: Record<string, unknown>; sleep_performance_percentage?: unknown } }
+/** The parts of WHOOP's answers Remy reads. None of them is sure to be there or to be what it should. */
+export interface WhoopSaid {
+  error?: unknown; access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; scope?: unknown;
+  records?: unknown; score_state?: unknown; sleep_id?: unknown; score?: Record<string, unknown>;
+}
+export interface WhoopReply { status: number; data?: WhoopSaid | null }
 
 /** One request to WHOOP. A refusal is returned for the caller to read; no answer, a server failure or a rate limit throws. */
 export async function whoopCall(send: Fetch, timeout: number, method: string, url: string, { token, form }: { token?: string; form?: Record<string, string> } = {}): Promise<WhoopReply> {
@@ -50,7 +56,7 @@ export async function whoopCall(send: Fetch, timeout: number, method: string, ur
     throw new WhoopError(429, false, wait > 0 ? Math.min(Math.ceil(wait), 86_400) : 60);
   }
   if (reply.status >= 500) throw new WhoopError(reply.status, true);
-  let data: unknown;
+  let data: WhoopSaid | null | undefined;
   try {
     data = text ? JSON.parse(text) : undefined;
   } catch {
@@ -87,23 +93,23 @@ export const sleepsPath = (now: number) => `/activity/sleep?${new URLSearchParam
  * Last night's sleep: the latest one that isn't a nap and that he woke from today. Today is the date where he is now, and
  * he woke on it by the clock here or by the clock where he slept, so a flight between the two doesn't lose the night.
  */
-export function lastNight(data: any, now: number, timeZone: string): { sleep: WhoopSleep; id: string; cycle: number } | undefined {
+export function lastNight(data: WhoopReply["data"], now: number, timeZone: string): { sleep: WhoopSleep; id: string; cycle: number } | undefined {
   if (!Array.isArray(data?.records)) throw new WhoopError(408, false);
   const today = dateIn(timeZone, now);
-  const nights = data.records.flatMap((row: any) => {
-    const start = Date.parse(row?.start), end = Date.parse(row?.end), state = SCORED[row?.score_state];
-    if (row?.nap !== false || !state || !(end > start) || end > now + 5 * MINUTE || typeof row.id !== "string" || !Number.isSafeInteger(row.cycle_id)) return [];
+  const nights = (data.records as (SleepRow | null)[]).flatMap((row) => {
+    const start = Date.parse(String(row?.start)), end = Date.parse(String(row?.end)), state = SCORED[String(row?.score_state)];
+    if (row?.nap !== false || !state || !(end > start) || end > now + 5 * MINUTE || typeof row.id !== "string" || typeof row.cycle_id !== "number" || !Number.isSafeInteger(row.cycle_id)) return [];
     const offset = offsetOf(row.timezone_offset);
-    return dateIn(timeZone, end) === today || new Date(end + offset * MINUTE).toISOString().slice(0, 10) === today ? [{ row, start, end, state, offset }] : [];
-  }).sort((a: { end: number }, b: { end: number }) => b.end - a.end);
+    return dateIn(timeZone, end) === today || new Date(end + offset * MINUTE).toISOString().slice(0, 10) === today ? [{ row, id: row.id, cycle: row.cycle_id, start, end, state, offset }] : [];
+  }).sort((a, b) => b.end - a.end);
   const night = nights[0];
   if (!night) return undefined;
-  const { row, start, end, state, offset } = night;
+  const { row, id, cycle, start, end, state, offset } = night;
   const stages = state === "scored" ? row.score?.stage_summary : undefined;
   const parts = [stages?.total_light_sleep_time_milli, stages?.total_slow_wave_sleep_time_milli, stages?.total_rem_sleep_time_milli].map(amount);
   const asleep = parts.every((part) => part !== undefined) ? minutes(parts.reduce((sum, part) => sum! + part!, 0)) : undefined;
   return {
-    id: row.id, cycle: row.cycle_id,
+    id, cycle,
     sleep: known({
       state: state === "scored" && asleep === undefined ? "unscorable" : state, start, end, offset,
       asleep, light: minutes(parts[0]), deep: minutes(parts[1]), rem: minutes(parts[2]), awake: minutes(stages?.total_awake_time_milli),
@@ -115,11 +121,11 @@ export function lastNight(data: any, now: number, timeZone: string): { sleep: Wh
 /** The recovery WHOOP gave for that sleep, or none when it's about another. */
 export function recoveryFor(sleep: string, { status, data }: WhoopReply): WhoopRecovery {
   if (status === 404) return { state: "none" };
-  const state = SCORED[data?.score_state];
-  if (status !== 200 || !state) return { state: "unavailable" };
+  const state = SCORED[String(data?.score_state)];
+  if (status !== 200 || !data || !state) return { state: "unavailable" };
   if (data.sleep_id !== sleep) return { state: "none" };
   const score = state === "scored" ? percent(data.score?.recovery_score) : undefined;
   if (score === undefined) return { state: state === "scored" ? "unscorable" : state };
   const whole = (value: unknown) => { const said = amount(value); return said === undefined ? undefined : Math.round(said); };
-  return known({ state, score, hrv: whole(data.score.hrv_rmssd_milli), resting: whole(data.score.resting_heart_rate), calibrating: data.score.user_calibrating === true ? true as const : undefined });
+  return known({ state, score, hrv: whole(data.score?.hrv_rmssd_milli), resting: whole(data.score?.resting_heart_rate), calibrating: data.score?.user_calibrating === true ? true as const : undefined });
 }
