@@ -91,8 +91,8 @@ function watch() {
         was.set(el, now)
         if (!old) { if (t - r.home > 1) { r.came.push([Math.round(t), nameOf(el)]); r.settled = t } continue }
         const by = Math.abs(now[0] - old[0]) + Math.abs(now[1] - old[1])
-        // What scrolls by itself inside the day's hours, and a clock's figures, are not the page moving.
-        if (by >= 1 && !el.closest(".day-grid")) { r.moved++; r.shift += by; r.settled = t; r.moves.push([Math.round(t), nameOf(el), Math.round(by)]) }
+        // What scrolls by itself inside the day's hours, and a clock's figures, are not the page moving; the hours themselves are.
+        if (by >= 1 && !el.parentElement.closest(".day-grid")) { r.moved++; r.shift += by; r.settled = t; r.moves.push([Math.round(t), nameOf(el), Math.round(by)]) }
         else if (Math.abs(now[3] - old[3]) >= 1) r.settled = t
       }
       for (const el of was.keys()) if (!seen.has(el)) { was.delete(el); r.settled = t; r.came.push([Math.round(t), "−" + nameOf(el)]) }
@@ -104,7 +104,10 @@ function watch() {
 }
 
 const slowCore = (ms) => `(() => { const to = window.webkit.messageHandlers.remy, post = to.postMessage; to.postMessage = (m) => { if (String(m.type).startsWith("core.")) setTimeout(() => post(m), ${ms}); else post(m) } })();`
-const init = ({ profile, core, offline }) => `if (window.top === window) { localStorage.setItem("remy.core", "on"); window.__benchProfile = ${JSON.stringify(profile)}; window.__benchCore = true; window.__benchStill = ${!args.includes("--busy")}; (${watch})();\n${brainJs};\n${slowCore(core)}${offline ? '__bench.brain.mode = "offline";' : ""} }`
+// The invented day has a dentist at 8:45 AM, so what Home shows depends on the time; --at 8:35 opens it at that time.
+const time = opt("at")?.split(":").map(Number)
+const clockJs = time ? `{ const Real = Date, by = new Real().setHours(${time[0]}, ${time[1] ?? 0}, 0, 0) - Real.now(); window.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(Real.now() + by) } static now() { return Real.now() + by } } }` : ""
+const init = ({ profile, core, offline }) => `${clockJs}\nif (window.top === window) { localStorage.setItem("remy.core", "on"); window.__benchProfile = ${JSON.stringify(profile)}; window.__benchCore = true; window.__benchStill = ${!args.includes("--busy")}; (${watch})();\n${brainJs};\n${slowCore(core)}${offline ? '__bench.brain.mode = "offline";' : ""} }`
 
 async function open(context, scenario, wait) {
   const page = await context.newPage()

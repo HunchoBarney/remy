@@ -232,21 +232,29 @@ it("words a next event after midnight as Tomorrow", () => {
   client.dispose()
 })
 
-it("keeps the card of what is about to start while the link is lost, but never for an event it hasn't checked", () => {
+it("gives what is about to start its card at once, and its countdown and Join only once it was checked", () => {
   const now = Date.now()
   const event = { ...review, id: "soon", title: "Standup", start: now + 5 * 60_000, end: now + 20 * 60_000 }
   const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  client.state = { ...client.state, stale: {}, errors: {} }
   const el = document.createElement("div"), root = createRoot(el)
   const draw = (ready: boolean, start = event.start) => act(() => root.render(<RemyProvider client={client}><NextEvent key="day" next={{ now, ready, event: { ...event, start }, color: "#507EEC", left: [], sources: [work], holdIssue: undefined }} /></RemyProvider>))
-  const card = () => /in \d+ min/.test(el.textContent!)
+  const card = () => {
+    const join = [...el.querySelectorAll("button")].find((b) => b.textContent!.includes("Join"))
+    return join && (join.closest("[inert]") ? "waiting" : "checked")
+  }
   draw(false)
-  expect(card()).toBe(false)
+  expect(card()).toBe("waiting")
+  expect(el.textContent).toMatch(/^Next·/)
+  const drawn = el.querySelector("[aria-label^='Standup']")
   draw(true)
-  expect(card()).toBe(true)
+  expect(card()).toBe("checked")
+  expect(el.textContent).not.toMatch(/^Next·/)
+  expect(el.querySelector("[aria-label^='Standup']")).toBe(drawn)
   draw(false)
-  expect(card()).toBe(true)
+  expect(card()).toBe("checked")
   draw(false, event.start + 60_000)
-  expect(el.querySelector("[aria-label^='Next: Standup']")).not.toBeNull()
+  expect(card()).toBe("waiting")
   act(() => root.unmount())
   client.dispose()
 })
