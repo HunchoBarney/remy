@@ -144,6 +144,24 @@ it("keeps an unsent issue in the project he typed it in, until he sends it or pr
   expect(document.querySelector('input[aria-label="New issue"]')).toBeNull()
 })
 
+it("keeps a reminder he hadn't saved, apart from the to-do's due date", async () => {
+  const source = new MockWork("empty")
+  const { id } = await source.run({ type: "issue.create", title: "Call mom", patch: { assignee: "me" } }) as { id: string }
+  const todos = (route: Route) => <Issues route={route} container={null} todos />
+  const card = (route: Route) => route.go({ area: "home", page: "todos", id })
+  const page = await open(todos, card, source)
+  await page.press("Remind me")
+  await page.type("Reminder date", "2100-03-09")
+  await page.type("Reminder time", "17:00")
+  const next = await open(todos, card, source)
+  expect([next.field("Reminder date")!.value, next.field("Reminder time")!.value, next.field("Due date")]).toEqual(["2100-03-09", "17:00", null])
+  expect(source.read().issues.find((i) => i.id === id)!.remind_at).toBeUndefined()
+  await next.press("Save")
+  expect(source.read().issues.find((i) => i.id === id)!.remind_at).toBe(new Date(2100, 2, 9, 17).getTime())
+  const last = await open(todos, card, source)
+  expect(last.field("Reminder date")).toBeNull()
+})
+
 it("keeps a new project's name until he cancels it", async () => {
   const show = (route: Route) => <CodeOverview route={route} native={false} />
   const box = () => document.querySelector<HTMLInputElement>('input[aria-label="Project name"]')
