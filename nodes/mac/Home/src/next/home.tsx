@@ -137,7 +137,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const running = work.threads.filter((t) => t.state === "running")
   const todos = own.filter((t) => !rings(t))
   const { paused } = useRemyState()
-  const held = useHeld({ ...work, paused }, { asks: requests.map((r) => r.id), working: running.length, todos: todos.flatMap((t): [string, number][] => t.done || t.due === undefined ? [] : [[t.id, t.due]]) })
+  const held = useHeld({ loading: work.loading, offline: work.offline, paused }, { asks: requests.map((r) => r.id), working: running.length, todos: todos.flatMap((t): [string, number][] => t.done || t.due === undefined ? [] : [[t.id, t.due]]) })
   return (
     <Home dayRight held={held} todos={todos} reminders={<Reminders due={own.filter(rings)} />} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
       decided={requests.length + waiting}

@@ -316,7 +316,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         return window
     }
 
-    /// The page's own background (Home/index.html), so the window shows no other colour while the page loads.
+    /// The page's own background (Home/index.html), so the window doesn't change colour as the page loads. It follows the Mac: a look he picked in Remy alone comes with the page.
     static let pageBackground = NSColor(name: nil) {
         $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(srgbRed: 0x1d / 255, green: 0x1e / 255, blue: 0x22 / 255, alpha: 1)
