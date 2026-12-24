@@ -46,6 +46,11 @@ export function homeKey(): string | null {
   return typeof window.remyHomeKey === "string" && window.remyHomeKey ? window.remyHomeKey : null
 }
 
+/** The Mac sets the key before the page's first script. After that a sign-in or sign-out in the open page changes it here. */
+export function setHomeKey(key: string | null) {
+  if (typeof window !== "undefined") window.remyHomeKey = key
+}
+
 /** The saved Home for this key, minus any part too old to show or (for the calendar) saved for a different day. A copy under another key, or none, is deleted, and so are expired parts. */
 export function readSnapshot(now: number, today: number, key: string | null): Snapshot | null {
   try {

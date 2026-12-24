@@ -13,7 +13,7 @@ import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
 import type { NewerMail, ReplyBase, SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
-import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
+import { clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
@@ -513,7 +513,7 @@ export class RemyClient {
     this.set({ bots: undefined, waitingOn: undefined })
     this.key = null
     // What reads the key by itself keeps nothing more either, until the Mac says whose home it is.
-    window.remyHomeKey = null
+    setHomeKey(null)
     clearSnapshot()
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
@@ -1967,7 +1967,7 @@ export class RemyClient {
       case "snapshot.clear":
         return
       case "home.key":
-        window.remyHomeKey = message.key
+        setHomeKey(message.key)
         if (message.key === this.words.key) return
         this.words.keep(message.key)
         this.mail.again()
