@@ -1572,7 +1572,8 @@ export class RemyClient {
     const same = grid?.from === from && grid.to === to
     if (same && !refresh) return
     this.cancelReads("load-grid")
-    this.gridParts = {}
+    // Each half he has on screen stays until its new one comes, so a read that fails doesn't empty his days
+    if (!same) this.gridParts = {}
     this.gridArrived.clear()
     let shown = { calendars: grid?.calendars ?? this.state.calendar?.calendars ?? [], events: same ? grid.events : [], unseen: false }
     if (this.state.connection !== "online") {
