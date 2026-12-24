@@ -16,6 +16,12 @@ declare global {
  * rows draw: no draft, snippet, detail, notes or attendees.
  */
 export const SNAPSHOT_KEY = "remy.home.snapshot"
+/** The space the new Home's rows took, kept and cleared with the saved Home. */
+export const ROOM_KEY = "remy.home.room"
+/** The new app's bar and areas as they were last drawn, for index.html to show before any code has loaded. */
+export const FRAME_KEY = "remy.home.frame"
+/** The home whose day last had WHOOP's line, for its space; never what the line said. */
+export const WHOOP_LINE_KEY = "remy.home.whoop"
 /** Older than this, a part is too old to be worth showing even as stale. */
 export const SNAPSHOT_MAX_AGE_MS = 3 * 86_400_000
 
@@ -40,6 +46,11 @@ export function homeKey(): string | null {
   if (typeof window === "undefined") return null
   if (!isNative()) return "preview"
   return typeof window.remyHomeKey === "string" && window.remyHomeKey ? window.remyHomeKey : null
+}
+
+/** The Mac sets the key before the page's first script. After that a sign-in or sign-out in the open page changes it here. */
+export function setHomeKey(key: string | null) {
+  if (typeof window !== "undefined") window.remyHomeKey = key
 }
 
 /** The saved Home for this key, minus any part too old to show or (for the calendar) saved for a different day. A copy under another key, or none, is deleted, and so are expired parts. */
@@ -71,8 +82,8 @@ export function readSnapshot(now: number, today: number, key: string | null): Sn
   }
 }
 
-const feedRow = ({ id, connection_key, app, kind, from, title, at, due_at, end_at, all_day, clash, rank, chip, bundle, reply_expected }: FeedItem): FeedItem =>
-  ({ id, connection_key, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, end_at, all_day, clash, rank, chip, bundle, reply_expected })
+const feedRow = ({ id, connection_key, app, kind, from, title, at, due_at, end_at, all_day, clash, rank, chip, bundle, reply_expected, ask, snippet, draft, under }: FeedItem): FeedItem =>
+  ({ id, connection_key, under: Boolean(under || ask || snippet || draft?.trim()) || undefined, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, end_at, all_day, clash, rank, chip, bundle, reply_expected })
 const mailRow = ({ mail_kind, matters, unread, answered, can_reply, ...row }: MailRow): MailRow => ({ ...feedRow(row), mail_kind, matters, unread, answered, can_reply })
 const suggestionRow = ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions, items, source }: Suggestion): Suggestion =>
   ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at, connection_key }) => ({ app, title, why: "", due_at, connection_key })),
@@ -96,7 +107,7 @@ export function writeSnapshot(snapshot: Snapshot) {
 }
 
 export function clearSnapshot() {
-  try { localStorage.removeItem(SNAPSHOT_KEY) } catch {}
+  try { localStorage.removeItem(SNAPSHOT_KEY); localStorage.removeItem(ROOM_KEY); localStorage.removeItem(FRAME_KEY); localStorage.removeItem(WHOOP_LINE_KEY) } catch {}
 }
 
 /** The parts this message brings fresh from the brain: a whole list, not a partial push or the Mac's half alone. */

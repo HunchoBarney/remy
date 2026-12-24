@@ -32,7 +32,7 @@ import { useClient, useRemyState } from "@/state"
 import { viewRoom } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { codeClient } from "@/bridge/code"
-import { acknowledgeNativeView } from "@/bridge/native"
+import { acknowledgeNativeView, keptNavigation } from "@/bridge/native"
 import type { Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 import { MAIL_CAPABILITY, MAIL_EVENT } from "@/lib/mail"
@@ -270,6 +270,7 @@ export function Shell({ native }: { native: boolean }) {
   const sidebarButton = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const viewSlot = useRef<HTMLDivElement>(null)
+  const listened = useRef(false)
   const slot = useCallback((el: HTMLDivElement | null) => { viewSlot.current = el; return viewRoom(el) }, [])
   const holdFocus = () => {
     if (!heading.current) return
@@ -313,6 +314,10 @@ export function Shell({ native }: { native: boolean }) {
       else return
       if (detail.view === "home" && typeof detail.offer === "string") openDetail({ kind: "suggestion", id: detail.offer })
       setNativeViewRevision(detail.revision)
+    }
+    if (!listened.current) {
+      listened.current = true
+      navigate(new CustomEvent("remy:navigate", { detail: keptNavigation() }))
     }
     window.addEventListener("remy:navigate", navigate)
     return () => window.removeEventListener("remy:navigate", navigate)
