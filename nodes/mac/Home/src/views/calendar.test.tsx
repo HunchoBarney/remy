@@ -232,6 +232,25 @@ it("words a next event after midnight as Tomorrow", () => {
   client.dispose()
 })
 
+it("keeps the card of what is about to start while the link is lost, but never for an event it hasn't checked", () => {
+  const now = Date.now()
+  const event = { ...review, id: "soon", title: "Standup", start: now + 5 * 60_000, end: now + 20 * 60_000 }
+  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  const el = document.createElement("div"), root = createRoot(el)
+  const draw = (ready: boolean, start = event.start) => act(() => root.render(<RemyProvider client={client}><NextEvent key="day" next={{ now, ready, event: { ...event, start }, color: "#507EEC", left: [], sources: [work], holdIssue: undefined }} /></RemyProvider>))
+  const card = () => /in \d+ min/.test(el.textContent!)
+  draw(false)
+  expect(card()).toBe(false)
+  draw(true)
+  expect(card()).toBe(true)
+  draw(false)
+  expect(card()).toBe(true)
+  draw(false, event.start + 60_000)
+  expect(el.querySelector("[aria-label^='Next: Standup']")).not.toBeNull()
+  act(() => root.unmount())
+  client.dispose()
+})
+
 it("does not write when the selected calendar changed before the click was handled", () => {
   const { button, creates, client, reads, push } = open([])
   const hold = button("Hold")!

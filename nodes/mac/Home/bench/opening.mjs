@@ -8,6 +8,7 @@
 //
 // Scenarios: "first" has nothing saved but that this home has the new app; "reopen" opens again with what the last open
 // left in storage; "-slow" has a Brain that takes 0.6 to 1.8 seconds for each answer; "-offline" can't reach it.
+// "drop" loses the link once Home has settled, and measures only from then until after Home has said so.
 //
 // bare: until the page's own background is up. frame: until the areas are on the left. content: until Home shows a row
 // of his. settled: the last time any part of Home moved, grew or came. moved: how often a part already on screen went
@@ -32,6 +33,7 @@ const scenarios = {
   "first": { ...fast }, "reopen": { ...fast, again: true },
   "first-slow": { ...slow }, "reopen-slow": { ...slow, again: true },
   "reopen-offline": { ...fast, again: true, offline: true },
+  "drop": { ...fast, again: true, drop: true },
 }
 const only = opt("only")?.split(",") ?? Object.keys(scenarios)
 
@@ -110,6 +112,14 @@ async function open(context, scenario, wait) {
   await page.addInitScript(init(scenario))
   await page.goto(url, { waitUntil: "commit" })
   await page.waitForTimeout(wait)
+  if (scenario.drop) {
+    await page.evaluate(() => {
+      Object.assign(window.__opening, { settled: 0, moved: 0, shift: 0, cls: 0, moves: [], came: [] })
+      window.__bench.brain.mode = "offline"
+      window.__bench.push({ type: "connection", state: "connecting", retry_at: Date.now() + 10_000 })
+    })
+    await page.waitForTimeout(6500)
+  }
   return { page, result: await page.evaluate(() => window.__opening) }
 }
 

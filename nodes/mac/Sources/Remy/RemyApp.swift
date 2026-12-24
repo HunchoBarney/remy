@@ -365,6 +365,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HandsFreeTouchStore().pruneOldFiles()
         diagnostics.start()
         wireWindow()
+        if !signOutIntent.pending, !signedOutHere, Onboarding.opensHome(signIn: Services.storedInstallToken) { home.window.present(.home) }
         home.window.show()
         restoreAccount()
     }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { Car, MapPin, Video } from "lucide-react"
@@ -99,8 +99,13 @@ export function NextUp() {
 /** With `hours`, the hours right below already say what and when, so it is named here only when there is a time to leave. */
 export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEvent>; hours?: boolean }) {
   const client = useClient()
-  const { features } = useRemyState()
-  const { event: e, now, color, ready } = next
+  const { features, stale, errors } = useRemyState()
+  const { event: e, now, color } = next
+  // What was checked since Remy opened stands while the link is lost or a refresh runs, so its card doesn't fold away and back.
+  const key = e && `${e.id} ${e.start} ${e.place ?? ""}`
+  const checked = useRef<string>(undefined)
+  useEffect(() => { if (next.ready) checked.current = key }, [next.ready, key])
+  const ready = next.ready || (key !== undefined && checked.current === key && stale.calendar === undefined && !errors["load-calendar"])
   const travel = useLeave(e, now)
   const leave = ready ? travel : undefined
   const invite = e && eventInvite(e, features)

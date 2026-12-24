@@ -35,11 +35,12 @@ function lineText(reading: WhoopReading): string[] {
 export function WhoopDay() {
   const { on, ready, status, reading, kept } = useWhoopDay()
   const { features, connection, paused } = useRemyState()
-  if (!status && kept && (!features.length || features.includes(WHOOP_FEATURE))) {
+  // The line keeps its place while it can't be read, so nothing under it moves when the link is lost.
+  if (status ? on && !ready && hasLine(status) : kept && (!features.length || features.includes(WHOOP_FEATURE))) {
     const why = paused ? "WHOOP can't load while Remy is paused" : connection === "offline" ? "WHOOP can't load while offline" : reading && "Couldn't load WHOOP"
     return <div className="day-whoop text-muted-foreground" role="status" aria-label={why ? undefined : "Loading WHOOP"}>{why || <Skeleton className="h-3 w-44" />}</div>
   }
-  if (!on || !ready || !status || !hasLine(status)) return null
+  if (!on || !status || !hasLine(status)) return null
   const parts = status.state === "expired" ? ["WHOOP signed out"] : reading && lineText(reading)
   if (!parts) return <div className="day-whoop" role="status" aria-label="Loading WHOOP"><Skeleton className="h-3 w-44" /></div>
   const named = parts.some((part) => part.includes("WHOOP"))

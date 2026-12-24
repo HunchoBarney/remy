@@ -643,6 +643,12 @@ final class Onboarding {
                     emailConnected: defaults.bool(forKey: emailConnectedKey))
     }
 
+    /// Whether Home opens before the brain has said whose Mac this is, as it does with the brain out of reach: he has
+    /// finished setting Remy up, and this Mac still holds its sign-in.
+    static func opensHome(signIn: String?, defaults: UserDefaults = .standard) -> Bool {
+        signIn != nil && defaults.bool(forKey: doneKey)
+    }
+
     func embed(_ steps: [Step], start: @escaping () -> Void, completed: @escaping () -> Void) {
         appOnly = true
         self.steps = steps

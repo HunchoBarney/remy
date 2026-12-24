@@ -5,7 +5,6 @@ import { toast } from "sonner"
 import { FaceOnce } from "@/components/remy-mark"
 import { ConnectionProgress } from "@/components/connection-progress"
 import { LiveCalls } from "@/components/live-calls"
-import { OfflineNotice } from "@/components/connection-notice"
 import { DetailHost } from "@/components/details"
 import { FeedbackDialog } from "@/components/feedback"
 import { HomeDither } from "@/components/home-dither"
@@ -281,7 +280,6 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         <motion.div style={{ x: titleX, marginLeft: 4 + (sideOpen && !narrow ? TITLE : 0) }} data-title className="pointer-events-none min-w-0 flex-1"><Title route={route} /></motion.div>
         <Bar route={route} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
       </header>
-      <OfflineNotice />
       <ConnectionProgress />
       {!showsCalls(place) && <LiveCalls view={place.page ?? place.area} />}
       <div className="flex min-h-0 flex-1">

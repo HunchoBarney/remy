@@ -17,4 +17,16 @@ import Testing
         }
         #expect(drawn == String(hex))
     }
+
+    /// Home opens before the sign-in check is back, which then says Home again.
+    @Test func theOpenHomeIsKeptWhenHomeIsPresentedAgain() throws {
+        let window = HomeWindow(appOnly: true)
+        window.present(.home)
+        window.showHidden()
+        let page = try #require(window.webView)
+        window.present(.home)
+        #expect(window.webView === page)
+        window.present(.waiting("Signing out"))
+        #expect(window.webView == nil)
+    }
 }
