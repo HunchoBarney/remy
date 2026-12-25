@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react"
+import { act, Activity } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
@@ -42,7 +42,8 @@ function start() {
 function show(client: RemyClient, keeps = true) {
   const container = document.body.appendChild(document.createElement("div"))
   const root = createRoot(container)
-  act(() => root.render(<RemyProvider client={client}><ContactsView keeps={keeps} /></RemyProvider>))
+  const draw = (mode: "visible" | "hidden") => act(() => root.render(<RemyProvider client={client}><Activity mode={mode}><ContactsView keeps={keeps} /></Activity></RemyProvider>))
+  draw("visible")
   cleanup.push(() => { act(() => root.unmount()); container.remove() })
   const rows = () => [...container.querySelectorAll("[data-index]")].map(row => row.textContent!)
   const page = () => container.querySelector<HTMLElement>("[aria-label='Contact details']")!
@@ -53,7 +54,7 @@ function show(client: RemyClient, keeps = true) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, words)
     field.dispatchEvent(new Event("input", { bubbles: true }))
   })
-  return { container, rows, page, button, click, find }
+  return { container, rows, page, button, click, find, draw }
 }
 const off = (button?: HTMLButtonElement) => button!.disabled || Boolean(button!.closest("fieldset")?.disabled)
 
@@ -99,9 +100,9 @@ it("opens with saved names and addresses to look at and search, and nothing to p
   expect(JSON.stringify(sent)).not.toMatch(/ana@|cleo@|dev@/)
 })
 
-it("fills rows in where they are, keeps who he is reading, and takes headings when he changes group", () => {
+it("fills rows in where they are, keeps who he is reading, and takes headings once he has been elsewhere", () => {
   const home = start()
-  const { container, rows, page, button, click } = show(home.client)
+  const { container, rows, page, button, click, draw } = show(home.client)
   click("Dev Shah")
   const [cleo, dev] = container.querySelectorAll("[data-index]")
   home.online()
@@ -120,8 +121,8 @@ it("fills rows in where they are, keeps who he is reading, and takes headings wh
   expect(rows().map(row => row.slice(2, 5))).toEqual(["Eve", "Cle", "Dev"])
   expect(container.querySelector("[role=listbox] h3")).toBeNull()
   expect(page().querySelector("h2")?.textContent).toBe("Dev Shah")
-  act(() => [...container.querySelectorAll("button")].find(one => one.textContent === "All3" || one.textContent === "All4")!.click())
-  act(() => [...container.querySelectorAll("button")].find(one => one.textContent === "Recent3")!.click())
+  draw("hidden")
+  draw("visible")
   expect([...container.querySelectorAll("[role=listbox] h3")].map(head => head.textContent)).toContain("Today")
 })
 

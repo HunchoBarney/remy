@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react"
+import { useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react"
 import { BookUser, Plus, RotateCw, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { NewButton } from "@/components/new-button"
@@ -142,7 +142,8 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
 
   // Headings would push down the rows he is looking at, so they wait until he looks at something else.
   const [flat, setFlat] = useState(!settled)
-  useLayoutEffect(() => { if (settled) setFlat(false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const headed = useEffectEvent(() => { if (settled) setFlat(false) })
+  useLayoutEffect(() => headed(), [])
 
   const pinned = useMemo(() => {
     const set = new Set(marks)
