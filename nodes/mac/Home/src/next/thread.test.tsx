@@ -12,7 +12,7 @@ import { entries } from "@/work/from-core"
 import type { Entry } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Route } from "./route"
-import { ThreadView } from "./thread"
+import { ThreadView, Working } from "./thread"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
@@ -159,4 +159,18 @@ it("stays at the step he opened when a second line in the box makes it shorter",
   lines = 1400
   await resize(480)
   expect(log.scrollTop).toBe(300)
+})
+
+it("counts no seconds while Remy thinks, only while it does something", async () => {
+  vi.useFakeTimers({ now: AT })
+  const store = new WorkStore(new MockWork("live")), el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  const says = async (step?: string) => {
+    const thread = { ...store.read().threads[0], state: "running" as const, step, started_at: AT - 4_000 }
+    await act(async () => root!.render(<MotionConfig reducedMotion="always"><WorkProvider store={store}><Working thread={thread} lead={false} /></WorkProvider></MotionConfig>))
+    return el.textContent
+  }
+  expect(await says()).toBe("Thinking")
+  expect(await says("Thinking")).toBe("Thinking")
+  expect(await says("Reading your calendar")).toBe("Reading your calendar4s")
 })

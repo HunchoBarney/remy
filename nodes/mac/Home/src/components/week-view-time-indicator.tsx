@@ -111,7 +111,7 @@ export function WeekViewTimeIndicator({
           className="flex flex-shrink-0 items-center justify-end pr-1"
           style={{ width: TIME_AXIS_WIDTH }}
         >
-          <span className="bg-primary text-primary-foreground rounded-xs px-1 py-0.5 text-xxs font-medium">
+          <span className="bg-primary text-primary-foreground rounded-xs px-1 py-0.5 text-small font-medium">
             {formattedTime}
           </span>
         </div>

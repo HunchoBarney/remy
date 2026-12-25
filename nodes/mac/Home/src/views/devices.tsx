@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, SkipBack, SkipForw
 import { Slider } from "radix-ui"
 import { QRCodeSVG } from "qrcode.react"
 import { Button } from "@/components/ui/button"
+import { NewButton } from "@/components/new-button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppLogo } from "@/components/app-logo"
 import { StuckRunActions } from "@/components/cards"
@@ -29,7 +30,7 @@ const logo = (app: string) => (logos[app] ? "https://logos.composio.dev/api/" + 
 const linkErrors: Record<DeviceLinkError, string> = {
   rate_limited: "Too many codes for now. Try again in a few minutes.",
   no_account: "Sign in first, then add your devices.",
-  unavailable: "Codes aren't available right now. Try again later.",
+  unavailable: "Couldn’t get a code.",
 }
 
 /** One entry in the list: the TV is the Mac's paired TV from settings, a computer that only does work brings its own detail, and the rest are installs. */
@@ -306,6 +307,9 @@ function LinkCode() {
     const renew = setTimeout(() => client.linkDevice(), Math.max(deviceCode.expires_at - clock() - 15_000, 5_000))
     return () => clearTimeout(renew)
   }, [deviceCode, client])
+  const refused = deviceCode && "error" in deviceCode ? deviceCode.error : undefined
+  const failed = refused ? linkErrors[refused] : errors["device-link"]
+  const retry = connection === "online" && (!refused || refused === "unavailable")
   return (
     <Group title="Code">
       <div className="flex flex-col items-start gap-4 px-3.5 py-3 @[400px]/detail:flex-row">
@@ -318,7 +322,7 @@ function LinkCode() {
               <p className="text-[11px] text-muted-foreground">Good for 10 minutes.</p>
             </div>
           </>
-        ) : <div className="flex-1 py-1 text-[12.5px] text-muted-foreground" role="status">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : errors["device-link"] ?? <Skeleton className="h-4 w-40" />}</div>}
+        ) : <div className="flex-1 py-1 text-[12.5px] text-muted-foreground" role="status">{!failed ? <Skeleton className="h-4 w-40" /> : <span className="flex min-h-6 items-center gap-2">{failed}{retry && <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.linkDevice()}>Try again</Button>}</span>}</div>}
       </div>
     </Group>
   )
@@ -364,17 +368,13 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   return (
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
+        {links && <NewButton label="Add a device" className="mb-3" disabled={adding || connection !== "online"} aria-pressed={adding} onClick={() => setAdding(true)} />}
         <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline || !seen || listError ? "" : onlineWords(seen, coders)}</p>
         <nav aria-label="Your devices" className="-m-1 min-h-0 flex-1 p-1 space-y-0.5 overflow-y-auto">
           {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
           {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
           {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => show(e.id)} />)}
         </nav>
-        {canAdd && (
-          <button onClick={() => setAdding(true)} disabled={adding} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
-            <Plus className="size-4" /> Add a device
-          </button>
-        )}
       </aside>
       <div className="@container/detail min-h-0 overflow-y-auto px-5 pt-1 pb-12 group-data-[room~=760]/view:px-8">
         <div className="mx-auto max-w-[620px]">

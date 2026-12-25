@@ -51,7 +51,6 @@
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --default-transition-duration: 120ms;
   --default-transition-timing-function: var(--ease-out-strong);
-  --text-xxs: 0.625rem;
   --text-xs: 11px;
   --text-xs--line-height: 14px;
   --text-sm: 12px;

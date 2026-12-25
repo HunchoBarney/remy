@@ -1,9 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react"
-import { ChevronLeft, List, Network, Search, SquarePen, Trash2 } from "lucide-react"
+import { ChevronLeft, List, Network, Search, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { NewButton } from "@/components/new-button"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { matchingNotes, noteText, noteTitle, useNotebook, type Note } from "@/bridge/notes"
+import { useAskedNew } from "@/lib/ask-new"
 import { useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { Memory } from "./memory"
@@ -71,6 +73,7 @@ function Workspace({ target, openCode }: Props) {
     if (!text && current && !current.title && !current.body && !current.links.length) return openNote(current.id)
     openNote(book.create(text))
   }
+  useAskedNew(status !== "initial" && status !== "loading" && "note", create)
   return (
     <Tabs data-memory-canvas={tab === "memory" && graph ? "" : undefined} className={cn("h-full min-h-0 gap-3 px-5 pb-3", tab === "memory" && graph && "gap-0 px-0 pb-0")} value={tab} onValueChange={setTab}>
       <div className={cn("flex flex-wrap items-center gap-2", tab === "memory" && graph && "px-5 pb-2")}>
@@ -82,7 +85,7 @@ function Workspace({ target, openCode }: Props) {
           <Button size="xs" variant={graph ? "secondary" : "ghost"} aria-pressed={graph} onClick={() => { setFocus(undefined); setGraph(true) }}><Network />Graph</Button>
           <Button size="xs" variant={!graph ? "secondary" : "ghost"} aria-pressed={!graph} onClick={() => showFacts()}><List />Facts</Button>
         </div>}
-        <Button size="sm" className="ml-auto rounded-full px-3" disabled={status !== "ready"} onClick={() => create()}><SquarePen />New note</Button>
+        {(tab === "memory" || (expanded && note)) && <NewButton small label="New note" className={cn("ml-auto", tab === "notes" && "group-data-[room~=610]/view:hidden")} disabled={status !== "ready"} onClick={() => create()} />}
       </div>
       <TabsContent value="memory" className="relative min-h-0 overflow-auto">
         {graph ? <Suspense fallback={<p>Loading…</p>}>
@@ -94,6 +97,7 @@ function Workspace({ target, openCode }: Props) {
           Couldn’t open notes. <Button size="sm" onClick={() => void book.load()}>Retry</Button>
         </div> : status !== "ready" ? <p>Loading…</p> : <>
           <div className={cn("flex w-full min-w-0 flex-col group-data-[room~=610]/view:w-[27%]", expanded && note && "group-not-data-[room~=610]/view:hidden")}>
+            <NewButton label="New note" className="mb-2" onClick={() => create()} />
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input type="search" placeholder="Search notes" aria-label="Search notes" value={query} onChange={e => { select(undefined); setQuery(e.target.value) }} className="h-8 bg-background/75 pl-8 text-[13px]" />
