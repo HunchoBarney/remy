@@ -10,7 +10,7 @@ import { showMailFolders, useMailFolders } from "@/lib/mail-folders"
 import { FOLDERS, labelColor, leaf, SORTED } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
-import { change, dragging, moveTo, toInbox } from "./actions"
+import { change, dragging, moveTo, toInbox, toList } from "./actions"
 import { ASIDES, useAsides } from "./asides"
 import { useDesk, useMail } from "./use-mail"
 
@@ -23,11 +23,12 @@ function Place({ icon, label, count, more, active, onOpen, onDrop, takes, depth 
   icon: ReactNode; label: string; count?: number; /** Whether there may be more than `count`. */ more?: boolean; active: boolean; onOpen: () => void; onDrop?: (rows: MailRow[]) => void; takes?: (row: MailRow) => boolean; depth?: number; lead?: ReactNode; title?: string; total?: boolean; quiet?: boolean; broken?: boolean
 }) {
   const carried = useSyncExternalStore(dragging.subscribe, dragging.get, dragging.get)
+  const desk = useDesk()
   const [over, setOver] = useState(false)
   const able = onDrop !== undefined && carried.length > 0 && (!takes || carried.every(takes))
   return (
     <div className="relative">
-      <button type="button" onClick={onOpen} aria-current={active ? "page" : undefined} title={title ?? label} aria-label={count ? `${label}, ${count}${more ? " or more" : ""}${total ? "" : " unread"}` : label}
+      <button type="button" onClick={() => { onOpen(); if (active) toList(desk) }} aria-current={active ? "page" : undefined} title={title ?? label} aria-label={count ? `${label}, ${count}${more ? " or more" : ""}${total ? "" : " unread"}` : label}
         onDragOver={(e) => { if (able) { e.preventDefault(); setOver(true) } }} onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); setOver(false); if (able) onDrop(carried); dragging.set([]) }}
         className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",

@@ -8,6 +8,7 @@ import { withMailDesk } from "@/bridge/mock-mail-desk"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { toInbox } from "@/components/mail/actions"
+import { setMailRoom } from "@/lib/mail-folders"
 import { RemyProvider } from "@/state"
 import { MailPage } from "@/views/mail"
 import "@/components/mail/writer-card"
@@ -295,18 +296,26 @@ test("R under an email that opened by itself goes on with the reply he had begun
   expect(desk.snapshot().open).toMatchObject({ id: row.id })
 }, 20_000)
 
-test("with less room the email that opened by itself stays in sight, still unread, and / is the way to search", async () => {
+/** Mail with an email open by itself, in a page whose width the test sets. */
+async function resized(run: (mail: Awaited<ReturnType<typeof opened>>, narrow: () => Promise<void>) => Promise<void>) {
   let width = 1200
   const measured = new Set<() => void>()
   const Real = globalThis.ResizeObserver
   globalThis.ResizeObserver = class { constructor(private run: () => void) {} observe() { measured.add(this.run) } unobserve() {} disconnect() { measured.delete(this.run) } } as never
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width })
   try {
-    const { desk, row, changes } = await opened()
-    width = 600
-    await act(async () => measured.forEach((run) => run()))
-    expect(page.querySelector("[data-mail-list]")).toBeNull()
-    await pass(500)
+    await run(await opened(), async () => {
+      width = 600
+      await act(async () => measured.forEach((run) => run()))
+      expect(page.querySelector("[data-mail-list]")).toBeNull()
+      await pass(500)
+    })
+  } finally { globalThis.ResizeObserver = Real }
+}
+
+test("with less room the email that opened by itself stays in sight, still unread, and / is the way to search", async () => {
+  await resized(async ({ desk, row, changes }, narrow) => {
+    await narrow()
     expect(page.querySelector("[data-mail-reader]")).toBeTruthy()
     expect(desk.snapshot().open).toMatchObject({ id: row.id, auto: true })
     await key("/")
@@ -315,7 +324,51 @@ test("with less room the email that opened by itself stays in sight, still unrea
     for (const name of "sale") await key(name)
     await pass(300)
     expect(changes()).toEqual([])
-  } finally { globalThis.ResizeObserver = Real }
+  })
+}, 20_000)
+
+test("with less room, what he had picked in the list isn't what a key takes away once the list is out of sight", async () => {
+  await resized(async ({ desk, row, changes }, narrow) => {
+    const { rows } = desk.snapshot().list
+    const at = rows.indexOf(row)
+    act(() => desk.select(rows.slice(at + 1, at + 3).map((one) => `${one.account}:${one.id}`)))
+    await narrow()
+    await key("#")
+    await pass(300)
+    expect(changes().filter(([, change]) => change === "trash")).toEqual([[row.id, "trash"]])
+  })
+}, 20_000)
+
+test("with less room, pressing the folder he is in brings its list back", async () => {
+  await resized(async ({ desk, changes }, narrow) => {
+    const inbox = () => [...page.querySelectorAll<HTMLElement>("button[aria-current=page]")].find((one) => one.title === "Inbox")!
+    act(() => inbox().click())
+    expect(desk.snapshot().open).toBeTruthy()
+    await narrow()
+    act(() => setMailRoom(true))
+    act(() => inbox().click())
+    expect(desk.snapshot().open).toBeUndefined()
+    expect(page.querySelector("[data-mail-list]")).toBeTruthy()
+    expect(changes()).toEqual([])
+  })
+}, 20_000)
+
+test("/ with emails picked leaves the open one where it is", async () => {
+  const { desk, row } = await opened()
+  await key("x")
+  await key("/")
+  expect(desk.snapshot().open).toMatchObject({ id: row.id })
+}, 20_000)
+
+test("an email that opens by itself starts at its top, so going back to where he was can't count as reading it", async () => {
+  const { desk, row, changes } = await opened()
+  act(() => desk.go(undefined))
+  desk.scroll.set(`read:${row.account}:${row.id}`, 400)
+  act(() => desk.go(row, undefined, true))
+  await pass(500)
+  expect(page.querySelector("[data-mail-scroll]")!.scrollTop).toBe(0)
+  expect(desk.snapshot().open).toMatchObject({ id: row.id, auto: true })
+  expect(changes()).toEqual([])
 }, 20_000)
 
 test("beside a list that isn't Gmail's own, archiving opens nothing he can't see there, and no key acts on one", async () => {
@@ -345,7 +398,6 @@ test("pictures he let one sender show stay blocked in an email that opened by it
   act(() => desk.go(row, undefined, true))
   await see(() => expect(frame()).toContain("Hello"))
   expect(frame()).not.toContain("https://img.example.net")
-  act(() => desk.go(undefined))
   act(() => desk.go(row))
   await see(() => expect(frame()).toContain("https://img.example.net"))
 }, 20_000)

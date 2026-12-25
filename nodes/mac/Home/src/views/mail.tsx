@@ -4,7 +4,7 @@ import { ConversationList } from "@/components/mail/list"
 import { KeysCard } from "@/components/mail/keys-card"
 import { LabelCard } from "@/components/mail/label-card"
 import { Overview } from "@/components/mail/overview"
-import { change, pick, putAway, star, step, targets, undo, unread } from "@/components/mail/actions"
+import { change, pick, putAway, star, step, targets, toList, undo, unread } from "@/components/mail/actions"
 import { useDesk, useMail } from "@/components/mail/use-mail"
 import { Button } from "@/components/ui/button"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
@@ -54,9 +54,8 @@ function answer(desk: MailDesk, thread: MailThread, kind: "reply" | "all") {
 
 /** In a narrow window the conversation has the list's place, and the search with it. */
 function search(desk: MailDesk) {
-  const field = () => document.querySelector<HTMLInputElement>("[data-mail-search]")
-  if (!field()) flushSync(() => desk.go(undefined))
-  field()?.focus()
+  flushSync(() => toList(desk))
+  document.querySelector<HTMLInputElement>("[data-mail-search]")?.focus()
 }
 
 function useKeys(desk: MailDesk, onLabel: () => void, onKeys: () => void) {
@@ -142,6 +141,9 @@ function Desk({ folders, ...handOff }: MailHandOff & { folders?: boolean }) {
     const idle = window.requestIdleCallback(load, { timeout: 1_000 })
     return () => window.cancelIdleCallback(idle)
   }, [])
+
+  // In the list's place, nothing shows what he had picked there, so no key may act on it.
+  useLayoutEffect(() => { if (!wide && open && desk.snapshot().selected.size) desk.select([]) }, [desk, wide, open])
 
   const first = useMail((_, desk) => { const opens = desk.opens(); return opens && (opens.row ? mailKey(opens.row) : "") })
   useEffect(() => {

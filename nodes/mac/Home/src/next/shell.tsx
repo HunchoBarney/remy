@@ -30,7 +30,7 @@ import type { RemyClient } from "@/bridge/client"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
-import type { About, Work } from "@/work/model"
+import type { Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { Alerts } from "./alerts"
 import { Bots, BotsSide, newBot } from "./bots"
@@ -41,7 +41,7 @@ import { GoalSide } from "./code/goal/side"
 import { IssueCard } from "./code/issue-card"
 import { Origin } from "./code/origin"
 import { carry, focusAsk } from "./ask"
-import { Dock, latestChat, onScreen } from "./dock"
+import { Dock, latestChat, onScreen, type OpenMail, useAsked } from "./dock"
 import { codeClient } from "@/bridge/code"
 import { newContact } from "./contact-edit"
 import { useGiving } from "./hand"
@@ -63,9 +63,6 @@ const People = retryableLazy<{ route: Route; container?: HTMLElement | null }>((
 const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes" | "memory"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
 const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
-
-/** `auto`: it opened by itself. */
-type OpenMail = Omit<About, "kind"> & { auto?: boolean }
 
 /** What the mail area brings: its sidebar, its view, what it has open, and how many wait for him. Until it is on, the area is today's Inbox. */
 export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean } & MailHandOff>; useOn: () => boolean; useOpen: () => OpenMail | undefined; useWaiting: () => number }
@@ -174,11 +171,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const reduce = Boolean(useReducedMotionConfig())
   const dither = useDither()
   const mail = slot?.useOn() ? slot : undefined
-  const opened = slot?.useOpen()
-  // An email that opens by itself while he is asking about something else doesn't take his words or his chat away.
-  const [asked, setAsked] = useState(opened?.id)
-  if (!dock && asked !== opened?.id) setAsked(opened?.id)
-  const openMail = opened && !(dock && opened.auto && asked !== opened.id) ? { id: opened.id, account: opened.account, label: opened.label } : undefined
+  const openMail = useAsked(slot?.useOpen(), dock)
   const waiting = slot?.useWaiting() ?? 0
   const about = onScreen(place, work, openMail)
   const { Hand, to } = useGiving(route, about, dock, setDock)

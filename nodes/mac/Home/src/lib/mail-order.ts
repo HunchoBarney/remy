@@ -17,6 +17,11 @@ export const kinds: Record<Sorted, (row: MailRow) => boolean> = {
   promotions: (row) => ["promotion", "newsletter", "outreach"].includes(row.sort?.kind ?? ""),
 }
 
+/** How much of the inbox a part holds; `more` when older mail may add to it. */
+export interface Part { id: Sorted; count: number; more?: true }
+export const partsOf = (rows: MailRow[], needs: MailRow[], more: boolean): Part[] =>
+  (Object.keys(kinds) as Sorted[]).map((id) => id === "reply" ? { id, count: needs.length, ...(more && { more }) } : { id, count: rows.filter(kinds[id]).length }).filter((part) => part.count)
+
 /** How many of what needs him come first in the inbox. */
 const TOP = 5
 

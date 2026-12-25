@@ -9,7 +9,7 @@ import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, ma
 import { startWaits, subscribeMailFallback } from "@/lib/mail-fallback"
 import { verdicts } from "@/lib/mail-needs"
 import { base64 } from "@/lib/base64"
-import { kinds, needsOf, onTop } from "@/lib/mail-order"
+import { kinds, needsOf, onTop, type Part, partsOf } from "@/lib/mail-order"
 import { doing, said } from "@/lib/mail-words"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
@@ -30,8 +30,6 @@ export class MailError extends Error {
 
 /** What one part of Remy's sorting shows of the list it's over. */
 export type Sorted = "reply" | "matters" | "people" | "plans" | "bills" | "updates" | "promotions"
-/** How much of the inbox a part holds; `more` when older mail may add to it. */
-export interface Part { id: Sorted; count: number; more?: true }
 
 export interface MailList {
   view: MailView
@@ -726,7 +724,6 @@ export class MailDesk {
 
   /** Whether the inbox goes on past what has been read of it, so a count of it is a least. */
   private older() { return [...this.lists.get(listKey(INBOX, this.state.mailbox))?.boxes.values() ?? []].some((box) => box.next !== undefined) }
-
   private first: string[] = []
   private needsFirst(rows: MailRow[]): Pick<MailList, "rows" | "needs"> {
     const { first, needs, ...list } = onTop(rows, this.needs(rows), this.first, this.state.open && mailKey(this.state.open))
@@ -795,9 +792,8 @@ export class MailDesk {
   sorting() {
     const { revision } = this.state
     if (this.sorted?.revision !== revision) {
-      const rows = this.inbox()
-      const parts: Part[] = (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? this.needs(rows) : rows.filter(kinds[id])).length, ...(id === "reply" && this.older() && { more: true as const }) })).filter((entry) => entry.count)
-      const was = this.sorted?.parts
+      const rows = this.inbox(), was = this.sorted?.parts
+      const parts = partsOf(rows, this.needs(rows), this.older())
       this.sorted = { revision, parts: was && JSON.stringify(was) === JSON.stringify(parts) ? was : parts }
     }
     return this.sorted.parts
@@ -1385,8 +1381,7 @@ export class MailDesk {
     if (!out) return
     const compose = this.wordsOf(out)
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
-    const { thread, shown, account } = compose
-    const { open } = this.state
+    const { thread, shown, account } = compose, { open } = this.state
     const away = thread && shown && out.state === "failed" && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
     if (!away) return this.sendStuck(key, compose)
     // Someone may have written since. He sees that first, and this message waits there for his next press.

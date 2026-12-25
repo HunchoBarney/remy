@@ -314,6 +314,8 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el) return
+    // One that opens by itself starts at its top: going back to where he was scrolls it, and scrolling is reading.
+    if (desk.snapshot().open?.auto) desk.scroll.delete(spot)
     const top = desk.scroll.get(spot) ?? 0
     el.scrollTop = top
     if (!top || !loaded) return

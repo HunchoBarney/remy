@@ -32,6 +32,18 @@ export function onScreen(place: Place, work: Work, mail?: Omit<About, "kind">): 
   return undefined
 }
 
+/** `auto`: it opened by itself. */
+export type OpenMail = Omit<About, "kind"> & { auto?: boolean }
+
+/** The email Remy is asked about. One that opens by itself while the panel is there doesn't take his words or his chat away, until he turns to it. */
+export function useAsked(mail: OpenMail | undefined, panel: boolean): Omit<About, "kind"> | undefined {
+  const [asked, setAsked] = useState(mail?.id)
+  if (!panel && asked !== mail?.id) setAsked(mail?.id)
+  if (!mail || (panel && mail.auto && asked !== mail.id)) return
+  const { auto: _, ...about } = mail
+  return about
+}
+
 /** His latest chat with Remy, the one "Ask Remy" goes on with. A bot's chats stay under Bots, and a helper's are its own. */
 export const latestChat = (work: Work) => work.threads.reduce<Thread | undefined>((last, t) => (t.agent === "remy" && !t.project && !t.parent && (!last || t.at > last.at) ? t : last), undefined)
 

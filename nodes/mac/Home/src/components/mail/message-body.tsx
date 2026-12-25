@@ -7,7 +7,7 @@ import { type CleanMail, cleanMail, mailPage, mailText } from "@/lib/mail-html"
 import { splitQuote } from "@/lib/mail-text"
 import { cn } from "@/lib/utils"
 import { openMailto } from "./open-link"
-import { useDesk } from "./use-mail"
+import { useDesk, useMail } from "./use-mail"
 
 const cleaned = new WeakMap<MailMessage, Map<string, CleanMail>>()
 /** Cleaning a long newsletter takes a moment, so each message is cleaned once for each way it's shown. */
@@ -155,7 +155,10 @@ export function MessageBody({ message, account }: { message: MailMessage; accoun
   const desk = useDesk()
   const dark = useTheme().resolvedTheme === "dark"
   const sender = message.from.email.toLowerCase()
-  const [pictures, setPictures] = useState(() => desk.pictures.has(sender) && !desk.snapshot().open?.auto)
+  const auto = useMail((state) => state.open?.auto === true)
+  const [pictures, setPictures] = useState(() => desk.pictures.has(sender) && !auto)
+  // Drawing the message again under a press in it would lose that press.
+  useEffect(() => { if (!auto && desk.pictures.has(sender) && document.activeElement?.tagName !== "IFRAME") setPictures(true) }, [desk, sender, auto])
   const [blank, setBlank] = useState(false)
   const html = message.html?.trim() ? message.html : undefined
   const mail = html === undefined || blank ? undefined : clean(message, pictures, dark)
