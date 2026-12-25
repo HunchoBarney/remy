@@ -274,7 +274,8 @@ class SavedPeople {
     clearTimeout(this.expiring)
     if (this.rows.length) this.expiring = setTimeout(() => this.update(), untilOld(this.rows, now))
     const kept = new Set(this.rows.map(row => row.id))
-    if ([...before.keys()].some(id => !kept.has(id))) this.save()
+    // Someone he adds or deletes is written at once, so closing Remy right after can't lose it.
+    if ([...before.keys()].some(id => !kept.has(id)) || this.rows.some(({ id }) => isCard(id) && !before.has(id))) this.save()
     else this.saving ??= setTimeout(this.save, SAVE_MS)
   }
 

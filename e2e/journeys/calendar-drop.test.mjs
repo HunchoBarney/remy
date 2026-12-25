@@ -95,12 +95,15 @@ for (const [save, read] of [[0, 0], [1_500, 0], [5_000, 1_500]]) test(`a dropped
 })
 
 test("a read already on its way when he drops it never puts it back", async () => {
-  const was = stored(), row = google.rows.get("gym"), { list, change } = google, slow = 5_000, { pageFrames } = rig.mac, from = pageFrames.length
+  const was = stored(), row = google.rows.get("gym"), { list, change } = google, slow = 5_000
   let behind = 0, saved = Infinity
   await rig.cloud.aged(rig.account, 10 * 60_000)
   await me.reopen()
-  await until("today is read", () => pageFrames.slice(from).some(({ to, message }) => to === "page" && message.type === "calendar" && message.events?.length))
-  // Slow before Calendar opens, so its own read is the one still on its way
+  // Home's day is busy until it is read again, and nothing saved can be moved until then
+  await me.sees("Design review")
+  await me.page.locator("[aria-busy=true]").filter({ hasText: "Design review" }).waitFor({ state: "detached" })
+  // Old again and slow before Calendar opens, so Calendar has to read, and that read is the one still on its way
+  await rig.cloud.aged(rig.account, 10 * 60_000)
   rig.fault(READ, { delay: slow })
   await me.go("Calendar")
   await swim().waitFor()

@@ -288,6 +288,16 @@ it("lets go of whoever only an app can name when he disconnects one, even while 
   expect(disk()).not.toContain("cleo@")
 })
 
+it("saves someone he adds at once, so closing Remy right after can't leave them out", () => {
+  firstDay()
+  const home = open()
+  home.online()
+  home.readMac(cards)
+  vi.advanceTimersByTime(1000)
+  home.readMac([...cards, mac("n", "Abe Moss", ["abe@example.com"])])
+  expect(disk()).toContain("abe@example.com")
+})
+
 it("saves today's order for a card that also has mail", () => {
   firstDay()
   const home = open()
