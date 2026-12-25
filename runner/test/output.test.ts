@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -198,6 +198,34 @@ test("deleting a thread has the engine delete its conversation, once no run is i
   start({ engines: { scripted: engine } });
   for (const until = Date.now() + 5_000; unwanted().length && Date.now() < until;) await sleep(20);
   assert.deepEqual([asked, unwanted()], [["talk", "talk"], []]);
+});
+
+test("an engine that is slow to delete a conversation holds nothing up, and a deletion that couldn't be noted is made after a restart", async (t) => {
+  const { root, brain, start } = await setUp(t);
+  const asked: string[] = [];
+  const answers = Promise.withResolvers<void>();
+  const names = ["talk a", "talk b"];
+  const engine = { ...scripted, forget: (session: string) => { asked.push(session); return answers.promise; },
+    run: (run: Parameters<typeof scripted.run>[0]) => { run.saveSession(names.shift()!); return scripted.run(run); } };
+  const first = start({ engines: { scripted: engine } });
+  for (const id of ["a", "b"]) {
+    await brain.command("run.start", spec(id, [{ print: ["printed"] }]));
+    await brain.ended(id);
+  }
+  assert.equal((await brain.command("run.close", { runId: "a", place: true })).closed, true);
+  assert.deepEqual(asked, ["talk a"]);
+  answers.resolve();
+  const list = join(root, "runner", "unwanted.json");
+  for (const until = Date.now() + 5_000; readFileSync(list, "utf8") !== "[]" && Date.now() < until;) await sleep(20);
+  rmSync(list);
+  mkdirSync(list);
+  await assert.rejects(brain.command("run.close", { runId: "b", place: true }));
+  assert.deepEqual(asked, ["talk a"]);
+  await first.close();
+  rmSync(list, { recursive: true });
+  start({ engines: { scripted: engine } });
+  for (const until = Date.now() + 5_000; asked.length < 2 && Date.now() < until;) await sleep(20);
+  assert.deepEqual(asked, ["talk a", "talk b"]);
 });
 
 test("a command that was cut short is closed, and one from before a restart says why it is empty", async (t) => {

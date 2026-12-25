@@ -98,14 +98,16 @@ test("deleting a thread deletes Codex's own copy of what its commands printed, a
   }
   const home = join(root, "codex-home");
   const has = (text: string) => readdirSync(join(home, "sessions"), { recursive: true, withFileTypes: true }).some((entry) => entry.isFile() && readFileSync(join(entry.parentPath, entry.name), "utf8").includes(text));
+  const gone = async (text: string) => { for (const until = Date.now() + 20_000; has(text); await sleep(50)) assert.ok(Date.now() < until, `${text} is still there`); };
   assert.deepEqual([has("printed-42"), has("printed-43")], [true, true]);
   assert.deepEqual(await brain.command("run.close", { runId: "a", place: true }), { closed: true });
-  assert.deepEqual([has("printed-42"), has("printed-43")], [false, true]);
+  await gone("printed-42");
+  assert.equal(has("printed-43"), true);
   // Codex isn't running when he deletes the second.
   await first.close();
   start();
   assert.deepEqual(await brain.command("run.close", { runId: "b", place: true }), { closed: true });
-  assert.equal(has("printed-43"), false);
+  await gone("printed-43");
   assert.ok(existsSync(join(home, "auth.json")), "the sign-in stays");
 });
 

@@ -122,6 +122,8 @@ export class Runner {
       this.state(journal, "queued", { reason: "The runner restarted." });
       this.begin(journal, true);
     }
+    // A deletion that couldn't be noted before the restart.
+    for (const { ended, saved } of this.runs.values()) if (ended && saved.forgotten && saved.session) try { this.noteTalks(saved.spec); } catch { /* The next start tries again. */ }
     void this.forgetTalks().catch(() => {});
   }
 
@@ -360,7 +362,7 @@ export class Runner {
   private async clear(runId: string): Promise<{ closed: boolean; reason?: string }> {
     const { spec } = this.find(runId).saved;
     for (const run of this.sharing(spec)) run.forget();
-    await this.dropTalks(spec);
+    this.dropTalks(spec);
     if (this.busy(spec)) return { closed: false, reason: "Work is still going there." };
     if (await this.unsaved(spec)) return { closed: false, reason: "Some of its work isn't pushed, so this computer kept its copy." };
     for (const run of this.sharing(spec)) await this.discard(run.id, true);
@@ -368,7 +370,13 @@ export class Runner {
   }
 
   /** Has the engine delete the conversations of a deleted thread. While a run is still in one, its end does this. */
-  private async dropTalks(spec: RunSpec): Promise<void> {
+  private dropTalks(spec: RunSpec): void {
+    this.noteTalks(spec);
+    // Nothing waits for the engine, which can take long.
+    void this.forgetTalks().catch(() => {});
+  }
+
+  private noteTalks(spec: RunSpec): void {
     if (this.busy(spec)) return;
     const runs = this.sharing(spec).filter((run) => run.saved.forgotten && run.saved.session);
     for (const { saved: { session, spec: { engine } } } of runs) {
@@ -376,7 +384,6 @@ export class Runner {
     }
     this.saveUnwanted();
     for (const run of runs) run.update({ session: undefined });
-    await this.forgetTalks();
   }
 
   /** One that an engine can't delete now is tried again with the next, and when the runner starts. */
@@ -471,7 +478,7 @@ export class Runner {
     } else {
       this.state(live.journal, "done", outcome as { summary: string });
     }
-    if (live.journal.ended && live.journal.saved.forgotten) void this.dropTalks(live.journal.saved.spec).catch(() => {});
+    if (live.journal.ended && live.journal.saved.forgotten) try { this.dropTalks(live.journal.saved.spec); } catch { /* The next start tries again. */ }
     live.settle();
   }
 

@@ -630,11 +630,12 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     await core.wait("the helper has it", had);
     await mac.kill();
     await mac.start();
-    await later("Codex gets it", () => mac.times("One more thing.") > 0);
+    // The Codex that died with the helper may have been given them too, without having read them.
+    await later("the next Codex gets it", () => mac.begun().some((text) => text.includes("One more thing.")));
     await core.ended(mac.first(thread));
     await mac.tasks();
     await steady(() => mac.given().length, 3_000);
-    assert.equal(mac.times("One more thing."), 1);
+    assert.equal(mac.begun().filter((text) => text.includes("One more thing.")).length, 1);
     assert.equal(mac.times(LONG), 1);
     assert.equal(core.runs(thread).length, 1);
   });
