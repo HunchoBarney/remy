@@ -2,21 +2,23 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import { ChevronDown, ChevronUp, Copy } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useShown } from "@/hooks/use-awake"
 import { cn } from "@/lib/utils"
 import type { Printed, Step, Thread } from "@/work/model"
+import { whyNot } from "@/work/refused"
 import { useEntries, useStore, type WorkSource } from "@/work/store"
 import { Since } from "./bits"
 import { Follow } from "./code/goal/bits"
-import { EACH_MS, endOf, Works } from "./steps"
+import { EACH_MS, endOf, TryAgain, Works } from "./steps"
 
 /** How many answers are read before he asks for more. Each holds what dozens of commands printed, or a few long ones. */
 const PARTS = 5
 /** The most places marked at once, the newest. */
 const FOUND = 1_000
 /** `last`: it was read after the command ended. */
-type Said = { text?: string; error?: string; last?: boolean }
+type Said = { text?: string; error?: string; gone?: true; last?: boolean }
 interface Found { command: number; begin: number; n: number }
 interface Finds { looks: string; shown: Step[]; whole: string; found: Found[]; by: Map<number, Found[]> }
 const NOTHING: Finds = { looks: "", shown: [], whole: "", found: [], by: new Map() }
@@ -27,7 +29,7 @@ class Log {
   steps?: Step[]
   readonly said = new Map<string, Said>()
   /** Why what a run printed can't be read now. */
-  readonly away = new Map<string, string>()
+  readonly away = new Map<string, ReturnType<typeof whyNot>>()
   /** The runs whose output is still to read, the newest first, and where in the first of them. */
   private left?: string[]
   private below?: number
@@ -103,7 +105,7 @@ class Log {
           this.oldest = key
         }
         next = part.next
-      } catch (error) { this.away.set(run, (error as Error).message) }
+      } catch (error) { this.away.set(run, whyNot(error as Error)) }
       this.below = next
       if (next === undefined) this.left!.shift()
     }
@@ -120,7 +122,7 @@ class Log {
     await Promise.all(due.map(async ({ id, going }) => {
       const key = id!.run + ":" + id!.step, was = this.said.get(key)?.text
       this.asked.set(key, now)
-      const said: Said = await this.source.output!(id!).then((text) => ({ text }), (error: Error) => ({ text: was, error: error.message }))
+      const said: Said = await this.source.output!(id!).then((text) => ({ text }), (error: Error) => ({ text: was, ...whyNot(error) }))
       this.said.set(key, { ...said, last: going === undefined })
     }))
     if (due.length && !this.gone) this.tell()
@@ -150,7 +152,7 @@ const Ran = memo(function Ran({ step, said, note, again, found = [], wide, at }:
     <div className="[content-visibility:auto] [contain-intrinsic-size:auto_60px]">
       <pre className="font-mono text-small leading-[18px] whitespace-pre-wrap wrap-anywhere"><span className="font-medium">{marked(0, command)}</span><span className="text-foreground/75">{marked(command, text.length)}</span></pre>
       {step.going !== undefined && <p className="flex items-center gap-1.5 text-small text-muted-foreground"><Works />Running<Since from={step.going} /></p>}
-      {(note || step.exit || step.failed) && <p className="text-small text-muted-foreground">{[note, step.exit || step.failed ? end : undefined].filter(Boolean).join(" · ")}{again && <> <Button size="xs" variant="ghost" onClick={again}>Try again</Button></>}</p>}
+      {(note || step.exit || step.failed) && <p className="text-small text-muted-foreground">{[note, step.exit || step.failed ? end : undefined].filter(Boolean).join(" · ")}{again && <> <TryAgain onClick={again} /></>}</p>}
     </div>
   )
 })
@@ -195,24 +197,24 @@ export function Commands({ thread }: { thread: Thread }) {
   if (held < 0 && found.length) setOn(placeOf(found[now]))
   const go = (by: number) => setOn(placeOf(found[(now + by + found.length) % found.length]))
   const box = useRef<HTMLInputElement>(null)
-  if (failed) return <p className="text-body text-muted-foreground">Couldn’t load the commands. <Button size="xs" variant="ghost" onClick={reload}>Try again</Button></p>
+  if (failed) return <p className="text-body text-muted-foreground">Couldn’t load the commands. <TryAgain onClick={reload} /></p>
   if (!steps || !log.current!.ready) return <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
   if (!steps.length) return <p className="text-body text-muted-foreground">Nothing has run yet</p>
   const copies = more ? "Copy what’s loaded" : "Copy all"
-  const away = [...new Set(log.current!.away.values())]
+  const away = [...log.current!.away.values()]
   let told: string | undefined
   return (
     <section aria-label="Commands" className="flex h-full min-h-64 flex-col" onKeyDown={(e) => { if (e.key === "f" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); box.current?.select() } }}>
       <div className="mb-2 flex shrink-0 items-center gap-1">
-        <input ref={box} type="search" aria-label="Find in the commands" placeholder="Find" value={words} onChange={(e) => { setWords(e.target.value); setOn(undefined) }}
+        <Input ref={box} type="search" aria-label="Find in the commands" placeholder="Find" value={words} onChange={(e) => { setWords(e.target.value); setOn(undefined) }}
           onKeyDown={(e) => { if (e.key === "Enter" && found.length) { e.preventDefault(); go(e.shiftKey ? -1 : 1) } if (e.key === "Escape" && words) { e.stopPropagation(); setWords("") } }}
-          className="h-7 min-w-0 flex-1 rounded-lg bg-foreground/[0.05] px-2.5 text-body outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50" />
+          className="flex-1" />
         {looks && <><span role="status" className="shrink-0 px-1 text-small text-muted-foreground tabular">{found.length ? `${now + 1} of ${found.length}${found.length === FOUND ? "+" : ""}` : more ? "Not in what’s loaded" : "Not found"}</span>
           <Button size="icon-xs" variant="ghost" aria-label="Previous" title="Previous" disabled={!found.length} onClick={() => go(-1)}><ChevronUp /></Button>
           <Button size="icon-xs" variant="ghost" aria-label="Next" title="Next" disabled={!found.length} onClick={() => go(1)}><ChevronDown /></Button></>}
         <Button size="icon-xs" variant="ghost" aria-label={copies} title={copies} onClick={() => void navigator.clipboard?.writeText(whole).then(() => toast("Copied"), () => toast.error("Couldn’t copy that"))}><Copy /></Button>
       </div>
-      {away.length > 0 && <p role="status" className="mb-2 shrink-0 text-small text-muted-foreground">{away.join(" ")} <Button size="xs" variant="ghost" onClick={reload}>Try again</Button></p>}
+      {away.length > 0 && <p role="status" className="mb-2 shrink-0 text-small text-muted-foreground">{[...new Set(away.map(({ error }) => error))].join(" ")}{away.some(({ gone }) => !gone) && <> <TryAgain onClick={reload} /></>}</p>}
       <Follow label="Commands" stamp={looks ? "" : whole.length + ":" + shown.length} earlier={more ? log.current!.earlier : undefined}>
         <div className="space-y-2.5 select-text">
           {shown.map((step, i) => {
@@ -220,7 +222,7 @@ export function Commands({ thread }: { thread: Thread }) {
             // The same reason under many commands in a row is said once.
             const why = !step.more ? "What this printed wasn’t kept" : it?.error, note = why === told ? undefined : why
             told = why
-            return <Ran key={key} step={step} said={it} note={note} again={note && it?.error ? reload : undefined} found={by.get(i)} wide={looks.length} at={looks && found[now]?.command === i ? now : undefined} />
+            return <Ran key={key} step={step} said={it} note={note} again={note && it?.error && !it.gone ? reload : undefined} found={by.get(i)} wide={looks.length} at={looks && found[now]?.command === i ? now : undefined} />
           })}
         </div>
       </Follow>

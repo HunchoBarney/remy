@@ -6,16 +6,20 @@ import { useShown } from "@/hooks/use-awake"
 import { outOfView } from "@/lib/out-of-view"
 import { cn } from "@/lib/utils"
 import type { Entry, Step } from "@/work/model"
+import { whyNot } from "@/work/refused"
 import { useStore } from "@/work/store"
 import { lasted, Since } from "./bits"
 
 /** How often what a command prints is read while he looks at it. */
 export const EACH_MS = 1_000
-type Shown = { text?: string; error?: string }
+type Shown = { text?: string; error?: string; gone?: true }
 type Steps = Extract<Entry, { kind: "steps" }>
 
 /** A thin ring going round while something works. */
 export const Works = () => <svg ref={outOfView} viewBox="0 0 12 12" className="step-works size-3 text-blue" role="img" aria-label="Working" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="6" cy="6" r="4.4" opacity="0.28" /><path d="M6 1.6 A4.4 4.4 0 0 1 10.4 6" /></svg>
+
+/** For what may be there the next time. */
+export const TryAgain = ({ onClick }: { onClick: () => void }) => <Button size="xs" className="rounded-full" onClick={onClick}>Try again</Button>
 
 /** How a command ended, in words. */
 export function endOf({ going, failed, exit, ms }: Step): string | undefined {
@@ -34,9 +38,9 @@ function useOutput({ id, going }: Step): [Shown, () => void] {
   useEffect(() => {
     let gone = false, timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
-      const next: Shown = await source.output!({ run, step }).then((text) => ({ text }), (error: Error) => ({ error: error.message }))
+      const next: Shown = await source.output!({ run, step }).then((text) => ({ text }), whyNot)
       if (gone) return
-      setNow((was) => (next.error === undefined ? next : { text: was.text, error: next.error }))
+      setNow((was) => (next.error === undefined ? next : { ...next, text: was.text }))
       if (live) timer = setTimeout(() => void read(), EACH_MS)
     }
     void read()
@@ -49,14 +53,14 @@ function useOutput({ id, going }: Step): [Shown, () => void] {
 const Changed = ({ text }: { text: string }) => text.split("\n").map((line, i) => <span key={i} className={/^\+(?!\+\+)/.test(line) ? "text-event-green" : /^-(?!--)/.test(line) ? "text-event-red" : undefined}>{line + "\n"}</span>)
 
 function Output({ step }: { step: Step }) {
-  const [{ text, error }, again] = useOutput(step)
+  const [{ text, error, gone }, again] = useOutput(step)
   const box = useRef<HTMLPreElement>(null)
   const end = useRef(Boolean(step.command))
   useLayoutEffect(() => { if (end.current && box.current) box.current.scrollTop = box.current.scrollHeight }, [text])
   return <>
     {text ? <pre ref={box} tabIndex={0} aria-label={step.command ? "What it printed" : "What it did"} onScroll={({ currentTarget: b }) => { if (step.command) end.current = b.scrollHeight - b.scrollTop - b.clientHeight < 24 }} className="max-h-72 overflow-auto whitespace-pre-wrap outline-none wrap-anywhere focus-visible:ring-2 focus-visible:ring-ring/60">{step.command ? text : <Changed text={text} />}</pre>
       : text === undefined ? !error && <Skeleton className="my-1 h-3.5 w-40" /> : <p className="font-sans text-small">{step.going !== undefined ? "Nothing printed yet" : step.command ? "It printed nothing" : "Nothing more to show"}</p>}
-    {error && <p role="status" className="font-sans text-small text-pretty">{error} <Button size="xs" variant="ghost" onClick={again}>Try again</Button></p>}
+    {error && <p role="status" className="font-sans text-small text-pretty">{error}{!gone && <> <TryAgain onClick={again} /></>}</p>}
   </>
 }
 

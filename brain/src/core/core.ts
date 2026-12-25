@@ -162,8 +162,8 @@ export class Core {
       if (!run || !/^(?:e\d{1,15}|printed)$/.test(step)) return gone;
       key = step;
     }
-    const { error, ...part } = await this.runners.fetch(run, key, offset);
-    return error === undefined ? { type: "core", id, revision: this.store.revision, ...part } : { type: "error", id, code: "refused", error };
+    const { error, gone: lost, ...part } = await this.runners.fetch(run, key, offset);
+    return error === undefined ? { type: "core", id, revision: this.store.revision, ...part } : { type: "error", id, code: lost ? "not_found" : "refused", error };
   }
 
   private answer(message: Exclude<CoreInbound, { type: "core.fetch" }>, from: string): CoreAnswer {

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { MockWork } from "@/work/mock"
 import type { Entry, Printed, Step } from "@/work/model"
+import { Refused, whyNot } from "@/work/refused"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Commands } from "./commands"
 import { Steps } from "./steps"
@@ -25,7 +26,7 @@ async function show(what: "log" | "steps", steps: Step[], said: Record<string, s
   source.entries = () => lines
   source.commands = async () => steps
   const output = vi.spyOn(source, "output").mockImplementation(async ({ step }) => { const it = said[step]; if (it instanceof Error) throw it; return it })
-  const printed = vi.spyOn(source, "printed").mockImplementation(async () => ({ printed: Object.entries(said).reverse().map(([step, it]): Printed => (it instanceof Error ? { step, error: it.message } : { step, text: it })) }))
+  const printed = vi.spyOn(source, "printed").mockImplementation(async () => ({ printed: Object.entries(said).reverse().map(([step, it]): Printed => (it instanceof Error ? { step, ...whyNot(it) } : { step, text: it })) }))
   const el = document.body.appendChild(document.createElement("div")), root = createRoot(el), store = new WorkStore(source)
   const draw = () => act(async () => root.render(<WorkProvider store={store}>{what === "log" ? <Commands thread={thread} /> : <Steps open entry={{ id: "e", at: 0, kind: "steps", agent: "", label: "", items: steps }} />}</WorkProvider>))
   await draw()
@@ -126,6 +127,30 @@ it("offers to read a command again whose last read failed", async () => {
   await v.wait()
   expect(v.text()).toContain("the end")
   expect(v.text()).not.toContain("didn’t answer")
+})
+
+it("offers no second try for output that is gone for good", async () => {
+  const gone = new Refused("What this printed isn’t here any more.", "not_found")
+  const step = await show("steps", [ran("a", "npm ci", { exit: 0 })], { a: gone })
+  await step.open()
+  expect(step.text()).toContain("isn’t here any more")
+  expect(step.text()).not.toContain("Try again")
+  const log = await show("log", [ran("a", "npm ci", { exit: 0 }), ran("b", "npm test", { exit: 0 })], { a: gone, b: "ok\n" })
+  await log.wait()
+  expect(log.text()).toContain("isn’t here any more")
+  expect(log.text()).not.toContain("Try again")
+  // The same when nothing of its run can be read, unless that computer may answer the next time.
+  const run = await show("log", [ran("a", "npm ci", { exit: 0 })], { a: new Error("STUDIO-PC didn’t answer. Try again.") })
+  await run.wait()
+  run.printed.mockRejectedValue(new Refused("STUDIO-PC is offline.", "refused"))
+  await run.press("Try again")
+  await run.wait()
+  expect(run.text()).toContain("STUDIO-PC is offline.")
+  run.printed.mockRejectedValue(new Refused("That step is gone.", "not_found"))
+  await run.press("Try again")
+  await run.wait()
+  expect(run.text()).toContain("That step is gone.")
+  expect(run.text()).not.toContain("Try again")
 })
 
 it("says that it copies only what is loaded while there is more", async () => {

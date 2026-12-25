@@ -810,6 +810,10 @@ test("what a step printed is read from the computer that ran it, while it runs a
   for (const wrong of [{ run: "run_other" }, { run, step: "../e4" }, { run, step: "changes" }, { run, step: 4 }, { run: 5 }, { run, offset: 0.5 }]) assert.match((await fetch(wrong)).error!, /gone/, JSON.stringify(wrong));
   const kept = JSON.stringify(["core_objects", "core_events"].map((table) => it.core.store.sql.exec(`SELECT * FROM ${table}`).toArray()));
   assert.ok(kept.includes("npm test") && !kept.includes("PRINTED"));
+  for (const [gone, code] of [[true, "not_found"], [undefined, "refused"]] as const) {
+    it.mac.hear = (message) => message.type === "runner.fetch" ? it.mac.link!({ type: "runner.part", fetch: message.fetch, error: "No.", ...(gone && { gone }) }) : hear(message);
+    assert.deepEqual(await fetch({ run, step: "e4" }), { type: "error", id: "f", code, error: "No." });
+  }
   it.drop();
   assert.match((await it.core.fetch({ type: "core.fetch", id: "f", run, step: "e4" }) as { error: string }).error, /Studio Mac is offline/);
 });

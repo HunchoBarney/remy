@@ -1,4 +1,4 @@
-import { RunnerError } from "../../../../../runner/src/protocol.ts";
+import { RunnerError, whyNot } from "../../../../../runner/src/protocol.ts";
 import type { Journal } from "./journal.ts";
 
 type Steps = Journal["steps"];
@@ -9,7 +9,7 @@ const PRINTED_AT_ONCE = 8;
 const PRINTED_MS = 8_000;
 
 const kept = (text: string | undefined): string => {
-  if (text === undefined) throw new RunnerError("failed", "This computer doesn't have this any more.");
+  if (text === undefined) throw new RunnerError("unknown", "This computer doesn't have this any more.");
   return text;
 };
 
@@ -29,7 +29,7 @@ export const readAll = async (steps: Steps, read: Read, offset: number): Promise
   for (let at = 0; at < left.length; at += PRINTED_AT_ONCE) {
     if (next !== undefined && Date.now() > until) return { text, truncated: true, next };
     const lines = await Promise.all(left.slice(at, at + PRINTED_AT_ONCE).map(async ([seq, { id }]) => {
-      const what = await read(id).then((shown) => ({ text: kept(shown) })).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+      const what = await read(id).then((shown) => ({ text: kept(shown) })).catch(whyNot);
       return [seq, `${JSON.stringify({ step: `e${seq}`, ...what })}\n`] as const;
     }));
     for (const [seq, line] of lines) {

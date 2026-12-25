@@ -491,11 +491,12 @@ export type CoreInbound =
   | { type: "core.fetch"; id: string; result: string; offset?: number }
   /**
    * What a `full` step of `run` printed or changed, from the computer that has it: the brain keeps none of it. Without `step`,
-   * what all of its commands printed, newest first: a line of JSON (`PrintedLine`) for each.
+   * what all of its commands printed, newest first: a line of JSON (`PrintedLine`) for each. `not_found` when it is gone for
+   * good; anything else may work later.
    */
   | { type: "core.fetch"; id: string; run: string; step?: string; offset?: number };
-/** `error` says why its computer can't show that one. */
-export type PrintedLine = { step: string } & ({ text: string } | { error: string });
+/** `error` says why its computer can't show that one, and `gone` that it never will again. */
+export type PrintedLine = { step: string } & ({ text: string } | { error: string; gone?: true });
 
 export type CoreErrorCode = "invalid" | "not_found" | "conflict" | "limit" | "refused";
 
@@ -603,7 +604,7 @@ export type RunnerInbound =
   /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
   | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
   | { type: "runner.live"; run: string; step?: string; text?: string; from?: number }
-  | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string };
+  | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string; gone?: true };
 
 /** Brain → runner. */
 export type RunnerOutbound =

@@ -133,7 +133,7 @@ test("a thread keeps its newest output, and says what is gone", async (t) => {
   assert.equal((await step(brain, "a", begins.at(-1)!.seq)).length, KEPT);
 
   // In parts, newest first, each command once.
-  const seen: { step: string; text?: string; error?: string }[] = [];
+  const seen: { step: string; text?: string; error?: string; gone?: true }[] = [];
   for (let offset: number | undefined = 0; offset !== undefined;) {
     const part: { text: string; truncated: boolean; next?: number } = await brain.command("run.read", { runId: "a", what: "printed", offset });
     assert.ok(part.text.length <= 200_000);
@@ -144,6 +144,7 @@ test("a thread keeps its newest output, and says what is gone", async (t) => {
   assert.deepEqual(seen.map((line) => line.step), begins.map(({ seq }) => `e${seq}`).reverse());
   assert.equal(seen.filter((line) => line.text).length, kept[0]);
   assert.match(seen.at(-1)!.error!, /newest 8 MB/);
+  assert.equal(seen.at(-1)!.gone, true);
 });
 
 test("deleting a thread deletes what it printed, though its work or a run stays", async (t) => {

@@ -101,7 +101,7 @@ export interface Commands {
   /**
    * A `step` is the number of the event it began with: what a command printed, so far if it still runs, or what an edit
    * changed. `printed` is what all of a run's commands printed, newest first, a line of JSON for each with its `step` and
-   * its `text` or the `error` that says why it isn't here. `next` is the `offset` to go on from.
+   * its `text` or the `error` that says why it isn't here, with `gone` when it never will be again. `next` is the `offset` to go on from.
    */
   "run.read": { params: { runId: string; what: "diff" | "log" | "step" | "printed"; name?: string; step?: number; offset?: number }; result: { text: string; truncated: boolean; next?: number } };
   /**
@@ -162,6 +162,9 @@ export class RunnerError extends Error {
     this.code = code;
   }
 }
+
+/** Why what was kept can't be shown. `gone`: it won't come back, so there is no use in asking again. */
+export const whyNot = (error: unknown): { error: string; gone?: true } => ({ error: error instanceof Error ? error.message : String(error), ...(error instanceof RunnerError && error.code === "unknown" && { gone: true as const }) });
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
