@@ -101,6 +101,49 @@ it("doesn't read again days read a few minutes ago, ones he pages past, or ones 
   expect(asked()).toHaveLength(1)
 })
 
+it("starts the first week from the days Home already has, still reading the rest", () => {
+  const { client, go, answer, titles } = home()
+  go(THIS)
+  expect(titles()).toEqual(["Standup"])
+  expect(client.state.calendarGrid).toMatchObject({ loading: true, unseen: true })
+  answer([standup, event("Yesterday", at(21, 9))])
+  expect(titles()).toEqual(["Standup", "Yesterday"])
+  expect(client.state.calendarGrid).toMatchObject({ loading: false, unseen: false })
+})
+
+it("drops an event Home no longer has from the days borrowed from it, before the week itself is read", () => {
+  const { client, push, go, titles } = home()
+  go(THIS)
+  const { from, to, calendars } = client.state.calendar!
+  push({ type: "calendar", part: "brain", from, to, calendars, events: [event("Moved here", at(22, 17))] })
+  expect(titles()).toEqual(["Moved here"])
+  expect(client.state.calendarGrid).toMatchObject({ loading: true, unseen: true })
+})
+
+it("keeps the other days he has seen when today's answer comes first after he is back online", () => {
+  const { client, push, go, answer, asked, titles } = home()
+  const yesterday = event("Yesterday", at(21, 9))
+  go(THIS)
+  answer([standup, yesterday])
+  push({ type: "connection", state: "offline" })
+  go(MONTH)
+  expect(titles()).toEqual(expect.arrayContaining(["Standup", "Yesterday"]))
+  push({ type: "connection", state: "online" })
+  const { from, to, calendars } = client.state.calendar!
+  push({ type: "calendar", part: "brain", from, to, calendars, events: [event("Moved here", at(22, 17))] })
+  expect(titles()).toEqual(["Yesterday", "Moved here"])
+  expect(asked().length).toBeGreaterThan(0)
+})
+
+it("stops saying a week is loading once its read fails, until he tries again", () => {
+  const { client, push, go, asked } = home()
+  go(THIS)
+  push({ type: "error", id: asked()[0].id, error: "Timed out" })
+  expect(client.state.calendarGrid).toMatchObject({ loading: false, unseen: true })
+  act(() => client.browseCalendar(...THIS, true))
+  expect(client.state.calendarGrid).toMatchObject({ loading: true, unseen: true })
+})
+
 it("shows a week he has seen at once when he comes back to it, and draws nothing again when it hasn't changed", () => {
   const { client, go, answer, pass, titles } = home()
   go(NEXT)

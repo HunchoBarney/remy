@@ -129,9 +129,13 @@ const onHome = [...saved, "apps"] as const
 /** The same for all of the new Home at once, in the window's bar, so it takes no space from what it is about. The reason comes first, since a narrow window cuts off the end. */
 export function StaleNote() {
   const client = useClient()
-  const { connection } = useRemyState()
+  const { connection, reading, scan, apps } = useRemyState()
   const said = useSaid(onHome)
   const since = useStaleSince(saved)
+  const opening = connection === "online" ? reading.filter((slug) => scan?.state !== "running" || scan.source !== slug) : []
+  if (!said && since === null && opening.length) return (
+    <p data-live role="status" className="min-w-0 truncate text-small text-muted-foreground">Reading {opening.map((slug) => apps.find((app) => app.slug === slug)?.name ?? slug).join(", ")}</p>
+  )
   if (!said || (since === null && !said.pressed && (said.offline || said.paused || !said.failed.length))) return null
   const { offline, paused, failed, pressed, retrying, setRetrying } = said
   const names = failed.map((part) => sections[part]).join(", ")

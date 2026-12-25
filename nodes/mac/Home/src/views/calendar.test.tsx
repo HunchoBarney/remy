@@ -1041,6 +1041,23 @@ it("keeps an all-day event drawn offline to its day when he types a time in its 
 describe("deleting an event", () => {
   beforeEach(() => localStorage.clear())
   const gym = { id: "googlecalendar:gym", calendar: work.id, title: "Gym", start: at(180), end: at(181) }
+
+  it("only shows an event from the saved Home, which lacks its guests and notes, until the event itself comes", () => {
+    const { client, push, button, sent } = open([gym])
+    client.state = { ...client.state, stale: { calendar: at(1) } }
+    act(() => button("Next week")!.click())
+    const details = () => provider.details as unknown as { requestDelete: (id: string) => void; refreshing: (id: string) => boolean }
+    const [{ id }] = provider.props.events
+    expect(details().refreshing(id)).toBe(true)
+    act(() => details().requestDelete(id))
+    expect(vi.mocked(toast)).toHaveBeenLastCalledWith("Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
+    const { from, to } = client.state.calendar!
+    push({ type: "calendar", part: "brain", from, to, calendars: [work], events: [{ ...gym, notes: "Bring shoes" }] })
+    expect(provider.props.events).toMatchObject([{ title: "Gym", description: "Bring shoes" }])
+    expect(details().refreshing(id)).toBe(false)
+    expect(sent.filter((m) => /^(calendar|event)\.(delete|update|save)$/.test(m.type))).toEqual([])
+  })
+
   const outlook = { ...work, id: "outlook:mine", source: "outlook" }
   const mac = { ...work, id: "mac:home", source: "mac" }
   const undo = () => (vi.mocked(toast).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }).action.onClick()

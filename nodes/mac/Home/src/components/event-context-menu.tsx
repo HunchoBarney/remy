@@ -170,6 +170,7 @@ export function EventContextMenu({
   const eventActions = useCalendarEventActions();
   const home = React.useContext(HomeEventDetails);
   const edit = home?.edit?.(event.id);
+  const refreshing = Boolean(home?.refreshing?.(event.id));
   const deleteEvent = home?.requestDelete ?? eventActions?.deleteEvent;
   const currentColor = resolveEventColor(event, calendars);
   const calendarGroups = React.useMemo(
@@ -313,7 +314,7 @@ export function EventContextMenu({
 
       {!edit && <Separator />}
 
-      {edit && <MenuItem disabled={home?.offline(event)} onSelect={() => { onClose(); edit(); }}>
+      {edit && <MenuItem disabled={home?.offline(event) || refreshing} onSelect={() => { onClose(); edit(); }}>
         <Pencil className="size-3.5" />
         Edit
       </MenuItem>}
@@ -329,7 +330,7 @@ export function EventContextMenu({
         <Shortcut>{EVENT_ACTION_KEYS.cut.label}</Shortcut>
       </MenuItem>}
       <MenuItem
-        disabled={!eventActions}
+        disabled={!eventActions || refreshing}
         keyShortcuts={EVENT_ACTION_KEYS.copy.aria}
         onSelect={
           eventActions ? () => runAction(eventActions.copyEvent) : undefined
@@ -340,7 +341,7 @@ export function EventContextMenu({
         <Shortcut>{EVENT_ACTION_KEYS.copy.label}</Shortcut>
       </MenuItem>
       <MenuItem
-        disabled={!eventActions}
+        disabled={!eventActions || refreshing}
         keyShortcuts={EVENT_ACTION_KEYS.duplicate.aria}
         onSelect={
           eventActions
