@@ -22,6 +22,7 @@ import { spring, useClient, useRemyState } from "@/state"
 import { Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
 import { PressRow, RowActions } from "./press-row"
+import { MoreRow, Row as SharedRow, RowButton, useNewRows } from "./row"
 import { TicketDate, TypedCardView } from "./typed-card"
 
 /** What the offer came from, as one line: the newest message the brain cites as its source, then where and when. */
@@ -103,7 +104,8 @@ function MailActions({ s, className, onChat }: { s: Suggestion; className?: stri
   )
 }
 
-export function Feedback({ s }: { s: Suggestion }) {
+/** `bare` in a shared row, which has its own place for these. */
+export function Feedback({ s, bare }: { s: Suggestion; bare?: boolean }) {
   const client = useClient()
   const { features } = useRemyState()
   const less = () => {
@@ -114,16 +116,14 @@ export function Feedback({ s }: { s: Suggestion }) {
     ...(features.includes("suggestion.feedback") ? [{ label: "Less like this", Icon: ThumbsDown, run: less }] : []),
     { label: "Dismiss", Icon: X, run: () => client.actOnSuggestion(s.id, "dismiss") },
   ]
-  return (
-    <RowActions className="absolute top-1.5 right-1.5 gap-0.5 rounded-full bg-card opacity-0 shadow-[0_0_0_4px_var(--card)] transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-      {buttons.map(({ label, Icon, run }) => (
-        <Tooltip key={label}>
-          <TooltipTrigger asChild><Button size="icon-xs" variant="ghost" aria-label={label} className="rounded-full text-muted-foreground" onClick={run}><Icon /></Button></TooltipTrigger>
-          <TooltipContent>{label}</TooltipContent>
-        </Tooltip>
-      ))}
-    </RowActions>
-  )
+  const both = buttons.map(({ label, Icon, run }) => (
+    <Tooltip key={label}>
+      <TooltipTrigger asChild><Button size="icon-xs" variant="ghost" aria-label={label} className="rounded-full text-muted-foreground" onClick={run}><Icon /></Button></TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  ))
+  if (bare) return both
+  return <RowActions className="absolute top-1.5 right-1.5 gap-0.5 rounded-full bg-card opacity-0 shadow-[0_0_0_4px_var(--card)] transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">{both}</RowActions>
 }
 
 /** Home's From Remy: a card per suggestion, led by the person or file it's about. */
@@ -167,11 +167,21 @@ function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
 function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
   const known = useKnown()
   const accept = useAccept(s)
-  if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
-  if (s.ticket_needs_date) return <TicketDate s={s} feedback={<Feedback s={s} />} />
+  const rows = useNewRows()
+  if (s.card || s.ticket_needs_date) {
+    const card = s.card ? <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} /> : <TicketDate s={s} feedback={<Feedback s={s} />} />
+    return rows ? <div className="shared-row [&>[data-press-row]]:rounded-none [&>[data-press-row]]:border-0 [&>[data-press-row]]:bg-transparent [&>[data-press-row]]:px-3.5 [&>[data-press-row]]:shadow-none">{card}</div> : card
+  }
   const k = suggestionKinds[s.kind]
   const mail = s.mail_actions !== undefined
   const face = s.source?.find((m) => !m.from.you) ?? s.source?.[0]
+  if (rows) return (
+    <SharedRow label={`${mail ? appName(face?.app ?? "gmail") : k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} title={s.title}
+      lead={face ? <PersonAvatar person={known(face.from)} app={face.app} /> : <span className={cn("mt-1.5 size-1.5 rounded-full", k.dot)} aria-hidden />}
+      about={!mail && originOf(s) ? <Origin s={s} /> : undefined} words={(mail || !originOf(s)) && s.detail || undefined}
+      more={<Feedback s={s} bare />}
+      actions={mail ? <MailActions s={s} className="max-w-60" onChat={onChat} /> : s.offer && s.kind !== "brief" && <RowButton onClick={accept}>{s.offer.label}</RowButton>} />
+  )
   return (
     <PressRow label={`${mail ? appName(face?.app ?? "gmail") : k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="items-center">
       <Feedback s={s} />
@@ -218,14 +228,15 @@ export function scanCopy(scan: ScanFrame, waiting = false): { title: string; det
 export function ScanStatus() {
   const client = useClient()
   const { errors, scan, proactive, apps, feed, mail } = useRemyState()
+  const rows = useNewRows()
   if ((proactive && !proactive.on) || !scanShown(scan, clock())) return null
   const app = apps.find((one) => one.slug === scan.source)
   if (((scan.connection_key && app?.accounts?.find((one) => one.key === scan.connection_key)) || app)?.status === "needs_auth") return null
   const waiting = scan.source !== "googlecalendar" && (feed.some((item) => item.kind === "reply") || (mail ?? []).some((row) => row.matters && !row.answered))
   const { title, detail } = scanCopy(scan, waiting)
   return (
-    <div className="px-3">
-      <div role="status" aria-live="polite" className="flex items-center gap-2.5 rounded-lg bg-muted/60 px-2.5 py-2 text-[12px]">
+    <div className={rows ? undefined : "px-3"}>
+      <div role="status" aria-live="polite" className={cn("flex items-center gap-2.5 text-small", rows ? "rounded-[14px] bg-card px-3.5 py-2.5" : "rounded-lg bg-muted/60 px-2.5 py-2")}>
         <AppLogo src={logoOf(scan.source)} name={appName(scan.source)} className="size-4 shrink-0" />
         <span className="min-w-0 flex-1">
           {scan.state === "running"
@@ -244,6 +255,7 @@ export function ScanStatus() {
 export function Proactive({ limit = 3, cards, onChat, ready, skip = () => false }: { limit?: number; cards?: boolean; onChat: () => void; ready?: ReactNode; skip?: (s: Suggestion) => boolean }) {
   const sourced = inboxItems(useRemyState()).suggestions.filter((s) => !skip(s))
   const [all, setAll] = useState(false)
+  const rows = useNewRows()
   if (!sourced.length && !ready) return null
   const shown = all ? sourced : sourced.slice(0, limit)
   return (
@@ -266,7 +278,7 @@ export function Proactive({ limit = 3, cards, onChat, ready, skip = () => false 
           ))}
         </AnimatePresence>
       </ul>
-      <ShowMore allowWhileStale className="mt-1 ml-1.5" hidden={sourced.length - limit} open={all} onToggle={() => setAll(!all)} />
+      {rows ? <MoreRow hidden={sourced.length - limit} open={all} onToggle={() => setAll(!all)} /> : <ShowMore allowWhileStale className="mt-1 ml-1.5" hidden={sourced.length - limit} open={all} onToggle={() => setAll(!all)} />}
     </Section>
   )
 }

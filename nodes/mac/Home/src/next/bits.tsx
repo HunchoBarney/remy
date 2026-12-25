@@ -12,7 +12,7 @@ import { useClient } from "@/state"
 import { isTask } from "@/work/from-core"
 import { cantCode, type Agent, type Issue, type IssueState, type RunState, type Thread, type Work } from "@/work/model"
 
-export { useMinute, useToday } from "@/hooks/use-minute"
+export { useClockAt, useMinute, useToday } from "@/hooks/use-minute"
 
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 /** The same faces as pictures of 64 pixels. WebKit draws an SVG's masks and blurs again each time what is around it is drawn, as on every frame while he resizes the window. */

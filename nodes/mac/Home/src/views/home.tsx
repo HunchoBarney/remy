@@ -23,6 +23,7 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { Fresh, StaleLine } from "@/components/stale"
 import { HeldToDo, type Held } from "@/components/held"
 import { PressRow, RowActions } from "@/components/press-row"
+import { All, useNewRows } from "@/components/row"
 import { Prose } from "@/components/prose"
 import type { RemyState } from "@/bridge/client"
 import type { ActivityItem, CalEvent, Task } from "@/bridge/types"
@@ -97,19 +98,21 @@ function ToDo({ go, own, held, limit = Infinity }: { go: (view: View) => void; o
   const total = open + (own?.filter((t) => !t.done).length ?? 0)
   const later = total - rows.filter(({ t, held }) => !t.done && !held).length
   const undated = undatedCount(tasks?.tasks ?? [])
-  const more = (
+  const surface = useNewRows()
+  const openAll = (which: "all" | "undated") => { openTasksOn(client, which); go("tasks") }
+  const more = surface ? <All onClick={() => openAll("all")}>{later > 0 ? `${later} more` : "All"}</All> : (
     <div data-live className="flex items-center text-muted-foreground">
-      {undated > 0 && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { openTasksOn(client, "undated"); go("tasks") }}>No date <span className="tabular">{undated}</span></Button>}
-      <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { openTasksOn(client, "all"); go("tasks") }}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "All tasks"} <ArrowRight /></Button>
+      {undated > 0 && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => openAll("undated")}>No date <span className="tabular">{undated}</span></Button>}
+      <Button size="xs" variant="ghost" className="rounded-full" onClick={() => openAll("all")}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "All tasks"} <ArrowRight /></Button>
     </div>
   )
-  const wrap = "day-todos -mx-3 mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2"
+  const wrap = cn("day-todos mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2", !surface && "-mx-3")
   const unknown = held?.state === "reading" && !held.room
-  if (unknown || (!tasks && !own?.length && !rows.length)) return !unknown && (connection === "offline" || errors["load-tasks"]) ? null : <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  if (unknown || (!tasks && !own?.length && !rows.length)) return !unknown && (connection === "offline" || errors["load-tasks"]) ? null : <div className={wrap}><Section plain title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
   if (!rows.length && !undated) return null
   return (
     <div className={wrap}>
-      <Section title="To do" action={more}>
+      <Section plain title="To do" action={more}>
         {rows.length > 0 && (
           <ul aria-label={`Next ${total - later} of ${total} to-dos with a due date`}>
             <AnimatePresence initial={false}>
@@ -121,6 +124,7 @@ function ToDo({ go, own, held, limit = Infinity }: { go: (view: View) => void; o
             </AnimatePresence>
           </ul>
         )}
+        {surface && undated > 0 && <button data-live onClick={() => openAll("undated")} className="flex h-6 items-center rounded text-small text-muted-foreground tabular outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{undated} with no date</button>}
       </Section>
     </div>
   )
@@ -324,7 +328,7 @@ export function DayTimeline() {
 }
 
 /** `dayRight` puts his day in a column on the right, under its date and weather, with what needs him first. */
-export function Home({ go, preview, ask, reminders, decisions, decided, working, done, todos, held, judged, dayRight }: { go: (view: View) => void; dayRight?: boolean; /** The space the core's rows keep until it is read. */ held?: Held | null; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
+export function Home({ go, preview, ask, clear, decisions, decided, working, done, todos, held, judged, dayRight }: { go: (view: View) => void; dayRight?: boolean; /** The space the core's rows keep until it is read. */ held?: Held | null; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; /** Whether `decisions` has nothing in it. */ clear?: boolean; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
   const state = useRemyState()
   const compact = useMediaQuery("(max-height: 600px)")
@@ -378,7 +382,7 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
         <AnswerPeek go={go} />
         <Starters go={go} /></>}
       </div>
-      <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} reminders={reminders} decisions={decisions} decided={decided} working={working} done={done} held={held} judged={judged} />
+      <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} clear={clear} decisions={decisions} decided={decided} working={working} done={done} held={held} judged={judged} />
     </div>
   )
   return <div ref={homeRoom} data-home data-day={dayRight ? "right" : undefined}>{dayRight ? <>{work}{day}</> : <>{date}{day}{work}</>}</div>

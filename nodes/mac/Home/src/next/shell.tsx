@@ -10,6 +10,7 @@ import { FeedbackDialog } from "@/components/feedback"
 import { HomeDither } from "@/components/home-dither"
 import { loadAfterHome } from "@/components/later"
 import { PlanEvents } from "@/components/plan-sheet"
+import { NewRows } from "@/components/row"
 import { StaleNote } from "@/components/stale"
 import { Button } from "@/components/ui/button"
 import { InPlace } from "@/components/in-place"
@@ -174,7 +175,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const beside = useRef<HTMLElement>(null)
   useStoppedHere(codeClient)
   useNativeViews(native, route, place, Boolean(mail))
-  const { link, confirms } = useRemyState()
+  const { link } = useRemyState()
   const [feedback, setFeedback] = useState(false)
   useEffect(() => {
     const find = (event: Event) => {
@@ -284,7 +285,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     return onceEach((area) => <Timely of={() => view(area)} />)
   }, [route, mail, dayPreview, root, native, folders])
   return (
-    <FaceOnce value>
+    <FaceOnce value><NewRows value={root}>
     <Alerts route={route} />
     <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
       {dither && <HomeDither palette={areaInfo(place.area).palette} />}
@@ -299,7 +300,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <ConnectionProgress />
       {!showsCalls(place) && <LiveCalls view={place.page ?? place.area} />}
       <div className="flex min-h-0 flex-1">
-        <Rail route={route} unread={{ mail: waiting, home: confirms.length + work.requests.filter((r) => !r.closed && !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => !r.closed && work.threads.find((t) => t.id === r.thread)?.project).length }} />
+        <Rail route={route} unread={{ mail: waiting }} />
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}
         <div className={cn("shrink-0", narrow ? "absolute top-[52px] bottom-0 left-[72px] z-20" : "relative")} style={{ width: sideOpen && !narrow ? SIDE : 0 }}>
           <div className="pointer-events-none absolute inset-y-0 left-0 [clip-path:inset(0_-40px_0_0)]" style={{ width: SIDE }}>
@@ -326,7 +327,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
       <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
     </div>
-    </FaceOnce>
+    </NewRows></FaceOnce>
   )
 }
 export { areas }

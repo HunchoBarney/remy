@@ -1,7 +1,8 @@
-import { createContext, useContext, type ReactNode } from "react"
+import { createContext, useContext, type ComponentProps, type ReactNode } from "react"
 import { ChevronRight } from "lucide-react"
 import type { Detail } from "@/lib/detail"
 import { cn } from "@/lib/utils"
+import { Button } from "./ui/button"
 import { PressRow, RowActions } from "./press-row"
 
 /** The new app's window, where every list is made of the parts below. Without it, in today's app, they keep the look they have. */
@@ -23,8 +24,11 @@ export const Heading = ({ title, action, className }: { title: string; action?: 
 
 /** Rows on one surface, with a line between them. It goes with its last row. */
 export const Rows = ({ children, className }: { children: ReactNode; className?: string }) => (
-  <div data-rows className={cn("overflow-hidden rounded-[14px] bg-card", className)}><div className="-mt-px">{children}</div></div>
+  <div data-rows className={cn("@container overflow-hidden rounded-[14px] bg-card", className)}><div className="-mt-px">{children}</div></div>
 )
+
+/** A card's own place among the rows, for what is more than a row can say: no edge or fill of its own. */
+export const ROW_CARD = "shared-row px-3.5 py-3"
 
 /** A name and its rows. `plain` leaves out the surface, for a list in a narrow column. */
 export const Group = ({ title, action, plain, children, className }: { title: string; action?: ReactNode; plain?: boolean; children: ReactNode; className?: string }) => (
@@ -44,6 +48,17 @@ export function Fits({ parts, dot = true, className }: { parts: (ReactNode | fal
     </span>
   )
 }
+
+/** What a row does, always the same size and in the same place. */
+export const RowButton = ({ className, variant = "pill", ...props }: ComponentProps<typeof Button>) => <Button size="sm" variant={variant} className={cn("min-w-[68px] rounded-full px-3", className)} {...props} />
+
+/** The last row of a list that is longer than what it shows: how many more, and what they are. */
+export const MoreRow = ({ hidden, open, onToggle, about }: { hidden: number; open: boolean; onToggle: () => void; about?: string }) => hidden > 0 && (
+  <button data-live aria-expanded={open} onClick={onToggle} className="shared-row flex min-h-[34px] w-full items-center gap-3 pr-3.5 pl-[3.625rem] text-left text-small text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
+    <span className="font-medium text-foreground tabular">{open ? "Show fewer" : `Show ${hidden} more`}</span>
+    {!open && about && <Fits parts={[about]} className="flex-1 tabular" />}
+  </button>
+)
 
 /** Something without a face of its own, where a face would be. */
 export const Mark = ({ children }: { children: ReactNode }) => <span className="grid size-8 place-items-center rounded-full bg-muted text-muted-foreground [&_svg]:size-4">{children}</span>
@@ -76,7 +91,7 @@ export function Row({ lead, title, label, about, words, whole, end, actions, mor
   const facts = Array.isArray(about) ? <Fits parts={about} /> : about
   return (
     <PressRow label={label ?? (typeof title === "string" ? title : "")} detail={detail} morph={morph} onPress={onPress} style={{ borderRadius: 0 }}
-      className={cn("shared-row items-center gap-3 px-3.5 focus-visible:ring-inset", slim ? "min-h-[38px] py-1.5" : "min-h-[52px] py-2.5", className)}>
+      className={cn("shared-row items-center gap-3 px-3.5 hover:bg-(--row) active:bg-(--row) focus-visible:ring-inset", slim ? "min-h-[38px] py-1.5" : "min-h-[52px] py-2", className)}>
       <span className={cn("grid w-8 shrink-0 place-items-center", !slim && "self-start")}>{lead}</span>
       <div className="min-w-0 flex-1">
         {slim ? <div className="text-body">{title}</div> : <p className="line-clamp-2 text-body font-medium wrap-anywhere text-pretty">{title}</p>}
@@ -86,8 +101,8 @@ export function Row({ lead, title, label, about, words, whole, end, actions, mor
       </div>
       {end && <span className="shrink-0 text-small whitespace-nowrap text-muted-foreground tabular">{end}</span>}
       {(actions || more) && (
-        <RowActions className="gap-1.5">
-          {more && <span className="absolute right-full flex items-center gap-0.5 rounded-full bg-card pl-1 opacity-0 shadow-[0_0_0_4px_var(--card)] transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 empty:hidden">{more}</span>}
+        <RowActions className={actions ? "gap-1.5" : "-ml-3 w-0"}>
+          {more && <span className="absolute right-full flex items-center gap-0.5 rounded-full bg-(--row) pl-1 opacity-0 shadow-[0_0_0_4px_var(--row)] transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 empty:hidden">{more}</span>}
           {actions}
         </RowActions>
       )}
@@ -98,7 +113,7 @@ export function Row({ lead, title, label, about, words, whole, end, actions, mor
 /** What a slim row says on its one line: its name in a column of its own, or as long as it is, and then the rest as far as it fits. */
 export const SlimWords = ({ name, strong, column, rest }: { name: string; strong?: boolean; column?: boolean; rest: (ReactNode | false | undefined)[] }) => (
   <span className="flex gap-3">
-    <span className={cn("truncate", column ? "w-[24%] max-w-[150px] shrink-0" : "max-w-full shrink-0", strong && "font-semibold")}>{name}</span>
+    <span className={cn("truncate", column ? "w-[min(24cqi,150px)] shrink-0" : "max-w-full shrink-0", strong && "font-semibold")}>{name}</span>
     <Fits parts={rest} dot={false} className="flex-1" />
   </span>
 )

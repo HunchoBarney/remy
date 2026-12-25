@@ -1,31 +1,14 @@
-import { useEffect, useReducer } from "react"
 import { Bell } from "lucide-react"
-import { Section } from "@/components/cards"
 import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
-import { PressRow, RowActions } from "@/components/press-row"
-import { Button } from "@/components/ui/button"
+import { Mark, Row, RowButton } from "@/components/row"
 import { clock } from "@/lib/clock"
 import { whenOf } from "@/lib/format"
 import type { OwnToDo } from "@/views/home"
-import { useRun, useWork } from "@/work/store"
-import { Pick, useMinute } from "./bits"
+import { useRun } from "@/work/store"
+import { Pick } from "./bits"
 
-const MIN = 60_000, DAY = 24 * 60 * MIN
-
-/** The time, renewed as each of `times` comes and with every minute. */
-export function useClockAt(times: (number | undefined)[]) {
-  useMinute()
-  const [, renew] = useReducer((n: number) => n + 1, 0)
-  const now = clock()
-  const next = Math.min(...times.filter((at) => at !== undefined && at > now) as number[])
-  useEffect(() => {
-    if (next === Infinity) return
-    const timer = setTimeout(renew, Math.min(next - clock() + 10, DAY))
-    return () => clearTimeout(timer)
-  }, [next])
-  return now
-}
+const MIN = 60_000
 
 /** When a snoozed reminder comes back. The evening is only offered before it. */
 export function snoozes(now: number) {
@@ -36,41 +19,23 @@ export function snoozes(now: number) {
   ]
 }
 
-/** What he asked to be reminded of and is due now, longest waiting first, until he says done or snoozes it. */
+/** What he asked to be reminded of and is due now, longest waiting first, until he says done or snoozes it: the first rows of what needs him. */
 export function Reminders({ due }: { due: OwnToDo[] }) {
   const run = useRun()
-  const { loading } = useWork()
-  if (loading && !due.length) return null
   return (
     <AnimatePresence initial={false}>
-      {due.length > 0 && (
-        <MovingRow key="reminders" className="day-moving">
-          <Section title="Reminders">
-            <ul aria-label="Reminders">
-              <AnimatePresence initial={false}>
-                {[...due].sort((a, b) => a.remind_at! - b.remind_at!).map((t) => {
-                  const choices = snoozes(clock())
-                  return (
-                    <MovingRow as="li" key={t.id}>
-                      <PressRow label={`${t.title}, reminder ${whenOf(t.remind_at!)}`} onPress={t.onPress} className="items-center">
-                        <Bell className="size-4 shrink-0 text-coral" />
-                        <span className="min-w-0 flex-1"><span className="line-clamp-2 text-body font-medium wrap-anywhere">{t.title}</span><span className="block text-small text-muted-foreground tabular">{whenOf(t.remind_at!)}</span></span>
-                        <RowActions>
-                          <Pick label="Snooze until" align="end" choices={choices.map(({ label, at }) => ({ value: label, label, hint: whenOf(at, at) }))}
-                            onPick={(picked) => void run({ type: "issue.remind", issue: t.id, at: snoozes(clock()).find(({ label }) => label === picked)?.at ?? clock() + 10 * MIN, was: t.remind_at })}>
-                            <Button size="sm" variant="ghost" className="rounded-full px-3" aria-label={`Snooze ${t.title}`}>Snooze</Button>
-                          </Pick>
-                          <Button size="sm" className="rounded-full px-3.5" aria-label={`Done: ${t.title}`} onClick={(e) => { if (e.detail < 2) t.onToggle() }}>Done</Button>
-                        </RowActions>
-                      </PressRow>
-                    </MovingRow>
-                  )
-                })}
-              </AnimatePresence>
-            </ul>
-          </Section>
+      {[...due].sort((a, b) => a.remind_at! - b.remind_at!).map((t) => (
+        <MovingRow key={t.id}>
+          <Row title={t.title} label={`${t.title}, reminder ${whenOf(t.remind_at!)}`} onPress={t.onPress} lead={<Mark><Bell /></Mark>} about={["Reminder", whenOf(t.remind_at!)]}
+            actions={<>
+              <Pick label="Snooze until" align="end" choices={snoozes(clock()).map(({ label, at }) => ({ value: label, label, hint: whenOf(at, at) }))}
+                onPick={(picked) => void run({ type: "issue.remind", issue: t.id, at: snoozes(clock()).find(({ label }) => label === picked)?.at ?? clock() + 10 * MIN, was: t.remind_at })}>
+                <RowButton variant="ghost" aria-label={`Snooze ${t.title}`}>Snooze</RowButton>
+              </Pick>
+              <RowButton aria-label={`Done: ${t.title}`} onClick={(e) => { if (e.detail < 2) t.onToggle() }}>Done</RowButton>
+            </>} />
         </MovingRow>
-      )}
+      ))}
     </AnimatePresence>
   )
 }

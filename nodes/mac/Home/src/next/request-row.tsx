@@ -3,7 +3,7 @@ import { useIsPresent } from "motion/react"
 import { CircleHelp, CreditCard, GitMerge, KeyRound, Mail, MessageCircleQuestion, Pencil, Phone, SquareTerminal, Trash2, type LucideIcon } from "lucide-react"
 import { DetailCard } from "@/components/detail-card"
 import { PersonAvatar } from "@/components/person"
-import { Fits, Mark, NewRows, Row } from "@/components/row"
+import { Fits, Mark, NewRows, Row, RowButton } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { useWords } from "@/hooks/use-words"
 import { emailKey } from "@/lib/contacts"
@@ -64,13 +64,12 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
   const typed = one ? filled?.typed[one.id] ?? "" : ""
   const inline = one && (options ? one.open : !one.options) && (writing || Boolean(typed.trim()))
 
-  const act = (label: string, onClick: (e: React.MouseEvent) => void, variant: "pill" | "destructive" = "pill") => <Button key={label} size="sm" variant={variant} className="min-w-[68px] rounded-full px-3" onClick={onClick}>{label}</Button>
-  const actions: ReactNode = options ? options.map((o) => act(o, once(() => answer(one!.id, o))))
+  const act = (label: string, onClick: (e: React.MouseEvent) => void, variant: "pill" | "destructive" = "pill") => <RowButton key={label} variant={variant} onClick={onClick}>{label}</RowButton>
+  const actions: ReactNode = request.closed ? act("Dismiss", () => edit(request)) : options ? options.map((o) => act(o, once(() => answer(one!.id, o))))
     : request.questions ? !inline && act("Answer", one && !one.options ? () => setWriting(true) : show)
     : whole ? act(request.yes, once(() => say(true)), request.kind === "delete" ? "destructive" : "pill") : act("Review", show)
-  const more: ReactNode = options && one?.open && !inline ? <Button size="icon-xs" variant="ghost" aria-label="Something else" title="Something else" className="rounded-full text-muted-foreground" onClick={() => setWriting(true)}><Pencil /></Button>
-    : request.closed ? <Button size="xs" variant="ghost" className="rounded-full px-2.5" onClick={() => edit(request)}>Dismiss</Button>
-    : !request.questions && <Button size="xs" variant="ghost" className="rounded-full px-2.5" onClick={once(() => say(false))}>Not now</Button>
+  const more: ReactNode = !request.closed && options && one?.open && !inline ? <Button size="icon-xs" variant="ghost" aria-label="Something else" title="Something else" className="rounded-full text-muted-foreground" onClick={() => setWriting(true)}><Pencil /></Button>
+    : !request.closed && !request.questions && <Button size="xs" variant="ghost" className="rounded-full px-2.5" onClick={once(() => say(false))}>Not now</Button>
 
   const at = ago(request.at, now)
   const to = mail?.to ?? (request.mail && factOf(request, "To")?.match(/[^\s,;"'<>]+@[^\s,;"'<>]+/)?.[0])
@@ -81,7 +80,7 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
     <article aria-label={request.title}>
       <Row morph={"request-" + request.id} onPress={show} title={request.title} actions={actions} more={more}
         lead={to ? <PersonAvatar person={{ name: request.mail?.names?.[emailKey(to)] ?? to }} app="gmail" /> : <Mark><Icon /></Mark>}
-        about={request.closed ?? request.before ?? (mail ? <span className="wrap-anywhere">{[mail.about, "to " + mail.to, mail.from && "from " + mail.from, at].filter(Boolean).join(" · ")}</span> : <Fits parts={[agent?.name, !said && (thread?.title ?? request.mail?.about?.label), at]} />)}
+        about={request.closed ?? request.before ?? (mail ? <span className="wrap-anywhere">{[mail.about, "to " + mail.to, mail.from && "from " + mail.from].filter(Boolean).join(" · ")} · <span className="whitespace-nowrap">{at}</span></span> : <Fits parts={[agent?.name, !said && (thread?.title ?? request.mail?.about?.label), at]} />)}
         whole={Boolean(whole)} words={whole ? whole.words : request.edited ?? (request.mail ? wordsOf(request) : request.detail)}>
         {inline && (
           <form className="relative z-[2] mt-1.5 flex gap-1.5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") setWriting(false) }}

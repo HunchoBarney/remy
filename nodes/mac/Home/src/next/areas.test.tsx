@@ -306,10 +306,10 @@ it("says why an account can't be removed, in place of a button that does nothing
 
 it("keeps a stopped app to one button, with reconnecting behind it", async () => {
   const { el } = await open(({ route }) => <Bar route={route} search={() => {}} stop={() => {}} dock={false} setDock={() => {}} />, notion)
-  await press(el, "Notion stopped")
+  await press(el, "Check Notion")
   expect(document.querySelector('[aria-label^="Reconnect Notion"]')).not.toBeNull()
   await press(document, "Hide Notion")
-  expect(el.textContent).not.toContain("Notion stopped")
+  expect(el.textContent).not.toContain("Check Notion")
 })
 
 it("shows meetings named after someone, what Remy remembers and what it did for them", async () => {

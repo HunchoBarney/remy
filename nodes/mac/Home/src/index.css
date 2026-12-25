@@ -525,8 +525,8 @@ select {
     position: absolute;
     inset: 0 0 auto 0;
     height: 340px;
-    -webkit-mask-image: linear-gradient(#000 100px, transparent 320px);
-    mask-image: linear-gradient(#000 100px, transparent 320px);
+    -webkit-mask-image: linear-gradient(#000 40px, transparent 200px);
+    mask-image: linear-gradient(#000 40px, transparent 200px);
   }
   .home-dither:has(~ main [data-memory-canvas]) .home-dither-band {
     mask-image: linear-gradient(rgb(0 0 0 / .6), transparent 82px);
@@ -643,6 +643,23 @@ select {
   }
   .dark .btn-pill:hover {
     background: rgb(255 255 255 / 0.12);
+  }
+
+  /* The shared rows (components/row.tsx): one surface, a line between two rows that starts at their words, and a tint under the pointer. */
+  [data-rows] {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--foreground) 11%, transparent), 0 1px 2px rgb(31 29 50 / 0.04);
+  }
+  .shared-row {
+    --row: color-mix(in oklab, var(--card), var(--foreground) 4%);
+    position: relative;
+  }
+  .shared-row::before {
+    content: "";
+    position: absolute;
+    inset: 0 0.875rem auto 3.625rem;
+    height: 1px;
+    background: var(--border);
+    pointer-events: none;
   }
 
   /* Frosted fills for buttons that sit on the dither band: it shows through, blurred, under a light tint. */

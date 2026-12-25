@@ -52,14 +52,15 @@ export const ThreadItem = memo(function ThreadItem({ thread, place, route, child
   const loud = active || thread.state === "failed"
   const rich = Boolean(thread.project)
   const said = loud ? statusOf(thread) : undefined
+  const dot = loud && thread.state ? <Dot state={thread.state} /> : thread.unread && <span role="img" aria-label="New" className="size-[7px] rounded-full bg-blue" />
   return (
     <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg [content-visibility:auto] py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", said || rich ? "[contain-intrinsic-size:auto_35px]" : "[contain-intrinsic-size:auto_20px]", child && "pl-7")}>
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
-      <Face agent={agentOf(work, thread.agent)} size={child ? 15 : 18} className="relative mt-px" />
+      {rich ? <Face agent={agentOf(work, thread.agent)} size={child ? 15 : 18} className="relative mt-px" /> : <span className="relative mt-[5px] grid w-4 shrink-0 place-items-center">{dot}</span>}
       <span className="relative min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className={cn("min-w-0 flex-1 truncate text-body text-sidebar-foreground/85", (thread.unread || loud) && "font-medium text-sidebar-foreground")}>{thread.title}</span>
-          {loud && thread.state ? <Dot state={thread.state} /> : thread.unread && <span role="img" aria-label="New" className="size-[7px] rounded-full bg-blue" />}
+          {rich && dot}
         </span>
         {said || rich ? (
           <span className="mt-px flex items-center gap-1.5 text-meta text-sidebar-foreground/55">

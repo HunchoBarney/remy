@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils"
 import { atWork } from "@/work/model"
 import { useWork } from "@/work/store"
 import { arrange, layoutChoice, move, settingsArea, type AreaInfo } from "./nav"
+import { useNeedsCount } from "./calls"
 import { usePlace, type Area, type Route } from "./route"
 
 export const RAIL = 72
@@ -46,9 +47,10 @@ const AreaButton = memo(function AreaButton({ info: { area, label, icon: Icon },
   return at ? <Tooltip><TooltipTrigger asChild><span className="contents"><AreaMenu area={area}>{node}</AreaMenu></span></TooltipTrigger><TooltipContent side="right">{label}  ⌘{at}</TooltipContent></Tooltip> : node
 })
 
-/** The areas, always in the same place. A dot says work is running there; a number says something there needs him. */
-export function Rail({ route, unread }: { route: Route; unread: Partial<Record<Area, number>> }) {
+/** The areas, always in the same place. A dot says work is running there; a number says how much there needs him. */
+export function Rail({ route, unread: given }: { route: Route; unread: Partial<Record<Area, number>> }) {
   const work = useWork()
+  const unread: Partial<Record<Area, number>> = { ...given, home: useNeedsCount(), code: work.requests.filter((r) => !r.closed && work.threads.find((t) => t.id === r.thread)?.project).length }
   const place = usePlace(route)
   const { shown } = arrange(layoutChoice.use())
   const running: Partial<Record<Area, boolean>> = {

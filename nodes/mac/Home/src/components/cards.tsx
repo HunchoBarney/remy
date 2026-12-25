@@ -15,7 +15,7 @@ import { useClient, useRemyState } from "@/state"
 import { AppIcon } from "./app-icon"
 import { CuaCursor } from "./cua-cursor"
 import { InlineError } from "./inline-error"
-import { Heading, Rows, useNewRows } from "./row"
+import { Heading, ROW_CARD, Rows, useNewRows } from "./row"
 import { later } from "./later"
 import { useAwake, useShown } from "@/hooks/use-awake"
 
@@ -58,7 +58,7 @@ export function Empty({ children }: { children: ReactNode }) {
 
 const verbs = { send: "Send", delete: "Delete", pay: "Pay", other: "Allow" } as const
 
-export function ConfirmCard({ confirm }: { confirm: Confirm }) {
+export function ConfirmCard({ confirm, row: rows }: { confirm: Confirm; /** Among other rows, on their surface. */ row?: boolean }) {
   const client = useClient()
   const { errors, writing } = useRemyState()
   const { resolvedTheme } = useTheme()
@@ -80,19 +80,19 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const answer = (yes: boolean) => client.answerConfirm(confirm.id, yes)
   const answering = Boolean(writing[target])
   const late = confirm.expires_at - now < 60_000
-  const beam = awake && !reduce && (late || seen === undefined || now - seen < LAPS * 3200)
+  const beam = !rows && awake && !reduce && (late || seen === undefined || now - seen < LAPS * 3200)
   return (
     <div className="relative">
-      <div data-live data-clear className="rounded-[14px] border bg-card p-3">
-        <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+      <div data-live data-clear className={rows ? undefined : "rounded-[14px] border bg-card p-3"}>
+        <div className="flex items-center gap-2 text-small text-muted-foreground">
           <span className="size-1.5 rounded-full bg-coral" />
           <span className="font-medium text-foreground/90">Needs your yes</span>
           {confirm.app && <span>· {confirm.app}</span>}
           <span className={cn("ml-auto tabular transition-colors", late && "text-coral")}>Cancels in {countdown(confirm.expires_at, now)}</span>
         </div>
-        <p className="mt-2 text-[13.5px] leading-[19px] text-pretty">{confirm.prompt}</p>
+        <p className={cn("text-body text-pretty wrap-anywhere", rows ? "mt-1" : "mt-2")}>{confirm.prompt}</p>
         {confirm.breakdown?.length ? (
-          <ul aria-label="Biggest senders" className="mt-2 divide-y divide-border/60 rounded-[10px] border text-[12.5px] leading-[17px]">
+          <ul aria-label="Biggest senders" className="mt-2 divide-y divide-border/60 rounded-[10px] border text-small">
             {confirm.breakdown.map((row, i) => (
               <li key={i} className="flex items-baseline gap-3 px-2.5 py-1.5">
                 <span className="min-w-0 flex-1 truncate" title={row.label}>{row.label}</span>
@@ -109,9 +109,9 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
         </div>
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
-      <div className="pointer-events-none absolute inset-0" aria-hidden>
+      {!rows && <div className="pointer-events-none absolute inset-0" aria-hidden>
         <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14} className={cn("size-full", !beam && "beam-rest")}>{null}</BorderBeam>
-      </div>
+      </div>}
     </div>
   )
 }
@@ -149,7 +149,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
   const minutes = run.started_at ? Math.max(1, Math.round((currentTime() - run.started_at) / 60_000)) : undefined
   const [big, setBig] = useState(false)
   return (
-    <div className={cn("flex gap-3 rounded-xl border bg-card px-3", dense ? "py-1.5" : "py-2", run.frame && !finished && "pl-2")}>
+    <div className={cn("flex gap-3", useNewRows() ? "shared-row px-3.5 py-2" : cn("rounded-xl border bg-card px-3", dense ? "py-1.5" : "py-2", run.frame && !finished && "pl-2"))}>
       {run.frame && !finished && (
         <>
           <button onClick={() => setBig(true)} aria-label={`Watch ${run.app}`} className={cn("relative shrink-0 overflow-hidden rounded-[7px] border bg-muted outline-none", "transition-transform active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/50", dense ? "h-[28px] w-[44px] self-center" : "h-[44px] w-[70px]")}>
@@ -172,8 +172,8 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
             <CuaCursor color={color} size={14} className="-mt-1.5" />
             {run.label && <span className="agent-tag" style={{ "--c": color } as CSSProperties}>{run.label}</span>}
           </span>
-          <p className="max-w-[55%] min-w-[5rem] truncate text-[13px] font-medium" title={run.title}>{run.title}</p>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-muted-foreground">
+          <p className="max-w-[55%] min-w-[5rem] truncate text-body font-medium" title={run.title}>{run.title}</p>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-small text-muted-foreground">
             {run.app && <><span className="shrink-0 @max-[460px]:hidden">{run.app}</span>{!reason && <span className="shrink-0 text-faint @max-[460px]:hidden">·</span>}</>}
             {reason ? null : running && run.step ? (
               <span className="min-w-0 flex-1 truncate" title={run.step}><ShimmerText>{run.step}</ShimmerText></span>
@@ -189,7 +189,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
           </Button>
         )}
       </div>
-      {reason && <p className="mt-1 ml-[30px] line-clamp-3 text-[12px] text-coral wrap-anywhere text-pretty" title={reason}>{reason}</p>}
+      {reason && <p className="mt-1 ml-[30px] line-clamp-3 text-small text-coral wrap-anywhere text-pretty" title={reason}>{reason}</p>}
       {stuck && <StuckRunActions run={run} className="ml-[30px]" />}
       {running && !stuck && run.progress !== undefined && (
         <div className="mt-1.5 ml-[30px] h-[2px] overflow-hidden rounded-full bg-muted">
@@ -218,10 +218,10 @@ export function ReviewCard({ run }: { run: Run }) {
     if (result.undone.length) toast.success(`Undid ${result.undone.length} ${result.undone.length === 1 ? "change" : "changes"}`)
   }
   return (
-    <div className="rounded-xl border bg-card px-3 py-2.5">
+    <div className={useNewRows() ? ROW_CARD : "rounded-xl border bg-card px-3 py-2.5"}>
       <div className="flex items-center gap-2.5">
         <RemyCharacter state="done" size={20} className="shrink-0" label="Done" />
-        <p className="min-w-0 flex-1 truncate text-[13px] font-medium" title={run.title}>{run.title}</p>
+        <p className="min-w-0 flex-1 truncate text-body font-medium" title={run.title}>{run.title}</p>
         {run.started_at && <span className="shrink-0 text-small text-faint tabular">{Math.max(1, Math.round((currentTime() - run.started_at) / 60_000))} min</span>}
       </div>
       <ul className="mt-2 ml-[30px] space-y-1">

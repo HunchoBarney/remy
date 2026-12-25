@@ -18,6 +18,7 @@ import { useClient, useRemyState } from "@/state"
 import { toDoList } from "./add-todo"
 import { reveal } from "./connection-notice"
 import { InlineError } from "./inline-error"
+import { useNewRows } from "./row"
 import { useWords } from "@/hooks/use-words"
 
 const pill = "rounded-full px-3.5 active:scale-[0.97]"
@@ -274,10 +275,11 @@ export function PhoneCards({ onGone }: { onGone?: () => void }) {
   const ticking = Boolean(phone?.requests.length || phone?.calls.some((c) => c.state === "starting" || c.state === "live"))
   const now = useSecond(ticking)
   const { requests, calls } = phoneNeeds(phone, dismissed, now)
+  const place = useNewRows() ? "shared-row [&>*]:rounded-none [&>*]:border-0 [&>*]:bg-transparent [&>*]:px-3.5 [&>*]:shadow-none" : "px-3 pb-2"
   return (
     <AnimatePresence initial={false} onExitComplete={onGone}>
-      {requests.map((r) => <MovingRow key={r.id}><div className="px-3 pb-2"><RequestCard request={r} now={now} /></div></MovingRow>)}
-      {calls.map((c) => <MovingRow key={c.id}><div className="px-3 pb-2"><CallCard call={c} now={now} /></div></MovingRow>)}
+      {requests.map((r) => <MovingRow key={r.id}><div className={place}><RequestCard request={r} now={now} /></div></MovingRow>)}
+      {calls.map((c) => <MovingRow key={c.id}><div className={place}><CallCard call={c} now={now} /></div></MovingRow>)}
     </AnimatePresence>
   )
 }
