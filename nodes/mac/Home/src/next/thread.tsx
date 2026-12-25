@@ -12,9 +12,10 @@ import { onResize } from "@/lib/on-resize"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread, type Work } from "@/work/model"
 import { useEntries, useRun, useStore, useWork } from "@/work/store"
-import { Ask, useBoxWords } from "./ask"
+import { Ask, useBoxFiles, useBoxWords } from "./ask"
 import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, statusOf, useToday } from "./bits"
 import { NextStep, useHere } from "./code/here"
+import { SentFiles } from "./files"
 import { ThreadMenu } from "./manage"
 import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
@@ -43,7 +44,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
 
 export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
-  if (entry.kind === "you") return <p className={cn("ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>
+  if (entry.kind === "you") return <div><SentFiles entry={entry} />{entry.text && <p className={cn("ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>}</div>
   if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-body leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
   if (entry.kind === "made") return (
     <div className="talk-made ml-8 rounded-card border bg-card px-3 py-2 text-body">
@@ -104,13 +105,13 @@ export function Working({ thread, lead, helpers }: { thread: Thread; lead: boole
   )
 }
 
-/** Goes on with what was cut off when its computer closed, in the same conversation. Pressed again, or in two places, it is the same press. Words he is typing to it in `box` go on with it instead. */
+/** Goes on with what was cut off when its computer closed, in the same conversation. Pressed again, or in two places, it is the same press. What he is writing to it in `box` goes on with it instead. */
 export function GoOn({ thread, box = "thread:" + thread.id, className }: { thread: Thread; box?: string; className?: string }) {
   const { offline } = useWork()
   const run = useRun()
   const [going, setGoing] = useState(false)
-  const [words] = useBoxWords(box)
-  if (!thread.cut || words.trim()) return null
+  const [words] = useBoxWords(box), [files] = useBoxFiles(box)
+  if (!thread.cut || words.trim() || files.length) return null
   const go = async () => { setGoing(true); await run({ type: "thread.say", thread: thread.id, text: "Go on.", key: "go-on:" + thread.cut }); setGoing(false) }
   return <Button size="sm" variant="pill" className={cn("flex rounded-full px-3.5 text-small", className)} disabled={offline || going} onClick={() => void go()}>Continue</Button>
 }

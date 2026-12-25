@@ -1,5 +1,8 @@
 import type { Contact, ContactDraft, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+import type { FileInfo } from "./files"
 export type { ContactDraft, ContactValue, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+
+export type { FileInfo }
 
 /** The one shape every screen reads: a conversation, who is working in it, what it needs and what it made. */
 export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | "stopped"
@@ -119,7 +122,7 @@ export type Printed = { step: string } & ({ text: string } | { error: string; go
 type Base = { id: string; at: number }
 export type Entry = Base & (
   /** `run` is the work these words started. `unsent` when that was stopped before anyone read them. */
-  | { kind: "you"; text: string; run?: string; unsent?: true }
+  | { kind: "you"; text: string; run?: string; unsent?: true; files?: FileInfo[]; /** How many of its files he removed. */ removed?: number }
   | { kind: "say"; agent: string; text: string }
   | { kind: "steps"; agent: string; label: string; items: Step[] }
   | { kind: "team"; text: string; threads: string[] }
@@ -218,7 +221,7 @@ export interface Computer {
   added_at: number
 }
 /** A computer that can code, his own Mac and PC included. */
-export interface Coder { id: string; name: string; kind: "mac" | "pc" | "cloud"; online: boolean }
+export interface Coder { id: string; name: string; kind: "mac" | "pc" | "cloud"; online: boolean; /** Its agents can be given files. */ files?: true }
 /** What he types on a computer to add it, until `until`. */
 export interface Invite { code: string; command: string; until: number }
 export interface Connection {
@@ -252,6 +255,8 @@ export interface Plan {
   reason?: string
   /** Where Remy writes it. */
   thread?: string
+  /** Those he sent with the goal. */
+  files?: FileInfo[]
   pieces: PlanPiece[]
 }
 /** Where work that needs none of his computers runs. */
@@ -295,6 +300,8 @@ export interface Work {
   deletes?: boolean
   /** Everyone he saved in Remy. Left out where the brain can't keep them. */
   contacts?: SavedContact[]
+  /** He can send pictures and files. Left out where the brain doesn't offer it. */
+  files?: boolean
   /** Goals split into work for several agents, the newest first. Left out where the brain doesn't offer it. */
   plans?: Plan[]
   /** How many tasks each computer does at once. */
@@ -330,15 +337,17 @@ export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" |
 export type Command =
   | { type: "project.create"; name: string; key: string }
   /** The same `key` again is the same press, so trying again never does it twice. */
-  | { type: "thread.start"; text: string; agent: string; looks?: true; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; effort?: Effort; key?: string }
+  | { type: "thread.start"; text: string; agent: string; looks?: true; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; effort?: Effort; files?: FileInfo[]; key?: string }
   /** `was` is the name he saw: one given somewhere else since is never written over. */
   | { type: "thread.rename"; thread: string; title: string; was: string }
   /** The chats it started go too. `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "thread.delete"; thread: string; undone?: Promise<boolean> }
   /** `held`: it waits for what is going to end, instead of reaching that. */
-  | { type: "thread.say"; thread: string; text: string; held?: true; key?: string }
+  | { type: "thread.say"; thread: string; text: string; held?: true; files?: FileInfo[]; key?: string }
   /** Takes back words that still wait for their turn. */
-  | { type: "thread.unsay"; thread: string; run: string }
+  | { type: "thread.unsay"; thread: string; run: string; /** Those it had, which go too. */ files?: string[] }
+  /** Removes one he sent, here and from every computer that has it. */
+  | { type: "file.delete"; file: string }
   /** Null goes back to what its bot does. */
   | { type: "thread.set"; thread: string; effort?: Effort | null; pinned?: boolean; looks?: boolean }
   /** Puts a chat and those its agents started away, or brings them back. */
@@ -346,7 +355,7 @@ export type Command =
   /** The same words to each of these runs of one project, and to nothing that starts after them. */
   | { type: "tell"; project: string; runs: string[]; text: string; key: string }
   /** Has Remy split a goal into pieces, and starts none of them. */
-  | { type: "plan.create"; project: string; goal: string; key: string }
+  | { type: "plan.create"; project: string; goal: string; files?: FileInfo[]; key: string }
   /** Has Remy write it again, with what he wants different from `was`, the pieces he saw. */
   | { type: "plan.draft"; plan: string; text?: string; was: PlanDraftPiece[] }
   /** `was` is what he started from: a change made to it meanwhile is never written over. */
@@ -414,7 +423,7 @@ export const closed = (issue: Pick<Issue, "state">) => issue.state === "done" ||
 export const blocked = (work: Work, issue: Issue) => Boolean(issue.blocked_by?.some((id) => { const other = work.issues.find((i) => i.id === id); return other && !closed(other) }))
 export const checksState = (pull: Pull): Check["state"] => pull.checks.some((c) => c.state === "fail") ? "fail" : pull.checks.some((c) => c.state === "running") ? "running" : "pass"
 /** What he can change of a piece. */
-export const draftOf = ({ id, title, text, agent, runner, after }: PlanDraftPiece): PlanDraftPiece => ({ id, title, text, agent, runner, after })
+export const draftOf = ({ id, title, text, agent, runner, after, files }: PlanDraftPiece): PlanDraftPiece => ({ id, title, text, agent, runner, after, ...(files?.length && { files }) })
 export const samePieces = (a: PlanDraftPiece[], b: PlanDraftPiece[]) => JSON.stringify(a.map(draftOf)) === JSON.stringify(b.map(draftOf))
 /** The pieces in the order they can start: those in one step wait for none of each other. */
 export function stepsOf<P extends PlanDraftPiece>(pieces: P[]): P[][] {

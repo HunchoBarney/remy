@@ -24,6 +24,9 @@ export interface RunnerInfo {
 
 export interface Check { name: string; command: string }
 
+/** A picture or file he sent. What is in it is on the Brain until the runner asks for it (src/files.ts). */
+export interface FileRef { id: string; name: string; type: string; size: number }
+
 export interface RunSpec {
   runId: string;
   parentRunId?: string;
@@ -34,7 +37,10 @@ export interface RunSpec {
   /** The task branch the runner commits to and pushes. Never `base`. */
   branch: string;
   engine: string;
+  /** Empty only with `files`. */
   prompt: string;
+  /** What he sent with it. */
+  files?: FileRef[];
   /** What the task is about, such as an issue. It isn't something he said. */
   context?: string;
   /** How the agent should work, apart from this task. */
@@ -95,7 +101,7 @@ export interface Commands {
   "run.start": { params: RunSpec | FolderSpec; result: { state: RunState } };
   /** `stopped` is true only when every process of the run and its children is confirmed gone. */
   "run.stop": { params: { runId: string }; result: { stopped: boolean; unconfirmed: string[] } };
-  "run.say": { params: { runId: string; text: string }; result: { accepted: boolean } };
+  "run.say": { params: { runId: string; text: string; files?: FileRef[] }; result: { accepted: boolean } };
   /** `answers` has what he chose or wrote for each part of a question, in the order asked. `allow: false` declines one. */
   "run.answer": { params: { runId: string; requestId: string } & ({ allow: boolean } | { answers: string[][] }); result: { accepted: boolean } };
   /**
@@ -116,6 +122,8 @@ export interface Commands {
    * `place`, every run that shares the clone goes too, once none is at work and nothing in it is only there.
    */
   "run.close": { params: { runId: string; discard?: boolean; place?: boolean }; result: { closed: boolean; reason?: string } };
+  /** He removed files, or what he sent them to, so this computer's copies go too. */
+  "files.forget": { params: { files: string[] }; result: { forgotten: true } };
 }
 export type Method = keyof Commands;
 
@@ -133,14 +141,16 @@ export type Down =
   | { type: "seen"; runId: string; seq: number }
   /** Say hello again. */
   | { type: "again" }
+  /** Answers `file`: a part in base64, and where the next one begins if there is one. `error`: it isn't there for this run, now or later. */
+  | { type: "file"; read: string; data?: string; next?: number; error?: string }
   | Command;
 
 export type Up =
   /**
-   * `folders`: only from his own computer, also when it has none. `merges`: he may merge pull requests from here. `begun`: the
-   * run's thread, while its `begin` is unanswered.
+   * `folders`: only from his own computer, also when it has none. `merges`: he may merge pull requests from here. `files`: its
+   * agents can be given files. `begun`: the run's thread, while its `begin` is unanswered.
    */
-  | { type: "hello"; protocol: number; runner: RunnerInfo; folders?: Folder[]; merges?: true; runs: { runId: string; state: RunState; seq: number; seen: number; begun?: string }[] }
+  | { type: "hello"; protocol: number; runner: RunnerInfo; folders?: Folder[]; merges?: true; files?: true; runs: { runId: string; state: RunState; seq: number; seen: number; begun?: string }[] }
   /**
    * A run that began on the device: one he started there (`by: "me"`, with his words as `prompt`), or one its own work
    * started (`parentRunId`). It goes after a welcome's commands and before the run's events, until `seen` or a
@@ -152,6 +162,8 @@ export type Up =
       by?: "me"; prompt?: string; folder?: string; access?: RunSpec["access"]; model?: string; effort?: string;
     }
   | { type: "event"; event: RunEvent }
+  /** Asks for the part of a file that begins at byte `offset`. Only a run that it was sent to gets it, and only until it ends. */
+  | { type: "file"; read: string; runId: string; file: string; offset: number }
   | { type: "reply"; key: string; result: unknown }
   | { type: "reply"; key: string; error: { code: ErrorCode; message: string } };
 
@@ -181,12 +193,21 @@ export function checkRunId(id: unknown): string {
   return id;
 }
 
+/** What came with a message, or an `invalid` error. Its name and type are only ever shown. */
+export function checkFiles(input: unknown): FileRef[] | undefined {
+  if (input === undefined) return undefined;
+  const good = (file: Partial<FileRef> | null) => typeof file?.id === "string" && /^[\w-]{1,64}$/.test(file.id) && typeof file.name === "string" && typeof file.type === "string" && Number.isSafeInteger(file.size);
+  if (!Array.isArray(input) || input.length > 100 || !input.every(good)) throw new RunnerError("invalid", "Bad files.");
+  return input.map(({ id, name, type, size }: FileRef) => ({ id, name, type, size }));
+}
+
 /** The spec with only known fields, or an `invalid` error that names the bad one. */
 export function checkSpec(input: unknown): RunSpec {
   const spec = (input ?? {}) as Record<string, unknown>;
   const bad = (what: string): never => { throw new RunnerError("invalid", `Bad ${what}.`); };
   const text = (value: unknown, what: string, max: number): string =>
     typeof value === "string" && value.length > 0 && value.length <= max ? value : bad(what);
+  const files = checkFiles(spec.files);
   const checks = spec.checks ?? [];
   if (!Array.isArray(checks) || checks.length > 32) bad("checks");
   // A check's result and log are found by its name.
@@ -205,7 +226,8 @@ export function checkSpec(input: unknown): RunSpec {
     base: spec.base as string,
     branch: spec.branch as string,
     engine: text(spec.engine, "engine", 64),
-    prompt: text(spec.prompt, "prompt", 200_000),
+    prompt: files?.length && spec.prompt === "" ? "" : text(spec.prompt, "prompt", 200_000),
+    ...(files?.length && { files }),
     ...(spec.context !== undefined && { context: text(spec.context, "context", 400_000) }),
     ...(spec.instructions !== undefined && { instructions: text(spec.instructions, "instructions", 100_000) }),
     ...(spec.model !== undefined && { model: text(spec.model, "model", 100) }),

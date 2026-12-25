@@ -25,6 +25,7 @@ vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResp
 interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
   createThread(draft: { issue?: string; title?: string; parent?: string; project?: string; runner?: string }): { id: string }
+  createIssue(draft: { title: string }): { id: string }
   startRun(thread: string, draft: { text: string; parent?: string }): Run
   again(run: Run): void
   createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
@@ -49,6 +50,7 @@ interface Core {
   store: Store
   change<T>(run: (work: Work) => T): { value: T; changes: CoreChange[] }
   handle(message: unknown, from: string): CoreOutbound
+  fetch(message: unknown): Promise<CoreOutbound>
   live(step: { log: string; run: string; step?: string; text?: string; from?: number }): void
   written(logs: string[]): object[]
 }
@@ -80,6 +82,7 @@ async function home() {
       if (!mac.online) return queueMicrotask(() => push({ type: "error", id: message.id, error: "offline" }))
       const deliver = () => {
         before(message)
+        if (message.type === "core.fetch" && "file" in message) return void core.fetch(message).then((reply) => { if (!mac.deaf) push(reply) })
         const reply = core.handle(message, "mac")
         if (message.type === "core.watch") window.logs = message.logs
         if (!mac.deaf) queueMicrotask(() => push(reply))
@@ -2560,4 +2563,117 @@ it("keeps the words when a run ends in a frame that shows a line before it was l
   h.release()
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "Thanks", "It’s in the form."]))
   expect(seen.filter((lines) => !lines!.some((line) => line!.startsWith("It’s in ")))).toEqual([])
+})
+
+const FILES = "core.files.v1"
+const upload = (h: Awaited<ReturnType<typeof open>>, name: string, data: BlobPart, type = "text/plain") => h.client.files.add(new File([data], name, { type }))
+const parts = (h: Awaited<ReturnType<typeof open>>) => h.mac.sent.flatMap((m) => (m.type === "core.change" && m.command.op === "file.put" ? [m.command.at] : []))
+/** Every byte different enough that a part out of place shows. */
+const big = (size: number) => Uint8Array.from({ length: size }, (_, i) => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a][i] ?? (i * 31 + (i >> 9)) % 251)
+
+it("sends his files before the message that has them, shows them on it, and reads back every byte", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES])
+  const data = big(1_200_000), file = await upload(h, "Photo.png", data, "image/png")
+  const id = await h.start("", { files: [file] })
+  expect(parts(h)).toEqual([0, 491_520, 983_040])
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([{ kind: "you", text: "", files: [{ id: file.id, name: "Photo.png", size: 1_200_000 }] }]))
+  const window = new CoreSource((h.client as unknown as { bridge: ConstructorParameters<typeof CoreSource>[0] }).bridge, h.client), stop = window.start()
+  await vi.waitFor(() => expect(window.read().threads).toHaveLength(1))
+  expect(new Uint8Array(await (await window.file(file)).arrayBuffer())).toEqual(data)
+  stop()
+})
+
+it("goes on with a file from where the connection dropped, and sends the message once", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES])
+  const file = await upload(h, "Photo.png", big(1_200_000), "image/png")
+  h.before((message) => { if (message.type === "core.change" && message.command.op === "file.put" && message.command.at) { h.before(() => {}); h.mac.deaf = true } })
+  const going = h.start("Look at this", { files: [file] })
+  await vi.waitFor(() => expect(parts(h)).toEqual([0, 491_520]))
+  h.drop()
+  await h.connect([CORE, FILES])
+  const id = await going
+  expect(parts(h)).toEqual([0, 491_520, 491_520, 983_040])
+  expect([h.core.store.all("thread").map((t) => t.id), h.core.store.all("file")]).toMatchObject([[id], [{ name: "Photo.png", size: 1_200_000, parent: id }]])
+})
+
+it("sends nothing when a file doesn't get through, and still has it to send again", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES])
+  const file = await upload(h, "notes.txt", "Ship it")
+  h.drop()
+  expect(await h.store.run({ type: "thread.start", text: "Read this", agent: "remy", files: [file] })).toBeUndefined()
+  await h.connect([CORE, FILES])
+  h.client.files.drop([file.id])
+  expect(await h.store.run({ type: "thread.start", text: "Read this", agent: "remy", files: [file] })).toBeUndefined()
+  expect(h.error.mock.calls.map(([why]) => why)).toEqual(["Remy is offline. Nothing was sent.", "notes.txt isn’t on this Mac any more. Add it again."])
+  expect(h.core.store.all("thread")).toEqual([])
+})
+
+it("removes a file here and there, and says on its message that he did", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES])
+  const file = await upload(h, "notes.txt", "Ship it"), id = await h.start("Read this", { files: [file] })
+  h.source.open(id)
+  await settle()
+  await h.store.run({ type: "file.delete", file: file.id })
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([{ kind: "you", text: "Read this", removed: 1 }]))
+  expect(h.source.entries(id)![0]).not.toHaveProperty("files")
+  await expect(h.source.file(file)).rejects.toThrow()
+  expect(h.core.store.all("file")).toEqual([])
+})
+
+it("doesn't say that he removed a file when all that is gone is this window's copy of what changed", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES])
+  const file = await upload(h, "notes.txt", "Ship it"), id = await h.start("Read this", { files: [file] })
+  h.source.open(id)
+  const his = { kind: "you", files: [{ id: file.id, name: "notes.txt" }] }
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([his]))
+  h.drop()
+  h.core.change((work) => { for (let i = 0; i < 501; i++) work.createIssue({ title: "Issue " + i }) })
+  await h.connect([CORE, FILES])
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([his]))
+  expect(h.source.entries(id)![0]).not.toHaveProperty("removed")
+
+  // The link drops again before the conversation is read again.
+  h.drop()
+  h.core.change((work) => { for (let i = 0; i < 501; i++) work.createIssue({ title: "More " + i }) })
+  h.before((message) => { if (message.type === "core.get" && message.query.op === "read") h.mac.deaf = true })
+  await h.connect([CORE, FILES])
+  await vi.waitFor(() => expect(h.mac.deaf).toBe(true))
+  h.before(() => {})
+  h.drop()
+  await h.connect([CORE, FILES])
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([his]))
+  expect(h.source.entries(id)![0]).not.toHaveProperty("removed")
+})
+
+it("leaves no copy of the files of a held message he takes back", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES])
+  const id = await h.start("Fix it"), run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const file = await upload(h, "notes.txt", "Ship it")
+  await h.store.run({ type: "thread.say", thread: id, text: "Then read this", held: true, files: [file] })
+  const later = h.core.store.all("run", { thread: id }).find((r) => r.id !== run.id)!
+  expect(later.state).toBe("queued")
+  await h.store.run({ type: "thread.unsay", thread: id, run: later.id, files: [file.id] })
+  expect([h.core.store.need("run", later.id).state, h.core.store.all("file")]).toEqual(["stopped", []])
+})
+
+it("shows a plan's files, and sends which task gets which", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES, "plan.start"])
+  const project = h.elsewhere({ op: "project.create", project: { name: "Remy", prefix: "REM", repos: [] } }).made!
+  await settle()
+  const file = await upload(h, "notes.txt", "Ship it")
+  const { id } = (await h.store.run({ type: "plan.create", project, goal: "Launch it", files: [file], key: crypto.randomUUID() }))!
+  h.core.change((work) => work.plans.drafted(id!, [{ id: "a", title: "Read it", text: "Read it", agent: "remy", runner: "brain", after: [] }]))
+  await vi.waitFor(() => expect(h.read().plans![0]).toMatchObject({ state: "ready", files: [{ id: file.id, name: "notes.txt", text: true }] }))
+  const was = h.read().plans![0].pieces
+  await h.store.run({ type: "plan.update", plan: id!, was, pieces: [{ ...was[0], files: [file.id] }] })
+  expect(h.core.store.need("plan", id!).pieces[0].files).toEqual([file.id])
 })

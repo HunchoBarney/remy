@@ -12,6 +12,8 @@ type Hello = Extract<Up, { type: "hello" }>;
 export class Brain extends EventEmitter {
   readonly events = new Map<string, RunEvent[]>();
   readonly hellos: Hello[] = [];
+  /** What is in the files that came with a run, by id. */
+  readonly files = new Map<string, Buffer>();
   /** Every event frame that arrived, repeats included. */
   frames = 0;
   tokens = new Set(["ticket"]);
@@ -169,6 +171,8 @@ export class Brain extends EventEmitter {
         if (event.seq === stored.length + 1) stored.push(event);
         ws.send(JSON.stringify({ type: "seen", runId: event.runId, seq: stored.length }));
         this.emit("event");
+      } else if (message.type === "file") {
+        ws.send(JSON.stringify({ type: "file", read: message.read, data: this.files.get(message.file)!.subarray(message.offset).toString("base64") }));
       } else if (message.type === "reply") {
         this.waiting.get(message.key)?.settle(message);
         this.waiting.delete(message.key);

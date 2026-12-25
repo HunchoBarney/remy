@@ -1,4 +1,4 @@
-import type { Plan, PlanDraftPiece, PlanPiece, Run, Thread } from "../core-contract.ts";
+import type { CoreFile, Plan, PlanDraftPiece, PlanPiece, Run, Thread } from "../core-contract.ts";
 import { untrusted } from "../untrusted.ts";
 import { may } from "./grants.ts";
 import { CoreError } from "./store.ts";
@@ -29,7 +29,7 @@ export function inOrder<P extends PlanDraftPiece>(pieces: readonly P[]): P[] {
 function alike(a: readonly PlanDraftPiece[], b: readonly PlanDraftPiece[]): boolean {
   const plain = (pieces: readonly PlanDraftPiece[]) => {
     const placed = inOrder(pieces);
-    return JSON.stringify(placed.map(({ title, text, agent, runner, after }) => [title, text, agent, runner, after.map((id) => placed.findIndex((piece) => piece.id === id)).sort((x, y) => x - y)]));
+    return JSON.stringify(placed.map(({ title, text, agent, runner, after, files = [] }) => [title, text, agent, runner, [...files].sort(), after.map((id) => placed.findIndex((piece) => piece.id === id)).sort((x, y) => x - y)]));
   };
   return plain(a) === plain(b);
 }
@@ -40,10 +40,10 @@ export class Plans {
 
   private get store() { return this.work.store; }
 
-  create(project: string, goal: string): Plan {
+  create(project: string, goal: string, files?: readonly string[]): Plan {
     const { store } = this;
     const plan = store.add("plan", { id: `pln_${crypto.randomUUID()}`, title: firstLine(goal, 160), goal, project, state: "drafting", pieces: [] });
-    return this.ask(plan, `${DRAFT}\n${goal}`);
+    return this.ask(plan, `${DRAFT}\n${goal}`, this.work.files.claim(files, plan.id));
   }
 
   draft(name: string, text?: string, expect?: number): Plan {
@@ -53,19 +53,19 @@ export class Plans {
   }
 
   /** Has Remy write it. Whatever runs in this thread gets only the tools for that (tools/plan.ts). */
-  private ask(plan: Plan, text: string): Plan {
+  private ask(plan: Plan, text: string, files?: readonly CoreFile[]): Plan {
     const { store, work } = this;
     if (store.need("project", plan.project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
     const thread = plan.thread ?? work.createThread({ title: writing(plan.title), project: plan.project, runner: BRAIN_RUNNER, read_only: true }).id;
     const asked = store.set("plan", plan, { state: "drafting", reason: undefined, thread });
-    work.startRun(thread, { text, said: work.say(thread, text, "me") });
+    work.startRun(thread, { text, said: work.say(thread, text, "me", undefined, undefined, false, undefined, files) });
     return asked;
   }
 
   /** Remy's draft. */
   drafted(name: string, pieces: PlanDraftPiece[]): Plan {
     const plan = this.open(name);
-    this.check(pieces);
+    this.check(plan, pieces);
     const same = plan.state === "drafting" && alike(plan.pieces, pieces);
     return this.store.set("plan", plan, { state: "ready", reason: same ? UNCHANGED : undefined, pieces: same ? plan.pieces : pieces });
   }
@@ -73,7 +73,7 @@ export class Plans {
   update(name: string, pieces: PlanDraftPiece[], expect?: number): Plan {
     const plan = this.open(name, expect);
     if (plan.state === "drafting") throw new CoreError("refused", "Remy is still writing this plan.");
-    this.check(pieces);
+    this.check(plan, pieces);
     // What still runs there could write over this.
     this.quiet(plan);
     return this.store.set("plan", plan, { state: "ready", reason: undefined, pieces });
@@ -86,7 +86,7 @@ export class Plans {
     const plan = this.open(name, expect);
     if (plan.state !== "ready") throw new CoreError("refused", plan.state === "drafting" ? "Remy is still writing this plan." : "This plan has no pieces yet.");
     if (store.need("project", plan.project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
-    this.check(plan.pieces);
+    this.check(plan, plan.pieces);
     return this.advance({ ...plan, state: "started" }, plan.pieces.map((piece) => ({ ...piece, state: "waiting" })));
   }
 
@@ -142,6 +142,7 @@ export class Plans {
   drop(plan: Plan): void {
     // Without its plan, what still runs there would be ordinary work.
     this.quiet(plan);
+    this.work.files.dropAll(plan.id);
     for (const { thread } of plan.pieces) {
       const its = thread && this.store.get("thread", thread);
       if (its && its.plan === plan.id) this.store.set("thread", its, { plan: undefined });
@@ -203,7 +204,7 @@ export class Plans {
     const { work } = this;
     const { title, text, agent, runner } = piece;
     const thread = work.createThread({ title, agent, runner, project: plan.project, plan: plan.id }).id;
-    work.startRun(thread, { title, text, said: work.say(thread, text, "me") });
+    work.startRun(thread, { title, text, said: work.say(thread, text, "me", undefined, undefined, false, undefined, work.files.all(piece.files)) });
     return { ...piece, state: "going", reason: undefined, thread };
   }
 
@@ -219,17 +220,20 @@ export class Plans {
   }
 
   /** Why `piece` can't start as it is. */
-  private unable({ agent, runner }: PlanDraftPiece): string | undefined {
+  private unable({ agent, runner, files }: PlanDraftPiece): string | undefined {
     const who = this.store.get("agent", agent), where = this.store.get("runner", runner);
     if (!who || who.deleted) return `${who?.name ?? "Its agent"} was deleted.`;
     if (who.paused) return `${who.name} is paused.`;
     if (!where) return "Its computer isn't connected to Remy any more.";
     if (runner !== BRAIN_RUNNER && !may(who, "code")) return `${who.name} can't work on code, so it can't use ${where.name}.`;
+    // Remy is told of one it can't open, because he may have meant it for the others.
+    if (runner !== BRAIN_RUNNER) return this.work.files.unfit(runner, this.work.files.all(files));
   }
 
-  private check(pieces: readonly PlanDraftPiece[]): void {
+  private check(plan: Plan, pieces: readonly PlanDraftPiece[]): void {
     const left = new Map(pieces.map((piece) => [piece.id, piece]));
     if (left.size < pieces.length || pieces.some(({ id, after }) => after.includes(id) || after.some((before) => !left.has(before)))) throw new CoreError("invalid", "A piece can only wait for another piece of this plan.");
+    if (pieces.some(({ files }) => this.work.files.all(files).some(({ parent }) => parent !== plan.id))) throw new CoreError("invalid", "A piece can only have files of its own goal.");
     for (const piece of pieces) {
       const why = this.unable(piece);
       if (why) throw new CoreError("refused", `“${piece.title}” can't start. ${why}`);

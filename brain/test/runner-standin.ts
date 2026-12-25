@@ -23,12 +23,16 @@ export class RunnerStandIn {
   mute = false;
   /** He may merge from there. */
   merges = false;
+  /** Its agents can be given files. */
+  files = false;
+  /** What it was answered when it read a file. */
+  readonly read: Extract<RunnerOutbound, { type: "runner.file" }>[] = [];
 
   constructor(readonly name = "Studio Mac", readonly parallel = 2) {}
 
   hello() {
     this.link?.({ type: "runner.hello", name: this.name, engines: ["codex"], parallel: this.parallel, folders: [{ folder: "f1", name: "remy", repo: "HunchoBarney/remy" }],
-      ...(this.merges ? { merges: true } : {}), runs: [...this.runs].filter(([, held]) => held.active || held.unacked.length).map(([run, { active, begun }]) => ({ run, active, ...(begun ? { begun: begun.thread } : {}) })) });
+      ...(this.merges ? { merges: true } : {}), ...(this.files ? { files: true } : {}), runs: [...this.runs].filter(([, held]) => held.active || held.unacked.length).map(([run, { active, begun }]) => ({ run, active, ...(begun ? { begun: begun.thread } : {}) })) });
   }
 
   hear(message: RunnerOutbound) {
@@ -46,6 +50,7 @@ export class RunnerStandIn {
         return this.acked(message.run, message.seq);
       }
       case "runner.ask": return this.hello();
+      case "runner.file": return void this.read.push(message);
     }
   }
 

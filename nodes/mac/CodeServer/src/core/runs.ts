@@ -1,16 +1,18 @@
-import { randomInt } from "node:crypto";
+import { join } from "node:path";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
-import { PROTOCOL, RunnerError, type Command, type Down, type Folder, type FolderSpec, type QuestionPart } from "../../../../../runner/src/protocol.ts";
+import { PROTOCOL, RunnerError, checkFiles, type Command, type Down, type Folder, type FolderSpec } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Used } from "../t3results.ts";
-import { ProtocolError, type ApprovalKind, type TurnMode, type TurnOutcome } from "../protocol.ts";
+import { ProtocolError, type TurnMode, type TurnOutcome } from "../protocol.ts";
+import { Diffs } from "./diffs.ts";
+import { Brought, SentFiles } from "./files.ts";
 import type { Begun, Changes, Host, Standing } from "./host.ts";
 import { Journal, type Asking, type Came, type Merging, type Pull, type Said, type Saved } from "./journal.ts";
 import { readAll, readOne } from "./printed.ts";
 import { stepOf } from "./steps.ts";
 import { Writing } from "./writing.ts";
-import { CLOSED, CUT, HELPED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, WANTS, failedOf, waitsFor } from "./words.ts";
+import { CLOSED, CUT, HELPED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, askedOf, failedOf, waitsFor } from "./words.ts";
 
 interface Found {
   readonly changes: Changes | undefined;
@@ -35,6 +37,7 @@ interface Run {
   letGo?: (() => void) | undefined;
   /** Stops what is being published, for his Stop or once that isn't allowed any more. */
   hold?: (() => void) | undefined;
+  readonly brought: Brought;
   /** What to ask him about publishing is being looked up. */
   proposing?: boolean;
   /** What he is asked to publish may not be what is there by now. */
@@ -56,14 +59,6 @@ interface Asked {
   answered?: boolean;
 }
 
-interface Shown {
-  readonly id: string;
-  readonly question: string;
-  readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>;
-  readonly multiple: boolean;
-  readonly freeText: boolean;
-}
-
 const ENGINE = "codex";
 const ANSWER_MS = 20_000;
 const ANSWER_MAX_MS = 320_000;
@@ -82,19 +77,9 @@ const RETRY_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
 /** How long a new helper takes at most to answer the Stop that it hears before anything else. */
 const STOP_FIRST_MS = 10_000;
-/** More than this the Brain would cut, and he would say yes to something he can't see. */
-const SHOWN_CHARS = 8_000;
 /** T3 takes 120,000 characters in one message. */
 const MESSAGE_CHARS = 115_000;
-/** How much of a diff goes at once. */
-const DIFF_CHARS = 200_000;
-/** Offsets into one that is read in parts have the number of that reading above this. */
-const READING = 2 ** 32;
-/** How long the rest of one is kept for who reads it. */
-const DIFF_KEPT_MS = 60_000;
 const GO_ON = "Go on.";
-/** Each would take seven bytes on its way, and a part has to fit one line. */
-const CONTROL = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
 const nameOf = (id: string) => `core:${id}`;
 /** The name of the task that `work` has. */
@@ -111,6 +96,8 @@ export class CoreRuns {
   private readonly emit: (text: string) => void;
   private readonly runs = new Map<string, Run>();
   private readonly wire: CoreWire;
+  /** What he sent to work here. */
+  readonly files: SentFiles;
   private info: { readonly name: string; readonly folders: Folder[] } | undefined;
   /** The app lets runs ask to publish what they did. */
   private publishes = false;
@@ -134,15 +121,22 @@ export class CoreRuns {
   /** Runs that took words since the Brain last said which of its orders nobody has answered. */
   private readonly unsure = new Set<string>();
   private parts = "";
-  /** Long diffs that are being read, each as it was when its reading began. */
-  private readonly shown = new Map<number, { readonly work: string; readonly text: string; readonly timer: NodeJS.Timeout }>();
+  private readonly diffs = new Diffs(() => this.host.idle());
   private reading = 0;
 
-  constructor(input: { root: string; host: Host; send: (text: string) => void }) {
+  /** `shown` is where the engine looks for pictures. */
+  constructor(input: { root: string; shown: string; host: Host; send: (text: string) => void }) {
     this.root = input.root;
     this.host = input.host;
     this.emit = input.send;
     this.wire = new CoreWire({ engine: ENGINE, spec: (runId) => this.runs.get(runId)?.journal.saved.spec });
+    this.files = new SentFiles({
+      root: join(this.root, "..", "files"),
+      shown: input.shown,
+      ask: (message) => {
+        for (const said of this.wire.up(message)) this.send(said);
+      },
+    });
     for (const journal of Journal.all(this.root)) {
       const run = this.add(journal);
       run.fresh = true;
@@ -185,7 +179,7 @@ export class CoreRuns {
 
   /** Whether the helper has to stay for a run, or for a report nobody has yet. */
   get busy() {
-    return this.info !== undefined && (this.reading > 0 || this.shown.size > 0 || [...this.runs.values()].some(({ journal, counting }) => journal.live || counting));
+    return this.info !== undefined && (this.reading > 0 || this.diffs.open || [...this.runs.values()].some(({ journal, counting }) => journal.live || counting));
   }
 
   /** This helper closes. What works now is cut off. The next one goes on with it, unless Remy itself closed. */
@@ -193,6 +187,7 @@ export class CoreRuns {
     this.closing = true;
     this.disconnect();
     for (const run of this.runs.values()) {
+      run.brought.stop();
       if (run.journal.ended || !run.journal.saved.started) continue;
       const at = this.look(run);
       if ((at?.active && at.sent) || at?.agents) run.journal.save({ cut: true });
@@ -227,6 +222,8 @@ export class CoreRuns {
         return this.acked(message.runId, message.seq);
       case "command":
         return this.take(message);
+      case "file":
+        return this.files.got(message);
       case "welcome": {
         for (const { journal } of this.runs.values()) {
           journal.acked(message.seen[journal.runId] ?? 0);
@@ -247,6 +244,7 @@ export class CoreRuns {
           this.report(run);
           run.writing.again();
         }
+        this.files.again();
         this.host.idle();
       }
     }
@@ -259,7 +257,7 @@ export class CoreRuns {
     const { name, folders } = this.info;
     const runs = [...this.runs.values()].flatMap(({ journal }) => (journal.live ? [{ runId: journal.runId, state: journal.saved.state, seq: journal.seq, seen: journal.saved.seen }] : []));
     const runner = { id: "", kind: "mac" as const, name, os: "", arch: "", cpus: 0, memoryMb: 0, parallel: this.host.parallel, engines: [ENGINE] };
-    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), runs })) this.send(said);
+    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send(said);
     this.arm();
   }
 
@@ -350,6 +348,7 @@ export class CoreRuns {
     switch (command.method) {
       case "run.start": {
         const spec = command.params as FolderSpec;
+        checkFiles(spec.files);
         const there = this.runs.get(spec.runId);
         if (there) return { state: there.journal.saved.state };
         const run = this.add(Journal.create(this.root, spec.runId, spec));
@@ -371,7 +370,8 @@ export class CoreRuns {
           // Remy closed while it worked, so it is over, and what he writes since then goes on as a run of its own.
           if (run.journal.ended || run.ending || stopping || this.closedOn(run, this.look(run))) return { accepted: false };
           // At once, because an older yes can be right behind, also for a helper that starts after a crash right here.
-          this.withdraw(run, { said: [...said, { key: command.key, text: command.params.text }] });
+          const files = checkFiles(command.params.files);
+          this.withdraw(run, { said: [...said, { key: command.key, text: command.params.text, ...(files && { files }) }] });
           run.letGo?.();
         }
         this.unsure.add(command.params.runId);
@@ -391,6 +391,11 @@ export class CoreRuns {
         return this.read(this.find(command.params.runId), command.params);
       case "run.close":
         return this.clear(command.params.runId);
+      case "files.forget": {
+        this.files.forget(command.params.files);
+        for (const run of this.runs.values()) run.brought.removed();
+        return { forgotten: true };
+      }
       default:
         throw new RunnerError("refused", "This computer can't do that yet.");
     }
@@ -399,7 +404,8 @@ export class CoreRuns {
   private add(journal: Journal): Run {
     const { runId, saved } = journal;
     const writing = new Writing(journal, (part) => this.welcomed && this.places && this.send({ type: "runner.live", run: runId, ...part }), (work) => this.guard(work));
-    const run: Run = { journal, work: saved.merge?.work ?? saved.spec?.workspace ?? runId, fresh: false, writing, asked: new Map() };
+    const work = saved.merge?.work ?? saved.spec?.workspace ?? runId;
+    const run: Run = { journal, work, fresh: false, writing, brought: new Brought(this.files, runId, work), asked: new Map() };
     this.runs.set(runId, run);
     this.sent.set(runId, saved.seen);
     if (!journal.ended) this.look(run);
@@ -410,7 +416,7 @@ export class CoreRuns {
     return this.runs.get(runId) ?? unknownRun();
   }
 
-  /** A part of what its task has changed by now. The later parts are cut from the same text as the first one, which `next` names. */
+  /** A part of what its task has changed by now, or of what a step or all its commands printed. */
   private async read(run: Run, { what, step, offset = 0 }: { what: string; step?: number; offset?: number }): Promise<{ text: string; truncated: boolean; next?: number }> {
     if (what !== "diff" && what !== "step" && what !== "printed") throw new RunnerError("refused", "This computer can't do that yet.");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new RunnerError("invalid", "Bad offset.");
@@ -423,23 +429,8 @@ export class CoreRuns {
       }
       const at = this.look(run);
       if (!at) throw new RunnerError("failed", "This work's folder isn't on this computer any more.");
-      const from = offset % READING;
-      let reading = Math.floor(offset / READING);
-      while (offset === 0 && (reading === 0 || this.shown.has(reading))) reading = randomInt(1, 2 ** 20);
-      const kept = this.shown.get(reading);
-      if (offset > 0 && kept?.work !== run.work) throw new RunnerError("failed", "These changes may be different now. Open them again.");
       // What was told about them may be from before he changed something by hand, and has to be right once they show.
-      const text = kept?.text ?? (await Promise.all([this.host.diff(at.threadId), this.changed(at.threadId)]))[0].replace(CONTROL, "\uFFFD");
-      const end = from + DIFF_CHARS;
-      if (text.length <= DIFF_CHARS) return { text, truncated: false };
-      clearTimeout(this.shown.get(reading)?.timer);
-      // Also after the last part, which may be asked for again.
-      const timer = setTimeout(() => {
-        this.shown.delete(reading);
-        this.host.idle();
-      }, DIFF_KEPT_MS).unref();
-      this.shown.set(reading, { work: run.work, text, timer });
-      return { text: text.slice(from, end), truncated: text.length > end, next: reading * READING + end };
+      return await this.diffs.read(run.work, offset, async () => (await Promise.all([this.host.diff(at.threadId), this.changed(at.threadId)]))[0]);
     } finally {
       this.reading--;
       this.host.idle();
@@ -460,6 +451,7 @@ export class CoreRuns {
       this.sent.delete(journal.runId);
       journal.remove();
     }
+    this.files.clear(work);
     return { closed: true };
   }
 
@@ -507,7 +499,10 @@ export class CoreRuns {
       if (!unread) return journal.save({ app: this.app });
       const his = unread.filter(({ text }) => text !== GO_ON);
       const more = journal.saved.said.filter(({ key, given }) => !given && !this.host.had(nameOf(key)) && !this.host.had(nameOf(`${key}:own`)));
-      journal.save({ left: [...his, ...more].map(({ text }) => text), leftTurns: his.map(({ turnId }) => turnId), taken: unread.map(({ turnId }) => turnId) });
+      const words = his.map(({ text }) => text);
+      for (const one of more) words.push(await run.brought.bring(one));
+      if (!this.mayGo(run)) return;
+      journal.save({ left: words, leftTurns: his.map(({ turnId }) => turnId), taken: unread.map(({ turnId }) => turnId) });
     }
     this.host.take(threadId, journal.saved.taken ?? []);
     this.end(run, "stopped", CLOSED, false, true);
@@ -566,13 +561,15 @@ export class CoreRuns {
           journal.save({ started: true, ...(left && { cut: true }) });
           if (left) last?.save({ left: undefined });
         };
-        const text = [...(left ?? []), spec.prompt].join("\n\n");
         if (this.host.had(commandId)) started();
         else if (at?.active) return;
         else if (at && (at.queued || at.sent)) stuck = await this.advance(run, at.threadId, stuck);
-        else if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: spec.prompt, ...choice }, spec, this.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
-        else if (at) begin(started, await this.host.next(at.threadId, { commandId, text, ...choice }));
-        else return this.fail(run, "This work's folder isn't on this computer any more.");
+        else if (!spec.workspace || at) {
+          const prompt = await run.brought.whole(journal.runId, { text: spec.prompt, files: spec.files });
+          if (prompt === undefined) continue;
+          if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, spec, this.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
+          else begin(started, await this.host.next(at!.threadId, { commandId, text: [...(left ?? []), prompt].join("\n\n"), ...choice }));
+        } else return this.fail(run, "This work's folder isn't on this computer any more.");
         continue;
       }
       if (!at) return this.fail(run, run.why ?? "This work's folder isn't on this computer any more.");
@@ -614,12 +611,17 @@ export class CoreRuns {
         if (saved.publish) journal.save({ publish: undefined });
         const commandId = nameOf(word.queue ? `${word.key}:own` : word.key);
         const given = () => this.mark(run, word, { given: true });
-        if (this.host.had(commandId)) given();
-        else if (!at.active) begin(given, await this.host.next(at.threadId, { commandId, text: word.text, ...choice }));
-        else if (word.queue) return;
+        if (this.host.had(commandId)) {
+          given();
+          continue;
+        }
+        if (at.active && word.queue) return;
+        const text = await run.brought.whole(word.key, word);
+        if (text === undefined) continue;
+        if (!at.active) begin(given, await this.host.next(at.threadId, { commandId, text, ...choice }));
         else {
           try {
-            await this.host.steer(at.threadId, commandId, word.text);
+            await this.host.steer(at.threadId, commandId, text);
             given();
           } catch (error) {
             this.host.log(`core: ${messageOf(error)}`);
@@ -1019,6 +1021,7 @@ export class CoreRuns {
       journal.save({ stopping: true });
       run.letGo?.();
       run.hold?.();
+      run.brought.stop();
       const begun = journal.saved.started || run.going !== undefined || this.host.had(nameOf(journal.runId));
       if (begun) {
         if (run.threadId !== undefined) await this.host.stop(run.threadId);
@@ -1271,26 +1274,14 @@ export class CoreRuns {
 
   /** Asks him, unless he couldn't see all of what a yes would allow. */
   private ask(run: Run, params: Record<string, unknown>) {
-    const { kind, command, changes, reason } = params as { kind: ApprovalKind; command?: string | null; changes?: string | null; reason?: string | null };
-    const questions = params.questions as readonly Shown[] | undefined;
-    let data: Record<string, unknown>;
-    if (questions) {
-      const about = questions.flatMap(({ options }) => options.filter(({ description }) => description).map(({ label, description }) => `${label}: ${description}`)).join("\n");
-      const parts = questions.map(({ question, options, multiple, freeText }): QuestionPart => ({ text: question, options: options.map(({ label }) => label), several: multiple, open: freeText }));
-      data = { questions: parts, ...(about && { detail: about }) };
-    } else {
-      const what = [command, changes].filter(Boolean).join("\n\n");
-      const detail = [what, reason].filter(Boolean).join("\n\n");
-      const title = WANTS[kind];
-      if (!title || !what || detail.length > SHOWN_CHARS) {
-        run.journal.add("step", { title: "Remy said no to something that Codex asked, because it couldn't show you all of it" });
-        this.report(run);
-        return void this.host.answer({ turnId: String(params.turnId), approvalId: String(params.approvalId), allow: false }).catch((error) => this.host.log(`core: ${messageOf(error)}`));
-      }
-      data = { title, detail };
+    const asked = askedOf(params);
+    if (!asked) {
+      run.journal.add("step", { title: "Remy said no to something that Codex asked, because it couldn't show you all of it" });
+      this.report(run);
+      return void this.host.answer({ turnId: String(params.turnId), approvalId: String(params.approvalId), allow: false }).catch((error) => this.host.log(`core: ${messageOf(error)}`));
     }
-    const { seq } = run.journal.add("request", data);
-    run.asked.set(seq, { params, parts: questions?.map(({ id }) => id) ?? [] });
+    const { seq } = run.journal.add("request", asked.data);
+    run.asked.set(seq, { params, parts: asked.parts });
     this.report(run);
   }
 

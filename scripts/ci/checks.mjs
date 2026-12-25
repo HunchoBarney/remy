@@ -10,7 +10,7 @@ const npm = { run: "npm ci --no-audit --no-fund" }
 const loadedByCore = [
   "approval-keys", "apps", "bots", "bulk", "calendar", "calendar-behind", "calendar-marks", "calendar-prep", "contacts", "device-keys", "devices", "feed", "gmail-metadata",
   "homes", "itinerary", "mail-contract", "mail-facts", "mail-judge", "mail-kind", "mail-read", "mail-scan", "mail-source",
-  "outlook-grants", "outlook-mail", "plans", "promises", "recent-mail", "remote-approval", "runs", "saved-replies", "triage", "untrusted"
+  "outlook-grants", "outlook-mail", "phone/audio", "plans", "promises", "recent-mail", "remote-approval", "runs", "saved-replies", "triage", "untrusted"
 ].map((name) => `brain/src/${name}.ts`)
 const home = {
   inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",

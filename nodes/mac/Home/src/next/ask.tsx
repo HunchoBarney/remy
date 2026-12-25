@@ -8,20 +8,26 @@ import type { RemyClient } from "@/bridge/client"
 import { useClient, useRemyState } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
+import type { FileInfo } from "@/work/files"
+import { unfit, unfitGoal } from "@/work/unfit"
 import { useRun, useStore, useWork } from "@/work/store"
+import { Going, useFiles } from "./files"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 import { TalkButton } from "./talk"
 
 type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.create" }>
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
-type Kept = { text: string; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** The words of a press on its way. */ going?: Kept }
+type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** The words of a press on its way. */ going?: Kept }
 /** Not a project: the choice that makes one. */
 const NEW = "new"
 const EMPTY: Kept = { text: "" }
-const said = (kept: Kept) => Boolean(kept.text || kept.agent || kept.project !== undefined || kept.issue || kept.runner || kept.effort || kept.looks)
+const written = ({ text, files }: Kept) => Boolean(text || files?.length)
+/** Both of them in one box, `a` first. */
+const both = (a: Kept, b: Kept) => ({ text: [a.text, b.text].filter(Boolean).join("\n"), ...((a.files || b.files) && { files: [...a.files ?? [], ...b.files ?? []] }) })
+const said = (kept: Kept) => Boolean(written(kept) || kept.agent || kept.project !== undefined || kept.issue || kept.runner || kept.effort || kept.looks)
 /** What the box opens with next time: words still on their way are back in it, ahead of any he has typed since, and none are sent until he presses. */
 function reopened({ pressed: _, going, ...now }: Kept): Kept | undefined {
-  const kept = !going ? now : now.text ? { ...going, sent: undefined, text: going.text + "\n" + now.text } : going
+  const kept = !going ? now : written(now) ? { ...going, sent: undefined, ...both(going, now) } : going
   return said(kept) ? kept : undefined
 }
 /** Unsent words by where they were typed, so moving around never loses them and two boxes for one chat hold the same ones. Another home starts with none. */
@@ -34,13 +40,13 @@ const drafts = ({ words }: RemyClient) => ({
   subscribe: words.subscribe,
 })
 /** Whether words wait in the box at `place`. */
-export const typed = (client: RemyClient, place: string) => Boolean(drafts(client).get(place).text)
-/** Takes the words typed at one place to another's box, after any already there. Neither side of a press the brain didn't answer is touched, so sending it again is still that press. */
+export const typed = (client: RemyClient, place: string) => written(drafts(client).get(place))
+/** Takes the words and files at one place to another's box, after any already there. Neither side of a press the brain didn't answer is touched, so sending it again is still that press. */
 export function carry(client: RemyClient, from: string, to: string) {
   const all = drafts(client), here = all.get(from), there = all.get(to)
-  if (!here.text || here.sent || there.sent) return
-  all.set(to, { ...there, text: [there.text, here.text].filter(Boolean).join("\n"), sent: undefined, pressed: undefined })
-  all.set(from, { ...here, text: "", pressed: undefined })
+  if (!written(here) || here.sent || there.sent) return
+  all.set(to, { ...there, ...both(there, here), sent: undefined, pressed: undefined })
+  all.set(from, { ...here, text: "", files: undefined, pressed: undefined })
 }
 
 /** The words kept for the box at `place`, for one with a send of its own. */
@@ -52,6 +58,14 @@ export function useBoxWords(place: string) {
     kept.set(place, { ...now, text: typeof next === "function" ? next(now.text) : next, sent: undefined, pressed: undefined })
   }
   return [text, write] as const
+}
+const noFiles: FileInfo[] = []
+/** The files kept there, and a way to put more with them. */
+export function useBoxFiles(place: string) {
+  const kept = drafts(useClient())
+  const get = () => kept.get(place).files ?? noFiles
+  const add = (files: FileInfo[]) => { if (files.length) kept.set(place, { ...kept.get(place), files: [...files, ...get()], sent: undefined, pressed: undefined }) }
+  return [useSyncExternalStore(kept.subscribe, get, get), add] as const
 }
 
 /** The boxes on screen, by place. */
@@ -110,6 +124,19 @@ function How({ effort, looks, now, onEffort, onLooks }: { effort?: Effort; looks
   )
 }
 
+/** What he can mean by the word after an @. */
+function Matches<M extends { key: string; label: string; hint?: string; icon: ReactNode }>({ all, at, below, setAt, choose }: { all: M[]; at: number; below?: boolean; setAt: (at: number) => void; choose: (match: M) => void }) {
+  return (
+    <ul role="listbox" aria-label="Mention" className={cn("absolute right-0 left-0 z-30 overflow-hidden rounded-xl bg-popover p-1 text-body shadow-lg ring-1 ring-foreground/10", below ? "top-full mt-1.5" : "bottom-full mb-1.5")}>
+      {all.map((m, i) => (
+        <li key={m.key} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)} onMouseDown={(e) => { e.preventDefault(); choose(m) }} className={cn("flex h-8 items-center gap-2.5 rounded-lg px-2", i === at && "bg-muted")}>
+          {m.icon}<span className="truncate font-medium">{m.label}</span><span className="ml-auto truncate pl-4 text-small text-muted-foreground">{m.hint}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
 export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, stopping, onStop, onStarted, onAddDevice, silent, team, extra, bar, onPlanned, onProject, onNewProject }: {
   place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean; quiet?: boolean; placeholder?: string
@@ -165,6 +192,13 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   /** An issue brings its own project, so it doesn't stay in another. */
   const into = (id: string | null): Partial<Kept> => ({ project: id && onProject ? undefined : id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
 
+  const here = thread ? work.threads.find((t) => t.id === thread) : undefined
+  const { files = noFiles } = draft, ready = Boolean(text.trim() || files.length)
+  const attach = useFiles({ files, on: Boolean(work.files && (team || bar)), change: (next) => { const now = next(kept.get(place).files ?? []); edit({ files: now.length ? now : undefined }) } })
+  const where = thread ? here?.runner_id : codes ? coder?.id : undefined, there = work.coders.find((c) => c.id === where)
+  // The brain knows better about a computer that isn't here.
+  const no = splits ? unfitGoal(files, work) : (where || codes) && !there ? undefined : unfit(files, there)
+
   const matches = mention && !thread ? [
     ...work.agents.map((a) => ({ key: "a" + a.id, label: a.name, hint: a.role, icon: <Face agent={a} size={18} />, pick: { agent: a.id } as Partial<Kept> })),
     ...work.projects.map((p) => ({ key: "p" + p.id, label: p.name, hint: p.repo, icon: <Folder className="size-4" />, pick: into(p.id), project: p.id })),
@@ -178,15 +212,14 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     area.current?.focus()
   }
 
-  const here = thread ? work.threads.find((t) => t.id === thread) : undefined
   const send = async (held?: true) => {
     const words = text.trim()
-    if (!words || sending) return
+    if (!ready || sending || attach.adding || no) return
     // The app is still opening: this goes once it is ready, unless he changes it first.
     if (work.loading) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
-    const key = crypto.randomUUID()
-    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, ...(held && { held }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
+    const key = crypto.randomUUID(), sends = files.length ? { files } : {}
+    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, ...sends, ...(held && { held }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
     setSending(true)
     setDraft({ text: "", going: { ...draft, pressed: undefined, going: undefined, sent: command } })
     const answer = await run(command)
@@ -196,8 +229,9 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
       // One held back here says nothing about an earlier press of it that got no answer.
       const failure = store.failure(command)
       const back: Kept = { ...draft, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }
-      return setDraft((now) => (now.text ? { ...back, sent: undefined, text: back.text + "\n" + now.text } : back))
+      return setDraft((now) => (written(now) ? { ...back, sent: undefined, ...both(back, now) } : back))
     }
+    client.files.drop((command.files ?? []).map(({ id }) => id))
     if (command.type === "plan.create") return answer.id && onPlanned?.(answer.id)
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
   }
@@ -215,29 +249,24 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const buttons = <>
     {thread && extra?.()}
     {!silent && <TalkButton />}
-    {bar && running && text.trim() && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title="Send once this work is done (⌥↩)" disabled={sending || work.offline} onClick={() => void send(true)}>When done</Button>}
-    {bar && running && text.trim() && onStop && <Button size="icon-sm" variant="ghost" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>}
+    {bar && running && ready && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title="Send once this work is done (⌥↩)" disabled={sending || attach.adding || Boolean(no) || work.offline} onClick={() => void send(true)}>When done</Button>}
+    {bar && running && ready && onStop && <Button size="icon-sm" variant="ghost" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>}
     {/* It takes the place of Send as his words leave, so the second click of a double one doesn't stop what he just wrote to. */}
-    {running && !text.trim() && onStop
+    {running && !ready && onStop
       ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
+      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!ready || sending || attach.adding || work.offline || Boolean(codes && !coder || cannot || no)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
   </>
 
   return (
     <div className="relative">
-      {matches.length > 0 && (
-        <ul role="listbox" aria-label="Mention" className={cn("absolute right-0 left-0 z-30 overflow-hidden rounded-xl bg-popover p-1 text-body shadow-lg ring-1 ring-foreground/10", quiet ? "top-full mt-1.5" : "bottom-full mb-1.5")}>
-          {matches.map((m, i) => (
-            <li key={m.key} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)} onMouseDown={(e) => { e.preventDefault(); choose(m) }} className={cn("flex h-8 items-center gap-2.5 rounded-lg px-2", i === at && "bg-muted")}>
-              {m.icon}<span className="truncate font-medium">{m.label}</span><span className="ml-auto truncate pl-4 text-small text-muted-foreground">{m.hint}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
+      {matches.length > 0 && <Matches all={matches} at={at} below={quiet} setAt={setAt} choose={choose} />}
+      {sending && draft.going?.files && <Going files={draft.going.files} />}
+      <div {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
+        {attach.list}
+        {no && <p role="status" className="px-4 pt-2 text-small text-coral">{no}</p>}
         <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
           <textarea
-            ref={area} rows={1} autoFocus={autoFocus} value={text}
+            ref={area} onPaste={attach.paste} rows={1} autoFocus={autoFocus} value={text}
             maxLength={splits ? 4000 : undefined}
             aria-label={thread ? "Reply" : splits ? "Goal" : "Ask " + (agent?.name ?? "Remy")}
             placeholder={placeholder ?? (thread ? "Reply" : "Ask, email, or build something")}
@@ -265,12 +294,14 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
           {!team && !bar && buttons}
         </div>
         {bar && <div className="flex min-w-0 items-center gap-1 pr-1.5 pb-1.5 pl-2">
+          {attach.button}
           {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? Boolean(here.looking) : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
           <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-small text-muted-foreground">{bar}</div>
           <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
         </div>}
         {!thread && !about && (
           <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
+            {attach.button}
             {!given && (
               <Pick label="Who takes it" value={splits ? "" : agent?.id} choices={[...(team && work.plans ? [{ value: "", label: "A team", icon: <Users className="size-4" />, hint: "Splits it into tasks" }] : []), ...agentChoices(work, false, project?.id)]} onPick={(id) => pick(id ? { agent: id } : { agent: undefined, issue: undefined }, id === (splits ? "" : agent?.id))}>
                 <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal">{splits ? <><Users className="ml-1" /> A team</> : <><Face agent={agent} size={16} /> {agent?.name}</>}</Button>

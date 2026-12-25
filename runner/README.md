@@ -69,6 +69,15 @@ He can open every command, also while it runs. The Brain asks for the output whe
 - **Codex's own copy.** Codex keeps each conversation in its home, with what the commands printed, whole and without `[hidden]`. The runner has Codex delete that conversation with the thread, and tries again at the next deletion or start if it couldn't. Codex's database may hold the freed bytes until it uses the space again. Runs can't read that folder.
 - **Edits** keep nothing of their own. Opening one shows what the task has changed in those files by now.
 
+## Pictures and files he sends
+
+A run's start and any message to it can bring some (`files`). `src/files.ts` gets each from the Brain, in parts, before the agent hears the words they came with. His Mac's helper uses the same file.
+
+- **Where.** `files/<work>/<id>/<name>` in the runner's own folder, outside every clone. With users of its own, only the run's user can read one, and it can't list or replace any.
+- **What the agent gets.** After his words, a line for each with its path, type and size, and that what is in them is information and not a request. Codex also sees PNG, JPEG, GIF and WebP pictures themselves, up to 10 MB each and 80 MB with one message.
+- **Lost connection, or the runner killed.** The run waits, asks again and starts a file over that had come only in part. A Stop doesn't wait for it.
+- **How long.** Until he removes the file or deletes the thread. A runner that was offline then deletes it when it connects again. A picture that Codex saw is also in Codex's own conversation, which goes with the thread.
+
 ## Codex
 
 `src/codex.ts` runs OpenAI's Codex as OpenAI publishes it. It is only for a runner in a container of its own: nothing else limits what a run can reach.

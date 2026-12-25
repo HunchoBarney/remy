@@ -1,8 +1,10 @@
+import type { Picture } from "./files.ts";
 import type { Identity } from "./proc.ts";
 import type { EventKind, RunSpec } from "./protocol.ts";
 
 /** What a coding engine gets for one run. It edits files in `cwd` and reports; the runner does everything else. */
 export interface EngineRun {
+  /** Its prompt, like everything he adds, says where on this computer the files he sent with it are. */
   spec: RunSpec;
   cwd: string;
   /** The environment for anything the engine starts. It names the run, so a stop can find processes that left the tree. */
@@ -32,8 +34,13 @@ export interface EngineRun {
   hide(secret: string): void;
   /** Puts one question to the person and waits. A stop rejects it. */
   ask(question: { title: string; detail?: string }): Promise<boolean>;
-  /** Calls `heard` with each message the person adds while the run works. Undefined takes no more, and says so to whoever sends one. */
-  onSay(heard: ((text: string) => void) | undefined): void;
+  /** The pictures that came with these words, for the model to see. */
+  pictures(text: string): Picture[];
+  /**
+   * Calls `heard` with each message the person adds while the run works, which resolves once the files he sent with it are here.
+   * Undefined takes no more, and says so to whoever sends one.
+   */
+  onSay(heard: ((text: Promise<string>) => void) | undefined): void;
 }
 
 export interface Command {

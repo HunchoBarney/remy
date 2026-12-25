@@ -3,9 +3,10 @@ import { ChevronRight, X } from "lucide-react"
 import { LiveCalls } from "@/components/live-calls"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
+import { count } from "@/work/files"
 import { draftOf, live, type Entry, type Thread } from "@/work/model"
 import { useEntries, useRun, useStore, useWork } from "@/work/store"
-import { Ask, focusAsk, inBox, useBoxWords } from "../../ask"
+import { Ask, focusAsk, inBox, useBoxFiles, useBoxWords } from "../../ask"
 import { agentOf, BotFace, useToday } from "../../bits"
 import { PlanMenu, ThreadMenu } from "../../manage"
 import { RequestCard } from "../../request"
@@ -81,7 +82,7 @@ function Say({ goal, tell, alone: only, stop }: { goal: Goal; tell: ReturnType<t
   const [picking, setPicking] = useState(false)
   const { plan, lead } = goal
   const place = boxOf(goal)
-  const [words, write] = useBoxWords(place)
+  const [words, write] = useBoxWords(place), [files] = useBoxFiles(place)
   const [unsent, drop] = useBoxWords(planBox(goal))
   /** He was typing when the box changed around him, so he goes on in the new one. */
   const typing = useRef(false)
@@ -104,6 +105,7 @@ function Say({ goal, tell, alone: only, stop }: { goal: Goal; tell: ReturnType<t
   return (
     <>
       {unsent.trim() && <p role="status" className="flex items-baseline gap-1 px-4 pb-1.5 text-small text-muted-foreground"><span className="min-w-0 truncate" title={unsent}>Not sent before the plan started: {unsent}</span><button className={cn(quiet, "h-[24px] shrink-0 px-2")} disabled={tell.sending} onClick={() => { tell.changed(); write([words, unsent].filter(Boolean).join("\n")); drop("") }}>Use it</button><button className={cn(quiet, "h-[24px] shrink-0 px-2")} onClick={() => drop("")}>Dismiss</button></p>}
+      {files.length > 0 && <p role="status" className="px-4 pb-1.5 text-small text-muted-foreground">Files go to one agent at a time, so {files.length === 1 ? files[0].name + " stays" : count(files) + " stay"} here.</p>}
       {tell.left.length > 0 && <p role="status" className="px-4 pb-1.5 text-small text-muted-foreground">Won’t get it: {tell.left.join(", ")}</p>}
       {tell.again && <p role="status" className="px-4 pb-1.5 text-small text-muted-foreground">Remy didn’t answer. Sending it again won’t reach anyone twice.</p>}
       <Box place={place} label="Message" placeholder={!tell.can ? "Open an agent to message it" : tell.crowd ? "Pick who gets it first" : none ? empty : tell.to === "all" ? "Message everyone at work" : `Message ${tell.count === 1 ? "one agent" : tell.count + " agents"}`} disabled={tell.crowd || none || work.offline} busy={tell.sending} again={tell.again} changed={tell.changed} send={tell.send}>{to}</Box>
@@ -130,7 +132,7 @@ export function Talk({ goal, beside, route }: { goal: Goal; beside: Beside; rout
   const tell = useTell(goal)
   const { plan, lead, team } = goal
   const said = useEntries(lead?.id)
-  const first: Entry = { kind: "you", id: "goal", at: plan?.at ?? goal.at, text: plan?.goal ?? goal.title }
+  const first: Entry = { kind: "you", id: "goal", at: plan?.at ?? goal.at, text: plan?.goal ?? goal.title, files: plan?.files }
   const lines = conversation(lead ? spoken(said ?? [], lead.held) : [first], goal, work.told)
   const done = plan?.pieces.filter((p) => p.state === "done").length ?? 0, all = plan?.pieces.length ?? 0
   const started = plan?.state === "started" || plan?.state === "done"

@@ -4,24 +4,20 @@ import { isShown, onShown } from "@/hooks/use-awake"
 import { doneRows } from "@/lib/did"
 import { share } from "@/lib/share"
 import { hasTime, isoDay } from "@/lib/format"
-import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
+import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreFile, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
+import { Carrier } from "./carry"
 import { Copy } from "./copy"
+import { CONTACTS, CORE, DELETE, FILES, neededBy, PLAN, REMINDERS, RUNNERS, TELL } from "./features"
 import * as from from "./from-core"
-import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
+import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type FileInfo, type Invite, type IssuePatch, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
+import { Seen } from "./seen"
 import type { WorkSource } from "./store"
 
-export { Refused }
+export { CORE, Refused }
 
-export const CORE = "core.v1"
-const RUNNERS = "runners"
-const TELL = "run.tell"
-const REMINDERS = "core.reminders.v1"
-const CONTACTS = "core.contacts"
-const DELETE = "core.delete"
-const PLAN = "plan.start"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
 type RunnersInbound = { type: "runners.invite"; id: string } | { type: "runners.remove"; id: string; runner: string }
@@ -33,6 +29,8 @@ interface Waiting { message: Asked; done: (reply: never) => void; fail: (error: 
 
 const ANSWER_MS = 20_000
 const RETRY_MS = 2_000
+/** A part of a file is bigger than anything else he sends, and goes on by itself after a drop. */
+const PART_MS = 60_000
 /** How long a Stop may take to be confirmed before he is told it wasn’t. */
 const STOP_MS = 5_000
 /** Steps and words arrive many times a second; the screen follows ten. */
@@ -75,6 +73,8 @@ export class CoreSource implements WorkSource {
   private catching = new Set<string>()
   /** Logs that got an event from further on, which wasn't kept. */
   private behind = new Set<string>()
+  /** Logs to read again, because what belongs to them went with the last copy. */
+  private stale = new Set<string>()
   /** The words being written that a conversation showed when the link dropped or he left it, after which event. They stay until all that came since is here. */
   private kept = new Map<string, { seq: number; lives: [string, from.Live][] }>()
   private listeners = new Set<() => void>()
@@ -117,7 +117,7 @@ export class CoreSource implements WorkSource {
   /** The last `aim` the brain took. It keeps that through a drop. */
   private told?: string
 
-  constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "undoDid" | "loadDid" | "completeTask">) {
+  constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "undoDid" | "loadDid" | "completeTask" | "files">) {
     this.home = client.state.homeGeneration
     this.seen = new Seen()
   }
@@ -151,6 +151,8 @@ export class CoreSource implements WorkSource {
     const runs = group(copy.all("run").map((run) => (this.ended.has(run.id) ? { ...run, state: "stopped" as const, reason: undefined, stopping: undefined, lost: undefined } : run))), results = group(copy.all("result")), asked = from.asking(copy.all("request"))
     /** Conversations with a run this Mac stopped, by what they are without it. */
     const over = new Map([...this.ended.keys()].map((id) => copy.get("run", id)!).map(({ thread }) => [thread, runs.get(thread)!.find(from.active)?.state ?? "stopped" as const]))
+    const sent = new Map<string, CoreFile[]>()
+    for (const file of copy.all("file").sort((a, b) => a.created_at - b.created_at)) sent.set(file.parent, [...(sent.get(file.parent) ?? []), file])
     const agents = copy.all("agent").sort((a, b) => Number(b.kind === "remy") - Number(a.kind === "remy") || a.created_at - b.created_at)
     const named = agents.map((a) => from.agent(a, copy))
     return this.made = this.was = share(this.was, {
@@ -181,7 +183,8 @@ export class CoreSource implements WorkSource {
       contacts: state.features.includes(CONTACTS) && this.people ? this.contacts() : undefined,
       told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(from.told),
       plans: state.features.includes(PLAN) ? copy.all("plan").sort((a, b) => b.created_at - a.created_at)
-        .map((p) => from.plan({ ...p, pieces: p.pieces.map((piece) => (piece.state === "going" && over.get(piece.thread ?? "") === "stopped" ? { ...piece, state: "stopped" } : piece)) })) : undefined,
+        .map((p) => from.plan({ ...p, pieces: p.pieces.map((piece) => (piece.state === "going" && over.get(piece.thread ?? "") === "stopped" ? { ...piece, state: "stopped" } : piece)) }, sent.get(p.id))) : undefined,
+      files: state.features.includes(FILES),
       parallel: Object.fromEntries(copy.all("runner").map((r) => [r.id, r.parallel])),
       offline: state.connection !== "online",
     } satisfies Work as Work)
@@ -356,6 +359,9 @@ export class CoreSource implements WorkSource {
   }
 
   private printer = printedBy((what) => this.ask(what), MAX_PATCH)
+  private carrier = new Carrier(() => this.client.files, (part) => this.change(part, undefined, PART_MS), (what) => this.ask(what))
+  file = (file: Pick<FileInfo, "id" | "type">) => this.carrier.read(file)
+
   output = this.printer.output
   printed = this.printer.printed
 
@@ -403,7 +409,8 @@ export class CoreSource implements WorkSource {
     switch (command.type) {
       case "thread.start": {
         this.saved(command.project ?? copy.get("issue", command.issue)?.project, command.issue)
-        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined, effort: command.effort, read_only: command.looks }, command.key)
+        await this.carrier.send(command.files)
+        const { made } = await this.change({ op: "thread.create", text: command.text, files: ids(command.files), agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined, effort: command.effort, read_only: command.looks }, command.key)
         return { id: made }
       }
       case "thread.rename": {
@@ -413,7 +420,9 @@ export class CoreSource implements WorkSource {
       case "thread.delete": return this.remove({ op: "thread.delete", thread: command.thread, helpers: true }, command.undone)
       case "thread.say":
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
-        await this.change({ op: "thread.send", thread: command.thread, text: command.text, queue: command.held }, command.key); return {}
+        await this.carrier.send(command.files)
+        await this.change({ op: "thread.send", thread: command.thread, text: command.text, files: ids(command.files), queue: command.held }, command.key); return {}
+      case "file.delete": return this.dropFile(command.file)
       case "thread.unsay": case "thread.set": case "thread.archive": return this.arrange(command)
       case "tell": {
         if (!this.client.state.features.includes(TELL)) throw new Refused("Remy can’t message several tasks right now.", "unsent")
@@ -422,7 +431,8 @@ export class CoreSource implements WorkSource {
         return { id: made }
       }
       case "plan.create": {
-        const { made } = await this.change({ op: "plan.create", project: command.project, goal: command.goal }, command.key)
+        await this.carrier.send(command.files)
+        const { made } = await this.change({ op: "plan.create", project: command.project, goal: command.goal, files: ids(command.files) }, command.key)
         return { id: made }
       }
       case "plan.draft": {
@@ -567,6 +577,8 @@ export class CoreSource implements WorkSource {
       const waiting = this.copy.get("run", command.run)
       if (waiting?.state !== "queued" || waiting.sent) throw new Refused("It already started on that.", "conflict")
       await this.change({ op: "run.stop", run: command.run })
+      // They were never read. One that can't go now is still there on the words he took back, to be removed.
+      for (const file of command.files ?? []) await this.dropFile(file).catch(() => undefined)
     } else if (command.type === "thread.set") {
       const { thread, effort, pinned, looks } = command
       await this.change({ op: "thread.update", thread, set: { ...(effort !== undefined && { effort }), ...(pinned !== undefined && { pinned: pinned || null }), ...(looks !== undefined && { read_only: looks || null }) } })
@@ -600,6 +612,11 @@ export class CoreSource implements WorkSource {
     }
     // A refusal for an old version brings the new one, to look at again.
     await save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
+  }
+
+  private async dropFile(file: string): Promise<Answer> {
+    this.carrier.forget(file)
+    return this.remove({ op: "file.delete", file })
   }
 
   /** Deletes something once he can't take it back any more. */
@@ -786,6 +803,7 @@ export class CoreSource implements WorkSource {
       this.home = state.homeGeneration
       this.drop(() => true, "That was for another home.")
       this.copy = new Copy()
+      this.carrier.forget()
       this.lives.clear()
       this.kept.clear()
       this.ended.clear()
@@ -832,15 +850,14 @@ export class CoreSource implements WorkSource {
     try {
       let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
       const fresh = !reply || reply.reset
-      if (!reply || reply.reset) {
-        reply = await this.get({ op: "open" })
-      }
+      if (!reply || reply.reset) reply = await this.get({ op: "open" })
       if (turn !== this.starting) return
-      if (fresh) this.copy.clear()
-      // What belongs to these went with it, so they are read whole again.
-      if (fresh) for (const log of this.left) if (!this.shown.has(log)) this.forget(log)
-      if (fresh) this.left.clear()
       if (fresh) {
+        this.copy.clear()
+        // What belongs to these went with it, so they are read whole again.
+        for (const log of this.left) if (!this.shown.has(log)) this.forget(log)
+        this.left.clear()
+        this.stale = new Set(this.shown.keys())
         this.past = reply.more ? {} : undefined
         this.history = { since: Infinity, whole: new Set() }
       }
@@ -858,7 +875,10 @@ export class CoreSource implements WorkSource {
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       const { features } = this.client.state
-      this.drop(({ message }) => message.type === "core.change" && (message.command.op === "run.tell" ? !features.includes(TELL) : message.command.op === "plan.rename" || (message.command.op === "plan.delete" && message.command.everything) ? !features.includes(DELETE) : message.command.op.startsWith("plan.") ? !features.includes(PLAN) : message.command.op === "thread.delete" || message.command.op === "project.delete" ? !features.includes(DELETE) : message.command.op.startsWith("contact.") && !features.includes(CONTACTS)), UNSURE)
+      this.drop(({ message }) => {
+        const needed = message.type === "core.change" && neededBy(message.command)
+        return Boolean(needed && !features.includes(needed))
+      }, UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
@@ -946,13 +966,14 @@ export class CoreSource implements WorkSource {
       if (this.copy.logs.has(log)) {
         this.keep(log)
         await this.catchUp(log)
-        if (kind === "thread") return
+        if (kind === "thread" && !this.stale.has(log)) return
       }
       const [reply] = await Promise.all([
         this.get({ op: "read", kind, id: log }),
         kind === "thread" && this.get({ op: "list", kind: "request", thread: log, limit: 100 }).then((r) => this.copy.apply(r.changes)),
       ])
       this.copy.apply(reply.changes)
+      this.stale.delete(log)
       const read = reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === log ? [c.object as Issue] : [])).at(0)
       if (read && reply.body !== undefined) this.bodies.set(log, { at: read.body_at, text: reply.body })
       if (this.shown.has(log) && !this.copy.logs.has(log)) for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
@@ -984,6 +1005,7 @@ export class CoreSource implements WorkSource {
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
     this.spend(changes, (id) => this.copy.has("runner", id))
     this.copy.apply(changes)
+    for (const change of changes) if (change.kind === "file" && "gone" in change) this.carrier.forget(change.gone)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {
       const { id, body_at } = change.object as Issue
       const read = this.bodies.get(id)
@@ -1074,21 +1096,7 @@ export class CoreSource implements WorkSource {
   }
 }
 
+const ids = (files?: readonly FileInfo[]) => (files?.length ? files.map(({ id }) => id) : undefined)
+
 /** A field he emptied is cleared, not left as it was. */
 const cleared = <T extends object>(fields: T) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value ?? null])) as { [K in keyof T]: T[K] | null }
-
-/** Which conversations have something he hasn't looked at on this Mac. Everything before the first open counts as seen. */
-class Seen {
-  private at: Record<string, number> = {}
-  private since = 0
-  constructor() {
-    try { const kept = JSON.parse(localStorage.getItem("remy.seen") ?? "null"); if (kept) ({ at: this.at, since: this.since } = kept) } catch { /* Nothing kept yet. */ }
-  }
-  begin(times: number[]) { if (!this.since) { this.since = Math.max(1, ...times); this.keep() } }
-  unread = (id: string, at: number) => at > (this.at[id] ?? this.since)
-  look(id: string, at: number) { if (this.unread(id, at)) { this.at[id] = at; this.keep() } }
-  private keep() {
-    const latest = Object.entries(this.at).sort((a, b) => b[1] - a[1]).slice(0, 300)
-    try { localStorage.setItem("remy.seen", JSON.stringify({ at: Object.fromEntries(latest), since: this.since })) } catch { /* Kept for this window only. */ }
-  }
-}
