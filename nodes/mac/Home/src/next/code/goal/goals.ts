@@ -112,6 +112,8 @@ export const boxOf = (goal: Goal) => (drafted(goal) ? planBox(goal) : goal.plan 
 export const workers = (goal: Goal) => (goal.plan || alone(goal) ? goal.team : goal.team.filter((t) => t !== goal.lead))
 /** Whether the side pane is open. */
 export const sideOpen = keptChoice<boolean>("remy.create.pane", true, (v): v is boolean => typeof v === "boolean")
+/** Whether one of them has made anything to show beside its conversation. */
+export const made = (t: Thread) => Boolean(t.pull || t.added || t.removed)
 /** Everything one of them started, which stops with it. */
 export const started = (goal: Goal, id: string): Thread[] => goal.team.filter((t) => t.parent === id && !t.detached).flatMap((t) => [t, ...started(goal, t.id)])
 /** Whether no bot has more than one task here, so its name says which work is meant. Tasks that wait or have ended count too, so nothing changes its name when work ends. */

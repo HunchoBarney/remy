@@ -12,13 +12,13 @@ import type { Route } from "../../route"
 import { useStopThread } from "../../stop"
 import { GoOn, Moment, names, paneOf } from "../../thread"
 import { NextStep, useHere } from "../here"
-import { Follow, Mark, PaneButton, quiet, Stop, Where, Words } from "./bits"
+import { type Beside, Follow, Mark, PaneButton, quiet, Stop, Where, Words } from "./bits"
 import { Held, Kept } from "./held"
 import { agentPlace, goalPlace, spoken, started, type Goal, type Tab } from "./goals"
 import { Asks } from "./talk"
 
 /** One of the team at full size: all it was told, said and did, and a box that writes to it alone. */
-export function AgentTalk({ goal, thread, tab, route }: { goal: Goal; thread: Thread; tab: Tab; route: Route }) {
+export function AgentTalk({ goal, thread, tab, beside, route }: { goal: Goal; thread: Thread; tab: Tab; beside: Beside; route: Route }) {
   const work = useWork()
   const { source } = useStore()
   const stop = useStopThread()
@@ -44,7 +44,7 @@ export function AgentTalk({ goal, thread, tab, route }: { goal: Goal; thread: Th
         <span className="goal-time mr-auto"><Since from={(on && thread.started_at) || thread.at} /></span>
         {working > 0 && <Stop count={working + Number(on)} all={false} ask={working ? `Stop ${on ? "it and " : ""}its ${working === 1 ? "helper" : working + " helpers"}?` : undefined} stopping={!work.offline && thread.stopping} stop={() => stop(thread.id)} />}
         <ThreadMenu thread={thread} up={goalPlace(goal)} route={route} />
-        <PaneButton close={() => { if (tab !== "live") route.go(agentPlace(goal, thread)) }} />
+        <PaneButton beside={beside} thread={thread} />
       </header>
       <div className="mx-auto max-h-1/2 w-full max-w-[760px] shrink-0 overflow-y-auto px-4 empty:hidden"><LiveCalls view="thread" /></div>
       <Follow label="Conversation" stamp={(entries?.length ?? 0) + (entries?.at(-1)?.id ?? "") + (now ?? "") + JSON.stringify(entries?.at(-1) ?? "").length} earlier={source.earlier?.(thread.id)}>

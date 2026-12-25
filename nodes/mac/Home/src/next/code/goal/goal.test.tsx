@@ -128,7 +128,7 @@ it("asks him to pick when there are too many at work for one message", async () 
 })
 
 it("shows one question at a time, each agent once, and opens the one he presses", async () => {
-  const threads = [task("a", { state: "needs_you" }), task("b", { agent: "scout", state: "needs_you" }), task("c", { agent: "juno" })]
+  const threads = [task("a", { state: "needs_you" }), task("b", { agent: "scout", state: "needs_you" }), task("c", { agent: "juno", added: 3 })]
   const { el, press, route, button } = await open(threads, { requests: [question("a"), question("b", { agent: "scout" })] })
   const asks = () => el.querySelector("section[aria-label='Needs you']")!.textContent
   expect(asks()).toContain("1 of 2")
@@ -145,6 +145,20 @@ it("shows one question at a time, each agent once, and opens the one he presses"
   await press("All agents")
   expect(route.read()).toEqual({ area: "code", page: "goal", id: "pln" })
   expect(button("All agents")).toBeUndefined()
+})
+
+it("gives an agent with nothing to show the whole page, and doesn’t move it when that changes", async () => {
+  const { el, press, route, button, now } = await open(team())
+  await act(async () => route.go({ area: "code", page: "chat", id: "b" }))
+  expect(el.querySelector("aside")).toBeNull()
+  await now({ threads: source.read().threads.map((t) => (t.id === "b" ? { ...t, added: 12, removed: 4 } : t)) })
+  expect(el.querySelector("aside")).toBeNull()
+  expect(button("Show details")!.textContent).toBe("+12 −4")
+  await press("Show details")
+  expect(el.querySelector("aside")).not.toBeNull()
+  await press("All agents")
+  await act(async () => route.go({ area: "code", page: "chat", id: "b" }))
+  expect(el.querySelector("aside")).not.toBeNull()
 })
 
 it("stops the whole team only after he says so twice, and one agent at once", async () => {

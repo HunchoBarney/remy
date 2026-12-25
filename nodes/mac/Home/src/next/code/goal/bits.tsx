@@ -12,7 +12,7 @@ import { outOfView } from "@/lib/out-of-view"
 import { Since } from "../../bits"
 import { PullIcon, pullState } from "../../pane"
 import { ShortlistCard } from "../../shortlist"
-import { NOTE, short, sideOpen, spentOn, type Look } from "./goals"
+import { NOTE, short, spentOn, type Look } from "./goals"
 import "./flat.css"
 
 /** A thin ring going round while something works. */
@@ -204,8 +204,10 @@ export function Where({ thread, tokens: counts = true }: { thread: Thread; token
   </>
 }
 
-/** Opens and closes the side pane. `close` leaves what an address shows there. */
-export function PaneButton({ close }: { close?: () => void }) {
-  const open = sideOpen.use()
-  return <Button variant="ghost" size="icon-sm" aria-label={open ? "Hide details" : "Show details"} title={open ? "Hide details" : "Show details"} aria-expanded={open} className="shrink-0 text-muted-foreground" onClick={() => { sideOpen.set(!open); if (open) close?.() }}><PanelRight /></Button>
+export interface Beside { open: boolean; toggle: () => void }
+/** Opens and closes the side pane. While it is closed, it says how much `thread` changed. */
+export function PaneButton({ beside: { open, toggle }, thread }: { beside: Beside; thread?: Thread }) {
+  const counts = !open && thread && (thread.added || thread.removed)
+  const label = open ? "Hide details" : "Show details"
+  return <Button variant="ghost" size={counts ? "sm" : "icon-sm"} aria-label={label} title={label} aria-expanded={open} className={cn("shrink-0 text-muted-foreground", counts && "px-2 font-normal tabular")} onClick={toggle}>{counts ? <span className="text-small"><span className="text-event-green">+{thread.added ?? 0}</span> <span className="text-event-red">−{thread.removed ?? 0}</span></span> : null}<PanelRight /></Button>
 }

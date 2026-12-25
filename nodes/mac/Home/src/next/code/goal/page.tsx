@@ -12,8 +12,9 @@ import { projectChoice, useProject } from "../../nav"
 import { addDevice, useAreaPlace, type Route } from "../../route"
 import { NewProject } from "../project"
 import { Repositories } from "../repos"
+import { useHere } from "../here"
 import { Mark, Row } from "./bits"
-import { agentRows, goalPlace, goalsOf, drafted, openAt, sideOpen, type Goal, type Tab } from "./goals"
+import { agentPlace, agentRows, alone, goalPlace, goalsOf, drafted, made, openAt, sideOpen, type Goal, type Tab } from "./goals"
 import { AgentTalk } from "./agent"
 import { Talk } from "./talk"
 import { Work } from "./work"
@@ -46,11 +47,27 @@ function Open({ goal, agent, tab = "live", route }: { goal: Goal; agent?: Thread
     box.current?.querySelector<HTMLElement>(opened ? "[aria-label='All agents']" : `aside [data-row="${CSS.escape(pressed.current)}"] button`)?.focus()
     if (!opened) pressed.current = undefined
   }, [opened])
+  /** The one the pane is about, while that is a single agent. */
+  const single = other ?? (alone(goal) ? goal.lead : undefined)
+  const here = useHere(single)
+  // One with nothing to show yet has the whole page. What it makes later doesn't move what he reads.
+  const [bare, setBare] = useState<{ id?: string; empty: boolean }>({ empty: false })
+  const empty = bare.id === single?.id ? bare.empty : Boolean(single && !here && !made(single))
+  if (bare.id !== single?.id) setBare({ id: single?.id, empty })
   // What an address or a plan shows beside it opens the pane, also when he keeps it closed.
-  const shown = kept || tab !== "live" || drafted(goal)
+  const shown = (kept && !empty) || tab !== "live" || drafted(goal)
+  const toggle = () => {
+    if (!shown) { sideOpen.set(true); setBare({ id: single?.id, empty: false }) }
+    else {
+      if (single && !made(single)) setBare({ id: single.id, empty: true })
+      else sideOpen.set(false)
+      if (agent && tab !== "live") route.go(agent === goal.lead ? goalPlace(goal) : agentPlace(goal, agent))
+    }
+  }
+  const beside = { open: shown, toggle }
   return (
     <div ref={box} className="flex" onClickCapture={(e) => { const row = (e.target as Element).closest<HTMLElement>("aside [data-row]"); if (row && !opened) pressed.current = row.dataset.row }}>
-      {other ? <AgentTalk key={other.id} goal={goal} thread={other} tab={tab} route={route} /> : <Talk goal={goal} tab={agent && tab} route={route} />}
+      {other ? <AgentTalk key={other.id} goal={goal} thread={other} tab={tab} beside={beside} route={route} /> : <Talk goal={goal} beside={beside} route={route} />}
       {shown && <div className={cn(PANE, drafted(goal) && "w-1/2 max-w-none")}><Work goal={goal} agent={agent} tab={tab} route={route} /></div>}
     </div>
   )

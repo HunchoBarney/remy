@@ -13,8 +13,8 @@ import type { Route } from "../../route"
 import { useStopThread } from "../../stop"
 import { GoOn, Moment } from "../../thread"
 import { PullIcon } from "../../pane"
-import { Box, Follow, Mark, PaneButton, quiet, Stop, Sure, Where, Words } from "./bits"
-import { agentPlace, alone, boxOf, conversation, drafted, oneEach, planBox, goalPlace, spoken, type Goal, type Said, type Tab } from "./goals"
+import { type Beside, Box, Follow, Mark, PaneButton, quiet, Stop, Sure, Where, Words } from "./bits"
+import { agentPlace, alone, boxOf, conversation, drafted, oneEach, planBox, spoken, type Goal, type Said } from "./goals"
 import { Held, Kept } from "./held"
 import { To, ToldLine, useTell } from "./tell"
 
@@ -59,7 +59,7 @@ export function Asks({ goal, agent, route }: { goal: Goal; agent?: Thread; route
   if (!request) return null
   if (request.id !== at.id || agent?.id !== at.agent) setAt({ id: request.id, agent: agent?.id, his: at.his && request === was, late: at.late || Boolean(at.id && !stays) })
   const thread = goal.team.find((t) => t.id === request.thread), name = agentOf(work, request.agent)?.name ?? "Someone"
-  const says = (request.closed ? name : name + " needs you") + (thread && thread !== goal.lead && !oneEach(goal) ? " · " + thread.title : "")
+  const says = (request.closed ? name : name + " needs you") + (thread && thread !== goal.lead && thread !== agent && !oneEach(goal) ? " · " + thread.title : "")
   const next = asks[(asks.indexOf(request) + 1) % asks.length]
   return (
     <section data-clear aria-label="Needs you" className="mb-2 min-h-0 overflow-y-auto rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
@@ -121,7 +121,7 @@ function Close({ goal, route }: { goal: Goal; route: Route }) {
 }
 
 /** One goal: how far it is, what was said about it, and the box to steer it. */
-export function Talk({ goal, tab, route }: { goal: Goal; /** What of the lead's own work is beside it. */ tab?: Tab; route: Route }) {
+export function Talk({ goal, beside, route }: { goal: Goal; beside: Beside; route: Route }) {
   const work = useWork()
   const { source } = useStore()
   const stop = useStopThread()
@@ -150,7 +150,7 @@ export function Talk({ goal, tab, route }: { goal: Goal; /** What of the lead's 
           {started && <span role="status" className="shrink-0 text-small text-foreground/75 tabular">{done} of {all} done</span>}
           {on.length > 0 ? !solo && <Stop count={on.length} stopping={!work.offline && top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
           {plan ? work.deletes && <PlanMenu plan={plan} route={route} /> : lead && <ThreadMenu noun="Goal" thread={lead} route={route} />}
-          {!drafted(goal) && <PaneButton close={() => { if (tab && tab !== "live") route.go(goalPlace(goal)) }} />}
+          {!drafted(goal) && <PaneButton beside={beside} thread={alone(goal) ? lead : undefined} />}
         </div>
         {started && <div aria-hidden className="mt-0.5 h-1 overflow-hidden rounded-full bg-foreground/15"><div className="h-full rounded-full bg-blue transition-[width] duration-500 ease-out" style={{ width: (100 * done) / all + "%" }} /></div>}
       </header>
