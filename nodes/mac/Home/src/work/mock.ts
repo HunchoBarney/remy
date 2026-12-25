@@ -278,7 +278,7 @@ export class MockWork implements WorkSource {
   /** What is in what he sent, given by whoever has it: the preview's window keeps it itself. */
   sent = new Map<string, Blob>()
   carry?: (file: FileInfo) => Promise<Blob | undefined>
-  private async upload(files: FileInfo[] = []) { for (const file of files) { const blob = await this.carry?.(file); if (blob) this.sent.set(file.id, blob) } }
+  async upload(files: FileInfo[] = []) { for (const file of files) { const blob = await this.carry?.(file); if (blob) this.sent.set(file.id, blob) } }
   file = async ({ id }: FileInfo) => {
     await this.wait()
     const blob = this.sent.get(id)
@@ -287,11 +287,7 @@ export class MockWork implements WorkSource {
   }
   private dropFile(id: string) {
     this.sent.delete(id)
-    for (const [thread, entries] of this.log) this.log.set(thread, entries.map((e) => {
-      if (e.kind !== "you" || !e.files?.some((file) => file.id === id)) return e
-      const files = e.files.filter((file) => file.id !== id)
-      return { ...e, files: files.length ? files : undefined, removed: (e.removed ?? 0) + 1 }
-    }))
+    for (const [thread, entries] of this.log) this.log.set(thread, without(entries, id))
     this.set({ plans: this.work.plans?.map((p) => ({ ...p, files: p.files?.filter((file) => file.id !== id) })) })
   }
   private pictures = new Map<string, string>()
@@ -756,3 +752,9 @@ export class MockWork implements WorkSource {
   }
 }
 const none: Entry[] = []
+/** These lines once he removed a file from them. */
+export const without = (entries: Entry[], id: string) => entries.map((e) => {
+  if (e.kind !== "you" || !e.files?.some((file) => file.id === id)) return e
+  const files = e.files.filter((file) => file.id !== id)
+  return { ...e, files: files.length ? files : undefined, removed: (e.removed ?? 0) + 1 }
+})
