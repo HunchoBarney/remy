@@ -95,7 +95,7 @@ for (const [save, read] of [[0, 0], [1_500, 0], [5_000, 1_500]]) test(`a dropped
 })
 
 test("a read already on its way when he drops it never puts it back", async () => {
-  const was = stored(), row = google.rows.get("gym"), list = google.list.bind(google), slow = 5_000, { pageFrames } = rig.mac, from = pageFrames.length
+  const was = stored(), row = google.rows.get("gym"), { list, change } = google, slow = 5_000, { pageFrames } = rig.mac, from = pageFrames.length
   let behind = 0, saved = Infinity
   await rig.cloud.aged(rig.account, 10 * 60_000)
   await me.reopen()
@@ -104,21 +104,21 @@ test("a read already on its way when he drops it never puts it back", async () =
   rig.fault(READ, { delay: slow })
   await me.go("Calendar")
   await swim().waitFor()
+  google.change = (...args) => { saved = Math.min(saved, Date.now()); return change.apply(google, args) }
   // A read asked for before the save tells what Google had then
   google.list = (args) => {
-    if (Date.now() - slow >= saved) return list(args)
+    if (Date.now() - slow >= saved) return list.call(google, args)
     if (stored() !== was) behind++
     const { start, end } = row
     Object.assign(row, { start: time(was), end: time(was + HOUR) })
-    try { return structuredClone(list(args)) } finally { Object.assign(row, { start, end }) }
+    try { return structuredClone(list.call(google, args)) } finally { Object.assign(row, { start, end }) }
   }
   try {
     await me.page.waitForTimeout(1_500)
     await drag(was + HOUR)
     await until("Google has the new time", () => stored() === was + HOUR)
-    saved = Date.now()
     await me.page.waitForTimeout(slow * 2 + 1_000)
-  } finally { google.list = list }
+  } finally { Object.assign(google, { list, change }) }
   assert.ok(behind, "no read was on its way")
   assert.equal((await seen()).length, 1, (await seen()).join(" | "))
 })
