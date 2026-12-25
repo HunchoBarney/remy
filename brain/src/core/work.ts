@@ -7,7 +7,7 @@ import { placesOf } from "./places.ts";
 import { Files } from "./files.ts";
 import { firstLine } from "./line.ts";
 import { Plans } from "./plans.ts";
-import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, NEXT, REMY_AGENT } from "./states.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
 
 export * from "./states.ts";
 export { firstLine };
@@ -528,7 +528,7 @@ export class Work {
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
-  moveRun(name: string, state: RunState, { reason, runner, usage, cut }: { reason?: string; runner?: string; usage?: Usage; cut?: true } = {}): Run | undefined {
+  moveRun(name: string, state: RunState, { reason, runner, usage, cut, back }: { reason?: string; runner?: string; usage?: Usage; cut?: true; back?: true } = {}): Run | undefined {
     const { store } = this;
     const run = store.get("run", name);
     if (!run || !NEXT[run.state].includes(state)) return undefined;
@@ -557,17 +557,18 @@ export class Work {
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);
-    // A merge he turned down or that is done says nothing about how the thread's own work ended.
-    this.refresh(run.thread, run.merge && state !== "failed" ? this.lastEnd(run.thread) : state);
-    if (ended && !run.merge) this.plans.ended(run, moved);
+    // A merge he turned down or that is done says nothing about how the thread's own work ended, nor does work that never began.
+    const last = (run.merge && state !== "failed") || neverBegan(moved) ? this.lastEnd(run.thread) : moved;
+    this.refresh(run.thread, last?.state);
+    if (ended && !run.merge) this.plans.ended(run, (back && last) || moved);
     return moved;
   }
 
   /**
    * Stops these runs and every run under them. One nothing has started ends here; the rest are marked `stopping` until
-   * whoever runs them confirms, and are returned.
+   * whoever runs them confirms, and are returned. `back`: he takes back just that, so a plan goes on from the work before it.
    */
-  stopRuns(names: readonly string[]): Run[] {
+  stopRuns(names: readonly string[], back?: true): Run[] {
     const waiting: Run[] = [];
     const seen = new Set<string>();
     for (const queue = [...names]; queue.length;) {
@@ -577,7 +578,7 @@ export class Work {
       queue.push(...this.store.all("run", { parent: name }).map((run) => run.id));
       const run = this.store.need("run", name);
       this.store.setBody(nextOf(name), "");
-      if (run.state === "queued" && !run.sent) this.moveRun(name, "stopped", { reason: "Stopped before it started." });
+      if (run.state === "queued" && !run.sent) this.moveRun(name, "stopped", { reason: "Stopped before it started.", back });
       else if (isActive(run)) {
         this.closeRequests(name);
         this.hold(name);
@@ -663,13 +664,19 @@ export class Work {
     return active.find((run) => run.sent) ?? active.at(-1);
   }
 
-  /** How the thread's own work ended last. */
-  private lastEnd(name: string): RunState | undefined {
+  /** How the thread's own work ended last. Work that never began counts only where there is no other. */
+  private lastEnd(name: string): Pick<Run, "state" | "reason"> | undefined {
+    let unbegun: Pick<Run, "state" | "reason"> | undefined;
     for (let before: number | undefined; ;) {
       const { events, more } = this.store.events(name, { before });
-      const end = events.flatMap(({ run, body }) => (body.type === "run" && !NEXT[body.state].length && run && !this.store.get("run", run)?.merge ? [body.state] : [])).at(-1);
-      if (end) return end;
-      if (!more) return undefined;
+      for (const { run: id, body } of [...events].reverse()) {
+        if (body.type !== "run" || NEXT[body.state].length || !id) continue;
+        const run = this.store.get("run", id);
+        if (run?.merge) continue;
+        if (!run || !neverBegan(run)) return body;
+        unbegun ??= body;
+      }
+      if (!more) return unbegun;
       before = events[0].seq;
     }
   }

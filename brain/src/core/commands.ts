@@ -243,7 +243,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */
       const runs = "run" in command ? [command.run] : "thread" in command ? work.stopsWith(command.thread) : work.activeRuns().map((run) => run.id);
-      return { unconfirmed: work.stopRuns(runs).map((run) => run.id) };
+      return { unconfirmed: work.stopRuns(runs, "run" in command || undefined).map((run) => run.id) };
     }
     case "issue.create": return { made: work.createIssue(command.issue, undefined, from).id };
     case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };

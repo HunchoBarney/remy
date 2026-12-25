@@ -202,6 +202,38 @@ test("what he adds while a piece finishes is part of it, so what waits for it st
   assert.equal(mac.started[2].title, "b");
 });
 
+test("words he takes back before their turn say nothing about how the work went, and Stop still holds the plan", async (t) => {
+  const { it, mac, device, project, plan, states, begin, end } = await office(t);
+  const made = await begin(piece("a", device), piece("b", device), piece("c", device, ["a"]), piece("d", device, ["b"]));
+  await it.until(() => mac.started.length === 2);
+  const [first, second] = plan(made).pieces.map(({ thread }) => thread!);
+  const wait = async (thread: string) => {
+    await it.change({ op: "thread.send", thread, text: "And the footer", queue: true });
+    return it.list("run", { thread, state: ["queued"] })[0].id as string;
+  };
+  await it.change({ op: "run.stop", run: await wait(first) });
+  assert.deepEqual([it.object("thread", first).state, states(made)[0]], ["running", "going"]);
+
+  // The work before them is done, and other work took its place on the Mac.
+  const others = [1, 2].map((n) => it.change({ op: "thread.create", text: `Other ${n}`, project, runner: device }));
+  await Promise.all(others);
+  const held = await wait(first);
+  await wait(second);
+  end("a");
+  end("b");
+  await it.until(() => mac.started.length === 4);
+  assert.deepEqual([it.object("thread", first).state, states(made)], ["queued", ["going", "going", "waiting", "waiting"]]);
+  await it.change({ op: "run.stop", run: held });
+  assert.deepEqual([it.object("thread", first).state, states(made)], ["done", ["done", "going", "going", "waiting"]]);
+  await it.change({ op: "run.stop", thread: second });
+  assert.deepEqual([it.object("thread", second).state, states(made)], ["done", ["done", "stopped", "going", "blocked"]]);
+
+  // Work that never began is still stopped.
+  const { thread } = plan(made).pieces[2];
+  await it.change({ op: "run.stop", run: it.list("run", { thread, state: ["queued"] })[0].id });
+  assert.deepEqual([it.object("thread", thread!).state, states(made)[2]], ["stopped", "stopped"]);
+});
+
 test("a plan that can't start as it is says so before anything starts", async (t) => {
   const { it, device, plan, ready, press, pieces, project } = await office(t);
   const made = await ready();

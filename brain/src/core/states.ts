@@ -5,6 +5,8 @@ export const BRAIN_RUNNER = "brain";
 export const ACTIVE = ["queued", "running", "needs_you"] as const satisfies RunState[];
 export const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
 export const isActive = (run: Run) => (ACTIVE as readonly RunState[]).includes(run.state);
+/** Taken back or stopped before anything of it began. */
+export const neverBegan = (run: Run) => run.state === "stopped" && !run.started_at;
 export const isOpen = (issue: Issue) => (OPEN_ISSUE as readonly IssueState[]).includes(issue.state);
 /** What a run can become from each state. */
 export const NEXT: Record<RunState, readonly RunState[]> = {
