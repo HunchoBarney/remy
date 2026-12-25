@@ -1,6 +1,7 @@
 // The Brain's real core gives the built helper its runs, through a stand-in for Swift that only passes frames on.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,9 @@ const SIMPLE = "[replay:simple] Say it.";
 const LONG = "[replay:turn_interrupt] Run sleep 30, then answer.";
 const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
 const PROBE = ".codex-probe-write-action.txt";
+const PART = 480 * 1024;
+const picture = () => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), randomBytes(4_000)]);
+const pathsIn = (words) => [...words.matchAll(/^- (".+") \(/gm)].map(([, path]) => JSON.parse(path));
 const skip = !hasCore && "the Brain's core isn't here: install brain's and runner's packages";
 
 const cleanup = [];
@@ -157,6 +161,16 @@ const setUp = async ({ env = {}, args = [], hub = false, local = hub, tools, pub
     return thread;
   };
   /** The question whether to publish what a run did, another one than `before`. */
+  /** Uploads a file of his, for a message to name. */
+  mac.put = (name, bytes) => {
+    const file = `fil_${randomUUID()}`;
+    for (let at = 0; at < bytes.length; ) at = core.change({ op: "file.put", file, name, type: "application/octet-stream", size: bytes.length, at, data: bytes.subarray(at, at + PART).toString("base64") }).next;
+    return file;
+  };
+  /** The pictures Codex was given to show the model, with each message. */
+  mac.pictures = () => codexFrames(run).filter(({ direction, frame }) => direction === "in" && /^turn\/(start|steer)$/.test(frame.method)).map(({ frame }) => frame.params.input.flatMap(({ type, url }) => (type === "image" ? [Buffer.from(url.split(",")[1], "base64")] : [])));
+  /** Every copy of his files on this Mac: Remy's, and those T3 shows a model. */
+  mac.copies = () => [join(run.base, "harness", "files"), join(run.base, "userdata", "attachments")].map((folder) => (existsSync(folder) ? readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map(({ name }) => name).sort() : []));
   mac.asks = (thread, before) => core.wait("the question", () => core.requests().find(({ id, yes, run }) => yes && id !== before?.id && core.runs(thread).some((one) => one.id === run)));
   mac.pulls = (thread) => core.results(thread).filter(({ kind }) => kind === "pull_request");
   /** The branches GitHub has, and how often a pull request was opened. */
@@ -1237,6 +1251,81 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     await core.wait("it is refused", () => core.heard.some(({ type, error }) => type === "runner.accept" && error));
     assert.equal(mac.trees().length, 1);
     assert.equal((await mac.tasks()).length, 1);
+  });
+
+  test("the model sees his pictures, any other file is there by its path, and what he removes goes from this Mac", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const [shot, more, pdf] = [picture(), picture(), Buffer.concat([Buffer.from("%PDF-1.7\0"), randomBytes(PART * 2)])];
+    const first = mac.put("shot.png", shot);
+    const thread = mac.thread(LONG, { files: [first, mac.put("Plans: final.pdf", pdf)] });
+    await mac.working(thread);
+    const paths = pathsIn(mac.given()[0]);
+    assert.deepEqual(paths.map((path) => readFileSync(path)), [shot, pdf]);
+    assert.deepEqual(mac.pictures(), [[shot]]);
+    await sleep(500);
+    mac.send(thread, "[refused] Then this.");
+    core.change({ op: "thread.send", thread, text: "[read] [last] And this.", files: [mac.put("more.png", more)] });
+    mac.send(thread, "At last.");
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    assert.equal(core.runs(thread).length, 1);
+    const [with_] = mac.pictures().slice(1).filter((pictures) => pictures.length > 0);
+    assert.deepEqual(with_, [more]);
+    const order = ["And this.", "At last."].map((text) => mac.given().findIndex((given) => given.includes(text)));
+    assert.ok(order[0] > 0 && order[0] < order[1], "he is heard in the order he spoke");
+    const [{ path }] = await mac.tasks();
+    assert.equal(git(path, "status", "--porcelain").trim(), "", "none of it is in the project");
+    assert.deepEqual(mac.copies().map(({ length }) => length), [3, 2]);
+
+    core.change({ op: "file.delete", file: first });
+    await core.wait("its copies to go", () => mac.copies().flat().length === 3);
+    assert.ok(!existsSync(paths[0]));
+    core.change({ op: "thread.delete", thread });
+    await core.wait("the rest to go", () => mac.copies().flat().length === 0);
+  });
+
+  test("a run waits for a file through a lost link and a killed helper, and his Stop doesn't wait for it", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const lose = ({ type }) => type === "runner.file";
+    mac.swift.lose = lose;
+    const reads = () => core.heard.filter(({ type }) => type === "runner.read").length;
+    const bytes = randomBytes(PART * 2 + 7);
+    const thread = mac.thread(SIMPLE, { files: [mac.put("big.bin", bytes)] });
+    await core.wait("it asks for the file", () => reads() > 0);
+    const stopped = mac.thread(SIMPLE, { files: [mac.put("other.bin", bytes)] });
+    await core.wait("it asks for the other", () => reads() > 1);
+    core.change({ op: "run.stop", run: mac.first(stopped) });
+    assert.equal((await core.ended(mac.first(stopped))).state, "stopped");
+    await core.down();
+    await core.listen();
+    const before = reads();
+    await core.wait("it asks again", () => reads() > before);
+    assert.equal(mac.given().length, 0);
+    await mac.kill();
+    await mac.start();
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    assert.equal(mac.given().length, 1);
+    assert.deepEqual(readFileSync(pathsIn(mac.given()[0])[0]), bytes);
+  });
+
+  test("a file that was still on its way when Remy closed goes along once he goes on", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = mac.thread(LONG);
+    await mac.working(thread);
+    mac.swift.lose = ({ type }) => type === "runner.file";
+    const shot = picture();
+    core.change({ op: "thread.send", thread, text: "Look at this.", files: [mac.put("shot.png", shot)] });
+    await core.wait("it asks for the file", () => core.heard.some(({ type }) => type === "runner.read"));
+    await mac.quit();
+    await mac.start();
+    assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    assert.equal(mac.pictures().flat().length, 0);
+    mac.send(thread, SIMPLE);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    assert.deepEqual(mac.pictures().flat(), [shot]);
+    assert.equal(mac.times("Look at this."), 1);
   });
 
   test("the bot's instructions go ahead of his words, once", async () => {

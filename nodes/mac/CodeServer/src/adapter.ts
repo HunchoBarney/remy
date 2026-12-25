@@ -204,6 +204,7 @@ export class Adapter {
       });
       this.core = new CoreRuns({
         root: join(baseDir, "harness", "runs"),
+        shown: join(baseDir, "userdata", "attachments"),
         host: this.hostFor(this.harness),
         send: (text) => this.emit("runner.send", { text, ...(this.link !== undefined && { link: this.link }) }),
       });
@@ -953,6 +954,8 @@ export class Adapter {
     }
   }
 
+  private pictures = (threadId: string, text: string) => this.core?.files.attach(threadId, text) ?? [];
+
   private launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
     return client.call(
       client.rpc["orchestration.launchThread"]({
@@ -964,7 +967,7 @@ export class Adapter {
         runtimeMode: "approval-required",
         interactionMode: "default",
         workspaceStrategy: { type: "root" },
-        initialMessage: { messageId: MessageId.make(turn.messageId), text: prompt, attachments: [] },
+        initialMessage: { messageId: MessageId.make(turn.messageId), text: prompt, attachments: this.pictures(turn.threadId, prompt) },
       }),
     );
   }
@@ -1271,7 +1274,7 @@ export class Adapter {
             threadId: ThreadId.make(threadId),
             messageId,
             text,
-            attachments: [],
+            attachments: this.pictures(threadId, text),
             dispatchMode: { type: "steer_active", targetRunId: turn.runId! },
           }),
         );
@@ -1600,7 +1603,7 @@ export class Adapter {
         threadId,
         messageId: MessageId.make(turn.messageId),
         text: prompt,
-        attachments: [],
+        attachments: this.pictures(threadId, prompt),
         modelSelection,
         dispatchMode: { type: "start_immediately" },
       }),
