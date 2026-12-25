@@ -27,7 +27,8 @@ const PhoneCards = later(() => import("@/components/phone-cards").then((m) => m.
 type Navigate = (view: View) => void
 type Tracked = { id: string; title: string; detail: string; at: number; item?: string }
 
-function Checks() {
+/** `bar`: the window's bar says which apps are being read, so it takes no room here. */
+function Checks({ bar }: { bar: boolean }) {
   const client = useClient()
   const state = useRemyState()
   const { apps, errors, partial, reading, scan, connection, stale } = state
@@ -40,7 +41,7 @@ function Checks() {
     { key: "feed", name: partial.length ? partial.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ") : "Inbox", retry: () => client.refreshFeed(false, true) },
   ] as const
   const opening = reading.filter(slug => scan?.state !== "running" || scan.source !== slug)
-  return <>{opening.length > 0 && (
+  return <>{!bar && opening.length > 0 && (
     <p role="status" className="px-3 text-small text-muted-foreground"><TextShimmer as="span" duration={1.6}>{`Reading ${opening.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ")}`}</TextShimmer></p>
   )}{checks.map(({ key, name, retry }) => {
     const found = missed.filter(read => read.channel === key)
@@ -109,7 +110,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, dec
     <>
       <div ref={workRoom} className="group/home day-decisions">
         {reminders}
-        <Checks />
+        <Checks bar={own} />
         <ScanStatus />
         {!own && <StaleLine parts={["apps"]} />}
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}

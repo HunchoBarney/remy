@@ -28,8 +28,8 @@ export interface Ask {
 }
 /** What a tool did. `ask` stops for him; what he answers comes back to the agent later. */
 export type Done = { text: string; failed?: true; ask?: Ask };
-/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. `plan`: it writes that plan, and can do nothing else. */
-export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort; plan?: Plan }
+/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. `plan`: it writes that plan, and can do nothing else. `his`: it goes on because of what he just pressed. */
+export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort; plan?: Plan; his?: boolean }
 
 /** What the home lends the agents it runs: a model, their tools, and the actions he said yes to. */
 export interface Body {
@@ -66,8 +66,8 @@ interface Hub {
   readonly runners: { settle(): void };
 }
 
-/** A run's own notes: model calls made, whether the model has something new to read, and the helpers it heard back from. */
-interface Notes { turns: number; due: boolean; heard: string[] }
+/** A run's own notes: model calls made, whether the model has something new to read, the helpers it heard back from, and whether it goes on because he just answered or started it, until its turn ends. */
+interface Notes { turns: number; due: boolean; heard: string[]; his?: boolean }
 type CallState = "ready" | "started" | "asked" | "approved";
 interface Call extends ToolCall { state: CallState; request?: string; action?: AppAction; words?: string }
 
@@ -75,6 +75,7 @@ const developer = (content: string) => ({ role: "developer", content });
 const SCHEDULED = "It's time for your scheduled run. Do what your instructions say.";
 const RUN_NOW = "He pressed Run now. Do what your instructions say.";
 const WAITING = "Waiting for its turn";
+const HIS_ANSWERS: ReadonlySet<Request["state"]> = new Set(["approved", "declined", "answered"]);
 
 /** A bot's own runs share one thread, one after another. `yes`: he said yes to this one. */
 function fire(work: Work, agent: Agent, text: string, yes: boolean): void {
@@ -122,7 +123,8 @@ export function scheduleThread(store: CoreStore, agent: string): string {
  * closed app and a restarted Brain. A yes and a helper's answer don't hold it up: they come back to it as news.
  */
 export class Agents {
-  private readonly going = new Map<string, AbortController>();
+  /** The runs going on now. `answered` ends what each waits for, so what he answered is dealt with at once. */
+  private readonly going = new Map<string, { stop: AbortController; answered: () => void }>();
   /** Runs whose next model call waits for a place. */
   private readonly waiting = new Map<string, { log: string; run: string; step: string }>();
   private stopped = false;
@@ -143,7 +145,8 @@ export class Agents {
       if (run.runner !== BRAIN_RUNNER || !run.sent) continue;
       const going = this.going.get(run.id);
       if (going) {
-        if (run.stopping) going.abort();
+        if (run.stopping) going.stop.abort();
+        else if (this.hasAnswer(run.id)) going.answered();
       } else if (this.hasWork(run)) this.go(run.id);
     }
     if (this.going.size || changes.some(({ kind }) => kind === "agent" || kind === "request")) this.plan();
@@ -153,13 +156,13 @@ export class Agents {
   /** The home was wiped. */
   end(): void {
     this.stopped = true;
-    for (const going of this.going.values()) going.abort();
+    for (const { stop } of this.going.values()) stop.abort();
   }
 
   private go(id: string): void {
-    const abort = new AbortController();
-    this.going.set(id, abort);
-    this.body.wait(Promise.resolve().then(() => this.drive(id, abort.signal)).catch((error) => {
+    const stop = new AbortController();
+    this.going.set(id, { stop, answered: () => {} });
+    this.body.wait(Promise.resolve().then(() => this.drive(id, stop.signal)).catch((error) => {
       console.error(JSON.stringify({ event: "agent_run_broke", error: error instanceof Error ? error.name : "error" }));
       this.going.delete(id);
       if (!this.stopped) this.hub.change((work) => { this.close(id); work.moveRun(id, "failed", { reason: "An error on Remy's side stopped this. Try again." }); });
@@ -192,14 +195,9 @@ export class Agents {
         this.going.delete(id);
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
       }
-      const agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
-      const job: Job = { run, agent, text: store.body(id), scheduled: Boolean(run.scheduled), readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, plan: this.hub.work.plans.writtenIn(thread.id) };
-      if (!this.notes(id)) this.takeIn(job);
-      const calls = this.calls(id).filter((call) => this.settled(call));
-      if (calls.length) {
-        await Promise.all(calls.map((call) => this.carryOut(job, call, signal)));
-        continue;
-      }
+      if (!this.notes(id)) this.takeIn(this.job(id));
+      if (await this.carryOutAll(id, signal)) continue;
+      const job = this.job(id);
       this.takeIn(job);
       const notes = this.notes(id)!;
       if (!notes.due) {
@@ -212,7 +210,43 @@ export class Agents {
         this.going.delete(id);
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "failed", { reason: "This took more steps than Remy takes in one go. Say \"keep going\" to carry on." }); });
       }
-      if (!(await this.think(job, notes, signal))) return;
+      if (!(await this.think(job, notes, AbortSignal.any([signal, this.untilAnswered(id)])))) return;
+    }
+  }
+
+  /** The run with its agent and what they are allowed, as it stands now. */
+  private job(id: string): Job {
+    const { store } = this.hub;
+    const run = store.need("run", id), agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
+    return { run, agent, text: store.body(id), scheduled: Boolean(run.scheduled), readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, plan: this.hub.work.plans.writtenIn(thread.id), his: this.notes(id)?.his };
+  }
+
+  private hasAnswer(id: string): boolean {
+    return this.calls(id).some((call) => call.state === "asked" && this.settled(call));
+  }
+
+  /** Aborts when he answers something the run asked. */
+  private untilAnswered(id: string): AbortSignal {
+    const abort = new AbortController();
+    if (this.hasAnswer(id)) abort.abort();
+    else this.going.get(id)!.answered = () => abort.abort();
+    return abort.signal;
+  }
+
+  /** Carries out every call that is ready, and each one he answers meanwhile without waiting for the rest. False: there was none. */
+  private async carryOutAll(id: string, signal: AbortSignal): Promise<boolean> {
+    const doing = new Map<string, Promise<void>>();
+    for (let any = false; ; any = true) {
+      if (signal.aborted) {
+        await Promise.all(doing.values());
+        return true;
+      }
+      for (const call of this.calls(id)) {
+        if (!doing.has(call.id) && this.settled(call)) doing.set(call.id, this.carryOut(this.job(id), call, signal).finally(() => doing.delete(call.id)));
+      }
+      if (!doing.size) return any;
+      const answered = this.untilAnswered(id);
+      if (!answered.aborted) await Promise.race([Promise.all(doing.values()), new Promise<void>((resolve) => answered.addEventListener("abort", () => resolve(), { once: true }))]);
     }
   }
 
@@ -241,7 +275,7 @@ export class Agents {
         if (this.stopped || !this.hub.store.get("run", run.id)) return false;
         this.hub.change((work) => {
           this.add(run.id, reply.items);
-          this.setNotes(run.id, { ...notes, turns: notes.turns + 1, due: false });
+          this.setNotes(run.id, { ...notes, turns: notes.turns + 1, due: false, his: reply.calls.length ? notes.his : undefined });
           for (const call of reply.calls) this.setCall(run.id, { ...call, state: "ready" });
           for (const query of reply.searches) this.hub.store.append(run.thread, { type: "step", step: crypto.randomUUID(), title: `Searched the web: ${query}`.slice(0, 300), state: "done", tool: "web_search" }, run.id);
           if (reply.text) work.say(run.thread, reply.text, "agent", run);
@@ -253,7 +287,7 @@ export class Agents {
         if (signal.aborted) return true;
         const { reason, again } = this.body.failure(error);
         if (again && attempt < RETRY_MS.length) {
-          await new Promise((resolve) => setTimeout(resolve, RETRY_MS[attempt]));
+          await new Promise<void>((resolve) => { setTimeout(resolve, RETRY_MS[attempt]); signal.addEventListener("abort", () => resolve(), { once: true }); });
           if (signal.aborted) return true;
           continue;
         }
@@ -295,7 +329,7 @@ export class Agents {
       }
       for (const child of helpers) items.push(developer(this.helped(run, child)));
       this.add(run.id, items);
-      this.setNotes(run.id, { turns: notes?.turns ?? 0, due: items.length > 0 || Boolean(notes?.due), heard: [...(notes?.heard ?? []), ...helpers.map((child) => child.id)] });
+      this.setNotes(run.id, { ...(notes ?? { his: work.pressed(run) }), turns: notes?.turns ?? 0, due: items.length > 0 || Boolean(notes?.due), heard: [...(notes?.heard ?? []), ...helpers.map((child) => child.id)] });
     });
   }
 
@@ -408,7 +442,7 @@ export class Agents {
     this.hub.change(() => {
       this.dropCall(run.id, call.id);
       this.add(run.id, [developer(news)]);
-      this.setNotes(run.id, { ...this.notes(run.id)!, due: true });
+      this.setNotes(run.id, { ...this.notes(run.id)!, due: true, ...(request && HIS_ANSWERS.has(request.state) ? { his: true } : {}) });
     });
   }
 
