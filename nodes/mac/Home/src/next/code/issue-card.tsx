@@ -99,7 +99,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
       {threads.length > 0 && <section aria-label="Work" className="mt-5">
         <Rows>
           {threads.map((t, i) => (
-            <Row key={t.id} onPress={() => route.go(threadPlace(t))} label={[t.title, t.state && line(t, !i)].filter(Boolean).join(", ")} lead={<Face agent={agentOf(work, t.agent)} size={26} />}
+            <Row key={t.id} onPress={() => route.go(threadPlace(t))} label="" lead={<Face agent={agentOf(work, t.agent)} size={26} />}
               title={i ? <span className="font-normal text-muted-foreground">{t.title}</span> : t.title}
               about={t.state && <span className={cn("flex items-center gap-1.5", !i && ready(t) && "text-foreground")}><Dot state={t.state} /> <span className="truncate">{line(t, !i)}</span></span>}
               end={t.pull && <span className="flex items-center gap-1"><PullIcon pull={t.pull} />#{t.pull.number}</span>} />

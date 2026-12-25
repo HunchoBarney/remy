@@ -25,7 +25,7 @@ export function Pulls({ route }: { route: Route }) {
         {groups.map(({ label, has }) => {
           const some = all.filter(has)
           return some.length > 0 && <Group key={label} title={label} action={<Count of={some.length} />} className="mb-5">{some.map((t) => (
-            <Row key={t.id} lead={<Mark><PullIcon pull={t.pull!} /></Mark>} title={t.pull!.title} label={[t.pull!.title, ...facts(t)].join(", ")} onPress={() => route.go({ area: "code", page: "pull", id: t.id })}
+            <Row key={t.id} lead={<Mark><PullIcon pull={t.pull!} /></Mark>} title={t.pull!.title} label="" onPress={() => route.go({ area: "code", page: "pull", id: t.id })}
               about={[...facts(t), t.added !== undefined && <><span className="text-event-green">+{t.added}</span> <span className="text-event-red">−{t.removed}</span></>]}
               end={<span className="flex items-center gap-3">
                 {t.pull!.state !== "merged" && t.pull!.checks.length > 0 && <span className="flex items-center gap-1"><CheckMark state={checksState(t.pull!)!} className="size-3" /> {t.pull!.checks.filter((c) => c.state === "pass").length}/{t.pull!.checks.length}</span>}

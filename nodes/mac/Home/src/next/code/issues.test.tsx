@@ -22,7 +22,7 @@ afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; proj
 const issue = (title: string, more: Partial<Issue> = {}): Issue => ({ id: title, key: "R-1", title, state: "doing", priority: 0, labels: [], assignee: "remy", project: "remy", threads: [], at: 1, ...more })
 const task = (id: string, state: RunState, at = 1): Thread => ({ id, title: id, agent: "remy", at, state, project: "remy" })
 
-async function open(change: Partial<Work>, pulls?: boolean) {
+async function open(change: Partial<Work>, page: "issues" | "pulls" | "todos" = "issues") {
   const source = new MockWork("live")
   let shown: Work = { ...source.read(), ...change }
   vi.spyOn(source, "read").mockImplementation(() => shown)
@@ -30,18 +30,30 @@ async function open(change: Partial<Work>, pulls?: boolean) {
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
-  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{pulls ? <Pulls route={new Route({ area: "code", page: "pulls" })} /> : <Issues route={new Route({ area: "code", page: "issues" })} container={null} />}</WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{page === "pulls" ? <Pulls route={new Route({ area: "code", page })} /> : <Issues route={new Route({ area: page === "todos" ? "home" : "code", page })} container={null} todos={page === "todos"} />}</WorkProvider></RemyProvider></TooltipProvider>))
   const button = (within: Element, name: string) => [...within.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
   const row = (title: string) => [...el.querySelectorAll("[role=option]")].find((r) => r.textContent!.includes(title))!
   const now = (next: Partial<Work>) => act(async () => { shown = { ...shown, ...next }; source["listeners"].forEach((listener) => listener()) })
   return { el, run, button, row, now }
 }
 
-it.each([["issues", false, "No issues"], ["pull requests", true, "No pull requests"]])("doesn't say there are no %s before it knows", async (_, pulls, none) => {
-  const { el, now } = await open({ issues: [], threads: [], loading: true }, pulls)
+it.each([["issues", "issues", "No issues"], ["pull requests", "pulls", "No pull requests"], ["to-dos", "todos", "Nothing on your list"]] as const)("doesn't say there are no %s before it knows", async (_, page, none) => {
+  const { el, now } = await open({ issues: [], threads: [], loading: true }, page)
   expect(el.textContent).not.toContain(none)
   await now({ loading: false })
   expect(el.textContent).toContain(none)
+})
+
+it("keeps an open menu, its focus and what he typed when the issue moves to another heading", async () => {
+  const { button, row, now } = await open({ threads: [], issues: [issue("Other"), issue("New", { state: "todo" })] })
+  const before = row("New")
+  await act(async () => button(before, "With Remy")!.click())
+  const field = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+  field.focus()
+  await now({ issues: [issue("Other"), issue("New", { state: "review" })] })
+  expect(row("New")).toBe(before)
+  expect(document.querySelector("[cmdk-input]")).toBe(field)
+  expect(document.activeElement).toBe(field)
 })
 
 it("keeps Start away while the press is saved, also once the issue shows under its new heading", async () => {
@@ -50,7 +62,7 @@ it("keeps Start away while the press is saved, also once the issue shows under i
   run.mockReturnValue(new Promise((done) => { answer = done }))
   await act(async () => button(row("New"), "Start")!.click())
   await now({ issues: [issue("New")] })
-  expect(row("New").closest("section")!.getAttribute("aria-label")).toBe("In progress")
+  expect(row("New").parentElement!.querySelector("h2")!.textContent).toBe("In progress")
   expect(button(row("New"), "Start")).toBeUndefined()
   await act(async () => answer({}))
   expect(button(row("New"), "Start")).toBeDefined()

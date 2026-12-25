@@ -30,7 +30,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   return (
     <Rows>
       {threads.map((t) => (
-        <Row key={t.id} onPress={() => route.open(t)} title={t.title} label={[t.title, statusOf(t)].filter(Boolean).join(", ")} lead={<Face agent={agentOf(work, t.agent)} size={26} />}
+        <Row key={t.id} onPress={() => route.open(t)} title={t.title} label="" lead={<Face agent={agentOf(work, t.agent)} size={26} />}
           about={<span className="flex items-center gap-1.5">{t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span></span>}
           end={<span className="flex items-center gap-3">
             {t.pull && <span className="flex items-center gap-1"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
