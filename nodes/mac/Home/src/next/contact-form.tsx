@@ -27,7 +27,7 @@ const ONLY_COPY_MS = 60_000
 const FORM = "contact-form"
 const two = (n: number) => String(n).padStart(2, "0")
 const quiet = "w-full rounded-lg pr-5 text-muted-foreground hover:text-foreground"
-const boxed = "w-full rounded-lg border border-input bg-popover pr-6 pl-2.5 text-sm aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
+const boxed = "w-full rounded-lg border border-input bg-popover pr-6 pl-2.5 text-small aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
 
 /** The last one said about an edit, which the next replaces: taking back an edit of someone since deleted can't work. One that holds someone he deleted stays beside the next. */
 let said: string | number | undefined
@@ -168,7 +168,7 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
       footer={<>
         {!adding && <Button type="button" variant="ghost" className="-ml-2.5 rounded-full px-3.5 text-destructive hover:text-destructive" disabled={saving} onClick={() => void remove()}>Delete contact</Button>}
         <Button type="button" variant="ghost" className="ml-auto rounded-full px-3.5" disabled={saving} onClick={() => { put(undefined); close() }}>Cancel</Button>
-        <Button type="submit" form={FORM} className="rounded-full px-3.5" disabled={!ready || saving}>{saving ? "Saving…" : "Save"}</Button>
+        <Button variant="primary" type="submit" form={FORM} className="rounded-full px-3.5" disabled={!ready || saving}>{saving ? "Saving…" : "Save"}</Button>
       </>}>
       <form id={FORM} noValidate onSubmit={(e) => void save(e)}>
         <fieldset disabled={saving} className="space-y-2.5 [&_[data-slot=input]]:bg-popover! [&_[data-slot=textarea]]:bg-popover!">
@@ -266,7 +266,7 @@ function Rows({ fields, set, kept, wrong, tried, clash, matches, show, join }: {
     {fields.accounts.map((account) => {
       const [app, ...handle] = account.split(":")
       return <Labelled key={account} label={appName(app)}>
-        <div className="flex h-8 items-center gap-1 text-sm"><span className="min-w-0 flex-1 truncate pl-2.5">{handle.join(":")}</span>
+        <div className="flex h-8 items-center gap-1 text-small"><span className="min-w-0 flex-1 truncate pl-2.5">{handle.join(":")}</span>
           <Button type="button" size="icon-xs" variant="ghost" aria-label={"Remove " + handle.join(":")} className="shrink-0 rounded-full text-muted-foreground" onClick={() => set("accounts", fields.accounts.filter((a) => a !== account))}><X /></Button></div>
       </Labelled>
     })}
@@ -325,12 +325,12 @@ function Picture({ fields, kept, set }: { fields: Fields; kept?: SavedContact; s
   return (
     <div className="flex shrink-0 flex-col items-start gap-0.5">
       <button type="button" aria-label={fields.photo ? "Change picture" : "Add picture"} onClick={() => file.current?.click()} className="group/picture relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
-        {picture || name ? <ContactAvatar person={{ name, company: !fields.name.trim() } as Contact} photo={picture} className="size-16 rounded-full [&_[data-slot=avatar-fallback]]:text-xl" />
+        {picture || name ? <ContactAvatar person={{ name, company: !fields.name.trim() } as Contact} photo={picture} className="size-16 rounded-full" />
           : <span className="block size-16 rounded-full bg-foreground/[0.07]" />}
         <span className={cn("absolute grid place-items-center rounded-full", picture || name ? "right-0 bottom-0 size-6 border bg-popover text-foreground" : "inset-0 text-muted-foreground group-hover/picture:text-foreground")}><Camera aria-hidden className={picture || name ? "size-3.5" : "size-5"} strokeWidth={1.75} /></span>
       </button>
       {fields.photo !== undefined && <Small onClick={() => set(undefined)}>Remove</Small>}
-      {error && <span role="status" className="text-center text-meta text-destructive">Can’t use that picture</span>}
+      {error && <span role="status" className="text-center text-small text-destructive">Can’t use that picture</span>}
       <input ref={file} hidden type="file" accept="image/*" aria-label="Picture" onChange={(e) => { void choose(e.target.files?.[0]); e.target.value = "" }} />
     </div>
   )

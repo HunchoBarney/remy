@@ -135,7 +135,7 @@ function Manage({ row, uses, last, disabled, removing }: { row: Connection; uses
       <PopoverContent align="end" collisionPadding={10} aria-label={label(row)} className="flex max-h-(--radix-popover-content-available-height) w-[340px] flex-col gap-0 p-1.5">
         <div className="min-h-0 overflow-y-auto">{uses}</div>
         <div className="mt-1.5 flex min-h-9 shrink-0 items-center gap-2 border-t pt-1.5 pl-1.5">
-          <p className="min-w-0 flex-1 text-meta text-muted-foreground">{[last, !removable && "Removal unavailable"].filter(Boolean).join(" · ")}</p>
+          <p className="min-w-0 flex-1 text-small text-muted-foreground">{[last, !removable && "Removal unavailable"].filter(Boolean).join(" · ")}</p>
           {removable && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={false} onRemove={() => setOpen(false)} />}
         </div>
       </PopoverContent>
@@ -166,8 +166,8 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
           <AppLogo src={app.logo} name={app.name} className={notice ? "size-4 shrink-0" : "size-6 shrink-0"} />
           {notice ? <p className="min-w-0 font-medium">{stopped(row)}</p> : (
             <div className="min-w-0">
-              <p className="text-[13px]">{app.name}</p>
-              <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{[accountName(row), description, fault, ...(who ? [] : [read, (!key || row.ambiguous) && "Removal unavailable"])].filter(Boolean).join(" · ")}</p>
+              <p className="text-body">{app.name}</p>
+              <p className="mt-0.5 text-small text-muted-foreground">{[accountName(row), description, fault, ...(who ? [] : [read, (!key || row.ambiguous) && "Removal unavailable"])].filter(Boolean).join(" · ")}</p>
             </div>
           )}
         </div>
@@ -193,14 +193,14 @@ export function AppConnections({ others = false, uses }: { others?: boolean; use
   return (
     <>
       {connection === "offline" ? (
-        <div className="flex items-center gap-2 px-3.5 py-3 text-[12.5px] text-muted-foreground"><WifiOff className="size-3.5 shrink-0" /> Offline</div>
+        <div className="flex items-center gap-2 px-3.5 py-3 text-small text-muted-foreground"><WifiOff className="size-3.5 shrink-0" /> Offline</div>
       ) : failure ? (
         <div className="px-3.5 pb-2.5 wrap-anywhere"><InlineError message={failure} onRetry={() => client.loadApps()} /></div>
       ) : !loaded.apps || stale.apps !== undefined ? (
         rows.length ? <p role="status" className="px-3.5 py-3 text-small text-muted-foreground">Checking connections…</p> :
           [0, 1].map((i) => <div key={i} className="flex items-center gap-3 px-3.5 py-3"><Skeleton className="size-6 rounded-md" /><Skeleton className="h-3 w-40" /></div>)
       ) : !rows.length && !others && (
-        <p className="px-3.5 py-4 text-[13px] font-medium">No apps yet</p>
+        <p className="px-3.5 py-4 text-body font-medium">No apps yet</p>
       )}
       {rows.map((row) => <ConnectionRow key={row.id} row={row} uses={uses} />)}
     </>
@@ -219,7 +219,7 @@ export function BrokenApps() {
   const broken = useStopped()
   if (!broken.length) return null
   return (
-    <section aria-label="Apps that stopped working" role="status" className="mx-5 mb-2 max-h-[28vh] divide-y overflow-y-auto rounded-xl bg-muted text-[12.5px]">
+    <section aria-label="Apps that stopped working" role="status" className="mx-5 mb-2 max-h-[28vh] divide-y overflow-y-auto rounded-xl bg-muted text-small">
       <StoppedRows rows={broken} />
     </section>
   )
@@ -252,7 +252,7 @@ export function OfflineNotice() {
     <AnimatePresence initial={false}>
       {offline && (
         <motion.div {...reveal}>
-          <div className="mx-5 mb-2 flex items-center gap-3 rounded-xl bg-muted px-3.5 py-2.5 text-[12.5px]">
+          <div className="mx-5 mb-2 flex items-center gap-3 rounded-xl bg-muted px-3.5 py-2.5 text-small">
             <WifiOff className="size-4 shrink-0 text-muted-foreground" />
             <p className="min-w-0 flex-1"><span role="status" className="font-medium">Can't reach Remy's servers</span> <span className="tabular text-muted-foreground">· <Retrying /></span></p>
             <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.reconnect()}>Try again</Button>

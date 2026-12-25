@@ -8,7 +8,8 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import type { Request } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
-import { RequestCard, useRequestCards } from "./request"
+import { RequestCard } from "./request"
+import { useRequestRows } from "./request-row"
 import { Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -41,7 +42,7 @@ it("opens the conversation without sending the answers he has picked so far", as
 it("shows a list he opens as it is, and makes room for a first card that arrives while it is open", async () => {
   function List({ route }: { route: Route }) {
     const [open, setOpen] = useState(false), [requests, setRequests] = useState([asked()])
-    const cards = useRequestCards(requests, route)
+    const cards = useRequestRows(requests, route)
     return <><button onClick={() => setOpen(!open)}>List</button><button onClick={() => setRequests(requests.length ? [] : [asked()])}>Ask</button>{open && <section>{cards}</section>}</>
   }
   const { el, press } = await show((route) => <List route={route} />)
@@ -61,7 +62,7 @@ it("shows a list he opens as it is, and makes room for a first card that arrives
 it("puts a card that asks again where the one before it was, never both", async () => {
   function List({ route }: { route: Route }) {
     const [requests, setRequests] = useState<Request[]>([{ ...asked(), id: "first" }])
-    const cards = useRequestCards(requests, route)
+    const cards = useRequestRows(requests, route)
     return <><button onClick={() => setRequests([{ ...asked(), id: "second", replaces: "first" }])}>Again</button><button onClick={() => setRequests([{ ...asked(), id: "third", replaces: "second" }])}>Once more</button>{cards}</>
   }
   const { el, press } = await show((route) => <List route={route} />)

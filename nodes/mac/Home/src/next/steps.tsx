@@ -82,12 +82,12 @@ export function StepLine({ step, opened }: { step: Step; opened?: () => void }) 
       : command ? ms !== undefined && ms >= 1000 && <span className={cn(side, "tabular")}>{lasted(0, ms)}</span>
       : output && !opens && <span className={cn(side, failed && "text-destructive")}>{tinted(output)}</span>}
   </>
-  if (!opens) return <p className="flex min-w-0 gap-3 font-mono text-[12px] leading-[19px] text-foreground/60">{line}</p>
+  if (!opens) return <p className="flex min-w-0 gap-3 font-mono text-small leading-[19px] text-foreground/60">{line}</p>
   const end = command && endOf(step)
   return (
-    <details open={open} onToggle={({ currentTarget }) => { setOpen(currentTarget.open); if (currentTarget.open) opened?.() }} className="group/step font-mono text-[12px] leading-[19px] text-foreground/60">
+    <details open={open} onToggle={({ currentTarget }) => { setOpen(currentTarget.open); if (currentTarget.open) opened?.() }} className="group/step font-mono text-small leading-[19px] text-foreground/60">
       <summary className="flex min-w-0 cursor-default list-none gap-3 rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{line}<ChevronRight className={cn("size-3 shrink-0 self-center transition-transform group-open/step:rotate-90", going === undefined && (open || !exit && !(command && ms !== undefined && ms >= 1000)) && "ml-auto")} /></summary>
-      {open && <div className="my-1 space-y-1 rounded-lg bg-foreground/[0.045] px-2.5 py-1.5 text-meta">
+      {open && <div className="my-1 space-y-1 rounded-lg bg-foreground/[0.045] px-2.5 py-1.5 text-small">
         {output && !told && (command || !reads) && <pre className={cn("overflow-auto whitespace-pre-wrap wrap-anywhere", command ? "max-h-28 text-foreground/85" : "max-h-56")}>{command && "$ "}{output}</pre>}
         {reads ? <Output step={step} /> : command && <p className="font-sans text-small">What this printed wasn’t kept</p>}
         {end && <p className="font-sans text-small">{end}</p>}

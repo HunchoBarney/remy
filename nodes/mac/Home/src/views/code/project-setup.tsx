@@ -51,7 +51,7 @@ function Fields({ client, folderId, close }: { client: CodeClient; folderId: str
       {actions.error(key) && <p role="alert" className="wrap-anywhere text-destructive">{actions.error(key)}</p>}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" onClick={done}>Cancel</Button>
-        <Button type="submit" disabled={pending || offline}>{pending ? "Saving…" : "Save commands"}</Button>
+        <Button variant="primary" type="submit" disabled={pending || offline}>{pending ? "Saving…" : "Save commands"}</Button>
       </div>
     </form>
   )

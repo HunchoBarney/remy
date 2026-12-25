@@ -230,7 +230,7 @@ export function MonthViewEventBar({
         fallback={
           <span
             className={cn(
-              "relative text-[0.6875rem] font-medium leading-tight truncate",
+              "relative text-small font-medium leading-tight truncate",
               roundedLeft ? "pl-1.5" : "pl-1",
               roundedRight ? "pr-1" : "pr-0",
               isSelected

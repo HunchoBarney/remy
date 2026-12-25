@@ -63,7 +63,7 @@ function CodeField({ length, digits, onCode }: { length?: number; digits: boolea
         spellCheck={false}
         maxLength={length}
         placeholder={length ? "•".repeat(length) : undefined}
-        className="h-9 w-44 rounded-lg text-center font-mono text-[15px] tracking-[0.35em] uppercase md:text-[15px]"
+        className="h-9 w-44 rounded-lg text-center font-mono text-lead tracking-[0.35em] uppercase md:text-lead"
       />
       {!length && <Button type="submit" size="sm" variant="outline" className="rounded-full px-3" disabled={!code}>Connect</Button>}
     </form>
@@ -212,7 +212,7 @@ function SearchTV({ onDone }: { onDone: () => void }) {
             <ol role="list" aria-label="Steps" className="mt-4 space-y-2.5">
               {lines.map((line, i) => (
                 <li key={line} className="flex gap-3 text-body text-pretty">
-                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-muted text-meta font-semibold text-muted-foreground tabular" aria-hidden>{i + 1}</span>
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-muted text-small font-semibold text-muted-foreground tabular" aria-hidden>{i + 1}</span>
                   <span className="pt-px"><Marked text={line} /></span>
                 </li>
               ))}
@@ -232,7 +232,7 @@ function SearchTV({ onDone }: { onDone: () => void }) {
           )}
           {state === "connected" && (
             <div className="mt-4 flex justify-end">
-              <Button size="sm" className="rounded-full px-3.5" onClick={() => finish.current()} autoFocus>Done</Button>
+              <Button variant="primary" size="sm" className="rounded-full px-3.5" onClick={() => finish.current()} autoFocus>Done</Button>
             </div>
           )}
           {state === "failed" && (
@@ -240,7 +240,7 @@ function SearchTV({ onDone }: { onDone: () => void }) {
               <InlineError message={errors.tv ?? pairing?.message ?? "Couldn't connect."} />
               <div className="mt-4 flex justify-end gap-2">
                 <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={back}>Back to the list</Button>
-                <Button size="sm" className="rounded-full px-3.5" onClick={() => pair(picked)} autoFocus>Try again</Button>
+                <Button variant="primary" size="sm" className="rounded-full px-3.5" onClick={() => pair(picked)} autoFocus>Try again</Button>
               </div>
             </>
           )}

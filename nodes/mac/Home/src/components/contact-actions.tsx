@@ -22,16 +22,15 @@ function Choices({ values, labels, pick, icon: Icon, name }: { values: string[];
 }
 
 /** Presses straight through when there is one way to reach them, and asks which when there are several. */
-function Reach({ label, icon: Icon, primary, values, labels, pick, children }: { label: string; icon: LucideIcon; primary?: boolean; values: string[]; labels: Record<string, string>; pick: (value: string) => void; children?: ReactNode }) {
-  const variant = primary ? "default" : "pill"
-  if (values.length === 1 && !children) return <Button variant={variant} className={pill} onClick={() => pick(values[0])}><Icon />{label}</Button>
+function Reach({ label, icon: Icon, values, labels, pick, children }: { label: string; icon: LucideIcon; values: string[]; labels: Record<string, string>; pick: (value: string) => void; children?: ReactNode }) {
+  if (values.length === 1 && !children) return <Button className={pill} onClick={() => pick(values[0])}><Icon />{label}</Button>
   return (
     <div className="flex items-center gap-1">
-      {values.length === 1 && <Button variant={variant} className={pill} onClick={() => pick(values[0])}><Icon />{label}</Button>}
+      {values.length === 1 && <Button className={pill} onClick={() => pick(values[0])}><Icon />{label}</Button>}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           {values.length === 1 ? <Button variant="ghost" size="icon-sm" aria-label={`More ways to ${label.toLowerCase()}`} className="rounded-full"><ChevronDown /></Button>
-            : <Button variant={variant} className={pill}><Icon />{label}<ChevronDown className="-mr-1 size-3.5 opacity-60" /></Button>}
+            : <Button className={pill}><Icon />{label}<ChevronDown className="-mr-1 size-3.5 opacity-60" /></Button>}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-auto min-w-56 max-w-80">
           {values.length > 1 && <Choices values={values} labels={labels} pick={pick} />}
@@ -59,7 +58,7 @@ export function ContactActions({ person, mail, chat }: { person: Contact; mail: 
   const several = phones.length > 1
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {emails.length > 0 && <Reach label="Email" icon={Mail} primary values={byUse(emails, mail)} labels={person.labels} pick={to => emailPerson(client, to)} />}
+      {emails.length > 0 && <Reach label="Email" icon={Mail} values={byUse(emails, mail)} labels={person.labels} pick={to => emailPerson(client, to)} />}
       {(texted || phones.length > 0) && <Reach label="Message" icon={MessageCircle} values={texted ? [texted] : phones} labels={person.labels} pick={to => messagePerson(client, to)} />}
       {phones.length > 0 && (
         <Reach label="Call" icon={Phone} values={phones} labels={person.labels} pick={to => callPerson(client, to)}>

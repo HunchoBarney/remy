@@ -47,22 +47,22 @@ export function DidRow({ did, tight }: { did: Did; tight?: boolean }) {
         <button type="button" disabled={!more} aria-expanded={more ? open : undefined} onClick={() => setOpen(!open)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className="flex min-w-0 items-center gap-1.5">
             {did.state !== "done" && !did.undone && <CircleAlert className="size-3 shrink-0 text-coral" aria-hidden />}
-            <span className={cn("truncate text-[13px]", did.undone && "text-muted-foreground line-through decoration-faint")} title={did.text}>{did.text}</span>
+            <span className={cn("truncate text-body", did.undone && "text-muted-foreground line-through decoration-faint")} title={did.text}>{did.text}</span>
           </span>
-          {did.about && <span className="block truncate text-[11.5px] text-muted-foreground" title={did.about}>{did.about}</span>}
+          {did.about && <span className="block truncate text-small text-muted-foreground" title={did.about}>{did.about}</span>}
         </button>
-        <span className="w-[58px] shrink-0 text-right text-[11.5px] text-muted-foreground tabular">{clock(did.at)}</span>
+        <span className="w-[58px] shrink-0 text-right text-small text-muted-foreground tabular">{clock(did.at)}</span>
         <span className={cn("w-[60px] shrink-0 text-right", tight && "empty:hidden")}>
           {did.undone ? (
-            <span className="text-[11.5px] text-muted-foreground">Undone</span>
+            <span className="text-small text-muted-foreground">Undone</span>
           ) : did.undo ? (
             <Button size="xs" variant="ghost" disabled={writing[target]} onClick={undo} className="rounded-full text-muted-foreground"><Undo2 /> Undo</Button>
           ) : null}
         </span>
       </div>
-      {errors[target] && <p role="alert" className="pr-2 pb-1.5 pl-11 text-[11.5px] text-destructive">{errors[target]}</p>}
+      {errors[target] && <p role="alert" className="pr-2 pb-1.5 pl-11 text-small text-destructive">{errors[target]}</p>}
       {open && more && (
-        <div className="flex items-start gap-3 pr-2 pb-2 pl-11 text-[12px] text-pretty text-muted-foreground">
+        <div className="flex items-start gap-3 pr-2 pb-2 pl-11 text-small text-pretty text-muted-foreground">
           {did.why && <p className="min-w-0 flex-1 wrap-anywhere">{did.why}</p>}
           {openItem && <button type="button" onClick={openItem} className="ml-auto flex shrink-0 items-center rounded font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50">Open<ChevronRight className="size-3.5" /></button>}
         </div>

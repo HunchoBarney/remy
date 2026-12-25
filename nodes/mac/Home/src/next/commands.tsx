@@ -148,7 +148,7 @@ const Ran = memo(function Ran({ step, said, note, again, found = [], wide, at }:
   }
   return (
     <div className="[content-visibility:auto] [contain-intrinsic-size:auto_60px]">
-      <pre className="font-mono text-[12px] leading-[18px] whitespace-pre-wrap wrap-anywhere"><span className="font-medium">{marked(0, command)}</span><span className="text-foreground/75">{marked(command, text.length)}</span></pre>
+      <pre className="font-mono text-small leading-[18px] whitespace-pre-wrap wrap-anywhere"><span className="font-medium">{marked(0, command)}</span><span className="text-foreground/75">{marked(command, text.length)}</span></pre>
       {step.going !== undefined && <p className="flex items-center gap-1.5 text-small text-muted-foreground"><Works />Running<Since from={step.going} /></p>}
       {(note || step.exit || step.failed) && <p className="text-small text-muted-foreground">{[note, step.exit || step.failed ? end : undefined].filter(Boolean).join(" · ")}{again && <> <Button size="xs" variant="ghost" onClick={again}>Try again</Button></>}</p>}
     </div>

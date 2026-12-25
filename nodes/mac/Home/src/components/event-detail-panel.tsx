@@ -311,14 +311,15 @@ export function EventDetailPanel<
 }: EventDetailPanelProps<TEvent>) {
   const isHome = React.useContext(HomeEventDetails);
   // Offline a change to a stored event would be lost, so none is taken
-  const readOnly = !onTitlePreview && Boolean(isHome?.offline(event));
+  const offline = !onTitlePreview && Boolean(isHome?.offline(event));
+  const readOnly = offline || (!onTitlePreview && Boolean(isHome?.refreshing?.(event.id)));
   const { discard } = useCalendarEventDraft();
   const edit = onTitlePreview ? undefined : isHome?.edit?.(event.id);
   const more = onTitlePreview && isHome?.more?.(event);
   const onEventChange = readOnly || edit ? undefined : change;
   /** The connection dropped with this event open, so what the title shows may never have arrived */
   const missed = React.useRef<string | null>(null);
-  if (readOnly) missed.current = event.id;
+  if (offline) missed.current = event.id;
   const kind = event.kind ?? "event";
   const [kindMenuOpen, setKindMenuOpen] = React.useState(false);
   const [hoveredOther, setHoveredOther] = React.useState(false);
@@ -643,7 +644,7 @@ export function EventDetailPanel<
         />
         {readOnly && (
           <p role="status" className="px-[7px] text-small text-muted-foreground">
-            Offline. Changes need a connection.
+            {offline ? "Offline. Changes need a connection." : "Updating. You can change it in a moment."}
           </p>
         )}
       </div>

@@ -181,6 +181,20 @@ describe("Devices", () => {
     expect(messages("devices.link")).toHaveLength(1)
   })
 
+  it("offers no code while codes are off, and tries again when one doesn't come", () => {
+    const { el, click, push, messages } = mount()
+    click("Add a device")
+    push({ type: "devices.link", id: messages("devices.link")[0].id, error: "unavailable" })
+    expect(el.textContent).toContain("Couldn’t get a code.")
+    click("Try again")
+    expect(messages("devices.link")).toHaveLength(2)
+    push({ type: "devices.link", id: messages("devices.link")[1].id, code: "ABC123", url: "https://example.invalid/mock" })
+    expect(el.textContent).toContain("ABC-123")
+    push({ type: "features", types: ["device.control"] })
+    expect(el.textContent).not.toContain("Add a device")
+    expect(el.textContent).not.toContain("ABC-123")
+  })
+
   it("doesn't show the old home's delayed code or its devices after sign-out", () => {
     const { el, list, click, push, messages } = mount()
     click("Add a device")

@@ -79,7 +79,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                     <header className={"flex items-start gap-3 px-6 pt-5 pb-2"}>
                       <div className="min-w-0 flex-1">
                         {eyebrow && <div className="mb-1.5 flex min-w-0 items-center gap-1.5 text-small text-muted-foreground">{eyebrow}</div>}
-                        <Dialog.Title className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] wrap-anywhere text-pretty">{title}</Dialog.Title>
+                        <Dialog.Title className="text-lead font-semibold wrap-anywhere text-pretty">{title}</Dialog.Title>
                       </div>
                       {info && (
                         <Popover>
@@ -129,7 +129,7 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
 export function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title}>
-      <h3 className="mb-1.5 text-meta font-medium text-muted-foreground">{title}</h3>
+      <h3 className="mb-1.5 text-small font-medium text-muted-foreground">{title}</h3>
       {children}
     </section>
   )

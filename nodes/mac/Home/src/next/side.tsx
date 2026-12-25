@@ -15,7 +15,7 @@ export function SideItem({ icon: Icon, lead, label, count, current, onClick, str
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
       {Icon ? <Icon className="relative size-4 shrink-0" strokeWidth={1.75} /> : lead && <span className="relative shrink-0">{lead}</span>}
       <span className={cn("relative min-w-0 flex-1 truncate", strong && "font-medium text-sidebar-foreground")}>{label}</span>
-      {count !== undefined && count !== 0 && <span className="relative shrink-0 text-meta text-sidebar-foreground/55 tabular">{count}</span>}
+      {count !== undefined && count !== 0 && <span className="relative shrink-0 text-small text-sidebar-foreground/55 tabular">{count}</span>}
     </button>
   )
 }
@@ -23,7 +23,7 @@ export function SideGroup({ title, action, count, folded, onFold, children }: { 
   return (
     <section aria-label={title} className="mt-4">
       <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5">
-        <h3 title={title} className="min-w-0 truncate text-meta font-medium text-sidebar-foreground/55">{onFold ? (
+        <h3 title={title} className="min-w-0 truncate text-small font-medium text-sidebar-foreground/55">{onFold ? (
           <button aria-expanded={!folded} onClick={onFold} className="group/fold flex max-w-full items-center gap-1.5 rounded outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
             <span className="truncate">{title}</span>{Boolean(count) && <span className="tabular opacity-70">{count}</span>}
             <ChevronRight aria-hidden className={cn("size-3 shrink-0 transition-[transform,opacity]", folded ? "" : "rotate-90 opacity-0 group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100")} />
@@ -59,17 +59,18 @@ export const ThreadItem = memo(function ThreadItem({ thread, place, route, child
   const loud = active || thread.state === "failed"
   const rich = Boolean(thread.project)
   const said = loud ? statusOf(thread) : undefined
+  const dot = loud && thread.state ? <Dot state={thread.state} /> : thread.unread && <span role="img" aria-label="New" className="size-[7px] rounded-full bg-blue" />
   return (
     <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg [content-visibility:auto] py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", said || rich ? "[contain-intrinsic-size:auto_35px]" : "[contain-intrinsic-size:auto_20px]", child && "pl-7")}>
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
-      <Face agent={agentOf(work, thread.agent)} size={child ? 15 : 18} className="relative mt-px" />
+      {rich ? <Face agent={agentOf(work, thread.agent)} size={child ? 15 : 18} className="relative mt-px" /> : <span className="relative mt-[5px] grid w-4 shrink-0 place-items-center">{dot}</span>}
       <span className="relative min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className={cn("min-w-0 flex-1 truncate text-body text-sidebar-foreground/85", (thread.unread || loud) && "font-medium text-sidebar-foreground")}>{thread.title}</span>
-          {loud && thread.state ? <Dot state={thread.state} /> : thread.unread && <span role="img" aria-label="New" className="size-[7px] rounded-full bg-blue" />}
+          {rich && dot}
         </span>
         {said || rich ? (
-          <span className="mt-px flex items-center gap-1.5 text-meta text-sidebar-foreground/55">
+          <span className="mt-px flex items-center gap-1.5 text-small text-sidebar-foreground/55">
             <span className="min-w-0 flex-1 truncate">{said ?? thread.branch ?? thread.step}</span>
             {rich && thread.added !== undefined && !loud && <span className="shrink-0 tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}
             {thread.pull && <span className="flex shrink-0 items-center gap-0.5 tabular"><PullIcon pull={thread.pull} className="size-3" />{thread.pull.number}</span>}

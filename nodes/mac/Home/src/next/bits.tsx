@@ -12,7 +12,7 @@ import { useClient } from "@/state"
 import { isTask } from "@/work/from-core"
 import { cantCode, type Agent, type Issue, type IssueState, type RunState, type Thread, type Work } from "@/work/model"
 
-export { useMinute, useToday } from "@/hooks/use-minute"
+export { useClockAt, useMinute, useToday } from "@/hooks/use-minute"
 
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 /** The same faces as pictures of 64 pixels. WebKit draws an SVG's masks and blurs again each time what is around it is drawn, as on every frame while he resizes the window. */
@@ -91,8 +91,8 @@ export function lasted(from: number, now: number) {
   const s = Math.max(0, Math.round((now - from) / 1000))
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86_400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86_400) + "d"
 }
-/** How long work has gone on, by the second for the first minute. */
-export function Since({ from }: { from: number }) {
+/** How long work has gone on, by the second for the first minute. Only thinking has no clock, which would make a short wait feel long. */
+export function Since({ from, step }: { from: number; step?: string }) {
   const shown = useShown()
   const [now, setNow] = useState(clock)
   useEffect(() => {
@@ -102,8 +102,11 @@ export function Since({ from }: { from: number }) {
     tick()
     return () => clearTimeout(timer)
   }, [shown, from])
-  return <span className="shrink-0 text-small text-faint tabular">{lasted(from, now)}</span>
+  return step === "Thinking" ? null : <span className="shrink-0 text-small text-faint tabular">{lasted(from, now)}</span>
 }
+
+/** Him, where a bot would have its face. */
+export const You = () => <span className="grid size-5 shrink-0 place-items-center rounded-full bg-foreground/80 text-small text-background"><span className="text-[0.75em] font-semibold">You</span></span>
 
 export interface Choice { value: string; label: string; icon?: ReactNode; hint?: string }
 /** One picker for every property: opens from a click or a key, type to narrow, Enter to choose. */
@@ -125,7 +128,7 @@ export function Pick({ label, value, choices, onPick, open, onOpenChange, childr
             {choices.map((c) => (
               <CommandItem key={c.value} value={c.label + " " + c.value} data-checked={value === c.value} className={cn(value === undefined && "[&>svg:last-child]:hidden")} onSelect={() => { change(false); onPick(c.value) }}>
                 {c.icon}<span className="min-w-0 flex-1 truncate">{c.label}</span>
-                {c.hint && <span className="shrink-0 text-meta text-muted-foreground">{c.hint}</span>}
+                {c.hint && <span className="shrink-0 text-small text-muted-foreground">{c.hint}</span>}
               </CommandItem>
             ))}
           </CommandList>

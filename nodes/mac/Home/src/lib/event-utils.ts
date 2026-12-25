@@ -17,6 +17,7 @@ import {
   format,
   isToday,
   isWeekend,
+  max,
   parse,
   differenceInCalendarDays,
   addYears,
@@ -622,14 +623,23 @@ export function getAllDayEventsForDay(
   });
 }
 
+/** How much of the day's width an event reaches under the one beside it, in percent */
+export const EVENT_OVERLAP_PERCENT = 8;
+
+/** Minutes the shortest block on the time grid is tall: its 20px, at 48px an hour */
+const SHORTEST_BLOCK_MINUTES = 25;
+
+/** The time an event's block covers, which for a short one is longer than the event */
+const blockInterval = ({ start, end }: CalendarEvent) => ({
+  start,
+  end: max([end, addMinutes(start, SHORTEST_BLOCK_MINUTES)]),
+});
+
 /**
- * Checks if two events overlap in time
+ * Checks if the blocks of two events would cover each other
  */
 function eventsOverlap(a: CalendarEvent, b: CalendarEvent): boolean {
-  return areIntervalsOverlapping(
-    { start: a.start, end: a.end },
-    { start: b.start, end: b.end },
-  );
+  return areIntervalsOverlapping(blockInterval(a), blockInterval(b));
 }
 
 /**
@@ -818,7 +828,7 @@ export function calculatePositionedEvents(
     // Calculate left and width based on column assignment
     // Events cascade with overlap - leftmost event has no gap, rightmost has gap
     const rightGap = rightGapPercent;
-    const overlapAmount = 8; // percentage overlap between adjacent events
+    const overlapAmount = EVENT_OVERLAP_PERCENT;
     const { column, totalColumns } = assignment;
 
     let left: number;

@@ -217,8 +217,8 @@ it("merges overlaps without treating hidden, all-day or tomorrow's events as tim
 })
 
 it.each(["ok", "calendar"] as const)("only a matching verified %s confirms the actual capped Hold", async type => {
-  const { button, creates, push, reads, el } = open([])
-  expect(el.textContent).toContain("Hold in Studio")
+  const { button, creates, push, reads } = open([])
+  expect(button("Hold")!.title).toBe("Adds Focus to Studio")
   act(() => button("Hold")!.click())
   const { id, event } = creates()[0]
   expect(event).toMatchObject({ start: at(13, 45), end: at(15, 45), calendar: "work" })
@@ -838,14 +838,128 @@ describe("an event he moves or stretches", () => {
     expect(toast.dismiss).not.toHaveBeenCalled()
     drop(18)
     expect(toast.dismiss).toHaveBeenCalledTimes(1)
-    await undo()
-    expect(updates(view)).toHaveLength(2)
     await saved(view)
     vi.mocked(toast.dismiss).mockClear()
     act(() => view.client.refreshCalendar())
     for (const read of view.reads().slice(-2)) view.answer(read, [{ ...review, start: at(20), end: at(21) }])
     expect(toast.dismiss).toHaveBeenCalledTimes(1)
     expect(starts()).toEqual([at(20)])
+  })
+
+  it("takes back one move for each ⌘Z, however many saves are still on their way", async () => {
+    const view = grid()
+    drop(16)
+    drop(18)
+    await undo()
+    expect(starts()).toEqual([at(16)])
+    await undo()
+    expect(starts()).toEqual([review.start])
+    await undo()
+    expect(starts()).toEqual([review.start])
+    for (let n = 1; n <= 4; n++) {
+      expect(updates(view)).toHaveLength(n)
+      await saved(view)
+    }
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), at(18), at(16), review.start])
+    expect([starts(), said()]).toEqual([[review.start], []])
+  })
+
+  it("takes the next move back on a second ⌘Z while the first is still being saved", async () => {
+    const view = grid()
+    await move(view, at(16), at(17))
+    await move(view, at(18), at(19))
+    await undo()
+    await undo()
+    expect(starts()).toEqual([review.start])
+    await saved(view)
+    await saved(view)
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), at(18), at(16), review.start])
+    expect([starts(), said()]).toEqual([[review.start], ["“Review” is now 4:00 PM – 5:00 PM", "“Review” is now 6:00 PM – 7:00 PM"]])
+  })
+
+  it("goes back past a move that was refused on ⌘Z while the next one is saved", async () => {
+    const view = grid()
+    drop(16)
+    drop(18)
+    await act(async () => view.push({ type: "error", id: updates(view)[0].id, error: "Read only" }))
+    expect(starts()).toEqual([at(18)])
+    await undo()
+    expect(starts()).toEqual([review.start])
+    await saved(view)
+    expect(updates(view).at(-1)!.event).toMatchObject({ start: review.start, end: review.end })
+  })
+
+  it("offers no Undo to where it already is when his window saved the same times first", async () => {
+    const view = grid()
+    drop(16)
+    act(() => view.client.edits.saved(review, { start: at(16), end: at(17) }))
+    await undo()
+    await saved(view)
+    expect([starts(), updates(view).length, said()]).toEqual([[at(16)], 1, []])
+  })
+
+  it("sends a move back that lands late, once he has taken it back", async () => {
+    vi.useFakeTimers({ now: vi.getMockedSystemTime() ?? undefined })
+    const view = grid()
+    drop(16)
+    await undo()
+    await act(async () => vi.advanceTimersByTimeAsync(15_000))
+    expect([starts(), updates(view).length]).toEqual([[review.start], 1])
+    await act(async () => view.push({ type: "ok", id: updates(view)[0].id } as Inbound))
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), review.start])
+    expect(starts()).toEqual([review.start])
+    await saved(view)
+    expect([starts(), said()]).toEqual([[review.start], []])
+  })
+
+  it("keeps the Undo of a move when he deletes the event meanwhile and takes that back", async () => {
+    const view = grid()
+    drop(16)
+    let decide = (_undone: boolean) => {}
+    act(() => { void view.client.deletes.remove({ ...review, start: at(16), end: at(17) }, true, new Promise((resolve) => { decide = resolve })) })
+    await act(async () => decide(true))
+    await saved(view)
+    expect(said()).toEqual(["“Review” is now 4:00 PM – 5:00 PM"])
+    await undo()
+    expect(starts()).toEqual([review.start])
+  })
+
+  it("still offers his first time back when the first move is refused and ⌘Z on the second goes there", async () => {
+    const view = grid()
+    drop(16)
+    drop(18)
+    await undo()
+    await act(async () => view.push({ type: "error", id: updates(view)[0].id, error: "Try again" }))
+    await saved(view)
+    await saved(view)
+    expect([starts(), said()]).toEqual([[at(16)], ["“Review” is now 4:00 PM – 5:00 PM"]])
+    await undo()
+    expect(starts()).toEqual([review.start])
+  })
+
+  it("offers a move back that was refused but went through with the new title sent after it", async () => {
+    const view = grid()
+    drop(16)
+    act(() => provider.props.onEventUpdate({ ...review, title: "Budget", id: JSON.stringify([work.id, review.id]), calendarId: work.id, start: new Date(at(16)), end: new Date(at(17)), isAllDay: false, conference: { url: review.link } }))
+    await act(async () => view.push({ type: "error", id: updates(view)[0].id, error: "Try again" }))
+    await saved(view)
+    expect([starts(), said()]).toEqual([[at(16)], ["“Budget” is now 4:00 PM – 5:00 PM"]])
+    await undo()
+    expect(starts()).toEqual([review.start])
+    expect(updates(view).at(-1)!.event).toMatchObject({ title: "Budget", start: review.start })
+  })
+
+  it("takes back what he moved last on ⌘Z, whichever save is answered first", async () => {
+    const other = { ...review, id: "other", title: "Other", start: at(9), end: at(10) }
+    const view = grid([review, other])
+    drop(16)
+    drop(18, "other")
+    await act(async () => view.push({ type: "ok", id: updates(view)[0].id } as Inbound))
+    expect(said()).toEqual(["“Review” is now 4:00 PM – 5:00 PM"])
+    await undo()
+    expect(starts().sort()).toEqual([at(9), at(16)].sort())
+    await undo()
+    expect(starts().sort()).toEqual([at(9), review.start].sort())
   })
 
   it("keeps the Undo of a Mac's all-day event, which the Mac ends a second before midnight", async () => {
@@ -1041,6 +1155,23 @@ it("keeps an all-day event drawn offline to its day when he types a time in its 
 describe("deleting an event", () => {
   beforeEach(() => localStorage.clear())
   const gym = { id: "googlecalendar:gym", calendar: work.id, title: "Gym", start: at(180), end: at(181) }
+
+  it("only shows an event from the saved Home, which lacks its guests and notes, until the event itself comes", () => {
+    const { client, push, button, sent } = open([gym])
+    client.state = { ...client.state, stale: { calendar: at(1) } }
+    act(() => button("Next week")!.click())
+    const details = () => provider.details as unknown as { requestDelete: (id: string) => void; refreshing: (id: string) => boolean }
+    const [{ id }] = provider.props.events
+    expect(details().refreshing(id)).toBe(true)
+    act(() => details().requestDelete(id))
+    expect(vi.mocked(toast)).toHaveBeenLastCalledWith("Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
+    const { from, to } = client.state.calendar!
+    push({ type: "calendar", part: "brain", from, to, calendars: [work], events: [{ ...gym, notes: "Bring shoes" }] })
+    expect(provider.props.events).toMatchObject([{ title: "Gym", description: "Bring shoes" }])
+    expect(details().refreshing(id)).toBe(false)
+    expect(sent.filter((m) => /^(calendar|event)\.(delete|update|save)$/.test(m.type))).toEqual([])
+  })
+
   const outlook = { ...work, id: "outlook:mine", source: "outlook" }
   const mac = { ...work, id: "mac:home", source: "mac" }
   const undo = () => (vi.mocked(toast).mock.calls.at(-1)![1] as unknown as { action: { onClick: () => void } }).action.onClick()

@@ -3,6 +3,7 @@ import { useWords } from "@/hooks/use-words"
 import { CalendarClock, CalendarDays, Code, Folder, Mail, MonitorSmartphone, Pause, Play, Plus, Search, Sparkles, Square, X, Zap } from "lucide-react"
 import { DetailCard } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
+import { NewButton } from "@/components/new-button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { sendDraft, type Draft } from "@/lib/draft"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
@@ -20,8 +21,8 @@ import { draftBot, isMail } from "./bot-draft"
 import { Words } from "./code/issue-card"
 import { DidRow } from "./did"
 import { PullIcon } from "./pane"
-import { useRequestCards } from "./request"
-import { addDevice, issuePlace, useAreaPlace, type Route } from "./route"
+import { useRequestRows } from "./request-row"
+import { addDevice, issuePlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideItem } from "./side"
 import { useStopThread } from "./stop"
 import { ThreadView } from "./thread"
@@ -44,15 +45,20 @@ function idleLine(agent: Agent, now: number, on: boolean) {
   return next ? "Next " + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Free"
 }
 
+/** In a conversation, the bot it is with. */
+const botHere = (work: Work, place: Place) => (place.page === "chat" ? work.threads.find((t) => t.id === place.id)?.agent : place.id)
+/** New bot's card, over the bot he was on. */
+export const newBot = (work: Work, route: Route): Place => ({ area: "bots", page: "new", id: botHere(work, route.last("bots")) })
+
 export function BotsSide({ route }: { route: Route }) {
   const work = useWork()
   const now = useMinute()
   const on = useSchedules()
   const place = useAreaPlace(route, "bots")
-  /** In a conversation, the bot it is with. */
-  const here = place.page === "chat" ? work.threads.find((t) => t.id === place.id)?.agent : place.id
+  const here = botHere(work, place)
   return (
-    <Side label="Bots" foot={<Button variant="pill" className="w-full rounded-full" onClick={() => route.go({ area: "bots", page: "new", id: here })}><Plus /> New bot</Button>}>
+    <Side label="Bots">
+      <NewButton label="New bot" className="mb-2" onClick={() => route.go(newBot(work, route))} />
       <SideItem icon={UsersRound} label="Everyone" current={!here} onClick={() => route.go({ area: "bots" })} />
       <ul className="mt-2 space-y-px">
         {work.agents.map((a) => {
@@ -98,7 +104,7 @@ function Everyone({ route }: { route: Route }) {
                       <Dot state={thread.state!} /><span className="min-w-0 truncate text-body font-medium">{thread.title}</span>
                       <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{statusOf(thread)}</span>
                       {kids.length > 0 && <span className="flex -space-x-1.5">{kids.map((k) => <Face key={k.id} agent={agentOf(work, k.agent)} size={18} />)}</span>}
-                      {thread.started_at && <Since from={thread.started_at} />}
+                      {thread.started_at && <Since from={thread.started_at} step={thread.step} />}
                     </button>
                   ) : <p className="mt-1 text-body text-muted-foreground">{idleLine(a, now, on)}</p>}
                   {more > 0 && <p className="mt-0.5 text-small text-muted-foreground">and {more} more</p>}
@@ -154,7 +160,7 @@ function Accounts({ agent }: { agent: Agent }) {
       {mine.map((c) => (
         <div key={c.id} className="flex h-10 items-center gap-2.5">
           <AppMark slug={c.slug} className="size-[18px]" />
-          <span className="min-w-0 flex-1 leading-4"><span className="block truncate text-body">{c.app}</span><span className="block truncate text-meta text-muted-foreground">{c.account}</span></span>
+          <span className="min-w-0 flex-1 leading-4"><span className="block truncate text-body">{c.app}</span><span className="block truncate text-small text-muted-foreground">{c.account}</span></span>
           <Pick label="Access" align="end" value={c.allowed[agent.id]} choices={accessChoices} onPick={(v) => void run({ type: "connection.allow", connection: c.id, agent: agent.id, access: (v || undefined) as Access | undefined })}><Button size="xs" variant="ghost" className="text-muted-foreground">{c.allowed[agent.id] === "act" ? "Read and act" : "Read only"}</Button></Pick>
         </div>
       ))}
@@ -268,8 +274,8 @@ function When({ agent }: { agent: Agent }) {
       <div className="flex h-8 items-center gap-2.5">
         <CalendarClock className="size-4 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-body">When</span>
-        <Pick label="When it runs" align="end" value={value} choices={choices} onPick={pick}><Button size="xs" variant="ghost" className="text-muted-foreground">{choices.find((c) => c.value === value)?.label}</Button></Pick>
-        {schedule && <input type="time" aria-label="Time" value={time.text} readOnly={time.saving} onChange={(e) => time.type(e.target.value)} onFocus={time.focus} onBlur={() => { time.blur(); void time.save() }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
+        {on && <Pick label="When it runs" align="end" value={value} choices={choices} onPick={pick}><Button size="xs" variant="ghost" className="text-muted-foreground">{choices.find((c) => c.value === value)?.label}</Button></Pick>}
+        {on && schedule && <input type="time" aria-label="Time" value={time.text} readOnly={time.saving} onChange={(e) => time.type(e.target.value)} onFocus={time.focus} onBlur={() => { time.blur(); void time.save() }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
       </div>
       <p className="text-small text-muted-foreground">
         {!schedule ? "Only runs when you ask."
@@ -277,8 +283,8 @@ function When({ agent }: { agent: Agent }) {
           : agent.paused ? "Paused, so it won’t run until you resume it."
           : next && "Next run " + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."}
       </p>
-      {time.changed && schedule && <Elsewhere now={scheduleWords(schedule)} onReplace={() => void time.save(true)} onDrop={time.drop} />}
-      {time.left && schedule && <Unsaved onSave={() => void time.save()} onDrop={time.drop} />}
+      {on && time.changed && schedule && <Elsewhere now={scheduleWords(schedule)} onReplace={() => void time.save(true)} onDrop={time.drop} />}
+      {on && time.left && schedule && <Unsaved onSave={() => void time.save()} onDrop={time.drop} />}
     </section>
   )
 }
@@ -295,7 +301,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const stop = useStopThread()
   const now = useMinute()
   const { thread } = nowOf(work, agent)
-  const cards = useRequestCards(work.requests.filter((r) => r.agent === agent.id), route)
+  const cards = useRequestRows(work.requests.filter((r) => r.agent === agent.id), route)
   const threads = work.threads.filter((t) => t.agent === agent.id && t !== thread).sort((a, b) => b.at - a.at)
   const issues = work.issues.filter((i) => i.assignee === agent.id && !closed(i))
   const ran = (d: Did) => Boolean(d.thread) && d.item?.kind === "agent" && d.item.id === agent.id
@@ -332,7 +338,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
               <span className="block truncate text-body font-medium">{thread.title}</span>
               {working ? <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(thread)!}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{statusOf(thread)}</span>}
             </button>
-            {thread.started_at && <Since from={thread.started_at} />}
+            {thread.started_at && <Since from={thread.started_at} step={thread.step} />}
             {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}
           </div>
         )}
@@ -381,7 +387,7 @@ function NoMail({ name }: { name: string }) {
 }
 
 const usual = [every(8 * 60), every(9 * 60, weekdays), every(21 * 60), every(9 * 60, [1])]
-const examples = ["A coding bot that fixes failing tests in remy every night", "A mail bot that files receipts and tells me about anything due", "Watch flight prices to Vancouver every morning"]
+const examples = [["A coding bot that fixes failing tests in remy", " every night"], ["A mail bot that files receipts and tells me about anything due", ""], ["Watch flight prices to Vancouver", " every morning"]]
 /** What he changed of the draft. An account he took away is null in `access`, so one he connects later still joins. `added` are the ones he gave it himself, which stay whatever its kind. `connections` is every account of a draft kept from before there was `access`. */
 type Edits = Partial<NewAgent> & { access?: Record<string, Access | null>; added?: string[] }
 const kindIcons = { mail: <Mail />, code: <Code />, plan: <CalendarDays />, research: <Search />, general: <Sparkles /> }
@@ -389,6 +395,7 @@ const kindChoices = Object.entries(kindIcons).map(([kind, icon]) => ({ value: ki
 function NewBot({ route, container, open }: { route: Route; container: HTMLElement | null; open: boolean }) {
   const work = useWork()
   const { loaded } = useRemyState()
+  const on = useSchedules()
   const run = useRun()
   /** `key` is that of a press that didn't go, kept until he changes something, so trying again never makes two. */
   const [{ text, edits, key } = { text: "", edits: {} }, setTyped] = useWords<{ text: string; edits: Edits; key?: string }>("new bot")
@@ -399,7 +406,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
   const guessed = changes.connections ?? draft?.connections ?? {}
   const added = own ?? Object.keys(allowed).filter((id) => !(id in guessed))
   const access = Object.entries({ ...guessed, ...Object.fromEntries(Object.entries(allowed).filter(([id]) => id in guessed || added.includes(id))) })
-  const bot = draft && { ...draft, ...changes, ...(draft.kind !== "code" && { project: undefined }), connections: Object.fromEntries(access.filter((c): c is [string, Access] => c[1] !== null && work.connections.some(({ id }) => id === c[0]))) }
+  const bot = draft && { ...draft, ...changes, ...(draft.kind !== "code" && { project: undefined }), ...(!on && { schedule: undefined }), connections: Object.fromEntries(access.filter((c): c is [string, Access] => c[1] !== null && work.connections.some(({ id }) => id === c[0]))) }
   const place = useAreaPlace(route, "bots")
   const close = () => route.go({ area: "bots", id: place.id })
   const create = async () => {
@@ -421,9 +428,9 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
     }) })
   }
   return (
-    <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim()} onClick={() => void create()}>Create {bot.name}</Button>}>
-      <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-[14px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
-      {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => write(e)}><span className="truncate">{e}</span></Button>)}</div> : (
+    <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button variant="primary" className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim()} onClick={() => void create()}>Create {bot.name}</Button>}>
+      <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-lead leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
+      {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map(([job, when]) => job + (on ? when : "")).map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => write(e)}><span className="truncate">{e}</span></Button>)}</div> : (
         <div className="mt-5 flex gap-5">
           <button aria-label="Another face" title="Another face" onClick={() => change({ face: (bot.face + 1) % 6 })} className="size-[84px] shrink-0 rounded-2xl outline-none transition-transform hover:-translate-y-0.5 active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={bot} size={84} /></button>
           <div className="min-w-0 flex-1 space-y-3">
@@ -431,7 +438,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
             <div className="flex flex-wrap gap-1.5 text-small">
               <Pick label="What it does" value={bot.kind} choices={kindChoices} onPick={become}><Button size="xs" variant="pill" className="rounded-full">{bot.kind !== "lead" && kindIcons[bot.kind]} {roleOf(bot.kind)}</Button></Pick>
               {bot.kind === "code" && <Pick label="Project" value={bot.project} choices={work.projects.map((p) => ({ value: p.id, label: p.name }))} onPick={(project) => change({ project })}><Button size="xs" variant="pill" className="rounded-full"><Folder /> {work.projects.find((p) => p.id === bot.project)?.name ?? "Project"}</Button></Pick>}
-              <Pick label="Starts" value={bot.schedule ? scheduleWords(bot.schedule) : ""} choices={[{ value: "", label: "When you ask" }, ...usual.map((s) => ({ value: scheduleWords(s), label: scheduleWords(s) }))]} onPick={(words) => change({ schedule: usual.find((s) => scheduleWords(s) === words) })}><Button size="xs" variant="pill" className="rounded-full"><CalendarClock /> {bot.schedule ? scheduleWords(bot.schedule) : "When you ask"}</Button></Pick>
+              {on ? <Pick label="Starts" value={bot.schedule ? scheduleWords(bot.schedule) : ""} choices={[{ value: "", label: "When you ask" }, ...usual.map((s) => ({ value: scheduleWords(s), label: scheduleWords(s) }))]} onPick={(words) => change({ schedule: usual.find((s) => scheduleWords(s) === words) })}><Button size="xs" variant="pill" className="rounded-full"><CalendarClock /> {bot.schedule ? scheduleWords(bot.schedule) : "When you ask"}</Button></Pick> : draft?.schedule && <span className="flex h-6 items-center text-muted-foreground">Bot schedules are off</span>}
               {Object.entries(bot.connections).map(([id, access]) => { const c = work.connections.find((x) => x.id === id)!; return <span key={id} className="btn-pill flex h-6 items-center gap-1.5 rounded-full pr-1 pl-2"><AppMark slug={c.slug} className="size-3.5" /> {c.account}<button className="text-muted-foreground outline-none hover:text-foreground" onClick={() => allow(id, access === "act" ? "read" : "act")}>· {access === "act" ? "Read and act" : "Read only"}</button><button aria-label={"Remove " + c.account} className="grid size-4 place-items-center rounded-full outline-none hover:bg-muted" onClick={() => allow(id, null)}><X className="size-3" /></button></span> })}
               <Pick label="Let it use" choices={work.connections.filter((c) => !bot.connections[c.id]).map((c) => ({ value: c.id, label: c.app, icon: <AppMark slug={c.slug} />, hint: c.account }))} onPick={(id) => change({ access: { ...allowed, [id]: "read" }, added: [...added.filter((a) => a !== id), id] })}><Button size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground")}><Plus /> Account</Button></Pick>
             </div>

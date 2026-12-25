@@ -46,6 +46,10 @@ export function Now({ children, className }: { children: string; className?: str
   return <span ref={outOfView} className={cn("grid min-w-0 flex-1 overflow-hidden", className)} title={children}><span ref={line} className="min-w-0 truncate">{children}</span></span>
 }
 
+/** How many are under a shared heading. */
+export const Count = ({ of }: { of: number }) => <span className="text-small text-muted-foreground tabular">{of}</span>
+
+/** A heading in the narrow pane beside a conversation. Whole pages use the one in components/row.tsx. */
 export const Heading = ({ children, count }: { children: ReactNode; count: number }) => <h3 className="flex h-8 items-end gap-1.5 px-3 pb-1.5 text-small font-medium text-foreground/70">{children}<span className="font-normal text-foreground/50 tabular">{count}</span></h3>
 
 /** One line, the same everywhere: a mark, a name, what is happening, and a time. `act` is a button of its own at the end. */
@@ -144,9 +148,9 @@ export function Box({ place, label, placeholder, send, disabled, busy, again, ch
     <form onSubmit={(e) => { e.preventDefault(); void submit() }} className="flex items-end gap-1.5 rounded-[20px] border bg-card py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
       <textarea ref={area} aria-label={label} placeholder={placeholder} rows={1} maxLength={4000} value={text} readOnly={still} onChange={(e) => { changed?.(); write(e.target.value) }}
         onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return; e.preventDefault(); if (!e.repeat) void submit() }}
-        className="field-sizing-content max-h-44 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint" />
+        className="field-sizing-content max-h-44 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint" />
       {children}
-      <Button type="submit" size={again ? "sm" : "icon-sm"} aria-label={again ? undefined : "Send"} disabled={!on} className="rounded-full"><ArrowUp />{again && "Send again"}</Button>
+      <Button type="submit" variant="primary" size={again ? "sm" : "icon-sm"} aria-label={again ? undefined : "Send"} disabled={!on} className="rounded-full"><ArrowUp />{again && "Send again"}</Button>
     </form>
   )
 }

@@ -9,7 +9,7 @@ import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, c
 import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, question, receipt, repliesByMail, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
+import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { readYear } from "./calendar-year.ts";
 import { answerInvite, invitePress } from "./invites.ts";
@@ -335,7 +335,7 @@ type Inbound =
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
-  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; also?: { from: number; to: number }; open?: true; year?: true; retry?: true }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; also?: { from: number; to: number }; open?: true; prep?: "later"; year?: true; retry?: true }
   | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string; seen?: string[] }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "did.get"; id: string; before?: number; agent?: string }
@@ -4087,7 +4087,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
         if (this.whoopMac(ws)) controls.push("whoop");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, CORE_CONTACTS, CORE_DELETE, "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY, ONE_DRAFT] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, CORE_CONTACTS, CORE_DELETE, "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY, ONE_DRAFT] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? [...(this.env.BRAIN_URL ? ["devices.link"] : []), ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -4683,11 +4683,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const apps = usesApps(job.agent) ? await this.apps((await this.coreSeat()).home) : undefined;
       return apps && new GrantedApps(apps, job.agent, job.readOnly);
     };
-    const client: AgentHome["client"] = async ({ run, scheduled }, waiting) => {
+    const client: AgentHome["client"] = async ({ run, scheduled, his }, waiting) => {
       const { home, install } = await this.coreSeat();
       const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
       return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
-        { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
+        { ...this.inLine(install, () => (his || watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
     };
     return {
       model: this.env.MODEL,
@@ -5156,7 +5156,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           this.bots.change(message.command, {
             node, conn: attached(ws).conn, limit, zone: timeZone, taken: this.working().map((r) => r.slot),
             wait: (work) => this.ctx.waitUntil(work),
-            answer: this.botAnswerer(home, install, timeZone, RANK.asked),
+            answer: this.botAnswerer(home, install, timeZone, op === "run" || op === "approve" ? RANK.first : RANK.asked),
             resolve: (id) => {
               if (!this.followups.resolve(id, sources)) throw new Refusal("That thread changed. Refresh and check it again.");
               waitingOn = this.followups.list(sources);
@@ -6068,11 +6068,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const both = checkToday && also ? await this.calendar.get(apps, run, Number(also.from), Number(also.to), timeZone, true, google, undefined, true).then(() => true, () => false) : false;
         // The list was often read for today a moment before the days open in Calendar are read again
         const check = both ? "just_read" : checkToday && message.open === true ? "days" : checkToday;
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true);
+        let searching: Promise<Map<string, Related[]>> | undefined;
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true, message.prep === "later" ? (prep) => {
+          prep.catch(() => {});
+          searching = prep;
+        } : undefined);
         if (!checkToday) await this.ctx.storage.put("calendarRange", { from, to });
         current();
         if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));
-        return send({ type: "calendar", id: message.id, from, to, ...calendar, ...(both ? { also_read: true } : {}) });
+        send({ type: "calendar", id: message.id, from, to, ...calendar, ...(both ? { also_read: true } : {}) });
+        if (searching) this.ctx.waitUntil(searching.then((found) => {
+          const prep = Object.fromEntries([...found].filter(([, rows]) => rows.length));
+          if (Object.keys(prep).length && !this.wiped && attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "calendar.prep", prep }));
+        }).catch(() => {}));
       });
       case "calendar.find": {
         if (!this.coreOn || !attached(ws).core) throw new Refusal("Calendar search isn't on.");
@@ -7430,8 +7438,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (kept.length !== history.length) await this.ctx.storage.put("history", kept);
   }
 
-  /** Items whose drafts are being written, so a feed.get and a feed.draft never pay twice for one. */
-  private readonly drafting = new Set<string>();
+  /** Items whose drafts are being written, so a feed.get and a feed.draft never pay twice for one, and the rank of the call that writes each. */
+  private readonly drafting = new Map<string, { rank: Rank }>();
   /** Requests waiting on an app's sign-in, by connection and app; memory only, so they never outlive this object. */
   private readonly resumes = new Map<string, Resume>();
 
@@ -7656,10 +7664,17 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const expected = attached(ws).mailActions ? this.withMailReply(item).reply_expected : item.reply_expected === false ? false : undefined;
       return expected !== false && (expected !== null || explicit) && !this.feed.draft(item) && !this.feed.savedFor(item) && !this.drafting.has(item.id);
     }).slice(0, DRAFTS_AT_ONCE);
+    // One he asks for while it waits as Remy's own work is now what he waits on.
+    for (const { id } of items) {
+      const going = this.drafting.get(id);
+      if (going && rank < going.rank) going.rank = rank;
+    }
+    this.lines.get(install ?? this.env.KEYS_TOKEN)?.look();
     if (!wanted.length) return 0;
-    for (const item of wanted) this.drafting.add(item.id);
+    const call = { rank };
+    for (const item of wanted) this.drafting.set(item.id, call);
     try {
-      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, rank),
+      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, () => call.rank),
         dispatch: () => { if (!wanted.every(({ id }) => current(id))) throw new Error("An app was disconnected"); } }), this.env.MODEL, wanted);
       let kept = 0;
       for (const [i, draft] of written.entries()) if (draft && current(wanted[i].id)) {

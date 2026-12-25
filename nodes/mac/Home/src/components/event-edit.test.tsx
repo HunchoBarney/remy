@@ -77,6 +77,17 @@ it("takes in an address still being typed, and won't save with half of one", asy
   expect(last("event.save").change).toEqual({ add: [{ email: "bo@example.com" }] })
 })
 
+it("leaves a move still waiting to be saved alone when he saves only a new title", async () => {
+  const { type, press, last, push, client, sent } = await open()
+  const updates = () => sent.filter((m) => m.type === "calendar.update")
+  for (const hour of [11, 13]) act(() => client.edits.save({ ...event, start: at(5, hour), end: at(5, hour + 1) }))
+  await type("Title", "Budget")
+  await press("Save")
+  await push({ type: "event.saved", id: last("event.save").id, event: event.id, said: "Changed “Review”" })
+  await push({ type: "ok", id: updates()[0].id } as Inbound)
+  expect(updates().map(({ event }) => [event.title, event.start])).toEqual([["Review", at(5, 11)], ["Budget", at(5, 13)]])
+})
+
 it("makes an event repeat, without emailing anyone when he turns that off", async () => {
   const { type, press, last } = await open()
   await type("Repeat", "2")

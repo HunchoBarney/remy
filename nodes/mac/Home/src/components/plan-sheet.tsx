@@ -98,7 +98,7 @@ export function PlanSheet({ paused, container, open }: { paused: boolean; contai
         <AnimatePresence mode="popLayout" initial={false}>
           {view === "landing" && billing?.state !== "past_due" ? (
             <motion.div key="landing" {...blurIn} className="flex flex-col gap-2 pt-1 @md:flex-row">
-              <Button size="lg" className="flex-1 rounded-full" disabled={sending !== null || asked === "topup"} aria-busy={sending === "topup" || undefined} onClick={() => request("topup", `I'd like to add more this month ($${TOP_UP.price}).`)}>
+              <Button variant="primary" size="lg" className="flex-1 rounded-full" disabled={sending !== null || asked === "topup"} aria-busy={sending === "topup" || undefined} onClick={() => request("topup", `I'd like to add more this month ($${TOP_UP.price}).`)}>
                 <Swap on={asked === "topup"}>{`Add more this month — $${TOP_UP.price}`}</Swap>
               </Button>
               {(!top || testBilling) && <Button size="lg" variant="outline" className="flex-1 rounded-full" onClick={() => setView("plans")}>{testBilling ? "See plans" : "Get a bigger plan"}</Button>}
@@ -117,7 +117,7 @@ export function PlanSheet({ paused, container, open }: { paused: boolean; contai
                   >
                     <div className="flex items-baseline justify-between gap-2">
                       <h3 className="truncate text-body font-semibold">{plan.name}</h3>
-                      {mine && <span className="shrink-0 text-meta font-medium text-muted-foreground">{trial ? "After trial" : "Current"}</span>}
+                      {mine && <span className="shrink-0 text-small font-medium text-muted-foreground">{trial ? "After trial" : "Current"}</span>}
                     </div>
                     <p className="mt-2 text-[24px] leading-[28px] font-semibold tracking-[-0.025em] tabular">${annual ? REMY_ANNUAL_PRICE : plan.price}<span className="ml-0.5 text-small font-normal tracking-normal text-muted-foreground">{annual ? "/yr" : "/mo"}</span></p>
                     {testBilling && <p className="mt-1.5 text-small text-muted-foreground">{plan.liveMinutes.toLocaleString()} Live min/month</p>}

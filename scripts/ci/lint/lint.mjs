@@ -39,6 +39,19 @@ const COPIED = ["boardui", "react-bits", "reactbits"].map((name) => `nodes/mac/H
 const ours = (path) => /\.([cm]?[jt]sx?|swift)$/.test(path) && !/\.test\.tsx?$|\.d\.ts$/.test(path) && !COPIED.some((folder) => path.startsWith(folder))
 /** A comment that turns the linter off is counted as a problem itself, or anything could be hidden with one. */
 const OFF = /\b(eslint|oxlint|swiftlint)[-:]\s*disable\b/
+/**
+ * The app's text has four sizes: 22 (`text-display`), 15 (`text-lead`), 13 (`text-body`) and 12 (`text-small`). This finds the
+ * others, in classes, styles and CSS. Letters that belong to a picture, like initials, are sized with it in `cqw` or `em`.
+ */
+const SIZES = [22, 15, 13, 12]
+const NAMED = "text-(?:xxs|xs|meta|base|lg|[2-9]?xl)(?![\\w-])"
+const WRITTEN = [
+  new RegExp(`(?<![\\w-])${NAMED}|var\\(--${NAMED}`, "g"),
+  /(?<![\w-])text-\[(?:length:)?([\d.]+)(px|rem|pt)\]/g,
+  /\bfont(?:-size|Size)?:\s*["'`]?[^;"'`}]*?(?<![\w.#-])([\d.]+)(px|rem|pt)/g,
+  /\bfontSize:\s*([\d.]+)(?![\w.%])/g,
+]
+const otherSizes = (line) => WRITTEN.flatMap((written) => [...line.matchAll(written)]).filter(([, number, unit = "px"]) => !number || unit !== "px" || !SIZES.includes(Number(number)))
 const sum = (numbers) => numbers.reduce((a, b) => a + b, 0)
 
 /**
@@ -104,18 +117,24 @@ export function measure(tree, areas) {
       target: "es2024", module: "esnext", moduleResolution: "bundler", lib: ["es2024", "dom", "dom.iterable"], types: [], strict: true, noEmit: true,
       skipLibCheck: true, jsx: "react-jsx", allowImportingTsExtensions: true, resolveJsonModule: true, paths: { "@/*": ["./nodes/mac/Home/src/*"] },
     } }))
-    const paths = git("ls-tree", "-r", "-z", "--name-only", tree, ...folders).split("\0").filter((path) => ours(path) && areas.includes(areaOf(path)))
-    return read(dir, areas, paths)
+    const all = git("ls-tree", "-r", "-z", "--name-only", tree, ...folders).split("\0").filter((path) => areas.includes(areaOf(path)))
+    const paths = all.filter(ours), styles = all.filter((path) => path.endsWith(".css") && !COPIED.some((folder) => path.startsWith(folder)))
+    return read(dir, areas, paths, styles)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
-function read(dir, areas, paths) {
+function read(dir, areas, paths, styles) {
   const texts = new Map(paths.map((path) => [path, readFileSync(join(dir, path))]))
   const found = { files: Object.fromEntries(paths.map((path) => [path, sizeOf(texts.get(path).toString())])), functions: {}, problems: Object.fromEntries(areas.map((area) => [area, {}])) }
   const long = []
   const problem = (rule, file, line, message) => (found.problems[areaOf(file)][rule] ??= []).push({ file, line, message, text: texts.get(file).toString().split("\n")[line - 1]?.trim() ?? "" })
 
   for (const [file, text] of texts) if (OFF.test(text)) text.toString().split("\n").forEach((line, i) => { if (OFF.test(line)) problem("linter-off", file, i + 1, "This comment turns the linter off. Fix what it hides instead.") })
+
+  for (const file of [...paths, ...styles]) if (areaOf(file) === "home") {
+    texts.set(file, texts.get(file) ?? readFileSync(join(dir, file)))
+    texts.get(file).toString().split("\n").forEach((line, i) => { for (const [size] of otherSizes(line)) problem("text-size", file, i + 1, `${size} isn't one of the app's four text sizes. Use text-display, text-lead, text-body or text-small.`) })
+  }
 
   const typescript = paths.filter((path) => !path.endsWith(".swift"))
   if (typescript.length) {

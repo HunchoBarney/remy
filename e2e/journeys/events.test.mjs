@@ -40,6 +40,7 @@ test("a new event repeats and invites two people with one press", async () => {
   await me.page.getByRole("button", { name: "New event" }).click()
   const add = box("New event")
   await add.getByLabel("Event title and time").fill("Dinner tomorrow at 7pm")
+  await add.getByRole("button", { name: "Edit", exact: true }).click()
   await add.getByLabel("Add guests").fill("maya@acme.co, theo@acme.co, ")
   await add.getByLabel("Repeat", { exact: true }).selectOption("2")
   assert.deepEqual(sent(), { writes: [], emails: [] })
@@ -56,7 +57,7 @@ test("a line with a range and a place, and one with several days, are added as w
     await me.page.getByRole("button", { name: "New event" }).click()
     await add.getByLabel("Event title and time").fill(words)
     await add.getByText(shown).waitFor()
-    await add.getByRole("button", { name: "Add event" }).click()
+    await add.getByLabel("Event title and time").press("Enter")
     await add.waitFor({ state: "detached" })
   }
   const made = (title) => [...google.rows.values()].find(({ summary }) => summary === title)
