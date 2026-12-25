@@ -6,7 +6,7 @@ import { useClient } from "@/state"
 import { count, type FileInfo } from "@/work/files"
 import type { Entry, Thread } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
-import { focusAsk, useBoxFiles, useBoxWords } from "../../ask"
+import { focusAsk, useBoxBack, useBoxWords } from "../../ask"
 import { quiet } from "./bits"
 import { waiting } from "./goals"
 
@@ -16,7 +16,7 @@ export function Held({ thread, entries, place }: { thread: Thread; entries: Entr
   const run = useRun()
   const { source } = useStore()
   const { files: unsent } = useClient()
-  const [, write] = useBoxWords(place), [, attach] = useBoxFiles(place)
+  const give = useBoxBack(place)
   const [busy, setBusy] = useState(false)
   const held = waiting(entries ?? [], thread.held)
   if (!held.length) return null
@@ -27,17 +27,14 @@ export function Held({ thread, entries, place }: { thread: Thread; entries: Entr
     try {
       if (text !== undefined) for (const file of files) here.push(await unsent.add(new File([await source.file!(file)], file.name, { type: file.type })))
       if (!await run({ type: "thread.unsay", thread: thread.id, run: id, ...(files.length && { files: files.map(({ id }) => id) }) })) return unsent.drop(here.map(({ id }) => id))
-      if (text === undefined) return
-      attach(here)
-      if (text) write((now) => [text, now].filter(Boolean).join("\n"))
-      focusAsk(place)
+      if (text !== undefined) give(text, here)
     } catch (error) {
       unsent.drop(here.map(({ id }) => id))
       toast.error((error as Error).message)
     } finally { setBusy(false) }
   }
   return (
-    <ul aria-label="Sent once this is done" className="mb-1.5 max-h-28 shrink-0 overflow-y-auto">
+    <ul data-box aria-label="Sent once this is done" className="mb-1.5 max-h-28 shrink-0 overflow-y-auto">
       {held.map(({ run: id, text, files, whole }) => (
         <li key={id} className="flex h-8 items-center gap-2 pl-4 text-small text-muted-foreground">
           <Clock aria-hidden className="size-3.5 shrink-0" /><span className="shrink-0">Next</span>

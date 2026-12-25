@@ -110,7 +110,7 @@ export function GoOn({ thread, box = "thread:" + thread.id, className }: { threa
   const { offline } = useWork()
   const run = useRun()
   const [going, setGoing] = useState(false)
-  const [words] = useBoxWords(box), [files] = useBoxFiles(box)
+  const [words] = useBoxWords(box), files = useBoxFiles(box)
   if (!thread.cut || words.trim() || files.length) return null
   const go = async () => { setGoing(true); await run({ type: "thread.say", thread: thread.id, text: "Go on.", key: "go-on:" + thread.cut }); setGoing(false) }
   return <Button size="sm" variant="pill" className={cn("flex rounded-full px-3.5 text-small", className)} disabled={offline || going} onClick={() => void go()}>Continue</Button>

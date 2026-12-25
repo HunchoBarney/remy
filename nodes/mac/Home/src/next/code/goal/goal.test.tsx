@@ -682,6 +682,40 @@ it("keeps what waits its turn above the box and out of the conversation, and giv
   expect(el.querySelector("textarea")!.value).toBe("Then write the notes\nin two lines")
 })
 
+it("has a message he takes back to change wait again on Enter, says so before he presses, and sends it now in one step", async () => {
+  const log: Entry[] = [{ id: "1", at: 1, kind: "you", text: "Fix it", run: "run-a" }, { id: "2", at: 2, kind: "you", text: "Then write the notes", run: "later" }]
+  source.entries = () => log
+  const waits = task("a", { held: [{ run: "later", text: "Then write the notes" }] }), place: Place = { area: "code", page: "chat", id: "a" }
+  const { sent, press, button, now } = await open([waits], {}, place)
+  const box = () => document.querySelector("textarea")!
+  const enter = (altKey = false) => act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey, bubbles: true })) })
+  await press("Edit")
+  expect(button("Send")).toBeUndefined()
+  expect(button("When done")).toBeTruthy()
+  await write(box(), "Then write the notes in French")
+  await enter()
+  expect(sent().at(-1)).toMatchObject({ type: "thread.say", text: "Then write the notes in French", held: true })
+  // What he writes next goes now, as always.
+  await write(box(), "Use the old name")
+  expect(button("Send")).toBeTruthy()
+  await enter()
+  expect(sent().at(-1)).toMatchObject({ text: "Use the old name" })
+  expect(sent().at(-1)).not.toHaveProperty("held")
+  await now({ threads: [{ ...waits }] })
+  await press("Edit")
+  await press("Send now")
+  expect(sent().at(-1)).toMatchObject({ type: "thread.say", text: "Then write the notes" })
+  expect(sent().at(-1)).not.toHaveProperty("held")
+  // The work ended while he was changing it.
+  await now({ threads: [{ ...waits }] })
+  await press("Edit")
+  await now({ threads: [task("a", { state: "done", run: undefined })] })
+  expect(button("When done")).toBeUndefined()
+  await enter()
+  expect(sent().at(-1)).toMatchObject({ type: "thread.say", text: "Then write the notes" })
+  expect(sent().at(-1)).not.toHaveProperty("held")
+})
+
 it("finds a goal by its name, its team's work or its project, and folds a project but for what waits for him", async () => {
   const threads = [task("a", { title: "Fix the login", state: "done" }), task("b", { title: "Ship the site", state: "needs_you", project: "remy" }), task("c", { title: "Write tests for signing in", parent: "a", state: "done" })]
   await open(threads, { plans: [], requests: [question("b")] })

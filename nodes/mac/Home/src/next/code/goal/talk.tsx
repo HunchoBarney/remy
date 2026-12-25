@@ -82,7 +82,7 @@ function Say({ goal, tell, alone: only, stop }: { goal: Goal; tell: ReturnType<t
   const [picking, setPicking] = useState(false)
   const { plan, lead } = goal
   const place = boxOf(goal)
-  const [words, write] = useBoxWords(place), [files] = useBoxFiles(place)
+  const [words, write] = useBoxWords(place), files = useBoxFiles(place)
   const [unsent, drop] = useBoxWords(planBox(goal))
   /** He was typing when the box changed around him, so he goes on in the new one. */
   const typing = useRef(false)
