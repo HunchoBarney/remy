@@ -1,4 +1,4 @@
-import { ArrowUp, CircleAlert, Clock, Cloud, Monitor, Plus, RotateCw, User, X } from "lucide-react"
+import { ArrowUp, CircleAlert, Clock, Cloud, Monitor, Paperclip, Plus, RotateCw, User, X } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -6,6 +6,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useWords } from "@/hooks/use-words"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
+import { count as countFiles, unfit, type FileInfo } from "@/work/files"
 import { coderFor, codes, takes } from "@/work/from-core"
 import { BRAIN, draftOf, MAX_PIECES, samePieces, stepsOf, type Plan, type PlanDraftPiece, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
@@ -66,6 +67,14 @@ function misplaced(work: Work, piece: PlanDraftPiece, project: string) {
   const coder = work.coders.find((c) => c.id === piece.runner)
   const at = work.projects.find((p) => p.id === project)
   return !coder ? "Choose a computer" : takes(coder, at) ? undefined : at?.folders?.length ? coder.name + " doesn’t have this project" : "Needs a repository"
+}
+
+/** Those of the goal's files this task gets. One he removed is in none. */
+const filesOf = (piece: PlanDraftPiece, files: FileInfo[] = []) => files.filter(({ id }) => piece.files?.includes(id))
+/** Why the one who does it can't take its files. */
+const unread = (work: Work, piece: PlanDraftPiece, files?: FileInfo[]) => {
+  const coder = work.coders.find((c) => c.id === piece.runner)
+  return coder || piece.runner === BRAIN ? unfit(filesOf(piece, files), coder) : undefined
 }
 
 const SEND_FIRST = "Send or clear the change you’re writing first"
@@ -138,7 +147,9 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
   }
   /** Words he meant for the plan come before Start: a task not added yet, or a change not asked for. */
   const adding = pieces.length < MAX_PIECES && Boolean(more.trim()), waits = Boolean(asking.trim())
-  const wrong = pieces.some((p) => misplaced(work, p, plan.project))
+  const wrong = pieces.some((p) => misplaced(work, p, plan.project) || unread(work, p, plan.files))
+  const unused = drafting ? [] : (plan.files ?? []).filter(({ id }) => !pieces.some((p) => p.files?.includes(id)))
+  const notes = waits ? [SEND_FIRST] : [...outlook(work, pieces), ...(unused.length ? [`No task gets ${unused.length === 1 ? unused[0].name : countFiles(unused)}`] : [])]
   const project = work.projects.find((p) => p.id === plan.project)
   return (
     <>
@@ -155,7 +166,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
           <div key={n} role="group" aria-label={n ? "Step " + (n + 1) : "First"}>
             <p className="px-4 pt-2 pb-1 text-small font-medium text-foreground/70">{n ? "Then" : "First"}{step.length > 1 && " · at the same time"}</p>
             <ul className="[&>*+*]:border-t">{step.map((piece) => (
-              <Piece key={piece.id} piece={piece} all={pieces} project={plan.project} still={still} title={field(piece, "title")} text={field(piece, "text")} change={(patch) => void change(piece.id, patch)}
+              <Piece key={piece.id} piece={piece} all={pieces} files={plan.files} project={plan.project} still={still} title={field(piece, "title")} text={field(piece, "text")} change={(patch) => void change(piece.id, patch)}
                 remove={pieces.length > 1 ? () => void save(pieces.filter((p) => p.id !== piece.id).map((p) => ({ ...p, after: p.after.filter((id) => id !== piece.id) }))) : undefined} />
             ))}</ul>
           </div>
@@ -167,7 +178,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         </div>
         {project && !project.repo && pieces.some((p) => misplaced(work, p, project.id) && work.coders.some((c) => c.id === p.runner)) && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
-          <div className="min-w-40 flex-1 text-small text-muted-foreground">{(waits ? [SEND_FIRST] : outlook(work, pieces)).map((line) => <p key={line}>{line}</p>)}</div>
+          <div className="min-w-40 flex-1 text-small text-muted-foreground">{notes.map((line) => <p key={line} className="wrap-anywhere">{line}</p>)}</div>
           {unsaved ? <Button key="save" size="sm" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
             : adding ? <Button key="add" size="sm" className="rounded-full" disabled={still} onClick={() => void sendMore(add)}>Add this task</Button>
             : <Button key="start" size="sm" className="rounded-full" disabled={still || wrong || waits} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
@@ -188,7 +199,7 @@ function Line({ icon, label, value, write, send, disabled }: { icon: ReactNode; 
 }
 
 type Field = { value: string; disabled: boolean; theirs?: string; take: () => void; onChange: (e: { target: { value: string } }) => void; onBlur: () => void }
-function Piece({ piece, all, project, still, title, text, change, remove }: { piece: PlanDraftPiece; all: PlanDraftPiece[]; project: string; still: boolean; title: Field; text: Field; change: (patch: Partial<PlanDraftPiece>) => void; remove?: () => void }) {
+function Piece({ piece, all, files, project, still, title, text, change, remove }: { piece: PlanDraftPiece; all: PlanDraftPiece[]; /** Those he sent with the goal. */ files?: FileInfo[]; project: string; still: boolean; title: Field; text: Field; change: (patch: Partial<PlanDraftPiece>) => void; remove?: () => void }) {
   const work = useWork()
   const at = work.projects.find((p) => p.id === project)
   const coder = work.coders.find((c) => c.id === piece.runner)
@@ -197,6 +208,7 @@ function Piece({ piece, all, project, still, title, text, change, remove }: { pi
   const others = all.filter((p) => p !== piece && !waitsFor(p, all).has(piece.id))
   const before = all.filter((p) => piece.after.includes(p.id))
   const { theirs: newTitle, take: takeTitle, ...titled } = title, { theirs: newText, take: takeText, ...worded } = text
+  const its = filesOf(piece, files), no = unread(work, piece, files)
   const pill = "max-w-56 rounded-full font-normal text-muted-foreground"
   return (
     <li aria-label={piece.title} className="px-4 py-2">
@@ -219,7 +231,16 @@ function Piece({ piece, all, project, still, title, text, change, remove }: { pi
             {others.map((p) => <DropdownMenuCheckboxItem key={p.id} checked={piece.after.includes(p.id)} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => change({ after: on ? [...piece.after, p.id] : piece.after.filter((id) => id !== p.id) })}><span className="truncate">{p.title}</span></DropdownMenuCheckboxItem>)}
           </DropdownMenuContent>
         </DropdownMenu>}
+        {files && <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="xs" variant="ghost" disabled={still} className={cn(pill, no && warn)} aria-label={its.length ? "Gets " + its.map(({ name }) => name).join(", ") : "Gets no files"}><Paperclip />{its.length > 0 && <span className="truncate">{its.length === 1 ? its[0].name : countFiles(its)}</span>}</Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-64">
+            {files.map(({ id, name }) => <DropdownMenuCheckboxItem key={id} checked={its.some((file) => file.id === id)} onSelect={(e) => e.preventDefault()} onCheckedChange={(on) => change({ files: files.filter((file) => (file.id === id ? on : its.includes(file))).map((file) => file.id) })}><span className="truncate" title={name}>{name}</span></DropdownMenuCheckboxItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>}
       </div>
+      {no && <p className={cn("text-small", warn)}>{no}</p>}
       {([[newTitle, takeTitle], [newText, takeText]] as const).map(([changed, take], n) => changed !== undefined && (
         <div key={n} className={cn("flex items-start gap-2 text-small", warn)}><p className="min-w-0 flex-1 whitespace-pre-wrap">Changed meanwhile: {changed}</p><Button size="xs" variant="pill" disabled={still} onClick={take}>Use this</Button></div>
       ))}

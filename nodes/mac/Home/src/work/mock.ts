@@ -1,7 +1,8 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, contactDraft, refusal } from "./from-core"
-import { chosenFor, editRepo, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Printed, type Request, type SavedContact, type Step, type StepId, type Thread, type Told, type Work, type Workspace } from "./model"
+import type { FileInfo } from "./files"
+import { chosenFor, editRepo, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanDraftPiece, type PlanPiece, type Printed, type Request, type SavedContact, type Step, type StepId, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -76,9 +77,9 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
     adds: "now",
     computers: [{ id: "rnr_studio", name: "STUDIO-PC", kind: "pc", online: true, engines: ["codex"], parallel: 4, seen_at: now, added_at: at(3 * DAY) }],
     coders: [
-      { id: "rnr_studio", name: "STUDIO-PC", kind: "pc", online: true },
+      { id: "rnr_studio", name: "STUDIO-PC", kind: "pc", online: true, files: true },
       { id: "dev_pc", name: "Gaming PC", kind: "pc", online: false },
-      { id: "dev_mac", name: "MacBook Pro", kind: "mac", online: true },
+      { id: "dev_mac", name: "MacBook Pro", kind: "mac", online: true, files: true },
     ],
     projects: [
       { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", repos: [{ repo: "HunchoBarney/remy" }, { repo: "HunchoBarney/remy-skills" }], path: "~/Code/Remy", folders: [{ runner: "dev_mac", name: "~/Code/Remy" }, { runner: "dev_pc", name: "C:\\Code\\remy" }], branch: "main" },
@@ -230,7 +231,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true, deletes: true, reminds: true, contacts: [], plans: [] } : { ...work, contacts, threads: work.threads.map(this.going), tells: true, deletes: true, reminds: true, plans: [], parallel: { [BRAIN]: 16, rnr_studio: 4, dev_pc: 2, dev_mac: 3 }, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true, deletes: true, reminds: true, contacts: [], plans: [], files: true } : { ...work, contacts, threads: work.threads.map(this.going), tells: true, deletes: true, reminds: true, plans: [], files: true, parallel: { [BRAIN]: 16, rnr_studio: 4, dev_pc: 2, dev_mac: 3 }, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 
@@ -273,6 +274,25 @@ export class MockWork implements WorkSource {
       }))
     })
     this.set({ invite: { code: "K7Q2-XPM4-9TRD", command: "irm https://brain.remy.example/pc | iex", until: Date.now() + 10 * MIN } })
+  }
+  /** What is in what he sent, given by whoever has it: the preview's window keeps it itself. */
+  sent = new Map<string, Blob>()
+  carry?: (file: FileInfo) => Promise<Blob | undefined>
+  private async upload(files: FileInfo[] = []) { for (const file of files) { const blob = await this.carry?.(file); if (blob) this.sent.set(file.id, blob) } }
+  file = async ({ id }: FileInfo) => {
+    await this.wait()
+    const blob = this.sent.get(id)
+    if (!blob) throw new Error("That file is gone.")
+    return blob
+  }
+  private dropFile(id: string) {
+    this.sent.delete(id)
+    for (const [thread, entries] of this.log) this.log.set(thread, entries.map((e) => {
+      if (e.kind !== "you" || !e.files?.some((file) => file.id === id)) return e
+      const files = e.files.filter((file) => file.id !== id)
+      return { ...e, files: files.length ? files : undefined, removed: (e.removed ?? 0) + 1 }
+    }))
+    this.set({ plans: this.work.plans?.map((p) => ({ ...p, files: p.files?.filter((file) => file.id !== id) })) })
   }
   private pictures = new Map<string, string>()
   photo = async (contact: string) => { await this.wait(); return this.pictures.get(contact) ?? "" }
@@ -343,9 +363,9 @@ export class MockWork implements WorkSource {
       agents: agents.map((a) => (its(a) ? { ...a, project: undefined, paused: true } : a)),
     })
   }
-  private hold(t: Thread, text: string): Answer {
+  private hold(t: Thread, text: string, files?: FileInfo[]): Answer {
     const run = this.id("run")
-    this.add(t.id, { kind: "you", text, run })
+    this.add(t.id, { kind: "you", text, run, files })
     this.thread(t.id, { held: [...(t.held ?? []), { run, text: text.replace(/\s+/g, " ").trim().slice(0, 80) }] })
     return {}
   }
@@ -354,6 +374,7 @@ export class MockWork implements WorkSource {
     if (command.type === "thread.set") this.thread(command.thread, chosenFor(command))
     else if (command.type === "thread.unsay") {
       this.log.set(command.thread, (this.log.get(command.thread) ?? []).map((e) => (e.kind === "you" && e.run === command.run ? { ...e, unsent: true } : e)))
+      for (const id of command.files ?? []) this.dropFile(id)
       this.thread(command.thread, { held: threads.find((t) => t.id === command.thread)?.held?.filter(({ run }) => run !== command.run) })
     } else {
       const moves = (t: Thread) => command.threads.includes(t.id)
@@ -368,7 +389,9 @@ export class MockWork implements WorkSource {
     if (this.work.offline) throw new Error("Remy is offline. Nothing was sent.")
     if (this.failing) throw new Error("Remy didn’t answer. Try again.")
     const now = clock()
+    if ("files" in command && (command.type === "thread.start" || command.type === "thread.say" || command.type === "plan.create")) await this.upload(command.files)
     switch (command.type) {
+      case "file.delete": this.dropFile(command.file); return {}
       case "thread.start": {
         const id = this.id("thread")
         const agent = this.work.agents.find((a) => a.id === command.agent)!
@@ -379,9 +402,9 @@ export class MockWork implements WorkSource {
         const runner = this.work.coders.find((c) => c.id === command.runner) ?? coderFor(this.work.coders, at, agent)
         const why = code && refusal(runner, at)
         if (why) throw new Error(why)
-        const line = command.text.split("\n")[0].slice(0, 70)
+        const line = (command.text || command.files?.[0].name || "").split("\n")[0].slice(0, 70)
         const title = line.charAt(0).toUpperCase() + line.slice(1)
-        this.log.set(id, [{ id: this.id("e"), at: now, kind: "you", text: command.text }])
+        this.log.set(id, [{ id: this.id("e"), at: now, kind: "you", text: command.text, files: command.files }])
         this.set({
           threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, spent: { tokens: 0, runs: 1, reported: 0 }, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(command.effort && { effort: command.effort }), ...(command.looks && { looks: true as const }), ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: runner?.name, runner_id: runner?.id }) }, ...this.work.threads],
           issues: issue ? this.work.issues.map((i) => (i.id === issue.id ? { ...i, state: "doing", assignee: agent.id, threads: [id, ...i.threads] } : i)) : this.work.issues,
@@ -395,8 +418,8 @@ export class MockWork implements WorkSource {
       case "thread.delete": if (!await command.undone) this.dropThreads(withHelpers(this.work.threads, command.thread)); return {}
       case "thread.say": {
         const t = this.work.threads.find((x) => x.id === command.thread)!, was = t.state
-        if (command.held && live(was)) return this.hold(t, command.text)
-        this.add(t.id, { kind: "you", text: command.text })
+        if (command.held && live(was)) return this.hold(t, command.text, command.files)
+        this.add(t.id, { kind: "you", text: command.text, files: command.files })
         this.thread(t.id, { state: "running", step: "Reading that", started_at: t.started_at ?? now })
         this.later(1600, () => {
           if (this.work.threads.find((x) => x.id === t.id)?.state !== "running") return
@@ -425,7 +448,7 @@ export class MockWork implements WorkSource {
       case "plan.create": {
         const id = "pln-" + command.key
         if (!this.work.plans!.some((p) => p.id === id)) {
-          this.set({ plans: [{ id, at: now, title: command.goal.split("\n")[0].slice(0, 160), goal: command.goal, project: command.project, state: "drafting", pieces: [] }, ...this.work.plans!] })
+          this.set({ plans: [{ id, at: now, title: (command.goal || command.files?.[0].name || "").split("\n")[0].slice(0, 160), goal: command.goal, files: command.files, project: command.project, state: "drafting", pieces: [] }, ...this.work.plans!] })
           this.draft(id)
         }
         return { id }
@@ -612,17 +635,18 @@ export class MockWork implements WorkSource {
       if (plan?.state !== "drafting") return
       const at = this.work.projects.find((p) => p.id === plan.project), bot = this.work.agents.find((a) => a.kind === "code" && a.project === plan.project)
       const coder = coderFor(this.work.coders, at, bot)?.id ?? BRAIN, codes = coder === BRAIN ? "remy" : bot?.id ?? "remy"
-      this.plan(id, { state: "ready", pieces: [
+      const files = plan.files?.map((file) => file.id)
+      this.plan(id, { state: "ready", pieces: ([
         { id: "p1", title: "Find what people ask for", text: "Read the last month of feedback mail. List the five things people ask for most, with a link to each.", agent: "scout", runner: BRAIN, after: [] },
         { id: "p2", title: "Check how it works now", text: "Read the code around this and write down how it works today, what it depends on and what could break.", agent: codes, runner: coder, after: [] },
         { id: "p3", title: "Build the change", text: "Make the change that answers the top request. Keep it small, add tests and open a pull request.", agent: codes, runner: coder, after: ["p1", "p2"] },
         { id: "p4", title: "Write the announcement", text: "Write three plain sentences about what changed and who it helps.", agent: "remy", runner: BRAIN, after: ["p3"] },
-      ] })
+      ] satisfies PlanDraftPiece[]).map((p) => (files && p.runner !== BRAIN ? { ...p, files } : p)) })
     })
   }
   private begin(plan: Plan, piece: PlanPiece): PlanPiece {
     const thread = this.id("thread"), coder = this.work.coders.find((c) => c.id === piece.runner)
-    this.log.set(thread, [{ id: this.id("e"), at: clock(), kind: "you", text: piece.text }])
+    this.log.set(thread, [{ id: this.id("e"), at: clock(), kind: "you", text: piece.text, files: plan.files?.filter(({ id }) => piece.files?.includes(id)) }])
     this.later(0, () => {
       this.set({ threads: [{ id: thread, title: piece.title, agent: piece.agent, at: clock(), state: "running", step: "Thinking", started_at: clock(), spent: { tokens: 0, runs: 1, reported: 0 }, project: plan.project, ...(coder && { runner: coder.name, runner_id: coder.id }) }, ...this.work.threads] })
       this.play(thread, piece.agent, Boolean(coder))
