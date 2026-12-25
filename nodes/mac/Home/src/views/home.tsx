@@ -180,6 +180,8 @@ const NOW_PX = 8
 const HOUR = 3_600_000
 /** An event's block taller than this says its time under its name. */
 const TIME_PX = 34
+/** The room the next event's two lines take over the hours. */
+const NEXT_PX = 48
 /** The least height of an event's block, however short it is. */
 const LEAST_PX = 22
 /** Today's events in columns. One that starts just before the hours end is drawn a little earlier to fit, so it takes its column from there. */
@@ -246,7 +248,11 @@ export function DayTimeline() {
     const el = scroller.current
     if (!el) return
     const position = () => {
-      if (currentTime() - moved.current >= HELD) el.scrollTop = Math.max(0, y(currentTime()) - 19)
+      if (currentTime() - moved.current < HELD) return
+      // The hours start higher when the next event takes less room or none, so more of them shows above now and none of them moves.
+      const next = el.closest(".day-column")?.querySelector(".day-next")
+      const over = next ? el.getBoundingClientRect().top - next.getBoundingClientRect().top : NEXT_PX
+      el.scrollTop = Math.max(0, y(currentTime()) - 19 - Math.max(0, NEXT_PX - over))
     }
     position()
     const resize = new ResizeObserver(position)
