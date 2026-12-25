@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ChevronDown, ChevronUp, Copy } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -13,7 +13,7 @@ import { EACH_MS, endOf, Works } from "./steps"
 
 /** How many answers are read before he asks for more. Each holds what dozens of commands printed, or a few long ones. */
 const PARTS = 5
-/** The most places marked at once. */
+/** The most places marked at once, the newest. */
 const FOUND = 1_000
 /** `last`: it was read after the command ended. */
 type Said = { text?: string; error?: string; last?: boolean }
@@ -101,12 +101,12 @@ class Log {
 const textOf = (step: Step, said?: Said) => ["$ " + (step.output ?? step.text), said?.text?.replace(/\n$/, "")].filter(Boolean).join("\n")
 
 /** One command and what it printed. `found` is where the words he looks for are in it, `at` the place he is at. */
-function Ran({ step, said, note, found = [], wide, at }: { step: Step; said?: Said; note?: string; found?: Found[]; wide: number; at?: number }) {
+const Ran = memo(function Ran({ step, said, note, found = [], wide, at }: { step: Step; said?: Said; note?: string; found?: Found[]; wide: number; at?: number }) {
   const text = textOf(step, said), end = endOf(step)
   const command = 2 + (step.output ?? step.text).length
   const here = useRef<HTMLElement>(null)
   const mine = found.find(({ n }) => n === at)
-  useLayoutEffect(() => { here.current?.scrollIntoView({ block: "center" }) }, [mine?.n, mine?.begin])
+  useLayoutEffect(() => { here.current?.scrollIntoView({ block: "center" }) }, [mine?.begin])
   const marked = (from: number, to: number) => {
     let past = from
     const parts = found.filter(({ begin }) => begin >= from && begin < to).flatMap(({ begin, n }) => {
@@ -123,7 +123,7 @@ function Ran({ step, said, note, found = [], wide, at }: { step: Step; said?: Sa
       {(note || step.exit || step.failed) && <p className="text-small text-muted-foreground">{[note, step.exit || step.failed ? end : undefined].filter(Boolean).join(" · ")}</p>}
     </div>
   )
-}
+})
 
 /** Every command an agent ran and what it printed, as one log he can search and copy. */
 export function Commands({ thread }: { thread: Thread }) {
@@ -153,20 +153,20 @@ export function Commands({ thread }: { thread: Thread }) {
   }, [lines, makes, seen, again])
 
   const [words, setWords] = useState("")
-  const [on, setOn] = useState(0)
+  const [on, setOn] = useState<string>()
   const { steps, shown = [], said, more } = log.current ?? {}
   const texts = shown.map((step) => textOf(step, said?.get(keyOf(step))))
   const looks = words.toLowerCase()
   const whole = texts.join("\n")
   const found = useMemo(() => {
     const at: Found[] = []
-    if (looks) for (const [command, text] of texts.entries()) {
-      const low = text.toLowerCase()
+    if (looks) for (let command = texts.length - 1; command >= 0 && at.length < FOUND; command--) {
+      const text = texts[command], low = text.toLowerCase()
       // Letters that grow when they are made small would move every mark after them.
       if (low.length !== text.length) continue
-      for (let begin = low.indexOf(looks); begin >= 0 && at.length < FOUND; begin = low.indexOf(looks, begin + looks.length)) at.push({ command, begin, n: at.length })
+      for (let begin = low.lastIndexOf(looks); begin >= 0 && at.length < FOUND; begin = begin < looks.length ? -1 : low.lastIndexOf(looks, begin - looks.length)) at.push({ command, begin, n: 0 })
     }
-    return at
+    return at.reverse().map((one, n) => ({ ...one, n }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [looks, whole])
   const by = useMemo(() => {
@@ -178,10 +178,12 @@ export function Commands({ thread }: { thread: Thread }) {
     }
     return by
   }, [found])
-  const now = on < 0 ? Math.max(0, found.length - 1) : Math.min(on, Math.max(0, found.length - 1))
-  // It begins at the newest place, and stays there when more is printed.
-  if (on < 0 && found.length) setOn(now)
-  const go = (by: number) => setOn((now + by + found.length) % found.length)
+  // It begins at the newest place, and stays at a place when more is printed or older commands come in above.
+  const placeOf = ({ command, begin }: Found) => keyOf(shown[command]) + ":" + begin
+  const held = on === undefined ? -1 : found.findIndex((one) => placeOf(one) === on)
+  const now = held < 0 ? Math.max(0, found.length - 1) : held
+  if (held < 0 && found.length) setOn(placeOf(found[now]))
+  const go = (by: number) => setOn(placeOf(found[(now + by + found.length) % found.length]))
   const box = useRef<HTMLInputElement>(null)
   if (failed) return <p className="text-body text-muted-foreground">Couldn’t load the commands. <Button size="xs" variant="ghost" onClick={() => setAgain((n) => n + 1)}>Try again</Button></p>
   if (!steps || !log.current!.ready) return <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
@@ -191,7 +193,7 @@ export function Commands({ thread }: { thread: Thread }) {
   return (
     <section aria-label="Commands" className="flex h-full min-h-64 flex-col" onKeyDown={(e) => { if (e.key === "f" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); box.current?.select() } }}>
       <div className="mb-2 flex shrink-0 items-center gap-1">
-        <input ref={box} type="search" aria-label="Find in the commands" placeholder="Find" value={words} onChange={(e) => { setWords(e.target.value); setOn(-1) }}
+        <input ref={box} type="search" aria-label="Find in the commands" placeholder="Find" value={words} onChange={(e) => { setWords(e.target.value); setOn(undefined) }}
           onKeyDown={(e) => { if (e.key === "Enter" && found.length) { e.preventDefault(); go(e.shiftKey ? -1 : 1) } if (e.key === "Escape" && words) { e.stopPropagation(); setWords("") } }}
           className="h-7 min-w-0 flex-1 rounded-lg bg-foreground/[0.05] px-2.5 text-body outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50" />
         {looks && <><span role="status" className="shrink-0 px-1 text-small text-muted-foreground tabular">{found.length ? `${now + 1} of ${found.length}${found.length === FOUND ? "+" : ""}` : more ? "Not in what’s loaded" : "Not found"}</span>
@@ -207,7 +209,7 @@ export function Commands({ thread }: { thread: Thread }) {
             // The same reason under many commands in a row is said once.
             const why = !step.more ? "What this printed wasn’t kept" : it?.error, note = why === told ? undefined : why
             told = why
-            return <Ran key={key} step={step} said={it} note={note} found={by.get(i)} wide={looks.length} at={looks ? now : undefined} />
+            return <Ran key={key} step={step} said={it} note={note} found={by.get(i)} wide={looks.length} at={looks && found[now]?.command === i ? now : undefined} />
           })}
         </div>
       </Follow>

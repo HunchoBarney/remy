@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -135,6 +135,33 @@ test("a repository's setup runs first, and deleting a thread clears its copy unl
   const refused = await core.wait("a refusal", () => core.heard.find((message) => message.type === "runner.accept" && message.error));
   assert.match(refused.error, /isn't pushed/);
   assert.deepEqual(trees(), [workspace.id]);
+});
+
+test("a computer that was away when he deleted a thread deletes what its commands printed when it is back", { skip }, async (t) => {
+  const { root, core, start } = await withCore(t);
+  start();
+  await core.online();
+  const thread = core.thread(core.project(), say([{ write: "half.txt", text: "half" }, { print: ["printed here"] }, { wait: 60_000 }]));
+  const run: string = core.runs(thread)[0]!.id;
+  const { step } = await core.wait("a command", () => core.log(thread).find((body) => body.type === "step" && body.full && body.tool === "command"));
+  await core.wait("its end", () => core.log(thread).some((body) => body.step === step && body.state === "done"));
+  core.change({ op: "run.stop", run });
+  await core.ended(run);
+  assert.equal((await core.read(run, step)).text, "printed here");
+  const printed = () => { const dir = join(root, "runner", "runs", run, "printed"); return existsSync(dir) ? readdirSync(dir) : []; };
+  assert.equal(printed().length, 1);
+
+  await core.down();
+  await core.wait("it is offline", () => core.all("runner").some((runner) => runner.name === core.get("runner", "dev_test").name && !runner.online));
+  assert.match((await core.read(run, step)).error, /is offline/);
+  core.change({ op: "thread.delete", thread });
+  assert.match((await core.read(run, step)).error, /gone/);
+  await sleep(300);
+  assert.equal(printed().length, 1);
+  await core.listen();
+  await core.wait("what it printed is deleted", () => !printed().length);
+  // The work itself was never pushed, so that stays.
+  assert.equal(readdirSync(join(root, "runner", "work", "trees")).length, 1);
 });
 
 test("the issue comes with the first message of a conversation, and again only when it changed", { skip }, async (t) => {

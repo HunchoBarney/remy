@@ -95,6 +95,22 @@ it("shows every command as one log, goes on with the one that runs, and finds wo
   expect(v.text()).toContain("Not found")
 })
 
+it("marks the newest places when there are too many, and stays at one when more is printed", async () => {
+  const said: Record<string, string | Error> = { a: "drop\n".repeat(1_500), b: "one drop\n" }
+  const v = await show("log", [ran("a", "npm test", { exit: 0 }), ran("b", "npm start", { going: Date.now() })], said)
+  await v.wait()
+  await v.find("drop")
+  const marks = () => [...v.el.querySelectorAll("mark")], at = () => marks().findIndex((m) => m.className.includes("/70"))
+  expect(marks()).toHaveLength(1_000)
+  expect(v.text()).toContain("1000 of 1000+")
+  expect(marks()[999].closest("pre")!.textContent).toContain("npm start")
+  await v.press("Previous")
+  expect(at()).toBe(998)
+  said.b = "one drop\ntwo drop\n"
+  await v.wait(1_000)
+  expect(at()).toBe(997)
+})
+
 it("shows nothing has run, rather than waiting, when there are no commands or none kept what they printed", async () => {
   expect((await show("log", [], {})).text()).toBe("Nothing has run yet")
   const v = await show("log", [ran("a", "npm test", { more: undefined })], {})
