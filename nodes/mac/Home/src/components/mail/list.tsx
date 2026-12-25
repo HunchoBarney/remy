@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react"
-import { Archive, Check, CornerUpLeft, Inbox, Mail, MailOpen, Paperclip, RotateCw, Search, ShieldAlert, Star, Tag, Trash2, X } from "lucide-react"
+import { Archive, Check, Inbox, Mail, MailOpen, Paperclip, RotateCw, Search, ShieldAlert, Star, Tag, Trash2, X } from "lucide-react"
 import { PersonAvatar } from "@/components/person"
+import { All } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -10,26 +11,32 @@ import type { MailDesk, MailList } from "@/bridge/mail"
 import { clock } from "@/lib/clock"
 import { morphId, openDetail } from "@/lib/detail"
 import { useKnown } from "@/lib/known"
-import type { MailAccount, MailRow } from "@/lib/mail"
+import type { MailRow } from "@/lib/mail"
 import { mailInbox } from "@/lib/mail-inbox"
 import { inLabel, mailKey } from "@/lib/mail-rows"
-import { evidence, FOLDERS, group, labelColor, leaf, mailboxColor, SORTED, when, who } from "@/lib/mail-words"
+import { evidence, FOLDERS, group, SORTED, when, who } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { Act } from "./act"
 import { change, dragging, pick, putAway, star, targets, unread } from "./actions"
+import { AsideList } from "./asides"
 import { FoldersBar } from "./folders-bar"
 import { useDesk, useMail } from "./use-mail"
+import { Waiting } from "./waiting"
 
-const ROW = 70, HEADING = 30, OVERSCAN = 420
+const ROW = 56, HEADING = 36, OVERSCAN = 420
 
-type Line = { key: string; top: number; height: number; row?: MailRow; heading?: string }
+type Line = { key: string; top: number; height: number; row?: MailRow; heading?: string; /** How many there are under it, when that is more than it shows. */ all?: number }
 
-function linesOf(rows: MailRow[], now: number, grouped: boolean): { lines: Line[]; height: number } {
+function linesOf({ rows, needs, view }: MailList, now: number): { lines: Line[]; height: number } {
   const lines: Line[] = []
   let top = 0, last = ""
-  for (const row of rows) {
-    const heading = grouped ? group(row.at, now) : last
+  if (needs) {
+    lines.push({ key: "needs", top, height: HEADING, heading: "Needs you", ...(needs.all > needs.shown && { all: needs.all }) })
+    top += HEADING
+  }
+  for (const [i, row] of rows.entries()) {
+    const heading = view.query || i < (needs?.shown ?? 0) ? last : group(row.at, now)
     if (heading !== last) {
       lines.push({ key: "day:" + heading, top, height: HEADING, heading })
       top += HEADING
@@ -66,14 +73,13 @@ function drag(e: DragEvent, desk: MailDesk, row: MailRow) {
   setTimeout(() => ghost.remove())
 }
 
-interface RowProps { row: MailRow; top: number; current: boolean; cursor: boolean; selected: boolean; picking: boolean; now: number; accounts: MailAccount[]; view?: string; both: boolean; desk: MailDesk }
+interface RowProps { row: MailRow; top: number; current: boolean; cursor: boolean; selected: boolean; picking: boolean; now: number; view?: string; desk: MailDesk }
 
-const Row = memo(function Row({ row, top, current, cursor, selected, picking, now, accounts, view, both, desk }: RowProps) {
+const Row = memo(function Row({ row, top, current, cursor, selected, picking, now, view, desk }: RowProps) {
   const key = mailKey(row)
   const { text, face } = who({ ...row, people: row.people.map(useKnown()) })
   const mark = evidence(row, now)
-  const own = accounts.find((account) => account.key === row.account)
-  const tags = row.labels.flatMap((id) => id !== view && own?.labels.find((label) => label.id === id && label.kind === "user") || [])
+  const at = !mark || mark.waits === 0 ? when(row.at, now) : mark.text[0].toUpperCase() + mark.text.slice(1)
   const hover = useRef<ReturnType<typeof setTimeout>>(undefined)
   const press = (e: MouseEvent) => {
     if (e.shiftKey || e.metaKey) return pick(desk, key, e.shiftKey)
@@ -85,35 +91,27 @@ const Row = memo(function Row({ row, top, current, cursor, selected, picking, no
       onPointerEnter={() => { hover.current = setTimeout(() => desk.prefetch(row), 90) }} onPointerLeave={() => clearTimeout(hover.current)}
       className="group absolute inset-x-0 px-1.5 [content-visibility:auto]" style={{ top, height: ROW }}
     >
-      <div className={cn("relative h-[68px] rounded-xl transition-colors", current || selected ? "bg-foreground/[0.08] dark:bg-foreground/[0.1]" : cursor ? "bg-foreground/[0.045]" : "group-hover:bg-foreground/[0.04]", cursor && !current && "shadow-[inset_0_0_0_1.5px_var(--border-strong)]")}>
+      <div className={cn("relative h-[54px] rounded-[10px] transition-colors", current || selected ? "bg-foreground/[0.08] dark:bg-foreground/[0.1]" : cursor ? "bg-foreground/[0.045]" : "group-hover:bg-foreground/[0.04]", cursor && !current && "shadow-[inset_0_0_0_1.5px_var(--border-strong)]")}>
         <button type="button" tabIndex={cursor || current ? 0 : -1} aria-current={current ? "true" : undefined} aria-label={[row.unread && "Unread", text, row.subject || "No subject", mark?.text, when(row.at, now)].filter(Boolean).join(", ")} onClick={press}
-          className="absolute inset-0 flex items-start gap-2.5 rounded-xl py-2 pr-2.5 pl-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-          {row.unread && <span aria-hidden className="absolute top-[19px] left-[5px] size-1.5 rounded-full bg-blue" />}
-          <span className={cn("mt-px shrink-0 transition-opacity", picking || selected ? "opacity-0" : "group-hover:opacity-0")}><PersonAvatar person={{ name: face.name || face.email }} className="size-7" /></span>
+          className="absolute inset-0 flex items-center gap-3 rounded-[10px] pr-3 pl-4.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+          {row.unread && <span aria-hidden className="absolute top-6 left-1.5 size-1.5 rounded-full bg-blue" />}
+          <span className={cn("shrink-0 transition-opacity", picking || selected ? "opacity-0" : "group-hover:opacity-0")}><PersonAvatar person={{ name: face.name || face.email }} /></span>
           <span className="min-w-0 flex-1">
             <span className="flex items-baseline gap-1.5">
               <span dir="auto" className={cn("min-w-0 truncate", row.unread ? "font-semibold" : "text-foreground/85")}>{text}</span>
-              {row.messages.length > 1 && <span className="shrink-0 text-meta text-muted-foreground tabular">{row.messages.length}</span>}
-              {row.draft && text !== "Draft" && <span className="shrink-0 text-meta text-coral">Draft</span>}
-              <span className="ml-auto flex shrink-0 items-center gap-1.5 self-center text-meta text-muted-foreground tabular group-hover:invisible">
-                {both && <span aria-hidden title={own?.address} className="size-1.5 rounded-full" style={{ background: mailboxColor(accounts, row.account) }} />}
-                {when(row.at, now)}
+              {row.messages.length > 1 && <span className="shrink-0 text-small text-muted-foreground tabular">{row.messages.length}</span>}
+              {row.draft && text !== "Draft" && <span className="shrink-0 text-small text-coral">Draft</span>}
+              <span className="ml-auto flex shrink-0 items-center gap-1.5 self-center text-small text-muted-foreground tabular group-hover:invisible">
+                {row.files && <Paperclip aria-label="Has files" className="size-3" />}
+                {row.starred && <Star aria-label="Starred" className="size-3 fill-[#F4B242] text-[#F4B242]" />}
+                <span className={mark?.soon ? "font-medium text-coral" : undefined}>{at}</span>
               </span>
             </span>
-            <span className="flex items-center gap-1.5">
-              <span dir="auto" className={cn("min-w-0 flex-1 truncate", row.unread && "font-medium")}>{row.subject || "(No subject)"}</span>
-              {row.files && <Paperclip aria-label="Has files" className="size-3 shrink-0 text-muted-foreground" />}
-              {row.starred && <Star aria-label="Starred" className="size-3 shrink-0 fill-[#F4B242] text-[#F4B242]" />}
-            </span>
-            <span className="flex items-center gap-1.5 text-small text-muted-foreground">
-              {mark && <span title={mark.text} className={cn("flex shrink-0 items-center gap-1 font-medium", mark.soon ? "text-coral" : "text-[#2F5BD3] dark:text-[#9DB8FF]")}>{mark.waits !== undefined && <CornerUpLeft aria-hidden className="size-3.5" />}{mark.waits === undefined ? mark.text : mark.waits > 0 && mark.waits + " d"}</span>}
-              {tags.map((label, i) => <span key={label.id} title={label.name} className="flex max-w-20 shrink-0 items-center gap-1 text-meta"><span aria-hidden className="size-1.5 shrink-0 rounded-[2px]" style={{ background: labelColor(label.name) }} />{i === 0 && <span className="truncate">{leaf(label.name)}</span>}</span>)}
-              <span dir="auto" className="min-w-0 flex-1 truncate">{row.snippet}</span>
-            </span>
+            <span dir="auto" className="block truncate"><span className={cn(row.unread && "font-medium")}>{row.subject || "(No subject)"}</span><span className="text-muted-foreground">{"  "}{row.snippet}</span></span>
           </span>
         </button>
         <button type="button" role="checkbox" aria-checked={selected} aria-label="Select" tabIndex={-1} onClick={(e) => pick(desk, key, e.shiftKey)}
-          className={cn("absolute top-[9px] left-4 grid size-7 place-items-center rounded-full outline-none", picking || selected ? "opacity-100" : "opacity-0 group-hover:opacity-100")}>
+          className={cn("absolute top-[11px] left-4.5 grid size-8 place-items-center rounded-full outline-none", picking || selected ? "opacity-100" : "opacity-0 group-hover:opacity-100")}>
           <span className={cn("grid size-4 place-items-center rounded-[5px] border", selected ? "border-primary bg-primary text-primary-foreground" : "border-[var(--border-strong)] bg-background/70")}>{selected && <Check className="size-3" strokeWidth={3} />}</span>
         </button>
         <span className="absolute top-1 right-1.5 hidden items-center group-hover:flex">
@@ -209,17 +207,17 @@ function Blank({ list }: { list: MailList }) {
   const desk = useDesk()
   const online = useMail((state) => state.online)
   if (list.loading) return (
-    <div role="status" aria-label="Loading mail" className="space-y-0.5 px-1.5">
+    <div role="status" aria-label="Loading mail" className="space-y-0.5 px-1.5 pt-1">
       {Array.from({ length: 9 }, (_, i) => (
-        <div key={i} className="flex h-[68px] gap-2.5 py-2 pr-2.5 pl-4" style={{ opacity: 1 - i * 0.1 }}>
-          <Skeleton className="size-7 rounded-full" />
-          <div className="flex-1 space-y-2 pt-0.5"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-3 w-4/5" /><Skeleton className="h-2.5 w-3/5" /></div>
+        <div key={i} className="flex h-[54px] items-center gap-3 pr-3 pl-4.5" style={{ opacity: 1 - i * 0.1 }}>
+          <Skeleton className="size-8 rounded-full" />
+          <div className="flex-1 space-y-2"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-3 w-4/5" /></div>
         </div>
       ))}
     </div>
   )
   const folder = FOLDERS.find(([id]) => id === (list.view.label ?? ""))?.[1] ?? "this label"
-  const text = !online ? "Offline" : list.error ?? (list.errors.length ? "" : list.view.query ? "Nothing found" : list.sorted === "reply" ? "Nothing to answer" : list.sorted ? "Nothing in " + SORTED[list.sorted] : "Nothing in " + folder)
+  const text = !online ? "Offline" : list.error ?? (list.errors.length ? "" : list.view.query ? "Nothing found" : list.sorted === "reply" ? "Nothing needs you" : list.sorted ? "Nothing in " + SORTED[list.sorted] : "Nothing in " + folder)
   if (!text) return null
   return (
     <div role="status" className="flex flex-col items-center gap-2 px-6 pt-[18vh] text-center text-muted-foreground">
@@ -232,30 +230,29 @@ function Blank({ list }: { list: MailList }) {
 export function ConversationList({ onLabel, folders }: { onLabel: () => void; folders?: boolean }) {
   const desk = useDesk()
   const list = useMail((state) => state.list)
-  const accounts = useMail((state) => state.accounts)
+  const aside = useMail((state) => state.aside)
   const open = useMail((state) => state.open)
   const cursor = useMail((state) => state.cursor)
   const selected = useMail((state) => state.selected)
   const scroller = useRef<HTMLDivElement>(null)
   const now = clock()
   const today = new Date(now).toDateString()
-  const { lines, height } = useMemo(() => linesOf(list.rows, clock(), !list.view.query), [list.rows, list.view.query, today])
+  const { lines, height } = useMemo(() => linesOf(list, clock()), [list.rows, list.needs, list.view.query, today])
   const id = desk.listId
   const [view, setView] = useState({ top: desk.scroll.get(id) ?? 0, height: 900 })
   const shown = lines.slice(lineAt(lines, view.top - OVERSCAN), lineAt(lines, view.top + view.height + OVERSCAN) + 1)
   const seen = useRef<{ id: string; at: [string, number][] }>({ id: "", at: [] })
-  const known = accounts ?? []
-  const both = known.length > 1 && !list.account
 
   useLayoutEffect(() => {
     const el = scroller.current
-    if (!el) return
+    if (!el || aside) return
+    el.scrollTop = desk.scroll.get(desk.listId) ?? 0
     const measure = () => setView({ top: el.scrollTop, height: el.clientHeight })
     const size = new ResizeObserver(measure)
     size.observe(el)
     measure()
     return () => size.disconnect()
-  }, [])
+  }, [aside, desk])
 
   /** Mail that arrives or leaves above what he's reading moves the page by as much, so what he's looking at stays put. */
   useLayoutEffect(() => {
@@ -310,14 +307,21 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
     <section aria-label="Conversations" className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">
       <FoldersBar folders={folders} />
       <div className="shrink-0 px-1.5">{selected.size ? <Bulk onLabel={onLabel} /> : <SearchField />}</div>
-      <Notes list={list} />
-      {list.sorted === "promotions" && <CleanUp />}
-      <div ref={scroller} data-mail-list onScroll={scrolled} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 [overflow-anchor:none]">
+      <Waiting />
+      {aside && <AsideList aside={aside} />}
+      {!aside && <Notes list={list} />}
+      {!aside && list.sorted === "promotions" && <CleanUp />}
+      <div ref={scroller} hidden={aside !== undefined} data-mail-list onScroll={scrolled} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 [overflow-anchor:none]">
         {lines.length ? (
           <div role="list" className="relative" style={{ height }}>
             {shown.map((line) => line.row ? (
-              <Row key={line.key} row={line.row} top={line.top} now={now} accounts={known} view={list.view.label} both={both} desk={desk} current={open !== undefined && mailKey(open) === line.key} cursor={cursor === line.key} selected={selected.has(line.key)} picking={selected.size > 0} />
-            ) : <h3 key={line.key} className="absolute inset-x-0 px-5.5 pt-2.5 text-meta font-medium text-muted-foreground" style={{ top: line.top, height: line.height }}>{line.heading}</h3>)}
+              <Row key={line.key} row={line.row} top={line.top} now={now} view={list.view.label} desk={desk} current={open !== undefined && mailKey(open) === line.key} cursor={cursor === line.key} selected={selected.has(line.key)} picking={selected.size > 0} />
+            ) : (
+              <div key={line.key} className="absolute inset-x-0 flex items-start justify-between pt-2 pr-4 pl-6" style={{ top: line.top, height: line.height }}>
+                <h3 className="text-lead font-semibold">{line.heading}</h3>
+                {line.all && <All onClick={() => desk.open({ label: "INBOX" }, list.account, "reply")}>All {line.all}</All>}
+              </div>
+            ))}
           </div>
         ) : !list.loadingMore && <Blank list={list} />}
         {list.loadingMore ? <div role="status" aria-label="Loading more" className="grid h-12 place-items-center text-muted-foreground"><Spinner /></div>

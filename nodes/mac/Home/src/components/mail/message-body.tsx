@@ -39,7 +39,7 @@ function PlainBody({ text }: { text: string }) {
   const { words, quote } = useMemo(() => splitQuote(text), [text])
   const [open, setOpen] = useState(false)
   return (
-    <div dir="auto" className="text-[14px] leading-[1.55] whitespace-pre-wrap wrap-anywhere select-text">
+    <div dir="auto" className="text-lead leading-[1.5] tracking-normal whitespace-pre-wrap wrap-anywhere select-text">
       <Words text={words} />
       {quote && <div><Quote open={open} onClick={() => setOpen(!open)} />{open && <div className="mt-2 text-muted-foreground"><Words text={quote} /></div>}</div>}
     </div>

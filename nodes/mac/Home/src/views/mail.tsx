@@ -46,13 +46,14 @@ function useKeys(desk: MailDesk, onLabel: () => void, onKeys: () => void) {
   useEffect(() => {
     const press = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element | null)?.closest?.(BLOCKED) || document.querySelector("[role=dialog], [role=alertdialog], [role=menu]")) return
-      const { open, cursor, selected, search, list } = desk.snapshot()
+      const { open, cursor, selected, search, list, aside } = desk.snapshot()
       const thread = open && desk.threadOf(open).thread
-      const at = open ? mailKey(open) : cursor
+      const at = aside ? undefined : open ? mailKey(open) : cursor
+      const listed = (run: () => void) => aside ? undefined : run
       const act: Record<string, (() => void) | undefined> = {
-        j: () => step(desk, 1), ArrowDown: () => step(desk, 1), k: () => step(desk, -1), ArrowUp: () => step(desk, -1),
-        Enter: () => { const row = cursor ? desk.row(cursor) : list.rows[0]; if (row) desk.go(row) },
-        Escape: () => { if (selected.size) desk.select([]); else if (open) desk.go(undefined); else if (search) desk.search("") },
+        j: listed(() => step(desk, 1)), ArrowDown: listed(() => step(desk, 1)), k: listed(() => step(desk, -1)), ArrowUp: listed(() => step(desk, -1)),
+        Enter: listed(() => { const row = cursor ? desk.row(cursor) : list.rows[0]; if (row) desk.go(row) }),
+        Escape: () => { if (selected.size) desk.select([]); else if (open) desk.go(undefined); else if (aside) desk.open(list.view, desk.snapshot().mailbox, list.sorted); else if (search) desk.search("") },
         e: () => putAway(desk), "#": () => change(desk, "trash"), "!": () => change(desk, "spam"), s: () => star(desk), U: () => unread(desk), l: () => { if (targets(desk).length) onLabel() },
         r: thread && (() => desk.answer(thread, "reply")), a: thread && (() => desk.answer(thread, "all")), f: thread && (() => desk.forward(thread)),
         c: () => desk.write(), "/": () => document.querySelector<HTMLInputElement>("[data-mail-search]")?.focus(), z: () => undo(desk),
@@ -64,6 +65,7 @@ function useKeys(desk: MailDesk, onLabel: () => void, onKeys: () => void) {
       const run = act[e.key]
       if (!run) return
       e.preventDefault()
+      desk.touch()
       run()
     }
     window.addEventListener("keydown", press)
@@ -123,11 +125,19 @@ function Desk({ folders, ...handOff }: MailHandOff & { folders?: boolean }) {
     return () => window.cancelIdleCallback(idle)
   }, [])
 
-  const reader = open && <ViewBoundary key="reader"><Suspense fallback={<div className="flex-1" />}><Reader narrow={!wide} onLabel={label} {...handOff} /></Suspense></ViewBoundary>
+  const first = useMail((_, desk) => { const opens = desk.opens(); return opens && (opens.row ? mailKey(opens.row) : "") })
+  useEffect(() => {
+    const row = wide && first ? desk.row(first) : undefined
+    if (row) desk.go(row, undefined, true)
+  }, [desk, wide, first])
+
+  /** With no room beside the list, one that opened by itself doesn't take the list's place. */
+  const read = open && (wide || !open.auto)
+  const reader = read && <ViewBoundary key="reader"><Suspense fallback={<div className="flex-1" />}><Reader narrow={!wide} onLabel={label} {...handOff} /></Suspense></ViewBoundary>
   return (
     <div ref={setBox} className="flex h-full min-h-0 gap-2 px-2 pt-1">
-      {(wide || !open) && <div className={wide ? "flex min-h-0 w-[clamp(288px,37%,400px)] shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}><ConversationList onLabel={label} folders={folders} /></div>}
-      {(wide || open) && <div className="flex min-h-0 min-w-0 flex-1 flex-col">{reader ?? <div className="min-h-0 flex-1 overflow-y-auto pt-10"><Overview /></div>}</div>}
+      {(wide || !read) && <div className={wide ? "flex min-h-0 w-[clamp(288px,37%,400px)] shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}><ConversationList onLabel={label} folders={folders} /></div>}
+      {(wide || read) && <div className="flex min-h-0 min-w-0 flex-1 flex-col">{reader || first === undefined && <div className="min-h-0 flex-1 overflow-y-auto pt-10"><Overview /></div>}</div>}
       {card.current && <Suspense><WriterCard /></Suspense>}
       {labelling && <LabelCard rows={labelling} onClose={() => setLabelling(undefined)} />}
       {keys && <KeysCard onClose={() => setKeys(false)} />}
@@ -155,7 +165,7 @@ export function MailPage() {
   )
 }
 
-/** His mail: the list, and beside it the conversation he's reading. With `onIssue` or `onGive`, a conversation can be handed on as work. `folders`: whether the app around it has them on screen. */
+/** His mail: the list, and beside it the conversation he's reading. With `Hand`, a conversation can be handed on as work. `folders`: whether the app around it has them on screen. */
 export function MailView(props: MailHandOff & { folders?: boolean }) {
   const mail = useDesk()
   const on = useMail((state) => state.on)

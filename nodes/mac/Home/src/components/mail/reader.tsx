@@ -1,9 +1,9 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { Archive, CalendarPlus, ChevronDown, ChevronLeft, ChevronUp, CircleDot, CornerUpLeft, ExternalLink, Forward, Inbox, ListPlus, Mail, PenLine, ReplyAll, ShieldAlert, Star, Tag, TextQuote, Trash2, UserRoundPlus, X } from "lucide-react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { Archive, CalendarPlus, ChevronDown, ChevronLeft, ChevronUp, CornerUpLeft, Ellipsis, ExternalLink, Forward, Inbox, ListPlus, Mail, PenLine, ReplyAll, ShieldAlert, Star, Tag, TextQuote, Trash2, X } from "lucide-react"
 import { AddToDo } from "@/components/add-todo"
 import { InlineError } from "@/components/inline-error"
-import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { clock } from "@/lib/clock"
@@ -14,7 +14,7 @@ import { lastWritten, replyPeople } from "@/lib/mail-compose"
 import { mailText } from "@/lib/mail-html"
 import { conversationOf, mailInbox } from "@/lib/mail-inbox"
 import { inLabel, mailKey } from "@/lib/mail-rows"
-import { labelColor, leaf, mailboxColor, nameOf, when, who } from "@/lib/mail-words"
+import { dayAndTime, leaf, nameOf, when, who } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
 import { Act } from "./act"
@@ -27,96 +27,108 @@ import { Writer } from "./writer"
 
 const EventCard = lazy(() => import("./event-card"))
 
-function Bar({ row, narrow, onLabel }: { row?: MailRow; narrow: boolean; onLabel: () => void }) {
+type Asked = "summary" | "event" | "task"
+interface Answers { key?: string; busy?: Asked; trouble?: { kind: Asked; text: string }; event?: MailEventDraft; task?: MailTaskDraft }
+
+/** What he asked Remy of the conversation on screen, and what came back. An event found after he moved on doesn't open over the next one. */
+function useAsks(thread?: MailThread) {
   const desk = useDesk()
+  const key = thread && mailKey(thread)
+  const last = thread && lastWritten(thread)
+  const kept = key === undefined ? undefined : desk.summaries.get(key)
+  const [answers, setAnswers] = useState<Answers>({})
+  const here = useRef<string>(undefined)
+  useEffect(() => { here.current = key; return () => { here.current = undefined } }, [key])
+  const ask = async (kind: Asked) => {
+    if (!thread) return
+    setAnswers({ ...(answers.key === key && answers), key, busy: kind, trouble: undefined })
+    const change: Answers = {}
+    try {
+      const help: MailHelp = await desk.help(thread.account, thread.id, kind)
+      if (help.kind === "summary") desk.summaries.set(key!, { at: last?.at ?? 0, help })
+      else if (help.kind === "task") change.task = help.task
+      else if (help.kind === "event" && help.event) change.event = help.event
+      else change.trouble = { kind, text: NO_EVENT }
+    } catch (error) {
+      change.trouble = { kind, text: (error as Error).message }
+    }
+    setAnswers((now) => now.key === key ? { ...now, busy: undefined, ...(here.current === key && change) } : now)
+  }
+  return {
+    ...(answers.key === key && answers), key, last, ask, drop: (what: "trouble" | "event" | "task") => setAnswers((now) => ({ ...now, [what]: undefined })),
+    summary: kept && kept.at === (last?.at ?? 0) ? kept.help : undefined,
+  }
+}
+type Asks = ReturnType<typeof useAsks>
+const NO_EVENT = "No event in this one"
+
+/** Everything he can do with the conversation, on one line. What he does less often is in its menu. */
+function Bar({ row, thread, asks, narrow, onLabel, Hand }: { row?: MailRow; thread?: MailThread; asks: Asks; narrow: boolean; onLabel: () => void } & MailHandOff) {
+  const desk = useDesk()
+  const known = useKnown()
   const list = useMail((state) => state.list)
+  const aside = useMail((state) => state.aside)
+  const picked = useRef<() => void>(undefined)
   const rows = row ? [row] : []
-  const at = row ? list.rows.findIndex((one) => mailKey(one) === mailKey(row)) : -1
+  const at = row && !aside ? list.rows.findIndex((one) => mailKey(one) === mailKey(row)) : -1
   const { label } = list.view
   const back = row && (inLabel(row, "TRASH") || inLabel(row, "SPAM"))
+  const spam = label !== "SPAM" && label !== "DRAFT"
+  const { last } = asks
+  const Ask = ({ kind, icon, children }: { kind: Asked; icon: ReactNode; children: string }) => <Button size="xs" variant="ghost" aria-label={children} title={children} className="rounded-full text-muted-foreground" disabled={asks.busy !== undefined} aria-busy={asks.busy === kind} onClick={() => void asks.ask(kind)}>{asks.busy === kind ? <Spinner /> : icon}<span className="@max-[500px]:hidden">{children}</span></Button>
   return (
-    <div role="toolbar" aria-label="Conversation" className="flex h-9 shrink-0 items-center gap-0.5 px-2">
-      <Act label={narrow ? "Back" : "Close"} hint="Esc" onClick={() => desk.go(undefined)}>{narrow ? <ChevronLeft /> : <X />}</Act>
+    <div role="toolbar" aria-label="Conversation" className="flex h-9 shrink-0 items-center gap-0.5 pr-3 pl-4">
+      {narrow && <Act label="Back" hint="Esc" onClick={() => desk.go(undefined)}><ChevronLeft /></Act>}
       {label !== "DRAFT" && <Act label={back ? "Move to Inbox" : row && !inLabel(row, "INBOX") ? "Move to Inbox" : "Archive"} hint="E" disabled={!row} onClick={() => putAway(desk, rows)}>{row && inLabel(row, "INBOX") && !back ? <Archive /> : <Inbox />}</Act>}
       {label !== "TRASH" && <Act label="Trash" hint="#" disabled={!row} onClick={() => change(desk, "trash", rows)}><Trash2 /></Act>}
-      {label !== "SPAM" && label !== "DRAFT" && <Act label="Spam" hint="!" disabled={!row} onClick={() => change(desk, "spam", rows)}><ShieldAlert /></Act>}
       <Act label="Mark unread" hint="⇧U" disabled={!row} onClick={() => unread(desk, rows)}><Mail /></Act>
       <Act label={row?.starred ? "Remove star" : "Star"} hint="S" pressed={row?.starred} disabled={!row} onClick={() => star(desk, rows)}><Star className={row?.starred ? "fill-[#F4B242] text-[#F4B242]" : undefined} /></Act>
       <Act label="Label" hint="L" disabled={!row} onClick={onLabel}><Tag /></Act>
       <span className="flex-1" />
+      {last && <>
+        {!asks.summary && <Ask kind="summary" icon={<TextQuote />}>Summarize</Ask>}
+        <Ask kind="event" icon={<CalendarPlus />}>Event</Ask>
+        <Ask kind="task" icon={<ListPlus />}>To-do</Ask>
+      </>}
       {at >= 0 && (
         <>
           <Act label="Previous" hint="K" disabled={at === 0} onClick={() => step(desk, -1)}><ChevronUp /></Act>
           <Act label="Next" hint="J" disabled={at === list.rows.length - 1} onClick={() => step(desk, 1)}><ChevronDown /></Act>
         </>
       )}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label="More for this conversation" className="rounded-full text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48" onCloseAutoFocus={(e) => { const run = picked.current; picked.current = undefined; if (run) { e.preventDefault(); run() } }}>
+          {Hand && thread && last && <><Hand mail={{ account: thread.account, thread: thread.id, title: thread.subject || "(No subject)", from: `${last.from.you ? "Me" : nameOf(known(last.from))}, ${dayAndTime(last.at, clock())}` }} onPick={(run) => { picked.current = run }} /><DropdownMenuSeparator /></>}
+          {spam && <DropdownMenuItem disabled={!row} onSelect={() => change(desk, "spam", rows)}><ShieldAlert /> Spam<DropdownMenuShortcut>!</DropdownMenuShortcut></DropdownMenuItem>}
+          {!narrow && <DropdownMenuItem onSelect={() => { picked.current = () => desk.go(undefined) }}><X /> Close<DropdownMenuShortcut>Esc</DropdownMenuShortcut></DropdownMenuItem>}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   )
 }
 
-type Asked = "summary" | "event" | "task"
-
-/** What Remy can do with the conversation on screen, a press each. */
-function Remy({ thread, onIssue, onGive }: { thread: MailThread } & MailHandOff) {
-  const desk = useDesk()
-  const key = mailKey(thread)
-  const last = lastWritten(thread)
-  const kept = desk.summaries.get(key)
-  const summary = kept && kept.at === (last?.at ?? 0) ? kept.help : undefined
-  const [busy, setBusy] = useState<Asked>()
-  const [trouble, setTrouble] = useState<{ kind: Asked; text: string }>()
-  const [event, setEvent] = useState<MailEventDraft>()
-  const [task, setTask] = useState<MailTaskDraft>()
-  const live = useRef(true)
-  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
-  const ask = async (kind: Asked) => {
-    setBusy(kind)
-    setTrouble(undefined)
-    try {
-      const help: MailHelp = await desk.help(thread.account, thread.id, kind)
-      if (help.kind === "summary") desk.summaries.set(key, { at: last?.at ?? 0, help })
-      if (!live.current) return
-      if (help.kind === "event") help.event ? setEvent(help.event) : setTrouble({ kind, text: "No event in this one" })
-      else if (help.kind === "task") setTask(help.task)
-    } catch (error) {
-      if (live.current) setTrouble({ kind, text: (error as Error).message })
-    } finally {
-      if (live.current) setBusy(undefined)
-    }
-  }
-  const home = useRemyState()
-  const offers = mailInbox(home).offers.filter((offer) => { const row = conversationOf(desk, offer); return row && mailKey(row) === key })
-  const work = { account: thread.account, thread: thread.id, title: thread.subject }
-  const draft = () => { const reply = desk.replyIn(thread)?.key ?? desk.answer(thread, "reply"); if (reply) void desk.draftReply(reply) }
-  const Press = ({ kind, icon, children }: { kind: Asked; icon: React.ReactNode; children: string }) => <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={busy !== undefined} aria-busy={busy === kind} onClick={() => void ask(kind)}>{busy === kind ? <Spinner /> : icon}{children}</Button>
+/** What came back from Remy, over the messages. */
+function Remy({ asks }: { asks: Asks }) {
+  const { key, last, trouble, task, event, summary, ask, drop } = asks
   return (
-    <div className="px-3">
-      <div className="flex flex-wrap items-center gap-0.5">
-        <RemyMark size={18} blink={busy !== undefined} className="mr-1 shrink-0" />
-        {!summary && <Press kind="summary" icon={<TextQuote />}>Summarize</Press>}
-        {last && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draft}><PenLine />Draft reply</Button>}
-        <Press kind="event" icon={<CalendarPlus />}>Event</Press>
-        <Press kind="task" icon={<ListPlus />}>To-do</Press>
-        {offers.map((offer) => <Button key={offer.id} data-morph={morphId({ kind: "suggestion", id: offer.id })} size="xs" variant="pill" className="ml-1 rounded-full" title={offer.title} onClick={() => openDetail({ kind: "suggestion", id: offer.id })}>{offer.mail_actions?.[0]?.label ?? offer.offer?.label ?? offer.title}</Button>)}
-        {onIssue && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => onIssue(work)}><CircleDot />Make issue</Button>}
-        {onGive && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => onGive(work)}><UserRoundPlus />Give to…</Button>}
-      </div>
-      <InlineError message={trouble?.text} onRetry={trouble && trouble.text !== "No event in this one" ? () => void ask(trouble.kind) : undefined} onDismiss={() => setTrouble(undefined)} />
+    <div className="space-y-2 px-6 empty:hidden">
+      {trouble && <InlineError message={trouble.text} onRetry={trouble.text !== NO_EVENT ? () => void ask(trouble.kind) : undefined} onDismiss={() => drop("trouble")} />}
       {task && (
-        <div className="mt-2 flex items-center gap-2 rounded-xl bg-foreground/[0.045] py-1.5 pr-1.5 pl-3">
+        <div className="flex items-center gap-2 rounded-xl bg-foreground/[0.045] py-1.5 pr-1.5 pl-3">
           <span className="min-w-0 flex-1 truncate">{task.title}</span>
           <AddToDo key={task.title} item={{ id: "mail:" + key, app: "gmail", kind: "due", title: task.title, at: last?.at ?? clock(), due_at: task.due, ...(last && !last.from.you && { from: { name: nameOf(last.from) } }) }} />
-          <Button size="icon-xs" variant="ghost" aria-label="Close" className="rounded-full text-muted-foreground" onClick={() => setTask(undefined)}><X /></Button>
+          <Button size="icon-xs" variant="ghost" aria-label="Close" className="rounded-full text-muted-foreground" onClick={() => drop("task")}><X /></Button>
         </div>
       )}
       {summary && (
-        <section aria-label="Summary" className="mt-2 rounded-2xl bg-foreground/[0.045] px-4 py-3 select-text">
-          <p className="text-[14px] leading-[1.5] text-pretty">{summary.summary}</p>
+        <section aria-label="Summary" className="rounded-[14px] bg-foreground/[0.045] px-4 py-3 select-text">
+          <p className="text-lead tracking-normal text-pretty">{summary.summary}</p>
           {summary.points.length > 0 && <ul className="mt-2 space-y-1">{summary.points.map((point) => <li key={point} className="flex gap-2"><span aria-hidden className="mt-[7px] size-1 shrink-0 rounded-full bg-muted-foreground" />{point}</li>)}</ul>}
-          {summary.asks.length > 0 && <ul aria-label="Asked of you" className="mt-2 space-y-1 font-medium">{summary.asks.map((one) => <li key={one} className="flex gap-1.5"><CornerUpLeft aria-hidden className="mt-0.5 size-3.5 shrink-0 text-[#2F5BD3] dark:text-[#9DB8FF]" />{one}</li>)}</ul>}
+          {summary.asks.length > 0 && <ul aria-label="Asked of you" className="mt-2 space-y-1 font-medium">{summary.asks.map((one) => <li key={one} className="flex gap-1.5"><CornerUpLeft aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />{one}</li>)}</ul>}
         </section>
       )}
-      {event && <Suspense><EventCard place={"event:mail:" + key} event={event} onClose={() => setEvent(undefined)} /></Suspense>}
+      {event && <Suspense><EventCard place={"event:mail:" + key} event={event} onClose={() => drop("event")} /></Suspense>}
     </div>
   )
 }
@@ -125,8 +137,8 @@ function Remy({ thread, onIssue, onGive }: { thread: MailThread } & MailHandOff)
 function Going({ out }: { out: MailOut }) {
   const stuck = out.state === "failed" || out.state === "unsure"
   return (
-    <div className="mx-3 my-1 rounded-2xl border border-dashed px-4 py-3">
-      {out.compose && <p dir="auto" className="line-clamp-4 text-[14px] leading-[1.55] whitespace-pre-wrap text-muted-foreground">{out.compose.text}</p>}
+    <div className="mx-3 my-1 rounded-[14px] border border-dashed px-4 py-3">
+      {out.compose && <p dir="auto" className="line-clamp-4 text-lead tracking-normal whitespace-pre-wrap text-muted-foreground">{out.compose.text}</p>}
       <p role="status" className="mt-1.5 flex flex-wrap items-center gap-x-2 text-small">
         <span className={cn("min-w-0 flex-1 basis-40 truncate", stuck ? "text-coral" : "text-muted-foreground")}>{stuck ? whyStuck(out) : "Sending"}</span>
         {stuck && <StuckActions out={out} />}
@@ -137,8 +149,9 @@ function Going({ out }: { out: MailOut }) {
 
 const shownAtFirst = (messages: MailMessage[]) => new Set(messages.filter((message, i) => i === messages.length - 1 || message.labels.includes("UNREAD")).map((message) => message.id))
 
-function Conversation({ thread, row, drafting, ...handOff }: { thread: MailThread; row?: MailRow; drafting?: true } & MailHandOff) {
+function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row?: MailRow; drafting?: true; asks: Asks }) {
   const desk = useDesk()
+  const { offers } = mailInbox(useRemyState())
   const accounts = useMail((state) => state.accounts) ?? []
   const composer = useMail((_, desk) => desk.replyIn(thread))
   const outbox = useMail((state) => state.outbox)
@@ -174,30 +187,30 @@ function Conversation({ thread, row, drafting, ...handOff }: { thread: MailThrea
   const firstTucked = messages.find((message) => tucked.has(message.id))?.id
   const account = accounts.find((one) => one.key === thread.account)
   const labels = (row?.labels ?? thread.labels).flatMap((id) => account?.labels.find((label) => label.id === id && label.kind === "user") ?? [])
-  const last = lastWritten(thread)
-  const many = last && (last.hidden || replyPeople(last, true, mine).cc.length > 0)
+  const offered = offers.filter((offer) => { const of = conversationOf(desk, offer); return of && mailKey(of) === key })
   const close = () => {
     if (composer) desk.close(composer.key)
     if (!messages.length) desk.go(undefined)
     document.querySelector<HTMLElement>("[data-mail-reader]")?.focus({ preventScroll: true })
   }
   return (
-    <div className="mx-auto w-full max-w-[760px] pb-10">
-      <div className="px-3 pt-1 pb-2">
-        <h2 dir="auto" className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] text-pretty wrap-anywhere select-text">{thread.subject || "(No subject)"}</h2>
+    <div className="w-full max-w-[860px] pb-6">
+      <div className="px-6 pt-3 pb-2">
+        <Subject>{thread.subject}</Subject>
         {(labels.length > 0 || accounts.length > 1) && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-small text-muted-foreground">
-            {accounts.length > 1 && <span className="flex items-center gap-1.5"><span aria-hidden className="size-1.5 rounded-full" style={{ background: mailboxColor(accounts, thread.account) }} />{account?.address}</span>}
-            {labels.map((label) => (
-              <span key={label.id} title={label.name} className="group/label flex items-center gap-1.5"><span aria-hidden className="size-1.5 rounded-[2px]" style={{ background: labelColor(label.name) }} />{leaf(label.name)}
-                {row && <button type="button" aria-label={"Remove " + label.name} onClick={() => change(desk, { label: label.id, on: false }, [row])} className="-ml-0.5 grid size-3.5 place-items-center rounded-full opacity-0 outline-none group-hover/label:opacity-100 hover:bg-foreground/10 focus-visible:opacity-100"><X className="size-2.5" /></button>}
+          <p className="mt-0.5 flex flex-wrap items-center text-small text-muted-foreground">
+            {accounts.length > 1 && <span className="mr-1">{account?.address}</span>}
+            {labels.map((label, i) => (
+              <span key={label.id} title={label.name} className="group/label flex items-center">{(i > 0 || accounts.length > 1) && <span aria-hidden className="mr-1">·</span>}{leaf(label.name)}
+                {row && <button type="button" aria-label={"Remove " + label.name} onClick={() => change(desk, { label: label.id, on: false }, [row])} className="grid size-4 place-items-center rounded-full opacity-0 outline-none group-hover/label:opacity-100 hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/60"><X className="size-3" /></button>}
               </span>
             ))}
-          </div>
+          </p>
         )}
+        {messages.length > 0 && offered.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{offered.map((offer) => <Button key={offer.id} data-morph={morphId({ kind: "suggestion", id: offer.id })} size="xs" variant="pill" className="rounded-full px-2.5" title={offer.title} onClick={() => openDetail({ kind: "suggestion", id: offer.id })}>{offer.mail_actions?.[0]?.label ?? offer.offer?.label ?? offer.title}</Button>)}</div>}
       </div>
-      {messages.length > 0 && <Remy key={key} thread={thread} {...handOff} />}
-      <div className="mt-2">
+      {messages.length > 0 && <Remy asks={asks} />}
+      <div className="mt-1 px-3">
         {thread.older && <button type="button" onClick={() => openInGmail(thread.id, account?.address)} className="mx-3 my-1 flex h-7 items-center gap-1.5 rounded-full bg-foreground/[0.05] px-3 text-small text-muted-foreground outline-none hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-ring/60">{thread.older} older in Gmail<ExternalLink className="size-3" /></button>}
         {messages.map((message) => {
           if (tucked.has(message.id)) return message.id === firstTucked && <button key="tucked" type="button" onClick={() => setAll(true)} className="mx-3 my-1 flex h-7 items-center rounded-full bg-foreground/[0.05] px-3 text-small text-muted-foreground outline-none hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-ring/60">{tucked.size} earlier</button>
@@ -210,24 +223,46 @@ function Conversation({ thread, row, drafting, ...handOff }: { thread: MailThrea
           </button>
         ))}
       </div>
-      {composer ? <div className="mt-3 px-3"><Writer key={composer.key} composer={composer} onClose={close} /></div> : last && (
-        <div className="mt-3 flex flex-wrap gap-2 px-3">
-          <Button size="sm" variant="pill" className="rounded-full px-3.5" onClick={() => desk.answer(thread, "reply")}><CornerUpLeft /> Reply</Button>
-          {many && <Button size="sm" variant="pill" className="rounded-full px-3.5" onClick={() => desk.answer(thread, "all")}><ReplyAll /> Reply all</Button>}
-          <Button size="sm" variant="pill" className="rounded-full px-3.5" onClick={() => desk.forward(thread)}><Forward /> Forward</Button>
-        </div>
-      )}
+      {composer && <div className="mt-3 px-5"><Writer key={composer.key} composer={composer} onClose={close} /></div>}
     </div>
   )
 }
 
+/** Under the conversation, whatever part of it he is reading: an answer to whoever wrote last, and only to them unless he says everyone. */
+function ReplyBar({ thread }: { thread: MailThread }) {
+  const desk = useDesk()
+  const known = useKnown()
+  const accounts = useMail((state) => state.accounts) ?? []
+  const composer = useMail((_, desk) => desk.replyIn(thread))
+  const last = lastWritten(thread)
+  if (composer || !last) return null
+  const mine = accounts.flatMap((account) => account.address?.toLowerCase() ?? [])
+  const { to } = replyPeople(last, false, mine)
+  const person = [last.from, ...last.to, ...last.reply_to ?? []].find((one) => one.email.toLowerCase() === to[0]?.toLowerCase())
+  const name = person ? nameOf(known(person)) : to[0]
+  const many = last.hidden || replyPeople(last, true, mine).cc.length > 0
+  const draft = () => { const reply = desk.answer(thread, "reply"); if (reply) void desk.draftReply(reply) }
+  return (
+    <div data-clear className="shrink-0 px-5 pt-2 pb-4">
+      <div className="flex h-11 w-full max-w-[820px] items-center gap-0.5 rounded-[14px] border border-[var(--border-strong)] pr-1.5 focus-within:border-ring/50">
+        <button type="button" aria-label="Reply" className="h-full min-w-0 flex-1 truncate rounded-[14px] pl-4 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => desk.answer(thread, "reply")}>Reply to {name}{to.length > 1 && " and " + (to.length - 1) + " more"}</button>
+        {many && <Button size="sm" variant="ghost" aria-label="Reply all" title="Reply all" className="rounded-full text-muted-foreground" onClick={() => desk.answer(thread, "all")}><ReplyAll /><span className="@max-[440px]:hidden">Reply all</span></Button>}
+        <Button size="sm" variant="ghost" aria-label="Forward" title="Forward" className="rounded-full text-muted-foreground" onClick={() => desk.forward(thread)}><Forward /><span className="@max-[440px]:hidden">Forward</span></Button>
+        <Button size="sm" variant="pill" className="ml-1 rounded-full px-3" onClick={draft}><PenLine /> Draft reply</Button>
+      </div>
+    </div>
+  )
+}
+
+const Subject = ({ children }: { children?: string }) => <h2 dir="auto" className="text-display font-semibold text-pretty wrap-anywhere select-text">{children || "(No subject)"}</h2>
+
 /** A conversation that was never opened, as far as the list has it. */
 function Listed({ row }: { row: MailRow }) {
   return (
-    <div className="mx-auto max-w-[760px] px-3 pt-1">
-      <h2 dir="auto" className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] text-pretty wrap-anywhere select-text">{row.subject || "(No subject)"}</h2>
+    <div className="max-w-[860px] px-6 pt-3">
+      <Subject>{row.subject}</Subject>
       <p className="mt-3 text-small text-muted-foreground">{who({ ...row, people: row.people.map(useKnown()) }).text} · {when(row.at, clock())}</p>
-      <p dir="auto" className="mt-2 text-body wrap-anywhere select-text">{row.snippet}</p>
+      <p dir="auto" className="mt-2 text-lead tracking-normal wrap-anywhere select-text">{row.snippet}</p>
       <p role="status" className="mt-4 text-small text-muted-foreground">Offline. The rest of this conversation needs a connection.</p>
     </div>
   )
@@ -247,15 +282,25 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
   const newest = thread?.messages.at(-1)?.id
   const read = useRef<string>(undefined)
   useEffect(() => {
-    if (!newest || read.current === key + newest) return
+    if (!newest || place.auto || read.current === key + newest) return
     const timer = setTimeout(() => {
       read.current = key + newest
       const now = desk.row(key)
       if (now?.unread) void desk.change([now], "read", { undo: false, quiet: true })
     }, 300)
     return () => clearTimeout(timer)
-  }, [desk, key, newest])
+  }, [desk, key, newest, place.auto])
 
+  /** A press in a message goes to its own frame, which only shows here as the window losing the keys to it. */
+  const section = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!place.auto) return
+    const left = () => setTimeout(() => { if (document.activeElement?.tagName === "IFRAME" && section.current?.contains(document.activeElement)) desk.touch() })
+    window.addEventListener("blur", left)
+    return () => window.removeEventListener("blur", left)
+  }, [desk, place.auto])
+
+  const asks = useAsks(thread)
   const messages = row?.messages.join()
   const { connection } = useRemyState()
   const offline = connection !== "online"
@@ -276,25 +321,26 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
   }, [desk, spot, loaded])
 
   return (
-    <section aria-label={thread?.subject || row?.subject || "Conversation"} className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">
-      <Bar row={row} narrow={narrow} onLabel={onLabel} />
-      <div ref={scroller} data-mail-reader tabIndex={-1} onScroll={(e) => { if (thread) desk.scroll.set(spot, e.currentTarget.scrollTop) }} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 outline-none">
+    <section aria-label={thread?.subject || row?.subject || "Conversation"} ref={section} onPointerDownCapture={() => desk.touch()} onKeyDownCapture={() => desk.touch()} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+      <Bar row={row} thread={thread} asks={asks} narrow={narrow} onLabel={onLabel} {...handOff} />
+      <div ref={scroller} data-mail-reader tabIndex={-1} onScroll={(e) => { if (!thread) return; const { scrollTop } = e.currentTarget; if (scrollTop !== (desk.scroll.get(spot) ?? 0)) desk.touch(); desk.scroll.set(spot, scrollTop) }} className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
         {thread ? (
           <>
-            <Conversation key={key} thread={thread} row={row} drafting={place.draft} {...handOff} />
-            {held.error && <div className="mx-auto max-w-[760px] px-3"><InlineError message={held.error} onRetry={() => void desk.thread(place.account, place.id, true)} /></div>}
+            <Conversation key={key} thread={thread} row={row} drafting={place.draft} asks={asks} />
+            {held.error && <div className="max-w-[860px] px-6"><InlineError message={held.error} onRetry={() => void desk.thread(place.account, place.id, true)} /></div>}
           </>
         ) : held.error && row && offline ? (
           <Listed row={row} />
         ) : held.error ? (
           <div role="status" className="flex flex-col items-center gap-2 pt-[18vh] text-muted-foreground"><p>{held.error}</p><Button size="sm" variant="outline" className="rounded-full" onClick={() => void desk.thread(place.account, place.id, true)}>Retry</Button></div>
         ) : (
-          <div role="status" aria-label="Loading conversation" className="mx-auto max-w-[760px] px-3 pt-1">
-            {row ? <h2 dir="auto" className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] wrap-anywhere">{row.subject || "(No subject)"}</h2> : <Skeleton className="h-5 w-3/5" />}
-            <div className="mt-14 flex gap-3"><Skeleton className="size-9 rounded-full" /><div className="flex-1 space-y-2.5 pt-1"><Skeleton className="h-3 w-1/3" /><Skeleton className="mt-5 h-3 w-11/12" /><Skeleton className="h-3 w-4/5" /><Skeleton className="h-3 w-2/3" /></div></div>
+          <div role="status" aria-label="Loading conversation" className="max-w-[860px] px-6 pt-3">
+            {row ? <Subject>{row.subject}</Subject> : <Skeleton className="h-5 w-3/5" />}
+            <div className="mt-8 flex gap-3"><Skeleton className="size-8 rounded-full" /><div className="flex-1 space-y-2.5 pt-1"><Skeleton className="h-3 w-1/3" /><Skeleton className="mt-5 h-3 w-11/12" /><Skeleton className="h-3 w-4/5" /><Skeleton className="h-3 w-2/3" /></div></div>
           </div>
         )}
       </div>
+      {thread && <ReplyBar thread={thread} />}
     </section>
   )
 }

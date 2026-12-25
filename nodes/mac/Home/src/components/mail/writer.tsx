@@ -67,6 +67,8 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
   const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
+  /** The conversation opened by itself, so the keys aren't his reply's yet. */
+  const passing = !card && desk.snapshot().open?.auto === true
   const able = ready(composer) && online && !composer.other
 
   useLayoutEffect(() => {
@@ -79,7 +81,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   }, [composer.text, card])
 
   useEffect(() => {
-    if (composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
+    if (passing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
     const el = area.current
     el?.focus({ preventScroll: true })
     el?.setSelectionRange(composer.text.length, composer.text.length)
@@ -114,7 +116,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }}
       onDrop={(e) => { if (!takes || !carriesFiles(e.dataTransfer)) return; e.preventDefault(); setOver(false); desk.attach(key, [...e.dataTransfer.files]) }}
       className={cn("flex flex-col", over && (card ? "rounded-xl shadow-[0_0_0_2px_var(--ring)]" : "ring-2 ring-ring"), !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
-      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} {...half("to")} autoFocus={!composer.to.length}>
+      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} {...half("to")} autoFocus={!composer.to.length && !passing}>
         {!copies && <button type="button" className="h-6 shrink-0 rounded px-1 text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => setCopies(true)}>Cc Bcc</button>}
         {!card && <Button size="icon-xs" variant="ghost" aria-label="Close reply" className="-mr-1.5 rounded-full text-muted-foreground" onClick={onClose}><X /></Button>}
       </Recipients>
@@ -135,8 +137,8 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
           <input aria-label="Subject" placeholder="Subject" value={composer.subject} onChange={(e) => edit({ subject: e.target.value })} className="h-9 border-b border-border/60 bg-transparent font-medium outline-none placeholder:font-normal placeholder:text-muted-foreground" />
         </>
       )}
-      <textarea ref={area} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-[14px] leading-[1.55] outline-none" />
-      {from?.signature && <p className="mt-1 text-[13px] leading-[1.5] whitespace-pre-wrap text-faint">{from.signature}</p>}
+      <textarea ref={area} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-lead leading-[1.5] tracking-normal outline-none" />
+      {from?.signature && <p className="mt-1 text-body whitespace-pre-wrap text-faint">{from.signature}</p>}
       {composer.forward && <p className="mt-3 flex items-center gap-2 text-small text-muted-foreground"><Forward className="size-3.5 shrink-0" /><span className="truncate">{composer.subject.replace(/^\s*fwd?\s*:\s*/i, "")}</span></p>}
       {composer.kept && composer.kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
       {composer.files && composer.files.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.files.map((file) => <Attached key={file.id} composer={composer} file={file} />)}</ul>}
@@ -155,7 +157,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         <Button variant="primary" size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
         {reply ? <RemyLine composer={composer} /> : <span className="flex-1" />}
         {composer.before !== undefined && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => edit({ text: composer.before, before: undefined })}><Undo2 /> Mine</Button>}
-        <span role="status" className={cn("shrink-0 text-[11px]/[14px] text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
+        <span role="status" className={cn("shrink-0 text-small text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
         {takes && (
           <>
             <input ref={picker} type="file" multiple hidden onChange={(e) => { desk.attach(key, [...e.target.files ?? []]); e.target.value = "" }} />

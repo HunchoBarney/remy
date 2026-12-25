@@ -1,20 +1,22 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
-import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Inbox, Mails, Megaphone, PanelLeft, PenLine, Plus, Receipt, RefreshCw, Send, ShieldAlert, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
+import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Hourglass, Inbox, Mail, Mails, Megaphone, PanelLeft, PenLine, Plus, Receipt, RefreshCw, Send, ShieldAlert, Sparkles, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { Sorted } from "@/bridge/mail"
+import type { Aside, Sorted } from "@/bridge/mail"
 import type { MailAccount, MailChange, MailLabel, MailRow } from "@/lib/mail"
 import { showMailFolders, useMailFolders } from "@/lib/mail-folders"
-import { FOLDERS, labelColor, leaf, mailboxColor, SORTED } from "@/lib/mail-words"
+import { FOLDERS, labelColor, leaf, SORTED } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { change, dragging, moveTo, toInbox } from "./actions"
+import { ASIDES, useAsides } from "./asides"
 import { useDesk, useMail } from "./use-mail"
 
 const icons: Record<string, LucideIcon> = { INBOX: Inbox, STARRED: Star, SENT: Send, DRAFT: FileText, "": Archive, SPAM: ShieldAlert, TRASH: Trash2 }
 const drops: Record<string, MailChange> = { INBOX: "inbox", STARRED: "star", "": "archive", SPAM: "spam", TRASH: "trash" }
 const sorts: Record<Sorted, LucideIcon> = { reply: CornerUpLeft, matters: BadgeAlert, people: UsersRound, plans: CalendarRange, bills: Receipt, updates: RefreshCw, promotions: Megaphone }
+const besides: Record<Aside, LucideIcon> = { owed: Hourglass, remy: Sparkles, outlook: Mail }
 
 function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, lead, title, total, quiet, broken }: {
   icon: ReactNode; label: string; count?: number; active: boolean; onOpen: () => void; onDrop?: (rows: MailRow[]) => void; takes?: (row: MailRow) => boolean; depth?: number; lead?: ReactNode; title?: string; total?: boolean; quiet?: boolean; broken?: boolean
@@ -65,12 +67,13 @@ const folded = new Set<string>()
 function Labels({ account, branches, depth = 0 }: { account: MailAccount; branches: Branch[]; depth?: number }) {
   const desk = useDesk()
   const list = useMail((state) => state.list)
+  const aside = useMail((state) => state.aside)
   const [, redraw] = useState(0)
   return branches.map((branch) => {
     const { label } = branch
     const id = account.key + ":" + branch.name
     const shut = folded.has(id)
-    const active = label !== undefined && list.account === account.key && list.view.label === label.id && !list.view.query
+    const active = !aside && label !== undefined && list.account === account.key && list.view.label === label.id && !list.view.query
     const flip = () => { shut ? folded.delete(id) : folded.add(id); redraw((n) => n + 1) }
     return (
       <div key={branch.name}>
@@ -102,12 +105,14 @@ export function MailSide({ kept }: { kept?: boolean }) {
   const accounts = useMail((state) => state.accounts)
   const mailbox = useMail((state) => state.mailbox)
   const list = useMail((state) => state.list)
+  const aside = useMail((state) => state.aside)
+  const asides = useAsides()
   const [open, setOpen] = useState(more)
   const sorting = useMail((_, desk) => desk.sorting())
   const read = useMail((state) => state.list.rows.length > 0)
   useEffect(() => { if (read) desk.readDrafts() }, [desk, read, mailbox])
   if (!on || !accounts?.length || (!shows && !kept)) return null
-  const plain = !list.view.query && !list.sorted
+  const plain = !aside && !list.view.query && !list.sorted
   const shown = mailbox ? accounts.filter((account) => account.key === mailbox) : accounts
   const drafts = desk.drafts()
   const flip = () => { more = !open; setOpen(more) }
@@ -119,8 +124,12 @@ export function MailSide({ kept }: { kept?: boolean }) {
   }
   const sorted = (id: Sorted, count?: number) => {
     const Icon = sorts[id]
-    const active = list.sorted === id && !list.view.query
+    const active = !aside && list.sorted === id && !list.view.query
     return <Place key={id} label={SORTED[id]} count={count} total active={active} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.open({ label: "INBOX" }, mailbox, id)} />
+  }
+  const beside = (id: Aside) => {
+    const Icon = besides[id], count = asides[id].length
+    return (count > 0 || aside === id) && <Place key={id} label={ASIDES[id]} count={count} total active={aside === id} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.beside(id)} />
   }
   const [inbox, starred, sent, draft, all, ...bins] = FOLDERS
   return (
@@ -137,13 +146,14 @@ export function MailSide({ kept }: { kept?: boolean }) {
           <Place quiet active={!mailbox} label="All mailboxes" icon={<Mails aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.pick(undefined)} />
           {accounts.map((account) => (
             <Place quiet key={account.key} active={mailbox === account.key} label={account.address ?? "Gmail"} broken={account.error !== undefined} count={account.error ? undefined : desk.unread("INBOX", account.key)} onOpen={() => desk.pick(account.key)}
-              icon={<span aria-hidden className={cn("mx-1 size-2 shrink-0 rounded-full", mailbox === account.key && "shadow-[0_0_0_2px_var(--background),0_0_0_3.5px_currentColor]")} style={{ background: mailboxColor(accounts, account.key) }} />}
+              icon={<Mail aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />}
               lead={account.error && <button type="button" title={account.error} className="absolute top-[5px] right-1.5 rounded-full px-1.5 text-meta font-medium text-coral outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => client.connectApp("gmail")}>Reconnect</button>} />
           ))}
         </div>
       )}
       {folder(inbox)}
       {sorted("reply", sorting.find(({ id }) => id === "reply")?.count)}
+      {(["owed", "remy", "outlook"] as const).map(beside)}
       {[sent, draft, all].map(folder)}
       <button type="button" aria-expanded={open} onClick={flip} className="mt-1 flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
         <ChevronRight aria-hidden className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")} strokeWidth={1.75} />More
