@@ -159,7 +159,8 @@ test("a computer that was away when he deleted a thread deletes what its command
   await sleep(300);
   assert.equal(printed().length, 1);
   await core.listen();
-  await core.wait("what it printed is deleted", () => !printed().length);
+  await core.wait("the answer", () => !core.orders().length);
+  assert.equal(printed().length, 0);
   // The work itself was never pushed, so that stays.
   assert.equal(readdirSync(join(root, "runner", "work", "trees")).length, 1);
 });

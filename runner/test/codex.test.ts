@@ -99,9 +99,9 @@ test("deleting a thread deletes Codex's own copy of what its commands printed, a
   const home = join(root, "codex-home");
   const has = (text: string) => readdirSync(join(home, "sessions"), { recursive: true, withFileTypes: true }).some((entry) => entry.isFile() && readFileSync(join(entry.parentPath, entry.name), "utf8").includes(text));
   assert.deepEqual([has("printed-42"), has("printed-43")], [true, true]);
-  // Codex isn't running when he deletes the second.
   assert.deepEqual(await brain.command("run.close", { runId: "a", place: true }), { closed: true });
   assert.deepEqual([has("printed-42"), has("printed-43")], [false, true]);
+  // Codex isn't running when he deletes the second.
   await first.close();
   start();
   assert.deepEqual(await brain.command("run.close", { runId: "b", place: true }), { closed: true });

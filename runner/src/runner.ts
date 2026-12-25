@@ -122,7 +122,7 @@ export class Runner {
       this.state(journal, "queued", { reason: "The runner restarted." });
       this.begin(journal, true);
     }
-    void this.forgetTalks();
+    void this.forgetTalks().catch(() => {});
   }
 
   /** Stops taking work and ends what is running here. The runs carry on when the runner starts again. */
@@ -471,7 +471,7 @@ export class Runner {
     } else {
       this.state(live.journal, "done", outcome as { summary: string });
     }
-    if (live.journal.ended && live.journal.saved.forgotten) void this.dropTalks(live.journal.saved.spec);
+    if (live.journal.ended && live.journal.saved.forgotten) void this.dropTalks(live.journal.saved.spec).catch(() => {});
     live.settle();
   }
 

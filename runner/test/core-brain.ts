@@ -81,6 +81,8 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
       await listen(port);
     },
     get: (kind: string, id: string): Json => it.store.need(kind, id),
+    /** What the runner hasn't answered yet. */
+    orders: (): Json[] => it.store.orders(RUNNER),
     all: (kind: string): Json[] => it.store.all(kind),
     runs: (thread: string): Json[] => it.store.all("run", { thread }).reverse(),
     results: (thread: string): Json[] => it.store.all("result", { thread }),
