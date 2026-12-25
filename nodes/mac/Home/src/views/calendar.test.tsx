@@ -937,6 +937,18 @@ describe("an event he moves or stretches", () => {
     expect(starts()).toEqual([review.start])
   })
 
+  it("offers a move back that was refused but went through with the new title sent after it", async () => {
+    const view = grid()
+    drop(16)
+    act(() => provider.props.onEventUpdate({ ...review, title: "Budget", id: JSON.stringify([work.id, review.id]), calendarId: work.id, start: new Date(at(16)), end: new Date(at(17)), isAllDay: false, conference: { url: review.link } }))
+    await act(async () => view.push({ type: "error", id: updates(view)[0].id, error: "Try again" }))
+    await saved(view)
+    expect([starts(), said()]).toEqual([[at(16)], ["“Budget” is now 4:00 PM – 5:00 PM"]])
+    await undo()
+    expect(starts()).toEqual([review.start])
+    expect(updates(view).at(-1)!.event).toMatchObject({ title: "Budget", start: review.start })
+  })
+
   it("takes back what he moved last on ⌘Z, whichever save is answered first", async () => {
     const other = { ...review, id: "other", title: "Other", start: at(9), end: at(10) }
     const view = grid([review, other])
