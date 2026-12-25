@@ -313,6 +313,8 @@ export class Runners {
     switch (report.type) {
       case "state":
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
+        // He stopped it on that device, so what he queued behind it doesn't start either.
+        if (report.state === "stopped" && !run.stopping && !report.cut && !run.merge) work.stopRuns(work.activeRuns(run.thread).flatMap((next) => (next.state === "queued" && !next.sent ? [next.id] : [])));
         if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason, cut: report.state === "stopped" && !run.stopping ? report.cut : undefined });
         return;
       case "waiting":

@@ -1,6 +1,7 @@
 import { Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
 import { LiveCalls } from "@/components/live-calls"
+import { Row, Rows } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -37,28 +38,22 @@ function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
 function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   const work = useWork()
   return (
-    <div className="overflow-hidden rounded-card border bg-card">
+    <Rows>
       {threads.map((t) => (
-        <button key={t.id} onClick={() => route.open(t)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none transition-colors not-first:border-t hover:bg-muted/60 focus-visible:bg-muted">
-          <Face agent={agentOf(work, t.agent)} size={24} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-body font-medium">{t.title}</span>
-            <span className="flex items-center gap-1.5 truncate text-small text-muted-foreground">
-              {t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span>
-            </span>
-          </span>
-          {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
-          {live(t.state) && t.started_at && <Since from={t.started_at} step={t.step} />}
-          <ChevronRight className="size-3.5 shrink-0 text-faint" />
-        </button>
+        <Row key={t.id} onPress={() => route.open(t)} title={t.title} label="" lead={<Face agent={agentOf(work, t.agent)} size={26} />}
+          about={<span className="flex items-center gap-1.5">{t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span></span>}
+          end={<span className="flex items-center gap-3">
+            {t.pull && <span className="flex items-center gap-1"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
+            {live(t.state) && t.started_at && <Since from={t.started_at} step={t.step} />}
+          </span>} />
       ))}
-    </div>
+    </Rows>
   )
 }
 
 export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
-  if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
+  if (entry.kind === "you") return <p className={cn("ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>
   if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-body leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
   if (entry.kind === "made") return (
     <div className="talk-made ml-8 rounded-card border bg-card px-3 py-2 text-body">

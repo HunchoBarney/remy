@@ -30,7 +30,7 @@ const pick = async (menu, name, from = button(menu)) => {
   await from.focus()
   await me.page.keyboard.press("Enter")
   await on("Rename")
-  await me.page.keyboard.press("ArrowDown")
+  await me.page.keyboard.press("End")
   await on(name)
   await me.page.keyboard.press("Enter")
 }

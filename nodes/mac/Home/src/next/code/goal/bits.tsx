@@ -1,18 +1,18 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useReducedMotionConfig } from "motion/react"
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square } from "lucide-react"
+import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, GitBranch, Monitor, Square, PanelRight } from "lucide-react"
 import { Prose, WebLink } from "@/components/prose"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { quick } from "@/lib/motion"
 import { onResize } from "@/lib/on-resize"
 import { cn } from "@/lib/utils"
-import type { Entry, IssueState } from "@/work/model"
+import type { Entry, IssueState, Thread } from "@/work/model"
 import { useBox, useBoxWords } from "../../ask"
 import { outOfView } from "@/lib/out-of-view"
 import { Since } from "../../bits"
 import { PullIcon, pullState } from "../../pane"
 import { ShortlistCard } from "../../shortlist"
-import type { Look } from "./goals"
+import { NOTE, short, spentOn, type Look } from "./goals"
 import "./flat.css"
 
 /** A thin ring going round while something works. */
@@ -47,6 +47,10 @@ export function Now({ children, className }: { children: string; className?: str
   return <span ref={outOfView} className={cn("grid min-w-0 flex-1 overflow-hidden", className)} title={children}><span ref={line} className="min-w-0 truncate">{children}</span></span>
 }
 
+/** How many are under a shared heading. */
+export const Count = ({ of }: { of: number }) => <span className="text-small text-muted-foreground tabular">{of}</span>
+
+/** A heading in the narrow pane beside a conversation. Whole pages use the one in components/row.tsx. */
 export const Heading = ({ children, count }: { children: ReactNode; count: number }) => <h3 className="flex h-8 items-end gap-1.5 px-3 pb-1.5 text-small font-medium text-foreground/70">{children}<span className="font-normal text-foreground/50 tabular">{count}</span></h3>
 
 /** One line, the same everywhere: a mark, a name, what is happening, and a time. `act` is a button of its own at the end. */
@@ -76,7 +80,7 @@ export function Tabs<T extends string>({ tabs, on, pick, label }: { tabs: { tab:
 
 /** Something he said or was told, or what an agent did. */
 export const Words = memo(function Words({ entry, open }: { entry: Entry; /** Its steps show without a press. */ open?: boolean }) {
-  if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[88%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
+  if (entry.kind === "you") return <p className={cn("ml-auto w-fit max-w-[88%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>
   if (entry.kind === "say") return <Prose text={entry.text} />
   if (entry.kind === "steps") return <Steps entry={entry} open={open} />
   if (entry.kind === "notice") return <p className="text-small text-muted-foreground">{entry.text}</p>
@@ -100,11 +104,11 @@ const tinted = (text: string) => text.split(" ").map((word, n) => <span key={n} 
 function Step({ text, output, failed }: Steps["items"][number]) {
   const short = output !== undefined && output.length < 32 && !output.includes("\n")
   const line = <><span className={cn("min-w-0 truncate", failed && "text-destructive")} title={text}>{text}</span>{short && <span className={cn("ml-auto shrink-0 font-sans text-small", failed && "text-destructive")}>{tinted(output)}</span>}</>
-  if (!output || short) return <p className="flex min-w-0 gap-3 font-mono text-[12px] leading-[19px] text-foreground/60">{line}</p>
+  if (!output || short) return <p className="flex min-w-0 gap-3 font-mono text-small leading-[19px] text-foreground/60">{line}</p>
   return (
-    <details className="group/step font-mono text-[12px] leading-[19px] text-foreground/60">
+    <details className="group/step font-mono text-small leading-[19px] text-foreground/60">
       <summary className="flex min-w-0 cursor-default list-none gap-3 rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{line}<ChevronRight className="ml-auto size-3 shrink-0 self-center transition-transform group-open/step:rotate-90" /></summary>
-      <pre className="my-1 max-h-56 overflow-auto rounded-lg bg-foreground/[0.045] px-2.5 py-1.5 text-meta whitespace-pre-wrap wrap-anywhere">{output}</pre>
+      <pre className="my-1 max-h-56 overflow-auto rounded-lg bg-foreground/[0.045] px-2.5 py-1.5 text-small whitespace-pre-wrap wrap-anywhere">{output}</pre>
     </details>
   )
 }
@@ -170,7 +174,7 @@ export function Box({ place, label, placeholder, send, disabled, busy, again, ch
     <form onSubmit={(e) => { e.preventDefault(); void submit() }} className="flex items-end gap-1.5 rounded-[20px] border bg-card py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
       <textarea ref={area} aria-label={label} placeholder={placeholder} rows={1} maxLength={4000} value={text} readOnly={still} onChange={(e) => { changed?.(); write(e.target.value) }}
         onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return; e.preventDefault(); if (!e.repeat) void submit() }}
-        className="field-sizing-content max-h-44 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint" />
+        className="field-sizing-content max-h-44 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint" />
       {children}
       <Button type="submit" variant="primary" size={again ? "sm" : "icon-sm"} aria-label={again ? undefined : "Send"} disabled={!on} className="rounded-full"><ArrowUp />{again && "Send again"}</Button>
     </form>
@@ -193,3 +197,21 @@ export const Sure = ({ ask, yes, busy, go, cancel }: { ask: string; yes: string;
 
 export const quiet = buttonVariants({ variant: "ghost", size: "sm", className: "rounded-full px-3 text-small" })
 export const plain = buttonVariants({ variant: "pill", size: "sm", className: "rounded-full px-3.5 text-small" })
+
+/** Where one of them works, and what it used. */
+export function Where({ thread, tokens: counts = true }: { thread: Thread; tokens?: boolean }) {
+  const { tokens, more } = spentOn([thread])
+  return <>
+    {thread.runner && <span className="flex shrink-0 items-center gap-1"><Monitor className="size-3" />{thread.runner}</span>}
+    {thread.branch && <span className="flex min-w-0 items-center gap-1 @max-[190px]/facts:hidden" title={thread.branch}><GitBranch className="size-3 shrink-0" /><span className="truncate">{thread.branch}</span></span>}
+    {counts && tokens > 0 && <span className="ml-auto shrink-0 tabular @max-[260px]/facts:hidden" title={NOTE}>{short(tokens)}{more && "+"} tokens</span>}
+  </>
+}
+
+export interface Beside { open: boolean; toggle: () => void }
+/** Opens and closes the side pane. While it is closed, it says how much `thread` changed. */
+export function PaneButton({ beside: { open, toggle }, thread }: { beside: Beside; thread?: Thread }) {
+  const counts = !open && thread && (thread.added || thread.removed)
+  const label = open ? "Hide details" : "Show details"
+  return <Button variant="ghost" size={counts ? "sm" : "icon-sm"} aria-label={label} title={label} aria-expanded={open} className={cn("shrink-0 text-muted-foreground", counts && "px-2 font-normal tabular")} onClick={toggle}>{counts ? <span className="text-small"><span className="text-event-green">+{thread.added ?? 0}</span> <span className="text-event-red">−{thread.removed ?? 0}</span></span> : null}<PanelRight /></Button>
+}

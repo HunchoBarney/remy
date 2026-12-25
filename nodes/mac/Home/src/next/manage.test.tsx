@@ -175,12 +175,12 @@ it("deletes nothing when what is going can't be stopped", async () => {
 it("offers Delete only where the brain can, and nothing while offline", async () => {
   const old = await open("folders", { deletes: false })
   await old.menu("Goal options")
-  expect(old.items()).toEqual(["Rename"])
+  expect(old.items()).toEqual(["Rename", "Pin", "Archive"])
   act(() => root!.unmount())
   document.body.innerHTML = ""
   const away = await open("folders", { offline: true })
   await away.menu("Goal options")
-  expect([...document.querySelectorAll("[role=menuitem]")].map((i) => i.hasAttribute("data-disabled"))).toEqual([true, true])
+  expect([...document.querySelectorAll("[role=menuitem]")].map((i) => i.hasAttribute("data-disabled"))).toEqual([true, true, true, true])
 })
 
 it("renames a project, and says what goes with it before it deletes one", async () => {
@@ -334,4 +334,34 @@ it("lists every project with its menu, and goes back to the goal when one agent'
   await press("Undo")
   await pass()
   expect(route.read()).toEqual({ area: "code", page: "chat", id: "reconnect-logs" })
+})
+
+it("puts away the old helpers of a goal with it, and leaves it where it is when they can't be looked up", async () => {
+  const { source, route, menu, thread } = await open("retry")
+  const helpers = vi.fn().mockRejectedValueOnce(new Error("gone"))
+  Object.assign(source, { helpers })
+  await menu("Goal options", "Archive")
+  expect(thread("retry")).toBeDefined()
+  expect(route.read()).toMatchObject({ id: "retry" })
+  expect(document.body.textContent).toContain("wasn’t archived. Try again.")
+  helpers.mockResolvedValueOnce(undefined)
+  await menu("Goal options", "Archive")
+  expect(helpers).toHaveBeenLastCalledWith("retry")
+  expect(thread("retry")).toBeUndefined()
+})
+
+it("pins a goal above the others, and puts one away until he brings it back", async () => {
+  const { route, menu, press, thread } = await open("retry")
+  const goals = (label: string) => [...document.querySelectorAll(`[aria-label="${label}"] [title]`)].map((e) => e.getAttribute("title"))
+  await menu("Goal options", "Pin")
+  expect(thread("retry")!.pinned).toBe(true)
+  expect(goals("Pinned")).toContain("Retry a failed upload once")
+  expect(goals("remy")).not.toContain("Retry a failed upload once")
+  await menu("Goal options", "Archive")
+  expect(thread("retry")).toBeUndefined()
+  expect(route.read()).toEqual({ area: "code" })
+  await press("Archived")
+  expect(goals("Archived").concat([...document.querySelectorAll("ul[aria-label=Archived] li")].map((l) => l.getAttribute("title")))).toContain("Retry a failed upload once")
+  await press("Bring back")
+  expect(thread("retry")!.pinned).toBe(true)
 })

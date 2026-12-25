@@ -6,14 +6,16 @@ import { cn } from "@/lib/utils"
 import { draftOf, live, type Entry, type Thread } from "@/work/model"
 import { useEntries, useRun, useStore, useWork } from "@/work/store"
 import { Ask, focusAsk, inBox, useBoxWords } from "../../ask"
-import { agentOf, useToday } from "../../bits"
+import { agentOf, BotFace, useToday } from "../../bits"
 import { PlanMenu, ThreadMenu } from "../../manage"
 import { RequestCard } from "../../request"
 import type { Route } from "../../route"
 import { useStopThread } from "../../stop"
 import { GoOn, Moment } from "../../thread"
-import { Box, Follow, Mark, quiet, Stop, Sure, Words } from "./bits"
-import { agentPlace, alone, boxOf, conversation, drafted, oneEach, planBox, workers, type Goal, type Said } from "./goals"
+import { PullIcon } from "../../pane"
+import { type Beside, Box, Follow, Mark, PaneButton, quiet, Stop, Sure, Where, Words } from "./bits"
+import { agentPlace, alone, boxOf, conversation, drafted, oneEach, planBox, spoken, type Goal, type Said } from "./goals"
+import { Held, Kept } from "./held"
 import { To, ToldLine, useTell } from "./tell"
 
 function Event({ said, goal, route }: { said: Extract<Said, { kind: "event" }>; goal: Goal; route: Route }) {
@@ -28,11 +30,19 @@ function Event({ said, goal, route }: { said: Extract<Said, { kind: "event" }>; 
     </details>
   )
   const names = threads.flatMap((t, i) => [i ? (i === threads.length - 1 ? " and " : ", ") : "", link(t)])
-  return <p className="truncate text-body text-foreground/65">{what} {names}{threads.length === 1 && bots && <span className="text-foreground/50"> · {threads[0].title}</span>}</p>
+  const one = threads.length === 1 ? threads[0] : undefined, result = what === "Finished" && one ? one.result ?? one.step : undefined
+  return (
+    <div className="flex min-w-0 items-center gap-2 text-body text-foreground/65">
+      {one ? <span className="grid size-3.5 shrink-0 place-items-center"><BotFace agent={agentOf(work, one.agent)} size={14} /></span> : <span className="w-3.5 shrink-0" />}
+      <p className="min-w-0 truncate">{what} {names}{one && bots && <span className="text-foreground/50"> · {one.title}</span>}</p>
+      {result && result !== one!.title && <span className="min-w-0 flex-1 truncate text-foreground/50" title={result}>{result}</span>}
+      {what === "Finished" && one?.pull && <button onClick={() => route.go(agentPlace(goal, one, "pull"))} className="ml-auto flex shrink-0 items-center gap-1 rounded-sm text-small tabular outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"><PullIcon pull={one.pull} className="size-3" />#{one.pull.number}</button>}
+    </div>
+  )
 }
 
 /** What waits for him, with its buttons, right above where he types. The one he is at stays until it is answered, whatever else is asked meanwhile. */
-function Asks({ goal, agent, route }: { goal: Goal; agent?: Thread; route: Route }) {
+export function Asks({ goal, agent, route }: { goal: Goal; agent?: Thread; route: Route }) {
   const work = useWork()
   const [at, setAt] = useState<{ id?: string; agent?: string; /** It took the place of one that went. */ late?: boolean; /** He went back to it after it closed. */ his?: boolean }>({})
   useEffect(() => {
@@ -49,7 +59,7 @@ function Asks({ goal, agent, route }: { goal: Goal; agent?: Thread; route: Route
   if (!request) return null
   if (request.id !== at.id || agent?.id !== at.agent) setAt({ id: request.id, agent: agent?.id, his: at.his && request === was, late: at.late || Boolean(at.id && !stays) })
   const thread = goal.team.find((t) => t.id === request.thread), name = agentOf(work, request.agent)?.name ?? "Someone"
-  const says = (request.closed ? name : name + " needs you") + (thread && thread !== goal.lead && !oneEach(goal) ? " · " + thread.title : "")
+  const says = (request.closed ? name : name + " needs you") + (thread && thread !== goal.lead && thread !== agent && !oneEach(goal) ? " · " + thread.title : "")
   const next = asks[(asks.indexOf(request) + 1) % asks.length]
   return (
     <section data-clear aria-label="Needs you" className="mb-2 min-h-0 overflow-y-auto rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
@@ -64,10 +74,9 @@ function Asks({ goal, agent, route }: { goal: Goal; agent?: Thread; route: Route
 }
 
 /** The one box beside a goal, for whoever hears it. */
-function Say({ goal, agent }: { goal: Goal; agent?: Thread }) {
+function Say({ goal, tell, alone: only, stop }: { goal: Goal; tell: ReturnType<typeof useTell>; /** Nothing but the lead is at work, so Stop is in its box. */ alone: boolean; stop: () => void }) {
   const work = useWork()
   const run = useRun()
-  const tell = useTell(goal)
   const [picking, setPicking] = useState(false)
   const { plan, lead } = goal
   const place = boxOf(goal)
@@ -88,7 +97,7 @@ function Say({ goal, agent }: { goal: Goal; agent?: Thread }) {
     return <Box place={place} label="Change the plan" placeholder={writing ? "Remy is writing the plan" : plan.state === "failed" ? "Say it another way" : "Ask for a different plan"} disabled={writing || work.offline} send={(text) => run({ type: "plan.draft", plan: plan.id, text, was: plan.pieces.map(draftOf) })} />
   }
   const to = <To goal={goal} tell={tell} open={picking} setOpen={setPicking} />
-  if (tell.to === "lead" && lead) return <Ask place={place} thread={lead.id} silent={Boolean(agent && agent !== lead)} extra={() => to} placeholder={(live(lead.state) ? "Message " : "Reply to ") + (agentOf(work, lead.agent)?.name ?? "Remy")} />
+  if (tell.to === "lead" && lead) return <Ask place={place} thread={lead.id} extra={() => to} bar={<Where thread={lead} tokens={alone(goal)} />} running={live(lead.state)} stopping={!work.offline && lead.stopping} onStop={only ? stop : undefined} placeholder={(live(lead.state) ? "Message " : "Reply to ") + (agentOf(work, lead.agent)?.name ?? "Remy")} />
   const none = !tell.can || (!tell.count && !tell.again)
   const empty = plan && !tell.able.length && !tell.beside.length ? "No one is at work here now" : "Pick who gets it"
   return (
@@ -112,42 +121,46 @@ function Close({ goal, route }: { goal: Goal; route: Route }) {
 }
 
 /** One goal: how far it is, what was said about it, and the box to steer it. */
-export function Talk({ goal, agent, route }: { goal: Goal; agent?: Thread; route: Route }) {
+export function Talk({ goal, beside, route }: { goal: Goal; beside: Beside; route: Route }) {
   const work = useWork()
   const { source } = useStore()
   const stop = useStopThread()
   const today = useToday()
+  const tell = useTell(goal)
   const { plan, lead, team } = goal
   const said = useEntries(lead?.id)
   const first: Entry = { kind: "you", id: "goal", at: plan?.at ?? goal.at, text: plan?.goal ?? goal.title }
-  const lines = conversation(lead ? said ?? [] : [first], goal, work.told)
+  const lines = conversation(lead ? spoken(said ?? [], lead.held) : [first], goal, work.told)
   const done = plan?.pieces.filter((p) => p.state === "done").length ?? 0, all = plan?.pieces.length ?? 0
   const started = plan?.state === "started" || plan?.state === "done"
   const drafting = plan?.state === "drafting"
   const on = drafting ? (lead && live(lead.state) ? [lead] : []) : team.filter((t) => live(t.state))
   /** Stopping one stops what it started, so each is asked once. */
   const top = on.filter((t) => !on.some((p) => p.id === t.parent))
+  const solo = !plan && tell.to === "lead" && on.length === 1 && on[0] === lead
   const earlier = lead && source.earlier?.(lead.id)
-  /** What the one he talks to is doing, where the list beside this doesn't say. */
-  const doing = lead && !plan && !workers(goal).includes(lead) && (lead.state === "running" || lead.state === "queued") ? (lead.stopping ? "Stopping" : lead.step ?? (lead.state === "queued" ? "Waiting to start" : "Thinking")) : undefined
+  const waits = lead && !plan && lead.state !== "running" && lead.state !== "queued" ? team.filter((t) => t.parent === lead.id && live(t.state)).length : 0
+  /** What the one he talks to is doing. */
+  const doing = waits ? `Waiting for ${waits} ${waits === 1 ? "helper" : "helpers"}` : lead && !plan && (lead.state === "running" || lead.state === "queued") ? (lead.stopping ? "Stopping" : lead.step ?? (lead.state === "queued" ? "Waiting to start" : "Thinking")) : undefined
   return (
     <section aria-label={goal.title} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header className="shrink-0 px-4">
+      <header className="shrink-0 pr-3 pl-4">
         <div className="flex h-9 items-center gap-2">
           <h1 className="min-w-0 flex-1 truncate text-lead font-semibold" title={goal.title}>{goal.title}</h1>
           {started && <span role="status" className="shrink-0 text-small text-foreground/75 tabular">{done} of {all} done</span>}
-          {on.length > 0 ? <Stop count={on.length} stopping={!work.offline && top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
+          {on.length > 0 ? !solo && <Stop count={on.length} stopping={!work.offline && top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
           {plan ? work.deletes && <PlanMenu plan={plan} route={route} /> : lead && <ThreadMenu noun="Goal" thread={lead} route={route} />}
+          {!drafted(goal) && <PaneButton beside={beside} thread={alone(goal) ? lead : undefined} />}
         </div>
         {started && <div aria-hidden className="mt-0.5 h-1 overflow-hidden rounded-full bg-foreground/15"><div className="h-full rounded-full bg-blue transition-[width] duration-500 ease-out" style={{ width: (100 * done) / all + "%" }} /></div>}
       </header>
-      <div className="max-h-1/2 shrink-0 overflow-y-auto px-4 empty:hidden"><LiveCalls view="thread" /></div>
-      <Follow label="Conversation" stamp={lines.length + (lines.at(-1)?.id ?? "") + (goal.asks[0]?.id ?? "") + (doing ?? "") + JSON.stringify(said?.at(-1) ?? "").length} earlier={earlier} className="px-4 pt-3 pb-3">
-        <div className="space-y-2.5">
+      <div className="mx-auto max-h-1/2 w-full max-w-[760px] shrink-0 overflow-y-auto px-4 empty:hidden"><LiveCalls view="thread" /></div>
+      <Follow label="Conversation" stamp={lines.length + (lines.at(-1)?.id ?? "") + (goal.asks[0]?.id ?? "") + (doing ?? "") + JSON.stringify(said?.at(-1) ?? "").length} earlier={earlier}>
+        <div className="mx-auto w-full max-w-[760px] space-y-2.5 px-4 pt-3 pb-3">
           {lead && !said ? <><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></> : lines.map((line, i) => (
             <div key={line.id} className="space-y-2.5">
               {i > 0 && <Moment before={lines[i - 1].at} at={line.at} today={today} />}
-              {line.kind === "event" ? <Event said={line} goal={goal} route={route} /> : line.kind === "told" ? <ToldLine told={line.told} route={route} /> : <Words entry={line.entry} />}
+              {line.kind === "event" ? <Event said={line} goal={goal} route={route} /> : line.kind === "told" ? <ToldLine told={line.told} route={route} /> : <Kept entry={line.entry} place={boxOf(goal)}><Words entry={line.entry} open={alone(goal)} /></Kept>}
             </div>
           ))}
           {doing && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={doing}>{doing}</span></p>}
@@ -156,9 +169,10 @@ export function Talk({ goal, agent, route }: { goal: Goal; agent?: Thread; route
           {plan?.state === "ready" && <p className="text-body">Here is the plan. Change what you like, then start it.</p>}
         </div>
       </Follow>
-      <div className="flex max-h-[70%] shrink-0 flex-col px-4 pb-4">
-        <Asks goal={goal} agent={agent} route={route} />
-        <div className="shrink-0"><Say goal={goal} agent={agent} /></div>
+      <div className="mx-auto flex max-h-[70%] w-full max-w-[760px] shrink-0 flex-col px-4 pb-4">
+        <Asks goal={goal} route={route} />
+        {lead && !plan && <Held thread={lead} entries={said} place={boxOf(goal)} />}
+        <div className="shrink-0"><Say goal={goal} tell={tell} alone={solo} stop={() => lead && void stop(lead.id)} /></div>
       </div>
     </section>
   )

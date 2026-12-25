@@ -1,4 +1,4 @@
-import type { CoreChange, CoreEvent, CoreKind, CoreObjects } from "../../../../../brain/src/core-contract"
+import type { CoreChange, CoreEvent, CoreKind, CoreObjects, CoreQuery } from "../../../../../brain/src/core-contract"
 
 type Held = { revision: number; object?: CoreObjects[CoreKind] }
 /** One conversation's or issue's events, without gaps from the first one held. */
@@ -28,6 +28,24 @@ export class Copy {
       const now = kind.get(id)
       if (!now || revision > now.revision) kind.set(id, { revision, object })
     }
+  }
+
+  /** Fills in every thread under this one, however old, with whose work each was on last. */
+  async helpers(thread: string, get: (query: CoreQuery) => Promise<{ changes?: CoreChange[]; cursor?: string }>) {
+    const all = [thread]
+    for (const parent of all) {
+      let cursor: string | undefined
+      do {
+        const reply = await get({ op: "list", kind: "thread", parent, limit: 200, cursor })
+        this.apply(reply.changes)
+        cursor = reply.cursor
+      } while (cursor)
+      all.push(...this.all("thread").filter((t) => t.parent === parent && !all.includes(t.id)).map((t) => t.id))
+    }
+    const known = new Set(this.all("run").map((run) => run.thread))
+    // Its last run says whether he went on with it himself. One that merges doesn't, so there are a few.
+    const runs = await Promise.all(all.slice(1).filter((id) => !known.has(id)).map((id) => get({ op: "list", kind: "run", thread: id, limit: 10 })))
+    runs.forEach(({ changes }) => this.apply(changes))
   }
 
   /** Keeps what arrives for a log from here until `begin` or `leave`. */

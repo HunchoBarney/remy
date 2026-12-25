@@ -13,8 +13,11 @@ import { threadPlace, type Place, type Route } from "./route"
 import { useStopThread } from "./stop"
 import { takenBack } from "./undo"
 
+/** A chat, then what its agents started for it, not what he went on with himself. */
+const withOwn = (threads: Thread[], id: string): string[] => [id, ...threads.filter((t) => t.parent === id && !t.detached).flatMap((t) => withOwn(threads, t.id))]
+
 /** The rarer things to do with a chat or a project, always in view. */
-function Menu({ noun, working, asks, onRename, onDelete }: { noun: string; working: boolean; asks: boolean; onRename: () => void; onDelete?: () => void }) {
+function Menu({ noun, working, asks, pinned, onPin, onRename, onArchive, onDelete }: { noun: string; working: boolean; asks: boolean; pinned?: boolean; onPin?: () => void; onRename: () => void; onArchive?: () => void; onDelete?: () => void }) {
   const { offline } = useWork()
   const picked = useRef<() => void>(undefined)
   return (
@@ -23,6 +26,8 @@ function Menu({ noun, working, asks, onRename, onDelete }: { noun: string; worki
       {/* What he picks opens once the menu has handed focus back, or that would take the first letters he types. */}
       <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={() => { picked.current?.(); picked.current = undefined }}>
         <DropdownMenuItem disabled={offline} onSelect={() => { picked.current = onRename }}>Rename</DropdownMenuItem>
+        {onPin && <DropdownMenuItem disabled={offline} onSelect={onPin}>{pinned ? "Unpin" : "Pin"}</DropdownMenuItem>}
+        {onArchive && <DropdownMenuItem disabled={offline || working} onSelect={() => { picked.current = onArchive }}>Archive</DropdownMenuItem>}
         {onDelete && <DropdownMenuItem variant="destructive" disabled={offline} onSelect={() => { picked.current = onDelete }}>{working ? "Stop and delete…" : asks ? "Delete…" : "Delete"}</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -99,7 +104,7 @@ function useEnd(name: string) {
 }
 
 /** Renames and deletes a chat or a goal. `its` finds its chats, `also` is what goes with it, `loses` is what others lose by it, and `up` is where he is once it went. */
-function Kept({ noun, name, its, also, loses, up, open: opened, route, rename, remove }: { noun: "Chat" | "Goal"; name: string; its: (work: Work) => Thread[]; also?: string; loses?: string; up: (at: Place) => Place; /** Whether he is looking at it, or at something that goes with it. */ open: (at: Place) => boolean; route: Route; rename: (title: string, was: string) => Promise<unknown>; remove: (undone: Promise<boolean>) => Promise<unknown> }) {
+function Kept({ noun, name, its, also, loses, up, open: opened, route, rename, remove, lead, archives }: { /** The chat a goal is pinned by. */ lead?: Thread; /** Whether it can be put away: a goal with a plan can't. */ archives?: boolean; noun: "Chat" | "Goal"; name: string; its: (work: Work) => Thread[]; also?: string; loses?: string; up: (at: Place) => Place; /** Whether he is looking at it, or at something that goes with it. */ open: (at: Place) => boolean; route: Route; rename: (title: string, was: string) => Promise<unknown>; remove: (undone: Promise<boolean>) => Promise<unknown> }) {
   const work = useWork()
   const store = useStore()
   const end = useEnd(name)
@@ -116,6 +121,16 @@ function Kept({ noun, name, its, also, loses, up, open: opened, route, rename, r
     loses,
     working && "What isn’t finished is lost.",
   ].filter(Boolean).join(" ")
+  const run = useRun()
+  const pin = lead && (() => void run({ type: "thread.set", thread: lead.id, pinned: !lead.pinned }))
+  const archive = async () => {
+    // Old helpers may not be here yet, and would be left behind as goals of their own.
+    try { await store.source.helpers?.(lead!.id) } catch { return void toast.error(`“${name}” wasn’t archived. Try again.`) }
+    const at = route.read(), here = opened(at), threads = withOwn(store.read().threads, lead!.id)
+    if (here) route.go(up(at))
+    if (!await run({ type: "thread.archive", threads, away: true })) { if (here) route.go(at); return }
+    toast(<span className="line-clamp-2 wrap-anywhere">Archived “{name}”</span>, { action: { label: "Undo", onClick: () => void run({ type: "thread.archive", threads, away: false }) } })
+  }
   const go = async () => {
     // Stopping takes a while, and he may have gone on to something else.
     const at = route.read(), here = opened(at)
@@ -128,7 +143,7 @@ function Kept({ noun, name, its, also, loses, up, open: opened, route, rename, r
     if ([...plans, ...threads].some(({ id }) => id === at.id)) route.go(at)
   }
   return <>
-    <Menu noun={noun} working={working} asks={asks} onRename={() => setOpen("rename")} onDelete={work.deletes ? () => (asks ? setOpen("delete") : void go()) : undefined} />
+    <Menu noun={noun} working={working} asks={asks} pinned={lead?.pinned} onPin={pin} onArchive={lead && archives ? () => void archive() : undefined} onRename={() => setOpen("rename")} onDelete={work.deletes ? () => (asks ? setOpen("delete") : void go()) : undefined} />
     {open === "rename" && <Rename noun={noun.toLowerCase()} name={name} max={200} close={close} save={rename} />}
     {open === "delete" && <Ask title={working ? `Stop “${name}” and delete it?` : `Delete “${name}”?`} text={lost} action={working ? "Stop and delete" : "Delete"} close={close} onYes={() => void end(its).then((stopped) => { if (stopped) void go() })} />}
   </>
@@ -144,7 +159,7 @@ export function ThreadMenu({ thread, noun = "Chat", up, route }: { thread: Threa
   const done = plan?.pieces.find((piece) => piece.thread === thread.id && piece.state === "done")
   const awaited = done && plan!.pieces.some((piece) => piece.after.includes(done.id) && (piece.state === "waiting" || piece.state === "blocked"))
   const parent = work.threads.find((t) => t.id === thread.parent)
-  return <Kept noun={noun} name={thread.title} its={its} also={goes.length > 1 ? "the chats it started" : undefined} loses={awaited ? "The tasks waiting for it won’t be told what it did." : undefined} route={route}
+  return <Kept noun={noun} lead={noun === "Goal" ? thread : undefined} archives name={thread.title} its={its} also={goes.length > 1 ? "the chats it started" : undefined} loses={awaited ? "The tasks waiting for it won’t be told what it did." : undefined} route={route}
     up={({ area }) => up ?? (parent ? threadPlace(parent) : area === "bots" ? { area, id: thread.agent } : { area })} open={(at) => goes.some((t) => t.id === at.id)}
     rename={(title, was) => run({ type: "thread.rename", thread: thread.id, title, was })} remove={(undone) => run({ type: "thread.delete", thread: thread.id, undone })} />
 }
@@ -155,7 +170,7 @@ export function PlanMenu({ plan, route }: { plan: Plan; route: Route }) {
   const run = useRun()
   const its = (work: Work) => withPlan(work.threads, work.plans?.find((p) => p.id === plan.id) ?? plan)
   const goes = its(work)
-  return <Kept noun="Goal" name={plan.title} its={its} also={goes.some((t) => t.id !== plan.thread) ? "its agents’ chats" : undefined} route={route}
+  return <Kept noun="Goal" lead={work.threads.find((t) => t.id === plan.thread)} name={plan.title} its={its} also={goes.some((t) => t.id !== plan.thread) ? "its agents’ chats" : undefined} route={route}
     up={() => ({ area: "code" })} open={(at) => at.id === plan.id || goes.some((t) => t.id === at.id)}
     rename={(title, was) => run({ type: "plan.rename", plan: plan.id, title, was })} remove={(undone) => run({ type: "plan.delete", plan: plan.id, everything: true, undone })} />
 }

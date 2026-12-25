@@ -154,11 +154,12 @@ test("Create makes a project, messages one helper and stops the group without st
   runner.report(child.run, { type: "usage", usage: { input: 60, output: 10, session: "other" } })
   await main.getByText("260 tokens", { exact: true }).waitFor()
   await main.getByRole("complementary").getByRole("button", { name: /Read the checklist/ }).click()
-  const beside = main.getByRole("complementary").getByRole("textbox", { name: "Reply" })
+  const beside = main.getByRole("region", { name: "Read the checklist" }).getByRole("textbox", { name: "Reply" })
   await beside.fill("Compare it with last week")
   await beside.press("Enter")
   await until("the helper never got it", async () => (await thread(child.thread)).said.includes("me: Compare it with last week"))
   assert.ok(!(await thread(lead.thread)).said.includes("me: Compare it with last week"))
+  await button("All agents").click()
   await button("Stop all").click()
   await main.getByRole("group", { name: "Stop all 2?" }).getByRole("button", { name: "Stop" }).click()
   const stopping = async (run) => (await get({ op: "read", kind: "run", id: run })).changes.find(({ object }) => object.id === run).object.stopping

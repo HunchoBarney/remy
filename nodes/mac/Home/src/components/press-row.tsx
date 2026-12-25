@@ -17,7 +17,7 @@ export function PressRow({ onPress, detail, morph = detail && morphId(detail), l
   return (
     <div
       data-press-row=""
-      {...(separate || !opens ? {} : { "data-morph": morph, role: "button", tabIndex: 0, "aria-label": label, onClick: press, onKeyDown: key })}
+      {...(separate || !opens ? {} : { "data-morph": morph, role: "button", tabIndex: 0, "aria-label": label || undefined, onClick: press, onKeyDown: key })}
       style={{ borderRadius: 10, ...style }}
       inert={!present}
       onClickCapture={present ? undefined : (event) => event.stopPropagation()}

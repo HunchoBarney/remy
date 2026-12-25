@@ -1,22 +1,17 @@
-import { Fragment, memo, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react"
-import { ArrowLeft, ChevronRight } from "lucide-react"
+import { Fragment, memo, useCallback, useState, type ReactElement, type ReactNode } from "react"
+import { ChevronRight } from "lucide-react"
 import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
-import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
-import { checksState, live, type IssueState, type PlanPiece, type Thread } from "@/work/model"
-import { useEntries, useRun, useStore, useWork } from "@/work/store"
-import { Ask } from "../../ask"
-import { agentOf, Since } from "../../bits"
-import { ThreadMenu } from "../../manage"
+import { checksState, live, type IssueState, type PlanPiece, type Pull, type Thread } from "@/work/model"
+import { useRun, useStore, useWork } from "@/work/store"
+import { agentOf, BotFace, Since } from "../../bits"
 import { CheckMark, hasPane, PaneBody, panes, PullIcon, pullState } from "../../pane"
 import { issuePlace, type Route } from "../../route"
-import { useStopThread } from "../../stop"
-import { GoOn, names, paneOf } from "../../thread"
-import { NextStep, useHere } from "../here"
+import { useHere } from "../here"
 import { PlanDraft } from "../plan"
-import { Follow, Heading, Mark, plain, quiet, Row, Stop, Tabs, TaskMark, Words } from "./bits"
-import { agentPlace, agentRows, alone, goalPlace, goalsOf, NOTE, short, spentOn, started, workers, type AgentRow, type Goal, type Tab } from "./goals"
+import { Heading, Mark, Now, plain, Row, Tabs, TaskMark } from "./bits"
+import { agentPlace, agentRows, goalsOf, NOTE, short, spentOn, started, workers, type AgentRow, type Goal, type Tab } from "./goals"
 
 const Empty = ({ children }: { children: string }) => <p className="px-4 py-3 text-body text-muted-foreground">{children}</p>
 
@@ -37,15 +32,38 @@ function Groups<T>({ groups, id, children }: { groups: { label: string; items: T
   )
 }
 
-const AgentLine = memo(function AgentLine({ order, id, thread, name, look, group, says, since, wide, open }: { order: string; id: string; thread?: string; name: string; look: AgentRow["look"]; group: AgentRow["group"]; says: string; since?: number; wide: number; open: (thread?: string) => void }) {
-  return <Line order={order} id={id}><Row mark={<Mark state={look} />} name={name} wide={wide} dim={group === "rests"} asks={group === "asks"} says={says} since={since} onClick={thread || look === "failed" ? () => open(thread) : undefined} /></Line>
+type LineProps = Omit<AgentRow, "thread" | "group"> & { order: string; thread?: string; added?: number; removed?: number; pull?: Pull; open: (thread?: string) => void }
+/** Who it is and what it is for, then what it is doing and what it made. */
+const AgentLine = memo(function AgentLine({ order, id, thread, name, task, bot, look, says, since, depth, added, removed, pull, open }: LineProps) {
+  const act = thread || look === "failed" ? () => open(thread) : undefined
+  const second = Boolean(bot || says || pull || added !== undefined)
+  return (
+    <Line order={order} id={id}>
+      <button onClick={act} disabled={!act} style={{ paddingLeft: 12 + Math.min(depth, 3) * 18 }} className="flex w-full items-start gap-2.5 rounded-lg py-1.5 pr-3 text-left text-body outline-none transition-colors enabled:hover:bg-foreground/[0.055] focus-visible:ring-2 focus-visible:ring-ring/60">
+        <span className="flex h-5 shrink-0 items-center"><Mark state={look} /></span>
+        <span className="min-w-0 flex-1">
+          <span className="flex h-5 items-center gap-2">
+            <span className={cn("min-w-0 truncate", task ? "max-w-1/2 shrink-0" : "flex-1", look === "rests" ? "text-foreground/70" : "font-medium")} title={name}>{name}</span>
+            {task && <span className="min-w-0 flex-1 truncate text-foreground/65" title={task}>{task}</span>}
+            {since !== undefined && <span className="goal-time shrink-0"><Since from={since} /></span>}
+          </span>
+          {second && <span className="flex h-[18px] items-center gap-1.5 text-small text-foreground/60">
+            {bot && <span className="flex shrink-0 items-center gap-1"><BotFace agent={bot} size={13} />{bot.name}</span>}
+            {bot && says && <span>·</span>}
+            <Now className={look === "asks" ? "text-foreground" : undefined}>{says}</Now>
+            {added !== undefined && <span className="shrink-0 tabular"><span className="text-event-green">+{added}</span> <span className="text-event-red">−{removed ?? 0}</span></span>}
+            {pull && <span className="flex shrink-0 items-center gap-0.5 tabular"><PullIcon pull={pull} className="size-3" />{pull.number}</span>}
+          </span>}
+        </span>
+      </button>
+    </Line>
+  )
 })
 function Agents({ rows, open }: { rows: AgentRow[]; open: (thread?: string) => void }) {
   const of = (group: AgentRow["group"]) => rows.filter((r) => r.group === group)
-  const wide = Math.min(12, Math.max(...rows.map((r) => r.name.length)))
   return (
     <Groups id={(r: AgentRow) => r.id} groups={[{ label: "Waiting on you", items: of("asks") }, { label: "Working", items: of("works") }, { label: "Idle", items: of("rests") }]}>
-      {({ id, thread, name, look, group, says, since }, order) => <AgentLine thread={thread?.id} {...{ order, id, name, look, group, says, since, wide, open }} />}
+      {({ thread, group: _, ...row }, order) => <AgentLine {...row} {...{ order, open }} thread={thread?.id} added={thread?.added} removed={thread?.removed} pull={thread?.pull} />}
     </Groups>
   )
 }
@@ -117,58 +135,25 @@ function Changes({ goal, route }: { goal: Goal; route: Route }) {
   return <div className="goal-lines px-2 pt-1 pb-2">{list.map((t) => <Change key={t.id} thread={t} open={open === t.id} toggle={() => setOpen(open === t.id ? undefined : t.id)} goal={goal} route={route} />)}</div>
 }
 
-/** What one agent is doing, where the list was: its live work, and what it made. */
-function Agent({ goal, thread, name, tab: asked, route }: { goal: Goal; thread: Thread; name: string; tab: Tab; route: Route }) {
+/** What one agent has to show, beside its conversation: where it works, its helpers, and what it made. */
+function Agent({ goal, thread, tab: asked, route }: { goal: Goal; thread: Thread; tab: Tab; route: Route }) {
   const work = useWork()
-  const { source } = useStore()
-  const stop = useStopThread()
-  const entries = useEntries(thread.id)
   const here = useHere(thread)
-  const solo = alone(goal), leads = thread === goal.lead
-  const on = live(thread.state), asks = thread.state === "needs_you", busy = thread.state === "running" || thread.state === "queued"
-  const tab = asked === "live" || hasPane(thread, here, asked) ? asked : "changes"
-  const show = (next: Tab) => route.go(agentPlace(goal, thread, next))
-  const { tokens, more } = spentOn([thread])
+  const mine = started(goal, thread.id), solo = thread === goal.lead ? [] : mine
+  const rows = agentRows(work, goal).filter((r) => solo.some((t) => t.id === r.thread?.id))
+  const tab = asked !== "live" && hasPane(thread, here, asked) ? asked : asked === "live" && rows.length ? "live" : "changes"
   const issue = work.issues.find((i) => i.id === thread.issue), from = work.threads.find((t) => t.id === thread.parent && !goal.team.includes(t))
   const link = "min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
   const facts: ReactNode[] = [
     from && <button className={link} title={"Started from " + from.title} onClick={() => route.open(from)}>{from.title}</button>,
     issue && <button className={link} title={issue.title} onClick={() => route.go(issuePlace(issue))}>{issue.key || issue.title}</button>,
-    thread.runner && <span className="shrink-0">{thread.runner}</span>, thread.branch && <span className="min-w-0 truncate" title={thread.branch}>{thread.branch}</span>,
-    tokens > 0 && <span className="shrink-0" title={NOTE}>{short(tokens)}{more && "+"} tokens</span>,
   ].filter(Boolean)
-  // Its own words are beside this when it is the one he talks to.
-  const said = entries?.filter((e) => e.kind !== "request" && e.kind !== "team" && (!leads || e.kind === "steps"))
-  const helpers = busy ? 0 : goal.team.filter((t) => t.parent === thread.id && live(t.state)).length
-  const under = started(goal, thread.id).filter((t) => live(t.state)).length
-  // Why it failed or stopped is said once, in the conversation.
-  const now = thread.stopping ? "Stopping" : asks ? "Waiting for your answer" : thread.state === "failed" || (thread.state === "stopped" && !helpers) ? undefined : thread.step ?? (thread.state === "queued" ? "Waiting to start" : busy ? "Thinking" : helpers ? `Waiting for ${helpers} ${helpers === 1 ? "helper" : "helpers"}` : undefined)
+  const open = (id?: string) => { const one = goal.team.find((t) => t.id === id); if (one) route.go(agentPlace(goal, one)) }
   return (
     <>
-      <header className={cn("flex h-9 shrink-0 items-center gap-2 pr-3", solo ? "pl-4" : "pl-2")}>
-        {!solo && <button aria-label="All agents" title="All agents" onClick={() => route.go(goalPlace(goal))} className={cn(quiet, "w-7 shrink-0 justify-center px-0")}><ArrowLeft className="size-4" /></button>}
-        <Mark state={asks ? "asks" : on || helpers ? "works" : thread.state === "failed" ? "failed" : "rests"} />
-        <h2 className="max-w-1/2 shrink-0 truncate text-body font-semibold" title={name}>{name}</h2>
-        <span className="min-w-0 flex-1 truncate text-body text-foreground/70" title={thread.title}>{name !== thread.title && !solo && thread.title}</span>
-        <span className="goal-time"><Since from={(on && thread.started_at) || thread.at} /></span>
-        {(on || under > 0) && !solo && <Stop count={under + Number(on)} all={false} ask={under ? `Stop ${on ? "it and " : ""}its ${under === 1 ? "helper" : under + " helpers"}?` : undefined} stopping={!work.offline && thread.stopping} stop={() => stop(thread.id)} />}
-        {!leads && <ThreadMenu thread={thread} up={goalPlace(goal)} route={route} />}
-      </header>
-      <div className="shrink-0 px-2"><Tabs label={name} on={tab} pick={show} tabs={[{ tab: "live" as Tab, label: "Work" }, ...panes.filter((p) => hasPane(thread, here, p.pane)).map((p) => ({ tab: p.pane as Tab, label: p.label }))]} /></div>
-      {tab === "live" ? (
-        <Follow label={name + "’s work"} stamp={(entries?.length ?? 0) + (entries?.at(-1)?.id ?? "") + (now ?? "") + JSON.stringify(entries?.at(-1) ?? "").length} earlier={leads ? undefined : source.earlier?.(thread.id)} className="px-4 py-3">
-          <div className="space-y-2">
-            {facts.length > 0 && <p className="flex min-w-0 gap-1.5 pb-1 text-small text-foreground/60 tabular">{facts.map((fact, i) => <span key={i} className="contents">{i > 0 && <span>·</span>}{fact}</span>)}</p>}
-            {!said ? <Skeleton className="h-14" /> : said.map((e) => <Words key={e.id} entry={e} open />)}
-            {now ? <p role="status" className="flex items-center gap-2 text-body"><Mark state={asks ? "asks" : on || helpers ? "works" : "rests"} /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
-            {said && !leads && <GoOn thread={thread} />}
-          </div>
-        </Follow>
-      ) : <div role="tabpanel" className="min-h-0 flex-1 overflow-auto px-4 py-3 text-body"><PaneBody thread={thread} here={here} pane={tab} asked /></div>}
-      {(here || !leads) && <div className="shrink-0 px-4 pb-4">
-        {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={tab === "live" ? undefined : names[tab]} show={(next) => show(tab === paneOf[next] ? "live" : paneOf[next])} />}
-        {!leads && <Ask key={thread.id} place={"thread:" + thread.id} thread={thread.id} placeholder={(on ? "Message " : "Reply to ") + (agentOf(work, thread.agent)?.name ?? "Remy")} />}
-      </div>}
+      <div className="flex h-9 shrink-0 items-center pr-3 pl-2"><Tabs label="Details" on={tab} pick={(next) => route.go(agentPlace(goal, thread, next))} tabs={[...(rows.length ? [{ tab: "live" as Tab, label: "Helpers", count: rows.length }] : []), ...panes.filter((p) => hasPane(thread, here, p.pane)).map((p) => ({ tab: p.pane as Tab, label: p.label }))]} /></div>
+      {facts.length > 0 && <p className="flex min-w-0 shrink-0 gap-1.5 px-4 pt-1 text-small text-foreground/60 tabular">{facts.map((fact, i) => <span key={i} className="contents">{i > 0 && <span>·</span>}{fact}</span>)}</p>}
+      <div role="tabpanel" className={cn("min-h-0 flex-1 overflow-auto text-body", tab !== "live" && "px-4 py-3")}>{tab === "live" ? <Agents rows={rows} open={open} /> : <PaneBody thread={thread} here={here} pane={tab} asked />}</div>
     </>
   )
 }
@@ -189,22 +174,10 @@ export function Work({ goal, agent, tab: pane = "live", route }: { goal: Goal; a
     if (now && one) route.go(agentPlace(now, one))
   }, [id, route, store])
   const side = "flex min-h-0 min-w-0 flex-1 flex-col"
-  const box = useRef<HTMLElement>(null)
-  /** The line he pressed, which has the keyboard again when he comes back to the list. */
-  const pressed = useRef<string>(undefined)
-  const opened = agent?.id
-  useEffect(() => {
-    if (!pressed.current || document.activeElement !== document.body) return
-    box.current?.querySelector<HTMLElement>(opened ? "[aria-label='All agents']" : `[data-row="${CSS.escape(pressed.current)}"] button`)?.focus()
-    if (!opened) pressed.current = undefined
-  }, [opened])
-  if (agent) {
-    const name = agentOf(work, agent.agent)?.name ?? "Someone"
-    return <aside ref={box} aria-label={name} className={side}><Agent key={agent.id} goal={goal} thread={agent} name={name} tab={pane} route={route} /></aside>
-  }
+  if (agent) return <aside aria-label={agentOf(work, agent.agent)?.name ?? "Someone"} className={side}><Agent key={agent.id} goal={goal} thread={agent} tab={pane} route={route} /></aside>
   if (draft) return <aside data-clear aria-label="Plan" className={side}><PlanDraft plan={goal.plan!} removed={() => route.go({ area: "code" })} /></aside>
   return (
-    <aside ref={box} aria-label="Team" className={side} onClickCapture={(e) => { pressed.current = (e.target as Element).closest<HTMLElement>("[data-row]")?.dataset.row }}>
+    <aside aria-label="Team" className={side}>
       <header className="flex h-9 shrink-0 items-center gap-2 pr-5 pl-2">
         <Tabs label="Team" on={tab} pick={setTab} tabs={[{ tab: "agents", label: "Agents", count: rows.length }, { tab: "tasks", label: "Tasks", held: goal.plan?.pieces.some((p) => p.state === "blocked" && !live(goal.team.find((t) => t.id === p.thread)?.state)), count: goal.plan?.pieces.length ?? workers(goal).length }, { tab: "changes", label: "Changes", count: changed(goal).length }]} />
         <p className="ml-auto flex shrink-0 items-center gap-1.5 text-small whitespace-nowrap text-foreground/65 tabular [&_*]:text-inherit">{tokens > 0 && <span title={NOTE}>{short(tokens)}{more && "+"} tokens</span>}{goal.since && <>{tokens > 0 && <span>·</span>}<Since from={goal.since} /></>}</p>

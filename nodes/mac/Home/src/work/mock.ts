@@ -1,7 +1,7 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, contactDraft, refusal } from "./from-core"
-import { editRepo, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
+import { chosenFor, editRepo, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -322,6 +322,25 @@ export class MockWork implements WorkSource {
       agents: agents.map((a) => (its(a) ? { ...a, project: undefined, paused: true } : a)),
     })
   }
+  private hold(t: Thread, text: string): Answer {
+    const run = this.id("run")
+    this.add(t.id, { kind: "you", text, run })
+    this.thread(t.id, { held: [...(t.held ?? []), { run, text: text.replace(/\s+/g, " ").trim().slice(0, 80) }] })
+    return {}
+  }
+  private arrange(command: Extract<Command, { type: "thread.unsay" | "thread.set" | "thread.archive" }>): Answer {
+    const { threads, archived = [] } = this.work
+    if (command.type === "thread.set") this.thread(command.thread, chosenFor(command))
+    else if (command.type === "thread.unsay") {
+      this.log.set(command.thread, (this.log.get(command.thread) ?? []).map((e) => (e.kind === "you" && e.run === command.run ? { ...e, unsent: true } : e)))
+      this.thread(command.thread, { held: threads.find((t) => t.id === command.thread)?.held?.filter(({ run }) => run !== command.run) })
+    } else {
+      const moves = (t: Thread) => command.threads.includes(t.id)
+      this.set(command.away ? { threads: threads.filter((t) => !moves(t)), archived: [...threads.filter(moves), ...archived] } : { threads: [...archived.filter(moves), ...threads], archived: archived.filter((t) => !moves(t)) })
+    }
+    return {}
+  }
+
 
   run = async (command: Command): Promise<Answer> => {
     await this.wait()
@@ -343,7 +362,7 @@ export class MockWork implements WorkSource {
         const title = line.charAt(0).toUpperCase() + line.slice(1)
         this.log.set(id, [{ id: this.id("e"), at: now, kind: "you", text: command.text }])
         this.set({
-          threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, spent: { tokens: 0, runs: 1, reported: 0 }, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: runner?.name, runner_id: runner?.id }) }, ...this.work.threads],
+          threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, spent: { tokens: 0, runs: 1, reported: 0 }, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(command.effort && { effort: command.effort }), ...(command.looks && { looks: true as const }), ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: runner?.name, runner_id: runner?.id }) }, ...this.work.threads],
           issues: issue ? this.work.issues.map((i) => (i.id === issue.id ? { ...i, state: "doing", assignee: agent.id, threads: [id, ...i.threads] } : i)) : this.work.issues,
         })
         if (command.about) this.help(id, command.about, command.text)
@@ -351,11 +370,12 @@ export class MockWork implements WorkSource {
         return { id }
       }
       case "thread.rename": this.thread(command.thread, { title: command.title }); return {}
+      case "thread.unsay": case "thread.set": case "thread.archive": return this.arrange(command)
       case "thread.delete": if (!await command.undone) this.dropThreads(withHelpers(this.work.threads, command.thread)); return {}
       case "thread.say": {
-        this.add(command.thread, { kind: "you", text: command.text })
-        const t = this.work.threads.find((x) => x.id === command.thread)!
-        const was = t.state
+        const t = this.work.threads.find((x) => x.id === command.thread)!, was = t.state
+        if (command.held && live(was)) return this.hold(t, command.text)
+        this.add(t.id, { kind: "you", text: command.text })
         this.thread(t.id, { state: "running", step: "Reading that", started_at: t.started_at ?? now })
         this.later(1600, () => {
           if (this.work.threads.find((x) => x.id === t.id)?.state !== "running") return

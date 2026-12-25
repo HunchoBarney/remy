@@ -47,6 +47,7 @@ export interface Pull {
 }
 /** The input and output `tokens` its runs reported, of the `runs` that started and the ones of those that `reported`. */
 export interface Spent { tokens: number; runs: number; reported: number }
+export type Effort = "low" | "medium" | "high"
 export interface Thread {
   id: string
   title: string
@@ -84,10 +85,20 @@ export interface Thread {
   runner_id?: string
   unread?: boolean
   about?: About
+  /** How hard it thinks, where he chose that for this chat. */
+  effort?: Effort
+  /** It only reads and answers, and changes nothing. */
+  looks?: true
+  /** Whether the work going on now may change nothing, whatever he chose for the next. Left out while nothing is going on. */
+  looking?: boolean
+  pinned?: boolean
+  /** What he sent for once the work before it is done, oldest first. `text` is only how it begins. */
+  held?: { run: string; text: string }[]
 }
 type Base = { id: string; at: number }
 export type Entry = Base & (
-  | { kind: "you"; text: string }
+  /** `run` is the work these words started. `unsent` when that was stopped before anyone read them. */
+  | { kind: "you"; text: string; run?: string; unsent?: true }
   | { kind: "say"; agent: string; text: string }
   | { kind: "steps"; agent: string; label: string; items: { text: string; output?: string; failed?: boolean }[] }
   | { kind: "team"; text: string; threads: string[] }
@@ -241,6 +252,8 @@ export interface Work {
   did: Did[]
   /** Older rows are still to be read. */
   moreDid?: boolean
+  /** What he put away, the newest first, as far as it was looked for. */
+  archived?: Thread[]
   didError?: string
   computers: Computer[]
   /** Every computer that can code, the newest first. */
@@ -296,12 +309,19 @@ export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" |
 export type Command =
   | { type: "project.create"; name: string; key: string }
   /** The same `key` again is the same press, so trying again never does it twice. */
-  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
+  | { type: "thread.start"; text: string; agent: string; looks?: true; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; effort?: Effort; key?: string }
   /** `was` is the name he saw: one given somewhere else since is never written over. */
   | { type: "thread.rename"; thread: string; title: string; was: string }
   /** The chats it started go too. `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "thread.delete"; thread: string; undone?: Promise<boolean> }
-  | { type: "thread.say"; thread: string; text: string; key?: string }
+  /** `held`: it waits for what is going to end, instead of reaching that. */
+  | { type: "thread.say"; thread: string; text: string; held?: true; key?: string }
+  /** Takes back words that still wait for their turn. */
+  | { type: "thread.unsay"; thread: string; run: string }
+  /** Null goes back to what its bot does. */
+  | { type: "thread.set"; thread: string; effort?: Effort | null; pinned?: boolean; looks?: boolean }
+  /** Puts a chat and those its agents started away, or brings them back. */
+  | { type: "thread.archive"; threads: string[]; away: boolean }
   /** The same words to each of these runs of one project, and to nothing that starts after them. */
   | { type: "tell"; project: string; runs: string[]; text: string; key: string }
   /** Has Remy split a goal into pieces, and starts none of them. */
@@ -402,3 +422,8 @@ export const issueThread = (work: Work, issue: Issue) => {
   const threads = work.threads.filter((t) => t.issue === issue.id || issue.threads.includes(t.id))
   return threads.find((t) => live(t.state)) ?? threads.sort((a, b) => b.at - a.at)[0]
 }
+
+/** What a chat is like once these are chosen for it. */
+export const chosenFor = ({ effort, pinned, looks }: Extract<Command, { type: "thread.set" }>): Partial<Thread> => ({
+  ...(effort !== undefined && { effort: effort ?? undefined }), ...(pinned !== undefined && { pinned: pinned || undefined }), ...(looks !== undefined && { looks: looks || undefined }),
+})

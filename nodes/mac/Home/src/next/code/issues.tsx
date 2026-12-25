@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Bell, Calendar, Columns3, List, Plus } from "lucide-react"
+import { Heading } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { afterPress } from "@/lib/after-press"
 import { cn } from "@/lib/utils"
@@ -9,12 +10,12 @@ import { isTask } from "@/work/from-core"
 import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { taker } from "../ask"
-import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, movesOf, Pick, priorities, Priority, statusOf, useLine, useMinute } from "../bits"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, movesOf, Pick, priorities, Priority, statusOf, useLine, useMinute, You } from "../bits"
 import { keptChoice, projectChoice, useProject } from "../nav"
 import { PullIcon } from "../pane"
 import { useAreaPlace, type Route } from "../route"
 import { IssueCard } from "./issue-card"
-import { Heading, Tabs } from "./goal/bits"
+import { Count, Tabs } from "./goal/bits"
 import { ProjectPick } from "./project"
 import { TodosSide } from "./todos-side"
 
@@ -27,6 +28,8 @@ const boardChoice = keptChoice<boolean>("remy.issues.board", false, (v): v is bo
 const CLEAR = "pb-[340px]"
 /** The arrow keys bring a row clear of them too. A row under his pointer is already in view, and stays put. */
 const REACH = "[body:has([data-sonner-toast])_&:not(:hover)]:scroll-mb-[340px]"
+/** As high as a row below. */
+const ROW = 38
 const order: IssueState[] = ["review", "doing", "todo", "backlog", "done", "canceled"]
 
 /** His to-dos are everything on his own plate; Code's issues are the ones that belong to a project. */
@@ -52,12 +55,12 @@ function Live({ issue }: { issue: Issue }) {
 }
 const Due = ({ at, now }: { at: number; now: number }) => <span className={cn("flex shrink-0 items-center gap-1 text-small tabular", at < now ? "text-coral" : "text-muted-foreground")}><Calendar className="size-3" />{dayLabel(at, now)}</span>
 
-const Label = ({ name, className }: { name: string; className?: string }) => <span className={cn("max-w-40 truncate rounded-full border px-1.5 text-meta text-muted-foreground", className)}>{name}</span>
+const Label = ({ name, className }: { name: string; className?: string }) => <span className={cn("max-w-40 truncate rounded-full border px-1.5 text-small text-muted-foreground", className)}>{name}</span>
 
 function Assignee({ issue, set, open, onOpenChange }: { issue: Issue; set: (patch: IssuePatch) => void; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const work = useWork()
   const agent = agentOf(work, issue.assignee)
-  const face = issue.assignee === "me" ? <span className="grid size-[20px] place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agent} size={20} />
+  const face = issue.assignee === "me" ? <You /> : <Face agent={agent} size={20} />
   if (isTask(issue)) return <span className="grid size-7 shrink-0 place-items-center">{face}</span>
   return (
     <Pick label="Give it to" align="end" value={issue.assignee} open={open} onOpenChange={onOpenChange} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && issue.state !== "done" && { state: "doing" as const }) })}>
@@ -68,7 +71,8 @@ function Assignee({ issue, set, open, onOpenChange }: { issue: Issue; set: (patc
   )
 }
 
-function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: boolean; menu?: Menu; setMenu: (menu?: Menu) => void; open: () => void; hover: () => void }) {
+/** On the shared row's measures, with its own marks to press and its line starting at the key. */
+function Row({ issue, on, first, last: end, menu, setMenu, open, hover }: { issue: Issue; on: boolean; first: boolean; last: boolean; menu?: Menu; setMenu: (menu?: Menu) => void; open: () => void; hover: () => void }) {
   const run = useRun()
   const now = useMinute()
   const work = useWork()
@@ -86,7 +90,7 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
   const halted = issue.state === "doing" && agentOf(work, issue.assignee) && (last ? last !== "done" : !issue.threads.length)
   const starts = issue.project && (issue.state === "todo" || halted) && !held && !saving && bot && !live(last)
   return (
-    <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-[30px] items-center gap-2.5 rounded-lg px-3 text-body", REACH, on && "bg-foreground/[0.055]")}>
+    <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} style={{ height: ROW }} className={cn("shared-row group flex items-center gap-2.5 px-3.5 text-body before:left-18.5", REACH, first && "rounded-t-[14px] before:hidden", end && "rounded-b-[14px]", on && "bg-(--row)")}>
       {isTask(issue) ? <span className="grid size-5 place-items-center"><Priority level={issue.priority} /></span> : <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
         <button aria-label={priorities[issue.priority]} onClick={(e) => e.stopPropagation()} className="relative grid size-5 place-items-center rounded outline-none after:absolute after:-inset-1 hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><Priority level={issue.priority} /></button>
       </Pick>}
@@ -181,7 +185,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   })
-  let group: IssueState | undefined
+  const groups = issues.reduce<Issue[][]>((all, i) => { if (all.at(-1)?.[0].state === i.state) all.at(-1)!.push(i); else all.push([i]); return all }, [])
   return (
     <div className="@container/issues flex h-full flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 pr-3 pl-2">
@@ -201,17 +205,15 @@ export function Issues({ route, container, todos }: { route: Route; container: H
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {board ? <Board issues={show === "done" ? issues : [...issues, ...matching(work.issues, "done", project?.id, todos).filter((i) => show !== "mine" || todos || i.assignee === "me")]} open={open} /> : (
-          <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className={cn("goal-lines h-full overflow-y-auto px-2", CLEAR)}>
-            {issues.map((i) => {
-              const heading = i.state !== group ? (group = i.state) : undefined
-              return (
-                <div key={i.id} data-row={heading ? "first" : ""}>
-                  {heading && <Heading count={issues.filter((x) => x.state === heading).length}>{issueStates.find((s) => s.state === heading)!.label}</Heading>}
-                  <Row issue={i} on={current?.id === i.id} menu={current?.id === i.id ? menu : undefined} setMenu={(m) => { setCursor(i.id); setMenu(m) }} open={() => open(i.id)} hover={() => !menu && setCursor(i.id)} />
-                </div>
-              )
-            })}
-            {!issues.length && <p className="px-3 py-2 text-body text-muted-foreground">{show === "done" ? "Nothing done yet" : todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
+          <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className={cn("h-full overflow-y-auto px-4 pt-2", CLEAR)}>
+            {/* One list and not a list for each state, so a row that moves keeps its open menu and its focus. The first of a state draws the surface they all lie on. */}
+            {groups.flatMap((some) => some.map((i, n) => (
+              <div key={i.id} className={n === some.length - 1 ? "mb-5" : undefined}>
+                {!n && <><Heading title={issueStates.find((s) => s.state === i.state)!.label} action={<Count of={some.length} />} /><div className="relative"><div data-rows className="absolute inset-x-0 rounded-[14px] bg-card" style={{ height: some.length * ROW }} /></div></>}
+                <Row issue={i} on={current?.id === i.id} first={!n} last={n === some.length - 1} menu={current?.id === i.id ? menu : undefined} setMenu={(m) => { setCursor(i.id); setMenu(m) }} open={() => open(i.id)} hover={() => !menu && setCursor(i.id)} />
+              </div>
+            )))}
+            {!issues.length && !work.loading && <p className="px-3.5 py-2 text-body text-muted-foreground">{show === "done" ? "Nothing done yet" : todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
           </div>
         )}
         </div>

@@ -59,6 +59,22 @@ test("a first message makes a thread, its run and its log in one change, and ope
   assert.equal(kinds(open.changes, "run").length, 1);
 });
 
+test("opening shows what he pinned with its plan, however old, and not what he put away", () => {
+  const { change, core, get, tick } = harness();
+  const plan = (n: number) => core.change((work) => {
+    const thread = work.createThread({ title: `Plan ${n}` }).id;
+    return core.store.add("plan", { id: `pln_${n}`, title: `Goal ${n}`, goal: `Goal ${n}`, project: "", state: "done", thread, pieces: [] } as never) && thread;
+  }).value;
+  const [mine, away] = [plan(0), plan(1)];
+  for (const thread of [mine, away]) change({ op: "thread.update", thread, set: { pinned: true } });
+  change({ op: "thread.update", thread: away, set: { archived: true } });
+  for (let n = 2; n < 72; n++) { tick(10); plan(n); }
+  const { changes } = get({ op: "open" });
+  assert.deepEqual([mine, away].map((id) => kinds(changes, "thread").includes(id)), [true, false]);
+  assert.deepEqual(kinds(changes, "plan").filter((id) => id === "pln_0" || id === "pln_1"), ["pln_0"]);
+  assert.equal(new Set(kinds(changes, "plan")).size, kinds(changes, "plan").length);
+});
+
 test("the same press sent twice, even after a restart, changes nothing and returns the first answer", () => {
   const data = database();
   const first = harness(data);

@@ -1,23 +1,24 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
-import { ArrowUp, CircleDot, Cloud, Folder, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
+import { ArrowUp, CircleDot, Cloud, Folder, Gauge, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { useGrow } from "@/hooks/use-grow"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
 import { useClient, useRemyState } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
-import { closed, type About, type Agent, type Command, type Project, type Thread, type Work } from "@/work/model"
+import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 import { TalkButton } from "./talk"
 
 type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.create" }>
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
-type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** The words of a press on its way. */ going?: Kept }
+type Kept = { text: string; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** The words of a press on its way. */ going?: Kept }
 /** Not a project: the choice that makes one. */
 const NEW = "new"
 const EMPTY: Kept = { text: "" }
-const said = (kept: Kept) => Boolean(kept.text || kept.agent || kept.project !== undefined || kept.issue || kept.runner)
+const said = (kept: Kept) => Boolean(kept.text || kept.agent || kept.project !== undefined || kept.issue || kept.runner || kept.effort || kept.looks)
 /** What the box opens with next time: words still on their way are back in it, ahead of any he has typed since, and none are sent until he presses. */
 function reopened({ pressed: _, going, ...now }: Kept): Kept | undefined {
   const kept = !going ? now : now.text ? { ...going, sent: undefined, text: going.text + "\n" + now.text } : going
@@ -89,16 +90,38 @@ export function guessProject(text: string, work: Work) {
 export const taker = (work: Work, project?: string): Agent | undefined =>
   (project && work.agents.find((a) => a.kind === "code" && a.project === project && !a.paused)) || work.agents.find((a) => a.id === "remy")
 
+const EFFORTS: { value: Effort; label: string; hint: string }[] = [{ value: "low", label: "Low", hint: "Quickest" }, { value: "medium", label: "Medium", hint: "" }, { value: "high", label: "High", hint: "Thinks longest" }]
+/** How hard it thinks, which without a choice of his is up to the bot, and whether it may change anything. `now`: whether the work going on may change nothing, which what he picks here leaves as it is. */
+function How({ effort, looks, now, onEffort, onLooks }: { effort?: Effort; looks?: boolean; now?: boolean; onEffort: (effort?: Effort) => void; onLooks: (looks: boolean) => void }) {
+  const at = EFFORTS.find((e) => e.value === effort), later = now !== undefined
+  const only = later && now !== Boolean(looks) ? (looks ? "Only looks next" : "Only looks for now") : looks && "Only looks"
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button variant="ghost" size="xs" title="How it works" className={cn("shrink-0 rounded-full font-normal", !at && !only && "text-muted-foreground")}><Gauge /> {[at && at.label + " effort", only].filter(Boolean).join(" · ") || "Effort"}</Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="start" aria-label="How it works" className="w-60">
+        <DropdownMenuLabel className="text-small text-muted-foreground">{later ? "From the next work on" : "Effort"}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={effort ?? ""} onValueChange={(id) => onEffort(EFFORTS.find((e) => e.value === id)?.value)}>
+          {[{ value: "", label: "Usual", hint: "" }, ...EFFORTS].map((e) => <DropdownMenuRadioItem key={e.value} value={e.value}>{e.label}{e.hint && <span className="ml-auto text-small text-muted-foreground">{e.hint}</span>}</DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuCheckboxItem checked={Boolean(looks)} onCheckedChange={onLooks}>Only look, change nothing</DropdownMenuCheckboxItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 /** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
-export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, onStop, onStarted, onAddDevice, silent, team, extra, onPlanned, onProject, onNewProject }: {
+export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, stopping, onStop, onStarted, onAddDevice, silent, team, extra, bar, onPlanned, onProject, onNewProject }: {
   place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean; quiet?: boolean; placeholder?: string
-  running?: boolean; onStop?: () => void; onStarted?: (thread: Pick<Thread, "id" | "project">) => void; onAddDevice?: () => void
+  running?: boolean; stopping?: boolean; onStop?: () => void; onStarted?: (thread: Pick<Thread, "id" | "project">) => void; onAddDevice?: () => void
   /** Speech goes to another box on screen. */
   silent?: boolean
   /** Unless he picks one agent, his words are a goal that Remy splits between several. */
   team?: boolean; onPlanned?: (plan: string) => void
   /** Beside the project, or beside Send in a conversation. */
   extra?: (project?: Project) => ReactNode
+  /** In a conversation, a line under his words for what is chosen there, with these facts about where it works. He can also have his words wait for what is going. */
+  bar?: ReactNode
   /** Keeps the project he picks, where the page has one of its own. */
   onProject?: (project: string) => void; onNewProject?: () => void
 }) {
@@ -124,7 +147,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
 
   const text = draft.text
   const sent = draft.sent?.type === "thread.start" ? draft.sent : undefined
-  const shown: Kept = draft.sent?.type === "plan.create" ? { text, project: draft.sent.project } : sent ? { text, agent: sent.agent, project: sent.project ?? null, issue: sent.issue, runner: sent.runner ? { id: sent.runner, project: sent.project, agent: sent.agent } : undefined } : draft
+  const shown: Kept = draft.sent?.type === "plan.create" ? { text, project: draft.sent.project } : sent ? { text, agent: sent.agent, project: sent.project ?? null, issue: sent.issue, effort: sent.effort, looks: sent.looks, runner: sent.runner ? { id: sent.runner, project: sent.project, agent: sent.agent } : undefined } : draft
   const guess = !thread && !about && shown.project === undefined && !given && !home ? guessProject(text, work) : undefined
   const project = work.projects.find((p) => p.id === shown.project) ?? (shown.project === undefined ? work.projects.find((p) => p.id === (work.agents.find((a) => a.id === (shown.agent ?? given))?.project ?? home)) : undefined)
   const agent = work.agents.find((a) => a.id === (shown.agent ?? given)) ?? taker(work, project?.id)
@@ -155,14 +178,15 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     area.current?.focus()
   }
 
-  const send = async () => {
+  const here = thread ? work.threads.find((t) => t.id === thread) : undefined
+  const send = async (held?: true) => {
     const words = text.trim()
     if (!words || sending) return
     // The app is still opening: this goes once it is ready, unless he changes it first.
     if (work.loading) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID()
-    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, key } : splits ? { type: "plan.create", project: project!.id, goal: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
+    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, ...(held && { held }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
     setSending(true)
     setDraft({ text: "", going: { ...draft, pressed: undefined, going: undefined, sent: command } })
     const answer = await run(command)
@@ -185,15 +209,18 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     void send()
   }, [work.loading, draft.pressed])
 
-  const gone = thread ? agentOf(work, work.threads.find((t) => t.id === thread)?.agent) : undefined
+  const gone = thread ? agentOf(work, here?.agent) : undefined
   if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>
 
   const buttons = <>
     {thread && extra?.()}
     {!silent && <TalkButton />}
+    {bar && running && text.trim() && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title="Send once this work is done (⌥↩)" disabled={sending || work.offline} onClick={() => void send(true)}>When done</Button>}
+    {bar && running && text.trim() && onStop && <Button size="icon-sm" variant="ghost" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>}
+    {/* It takes the place of Send as his words leave, so the second click of a double one doesn't stop what he just wrote to. */}
     {running && !text.trim() && onStop
-      ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
+      ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
+      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
   </>
 
   return (
@@ -231,12 +258,17 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               if (e.key === "Tab" && guess && !e.shiftKey) { e.preventDefault(); return edit({ project: guess.id }) }
               if (e.key !== "Enter" || e.shiftKey) return
               e.preventDefault()
-              if (!e.repeat) void send()
+              if (!e.repeat) void send(e.altKey && bar && running ? true : undefined)
             }}
             className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint", team && "min-h-[72px]")}
           />
-          {!team && buttons}
+          {!team && !bar && buttons}
         </div>
+        {bar && <div className="flex min-w-0 items-center gap-1 pr-1.5 pb-1.5 pl-2">
+          {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? Boolean(here.looking) : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
+          <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-small text-muted-foreground">{bar}</div>
+          <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
+        </div>}
         {!thread && !about && (
           <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
             {!given && (
@@ -255,6 +287,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
                 </Button>
               </Pick>
             )}
+            {codes && !cannot && <How effort={shown.effort} looks={shown.looks} onEffort={(effort) => pick({ effort }, effort === shown.effort)} onLooks={(looks) => pick({ looks: looks || undefined }, looks === Boolean(shown.looks))} />}
             {cannot && !work.loading && (
               <span className="flex items-center gap-1 px-1 text-small text-muted-foreground">
                 {cannot}

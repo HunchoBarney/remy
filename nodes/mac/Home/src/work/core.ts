@@ -162,6 +162,7 @@ export class CoreSource implements WorkSource {
       projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(from.project),
       threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)
         .map((t) => from.thread({ ...t, state: over.get(t.id) ?? t.state }, runs.get(t.id) ?? [], results.get(t.id) ?? [], this.lives, copy, !this.shown.has(t.id) && !t.active && this.seen.unread(t.id, t.last_at), this.whole(t), asked)),
+      archived: copy.all("thread").filter((t) => t.archived).sort((a, b) => b.last_at - a.last_at).map((t) => from.thread(t, [], [], this.lives, copy, false, false)),
       requests: copy.all("request").filter((r) => r.state === "open" && !(r.run && this.ended.has(r.run))).sort((a, b) => b.created_at - a.created_at).map((r) => from.request(r, copy)),
       closed: copy.all("request").filter((r) => r.state !== "open" && (r.mail?.edit || r.unsent)).map((r) => from.request(r, copy)),
       issues: [
@@ -233,6 +234,10 @@ export class CoreSource implements WorkSource {
   }
 
   find = (text: string) => this.list({ op: "list", kind: "thread", text: text.slice(0, 200), limit: 50 }).then(() => void this.count())
+  helpers = (thread: string) => this.copy.helpers(thread, this.get).then(() => this.changed())
+  away = async () => {
+    for (let cursor: string | undefined, more = true; more; more = Boolean(cursor)) cursor = await this.list({ op: "list", kind: "thread", archived: true, limit: 200, cursor })
+  }
   older = () => {
     const { past } = this
     return past && this.loaded ? async () => {
@@ -393,7 +398,7 @@ export class CoreSource implements WorkSource {
     switch (command.type) {
       case "thread.start": {
         this.saved(command.project ?? copy.get("issue", command.issue)?.project, command.issue)
-        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined }, command.key)
+        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined, effort: command.effort, read_only: command.looks }, command.key)
         return { id: made }
       }
       case "thread.rename": {
@@ -403,7 +408,8 @@ export class CoreSource implements WorkSource {
       case "thread.delete": return this.remove({ op: "thread.delete", thread: command.thread, helpers: true }, command.undone)
       case "thread.say":
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
-        await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
+        await this.change({ op: "thread.send", thread: command.thread, text: command.text, queue: command.held }, command.key); return {}
+      case "thread.unsay": case "thread.set": case "thread.archive": return this.arrange(command)
       case "tell": {
         if (!this.client.state.features.includes(TELL)) throw new Refused("Remy can’t message several tasks right now.", "unsent")
         for (const run of command.runs) this.saved(undefined, copy.get("run", run)?.issue)
@@ -550,6 +556,21 @@ export class CoreSource implements WorkSource {
     }
   }
 
+  /** What he changes about a chat besides what is said in it. */
+  private async arrange(command: Extract<Command, { type: "thread.unsay" | "thread.set" | "thread.archive" }>): Promise<Answer> {
+    if (command.type === "thread.unsay") {
+      const waiting = this.copy.get("run", command.run)
+      if (waiting?.state !== "queued" || waiting.sent) throw new Refused("It already started on that.", "conflict")
+      await this.change({ op: "run.stop", run: command.run })
+    } else if (command.type === "thread.set") {
+      const { thread, effort, pinned, looks } = command
+      await this.change({ op: "thread.update", thread, set: { ...(effort !== undefined && { effort }), ...(pinned !== undefined && { pinned: pinned || null }), ...(looks !== undefined && { read_only: looks || null }) } })
+    } else {
+      // Helpers first, so none is ever left without the chat it belongs to.
+      for (const thread of command.away ? [...command.threads].reverse() : command.threads) await this.change({ op: "thread.update", thread, set: { archived: command.away || null } })
+    }
+    return {}
+  }
   /** Writes only over what he started from, so a change made on another device to the same thing is never lost. */
   private async updateAgent({ agent: id, patch, was }: Extract<Command, { type: "agent.update" }>) {
     const now = () => {
