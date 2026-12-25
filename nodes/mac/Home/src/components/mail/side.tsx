@@ -31,7 +31,7 @@ function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, l
         onDrop={(e) => { e.preventDefault(); setOver(false); if (able) onDrop(carried); dragging.set([]) }}
         className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
           active ? cn("font-medium text-sidebar-foreground", !quiet && "bg-sidebar-accent") : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60",
-          broken && "pr-20", carried.length > 0 && !able && "opacity-40", over && "bg-blue/15 shadow-[inset_0_0_0_1.5px_var(--ring)]")}
+          broken && "pr-[82px]", carried.length > 0 && !able && "opacity-40", over && "bg-blue/15 shadow-[inset_0_0_0_1.5px_var(--ring)]")}
         style={depth ? { paddingLeft: 12 + depth * 14 } : undefined}>
         {icon}
         <span className="min-w-0 flex-1 truncate">{label}</span>
