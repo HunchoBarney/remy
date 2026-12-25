@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
+import { withoutRemoved } from "./connections"
 import { mockCardOffers } from "./mock-cards"
 import { FRAME_KEY, homeKey, ROOM_KEY, SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
@@ -186,6 +187,39 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     const { client } = open()
     expect(client.state.calendar).toBeNull()
     expect(client.state.feed.length).toBe(2)
+  })
+
+  it("shows what yesterday's calendar knew of today for one opening, marked as old, and keeps it on disk no longer", () => {
+    const tomorrow = today() + 86_400_000
+    const first = open()
+    first.push({ type: "connection", state: "online" })
+    const event = (id: string, start: number) => ({ id, calendar: "c", title: id, start, end: start + 3_600_000 })
+    first.push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: [event("Standup", today() + 9 * 3_600_000), event("Dentist", tomorrow + 9 * 3_600_000)] })
+    first.push({ type: "feed", items: [item("a")] })
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    vi.setSystemTime(tomorrow + 8 * 3_600_000)
+    const second = open()
+    expect(second.client.state.calendar).toMatchObject({ from: tomorrow, events: [{ title: "Dentist" }] })
+    expect(second.client.state.stale.calendar).toBeLessThan(tomorrow)
+    second.push({ type: "connection", state: "online" })
+    second.push({ type: "feed", items: [item("a")] })
+    vi.advanceTimersByTime(1000)
+    second.client.dispose()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toContain('"feed"')
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Dentist")
+    expect(open().client.state.calendar).toBeNull()
+  })
+
+  it("adds past email to the meetings on screen when it follows them, but none once Gmail was removed", () => {
+    const { client, push } = open()
+    push({ type: "connection", state: "online" })
+    push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: ["a", "b"].map((id) => ({ id, calendar: "c", title: id, start: today() + 15 * 3_600_000, end: today() + 16 * 3_600_000 })) })
+    const prep = { a: [{ app: "gmail", id: "m", title: "Agenda", at: 1 }] }
+    const titles = () => client.state.calendar!.events.map((event) => event.prep?.[0].title)
+    push({ type: "calendar.prep", prep })
+    expect(titles()).toEqual(["Agenda", undefined])
+    expect(withoutRemoved({ type: "calendar.prep", prep }, new Set(["gone"]), true)).toBeUndefined()
   })
 
   it("forgets the saved Home and what it put on screen when the Mac signs out", () => {

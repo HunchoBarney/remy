@@ -39,6 +39,16 @@ it("says once how old the oldest saved part of Home is, only after a moment, unt
   expect(says()).toBe("")
 })
 
+it("names the apps still being read once nothing saved is left to refresh", () => {
+  const { el, push } = open()
+  push({ type: "connection", state: "online" })
+  push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+  push({ type: "feed", items: [], reading: ["gmail"] })
+  expect(el.textContent).toContain("Reading Gmail")
+  push({ type: "feed", items: [], reading: [] })
+  expect(el.textContent).not.toContain("Reading")
+})
+
 it("says at once when he is offline, and why a press did nothing", () => {
   const { el, push, says } = open()
   push({ type: "connection", state: "online" })

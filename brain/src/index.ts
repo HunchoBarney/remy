@@ -9,7 +9,7 @@ import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, c
 import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, question, receipt, repliesByMail, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
+import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { readYear } from "./calendar-year.ts";
 import { answerInvite, invitePress } from "./invites.ts";
@@ -6068,11 +6068,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const both = checkToday && also ? await this.calendar.get(apps, run, Number(also.from), Number(also.to), timeZone, true, google, undefined, true).then(() => true, () => false) : false;
         // The list was often read for today a moment before the days open in Calendar are read again
         const check = both ? "just_read" : checkToday && message.open === true ? "days" : checkToday;
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true);
+        let searching: Promise<Map<string, Related[]>> | undefined;
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true, (prep) => {
+          prep.catch(() => {});
+          searching = prep;
+        });
         if (!checkToday) await this.ctx.storage.put("calendarRange", { from, to });
         current();
         if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));
-        return send({ type: "calendar", id: message.id, from, to, ...calendar, ...(both ? { also_read: true } : {}) });
+        send({ type: "calendar", id: message.id, from, to, ...calendar, ...(both ? { also_read: true } : {}) });
+        if (searching) this.ctx.waitUntil(searching.then((found) => {
+          const prep = Object.fromEntries([...found].filter(([, rows]) => rows.length));
+          if (Object.keys(prep).length && !this.wiped && attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "calendar.prep", prep }));
+        }).catch(() => {}));
       });
       case "calendar.find": {
         if (!this.coreOn || !attached(ws).core) throw new Refusal("Calendar search isn't on.");

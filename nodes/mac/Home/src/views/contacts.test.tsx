@@ -62,7 +62,7 @@ function open() {
     button!.click()
   })
   const requests = () => sent.filter(message => message.type === "contacts.mac")
-  return { push, sent, feed, click, render, requests, opened, container }
+  return { client, push, sent, feed, click, render, requests, opened, container }
 }
 
 it("asks only on demand, opens a command result in Contacts and never sends its fields back", () => {
@@ -91,6 +91,15 @@ it("asks only on demand, opens a command result in Contacts and never sends its 
   expect(container.textContent).toContain("System Settings")
   expect(container.textContent).toContain(work.title)
   expect(JSON.stringify(sent)).not.toMatch(/José|Film Club|555-0103|JO@example|李/)
+})
+
+it("doesn't say Recent is empty while his apps are still being read", () => {
+  const { client, push, feed, container } = open()
+  act(() => client.contacts.keep([{ id: "s", name: "Ana Ruiz", emails: [], phones: [] } as never]))
+  push({ ...feed, contacts: [], reading: ["gmail"] })
+  expect(container.textContent).not.toContain("No contacts yet")
+  push({ type: "feed", items: [], contacts: [], reading: [] })
+  expect(container.textContent).toContain("No contacts yet")
 })
 
 it("ignores old replies after a timeout, retry and account change", () => {

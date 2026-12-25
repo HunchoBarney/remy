@@ -53,8 +53,11 @@ export function setHomeKey(key: string | null) {
   if (typeof window !== "undefined") window.remyHomeKey = key
 }
 
-/** The saved Home for this key, minus any part too old to show or (for the calendar) saved for a different day. A copy under another key, or none, is deleted, and so are expired parts. */
-export function readSnapshot(now: number, today: number, key: string | null): Snapshot | null {
+/**
+ * The saved Home for this key, minus any part too old to show. A copy under another key, or none, is deleted, and so are expired
+ * parts and a calendar saved on an earlier day. What that one knew of today is `earlier`, for this opening alone.
+ */
+export function readSnapshot(now: number, today: number, key: string | null): (Snapshot & { earlier?: Snapshot["calendar"] }) | null {
   try {
     const raw = localStorage.getItem(SNAPSHOT_KEY)
     if (!raw) return null
@@ -64,10 +67,16 @@ export function readSnapshot(now: number, today: number, key: string | null): Sn
       return null
     }
     const kept: Snapshot = { v: 2, key }
+    let earlier: Snapshot["calendar"]
     for (const part of parts) {
       const value = saved[part]
       if (!value || typeof value.at !== "number" || now - value.at > SNAPSHOT_MAX_AGE_MS || value.at > now + 60_000) continue
-      if (part === "calendar" && saved.calendar?.from !== today) continue
+      if (part === "calendar" && saved.calendar!.from !== today) {
+        const { from, parts: halves } = saved.calendar!
+        // With nothing left from today on, it can't say whether today is free
+        if (from < today && [halves.mac, halves.brain].some((half) => half?.events.some((event) => event.end > today))) earlier = saved.calendar
+        continue
+      }
       Object.assign(kept, { [part]: value })
     }
     if (!parts.some((part) => kept[part])) {
@@ -75,7 +84,7 @@ export function readSnapshot(now: number, today: number, key: string | null): Sn
       return null
     }
     if (parts.some((part) => saved[part] && !kept[part])) localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(kept))
-    return kept
+    return earlier ? { ...kept, earlier } : kept
   } catch {
     clearSnapshot()
     return null

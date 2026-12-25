@@ -7,11 +7,12 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { MailDesk, MailList } from "@/bridge/mail"
+import type { MailRow as HomeMailRow } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { morphId, openDetail } from "@/lib/detail"
 import { useKnown } from "@/lib/known"
 import type { MailAccount, MailRow } from "@/lib/mail"
-import { mailInbox } from "@/lib/mail-inbox"
+import { conversationOf, mailInbox } from "@/lib/mail-inbox"
 import { inLabel, mailKey } from "@/lib/mail-rows"
 import { evidence, FOLDERS, group, labelColor, leaf, mailboxColor, SORTED, when, who } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
@@ -205,6 +206,37 @@ function CleanUp() {
   )
 }
 
+/** The inbox as Home last had it, drawn while Mail reads it. Nothing can be done to these rows but open one, which waits for the conversation itself. */
+function LastInbox({ rows, now, asked, ask }: { rows: HomeMailRow[]; now: number; asked?: HomeMailRow; ask: (row: HomeMailRow) => void }) {
+  const { lines, height } = useMemo(() => linesOf(rows.map((row) => ({ id: row.id, account: row.connection_key ?? "", subject: row.title, at: row.at, people: [], snippet: "", unread: Boolean(row.unread), starred: false, labels: [], messages: [] })), now, true), [rows, now])
+  const of = new Map(rows.map((row) => [row.id, row]))
+  return (
+    <div role="list" aria-busy aria-label="Reading your inbox" className="relative" style={{ height }}>
+      {lines.map((line) => {
+        if (!line.row) return <h3 key={line.key} className="absolute inset-x-0 px-5.5 pt-2.5 text-meta font-medium text-muted-foreground" style={{ top: line.top, height: line.height }}>{line.heading}</h3>
+        const row = of.get(line.row.id)!, name = row.from?.name ?? ""
+        return (
+          <div key={line.key} role="listitem" data-key={line.key} className="absolute inset-x-0 px-1.5" style={{ top: line.top, height: ROW }}>
+            <button type="button" aria-label={[row.unread && "Unread", name, row.title, when(row.at, now)].filter(Boolean).join(", ")} onClick={() => ask(row)}
+              className={cn("relative flex h-[68px] w-full items-start gap-2.5 rounded-xl py-2 pr-2.5 pl-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50", asked === row ? "bg-foreground/[0.08] dark:bg-foreground/[0.1]" : "hover:bg-foreground/[0.04]")}>
+              {row.unread && <span aria-hidden className="absolute top-[19px] left-[5px] size-1.5 rounded-full bg-blue" />}
+              <PersonAvatar person={{ name }} className="mt-px size-7 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline gap-1.5">
+                  <span dir="auto" className={cn("min-w-0 truncate", row.unread ? "font-semibold" : "text-foreground/85")}>{name}</span>
+                  <span className="ml-auto shrink-0 self-center text-meta text-muted-foreground tabular">{when(row.at, now)}</span>
+                </span>
+                <span dir="auto" className={cn("block truncate", row.unread && "font-medium")}>{row.title}</span>
+                <Skeleton className="mt-1.5 h-2.5 w-3/5" />
+              </span>
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function Blank({ list }: { list: MailList }) {
   const desk = useDesk()
   const online = useMail((state) => state.online)
@@ -239,6 +271,16 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
   const scroller = useRef<HTMLDivElement>(null)
   const now = clock()
   const today = new Date(now).toDateString()
+  const { mail } = useRemyState()
+  const last = useMemo(() => (mail ?? []).filter((row) => row.app === "gmail" && (!list.account || row.connection_key === list.account)).sort((a, b) => b.at - a.at), [mail, list.account])
+  const reading = list.loading && !list.rows.length && list.view.label === "INBOX" && !list.view.query && !list.sorted && last.length > 0
+  const [asked, setAsked] = useState<HomeMailRow>()
+  useEffect(() => {
+    if (!asked || reading) return
+    setAsked(undefined)
+    const row = conversationOf(desk, asked)
+    if (row && !desk.snapshot().open) desk.go(row)
+  }, [asked, reading, desk])
   const { lines, height } = useMemo(() => linesOf(list.rows, clock(), !list.view.query), [list.rows, list.view.query, today])
   const id = desk.listId
   const [view, setView] = useState({ top: desk.scroll.get(id) ?? 0, height: 900 })
@@ -319,7 +361,7 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
               <Row key={line.key} row={line.row} top={line.top} now={now} accounts={known} view={list.view.label} both={both} desk={desk} current={open !== undefined && mailKey(open) === line.key} cursor={cursor === line.key} selected={selected.has(line.key)} picking={selected.size > 0} />
             ) : <h3 key={line.key} className="absolute inset-x-0 px-5.5 pt-2.5 text-meta font-medium text-muted-foreground" style={{ top: line.top, height: line.height }}>{line.heading}</h3>)}
           </div>
-        ) : !list.loadingMore && <Blank list={list} />}
+        ) : reading ? <LastInbox rows={last} now={now} asked={asked} ask={setAsked} /> : !list.loadingMore && <Blank list={list} />}
         {list.loadingMore ? <div role="status" aria-label="Loading more" className="grid h-12 place-items-center text-muted-foreground"><Spinner /></div>
           : held && list.more ? <div className="grid h-12 place-items-center"><Button size="xs" variant="ghost" className="rounded-full" onClick={() => { pages.current.count = 0; desk.more() }}>Older</Button></div>
           : lines.length > 0 && !list.more && !list.loading && <p className="pt-4 text-center text-meta text-muted-foreground tabular">{list.rows.length === 1 ? "1 conversation" : list.rows.length.toLocaleString() + " conversations"}</p>}

@@ -101,6 +101,16 @@ it("doesn't read again days read a few minutes ago, ones he pages past, or ones 
   expect(asked()).toHaveLength(1)
 })
 
+it("starts the first week from the days Home already has, still reading the rest", () => {
+  const { client, go, answer, titles } = home()
+  go(THIS)
+  expect(titles()).toEqual(["Standup"])
+  expect(client.state.calendarGrid).toMatchObject({ loading: true, unseen: true })
+  answer([standup, event("Yesterday", at(21, 9))])
+  expect(titles()).toEqual(["Standup", "Yesterday"])
+  expect(client.state.calendarGrid).toMatchObject({ loading: false, unseen: false })
+})
+
 it("shows a week he has seen at once when he comes back to it, and draws nothing again when it hasn't changed", () => {
   const { client, go, answer, pass, titles } = home()
   go(NEXT)

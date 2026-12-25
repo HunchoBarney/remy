@@ -31,14 +31,14 @@ afterEach(async () => {
 })
 
 /** Mail on the invented mailboxes. `change` alters what the brain says on its way in. */
-async function open(change = (message: Inbound) => message, scene: Parameters<typeof withMailDesk>[1] = "busy") {
+async function open(change = (message: Inbound) => message, scene: Parameters<typeof withMailDesk>[1] = "busy", pass = (_: Inbound, say: () => void) => say()) {
   page = document.body.appendChild(document.createElement("div"))
   page.dataset.shell = ""
   const mock = new MockBrain()
   mock.setMode("live", "", "")
   const desk = withMailDesk(mock, scene, true)
   const sent: Outbound[] = []
-  const client = new RemyClient({ subscribe: (listener) => desk.subscribe((message) => listener(change(message))), send: (message) => { sent.push(message); desk.send(message) } })
+  const client = new RemyClient({ subscribe: (listener) => desk.subscribe((message) => pass(message, () => listener(change(message)))), send: (message) => { sent.push(message); desk.send(message) } })
   client.start()
   root = createRoot(page)
   await act(async () => root!.render(<RemyProvider client={client}><TooltipProvider><MailPage /></TooltipProvider></RemyProvider>))
@@ -66,6 +66,32 @@ test("⌘Enter sends to the address still being typed, and never without one tha
   await type("sam@example.com")
   await send()
   await see(() => expect(of("mail.send").map(({ compose }) => compose.to)).toEqual([["ana@example.com", "sam@example.com"]]))
+}, 20_000)
+
+test("the inbox Home last had shows while Mail reads it, can't be changed, and a press opens the real conversation once it's here", async () => {
+  let held = true
+  const late: (() => void)[] = [], rows: { account: string; id: string; messages: string[] }[] = []
+  const { client, of } = await open(undefined, "busy", (message, say) => {
+    if (message.type !== "mail.page" || !held) return say()
+    rows.push(...message.page?.rows ?? [])
+    late.push(say)
+  })
+  await see(() => expect(rows.length).toBeTruthy())
+  const [{ account, id, messages }] = rows
+  await act(async () => {
+    client.state = { ...client.state, mail: [{ id: `gmail:${account}:${messages.at(-1)}`, app: "gmail", title: "Kept from Home", at: Date.now() - 60_000, from: { name: "Ana Ruiz" }, connection_key: account }] }
+    client.mail.desk!.open({ label: "INBOX" })
+  })
+  const list = () => document.querySelector('[aria-label="Reading your inbox"]')
+  await see(() => expect(list()?.textContent).toContain("Kept from Home"))
+  expect(list()!.querySelectorAll("button")).toHaveLength(1)
+  await act(async () => list()!.querySelector("button")!.click())
+  expect(client.mail.desk!.snapshot().open).toBeUndefined()
+  expect(of("mail.change")).toHaveLength(0)
+  held = false
+  await act(async () => { late.splice(0).forEach((say) => say()) })
+  await see(() => expect(client.mail.desk!.snapshot().open).toMatchObject({ account, id }))
+  expect(list()).toBeNull()
 }, 20_000)
 
 test("a sorted folder with nothing in its first pages still lets him go further back", async () => {

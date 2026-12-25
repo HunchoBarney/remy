@@ -72,14 +72,20 @@ export class GridRead {
     this.stop()
     // Each half he has on screen stays until its new one comes, so a read that fails doesn't empty his days
     if (!again) this.parts = {}
-    let shown = { calendars: grid?.calendars ?? calendar?.calendars ?? [], events: again ? grid.events : [], unseen: false }
+    let shown = { calendars: grid?.calendars ?? calendar?.calendars ?? [], events: again ? grid.events : [], unseen: again ? grid.unseen : true }
     const { events } = this.seen, online = connection === "online"
     // Days read before a change may show an event where it no longer is, so only offline do they show
     const spans = this.seen.spans.filter(span => !online || span.changes === this.changes)
     const reached = spans.sort((a, b) => a.from - b.from).reduce((end, span) => span.from <= end ? Math.max(end, span.to) : end, from)
-    if (!online || (!again && reached >= to)) {
+    if (!online || !again) {
       const calendars = this.seen.calendars.length ? this.seen.calendars : shown.calendars
-      const here = events.filter(e => e.start < to && e.end > from)
+      const within = (e: CalEvent) => e.start < to && e.end > from
+      const here = online && reached < to ? [] : events.filter(within)
+      // Until any days are read here, the ones Home already shows
+      if (reached < to && (!online || !this.seen.spans.length)) {
+        const key = (e: CalEvent) => e.calendar + "\n" + e.id, known = new Set(here.map(key))
+        here.push(...(calendar?.events ?? []).filter(e => within(e) && !known.has(key(e))))
+      }
       const onMac = (id: string) => id.startsWith("mac:")
       // The Mac still answers for its own calendars, which replaces its part
       this.parts = { mac: { calendars: calendars.filter(c => onMac(c.id)), events: here.filter(e => onMac(e.calendar)) },

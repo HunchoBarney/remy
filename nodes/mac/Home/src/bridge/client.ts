@@ -413,12 +413,20 @@ export class RemyClient {
 
   /** The last Home the brain confirmed, shown at once; every part stays stale until the brain sends it again. */
   private restore(): Partial<RemyState> {
-    const snap = readSnapshot(Date.now(), new Date(clock()).setHours(0, 0, 0, 0), this.key)
+    const today = new Date(clock()).setHours(0, 0, 0, 0)
+    const snap = readSnapshot(Date.now(), today, this.key)
     if (!snap) return {}
     const stale: RemyState["stale"] = {}
+    if (snap.earlier) {
+      // Not in `freshAt`, so it isn't saved again
+      stale.calendar = snap.earlier.at
+      const left = (half?: { calendars: CalendarSource[]; events: CalEvent[] }) => half && { ...half, events: half.events.filter((event) => event.end > today) }
+      const { mac, brain } = snap.earlier.parts
+      snap.calendar = { at: snap.earlier.at, from: today, to: new Date(today).setHours(72), parts: { mac: left(mac), brain: left(brain) } }
+    }
     for (const part of ["feed", "suggestions", "tasks", "calendar", "apps", "devices"] as const) {
       const at = snap[part]?.at
-      if (at !== undefined) stale[part] = this.freshAt[part] = at
+      if (at !== undefined && !(part === "calendar" && snap.earlier)) stale[part] = this.freshAt[part] = at
     }
     const merged = <T, K extends keyof T>(halves: Partial<Record<Part, T>>, keys: K[]) =>
       Object.fromEntries(keys.map((key) => [key, [halves.mac, halves.brain].flatMap((half) => (half?.[key] as unknown[]) ?? [])])) as { [P in K]: T[P] }
@@ -1730,7 +1738,7 @@ export class RemyClient {
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     if (message.type === "feed" && message.checks?.some(check => check.status === "ok" && this.lost.has(check.key ?? "")) && ![...this.pending.values()].includes("load-apps")) this.loadApps()
     const gone = this.lost.size && LOST_MAIL.has(message.type) ? new Set([...this.removed, ...this.lost]) : this.removed
-    const filtered = withoutRemoved(message, gone, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
+    const filtered = withoutRemoved(message, gone, message.type.startsWith("calendar") && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
     if (!filtered) return
     message = filtered
     if (message.type === "tv.found" || message.type === "tv.pairing") {
@@ -2077,6 +2085,11 @@ export class RemyClient {
         if (reload) this.browseCalendar(reload.from, reload.to, true)
         else if (checked && read?.quiet) this.grid.again()
         return
+      }
+      case "calendar.prep": {
+        const add = (events: CalEvent[]) => events.map((event) => Array.isArray(message.prep?.[event.id]) ? { ...event, prep: message.prep[event.id] } : event)
+        if (this.calParts.brain) this.calParts.brain = { ...this.calParts.brain, events: add(this.calParts.brain.events) }
+        return s.calendar ? this.set({ calendar: { ...s.calendar, events: add(s.calendar.events) } }) : undefined
       }
       case "suggestion":
         if (!message.suggestion || !this.contacts.mailVisible(message.suggestion.id)) return

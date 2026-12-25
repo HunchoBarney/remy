@@ -267,6 +267,8 @@ export function optional<T extends Record<string, unknown>>(fields: T): Partial<
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== null && value !== "")) as Partial<T>;
 }
 
+const guestAddresses = (event: CalEvent) => (event.attendees ?? []).filter((attendee) => !attendee.you && attendee.email).map((attendee) => attendee.email!.replace(/[^\w.+@-]/g, "")).filter(Boolean);
+
 /** The native id after "<app>:". */
 export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 
@@ -664,10 +666,10 @@ export class Calendar {
     });
   }
 
-  /** The calendars, and the events between `from` and `to` on the shown ones. */
+  /** The calendars, and the events between `from` and `to` on the shown ones. With `later` they don't wait for the Gmail searches for meetings that have none kept: those come to it. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
     primaryRead?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void,
-    checkToday: Check = false, retry = false): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number }> {
+    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
     const current = this.cache.guard();
@@ -718,7 +720,12 @@ export class Calendar {
     const own = calendars.find((calendar) => calendar.id === REMY)?.shown ? this.own(from, end) : [];
     const all = [...own, ...results.flatMap(({ events }) => events)].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
     console.log(JSON.stringify({ event: "calendar_read", calendars: calendars.length, events: all.length, apps: [...new Set(read.map((calendar) => calendar.source))] }));
-    const prep = run && apps.includes("gmail") ? await this.prep(all, run, timeZone) : new Map<string, Related[]>();
+    const { prep, missing } = run && apps.includes("gmail") ? this.keptPrep(all, timeZone) : { prep: new Map<string, Related[]>(), missing: [] };
+    if (missing.length) {
+      const found = this.findPrep(missing, run!, timeZone);
+      if (later) later(found);
+      else for (const [id, rows] of await found) prep.set(id, rows);
+    }
     current();
     const incomplete = new Set(checks.filter(check => check.status !== "ok").map(check => CALENDAR_APPS[check.slug].name));
     for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some(c => c.source === app)) incomplete.add(CALENDAR_APPS[app].name);
@@ -759,21 +766,29 @@ export class Calendar {
     if (primary) await this.readEvents(primary, google.run, from, to, timeZone, google);
   }
 
-  /** For today's next PREP_EVENTS meetings with guests, the last Gmail thread with any of them: one search per meeting, kept for the day. */
-  private async prep(events: CalEvent[], run: Execute, timeZone: string): Promise<Map<string, Related[]>> {
-    const current = this.cache.guard();
+  /** For today's next PREP_EVENTS meetings with guests, the last Gmail thread with any of them that is kept for the day, and the meetings still to search for. */
+  private keptPrep(events: CalEvent[], timeZone: string): { prep: Map<string, Related[]>; missing: CalEvent[] } {
     const now = this.now();
     const today = localDay(now, timeZone);
-    const guests = (event: CalEvent) => (event.attendees ?? []).filter((attendee) => !attendee.you && attendee.email).map((attendee) => attendee.email!.replace(/[^\w.+@-]/g, "")).filter(Boolean);
-    const chosen = events.filter((event) => !event.all_day && event.end > now && localDay(event.start, timeZone) === today && guests(event).length).slice(0, PREP_EVENTS);
+    const chosen = events.filter((event) => !event.all_day && event.end > now && localDay(event.start, timeZone) === today && guestAddresses(event).length).slice(0, PREP_EVENTS);
     this.sql.exec("DELETE FROM calendar_prep WHERE day != ?", today);
-    return new Map(await Promise.all(chosen.map(async (event): Promise<[string, Related[]]> => {
+    const prep = new Map<string, Related[]>();
+    const missing = chosen.filter((event) => {
       const kept = this.sql.exec("SELECT value FROM calendar_prep WHERE event = ? AND day = ?", event.id, today).toArray()[0];
       const value = kept ? JSON.parse(String(kept.value)) : undefined;
-      if (Array.isArray(value)) return [event.id, value];
-      if (value && now - Number(value.failed) < PREP_RETRY_MS) return [event.id, []];
+      if (Array.isArray(value)) prep.set(event.id, value);
+      return !Array.isArray(value) && !(value && now - Number(value.failed) < PREP_RETRY_MS);
+    });
+    return { prep, missing };
+  }
+
+  /** One Gmail search for each of these meetings, kept for the day. */
+  private async findPrep(events: CalEvent[], run: Execute, timeZone: string): Promise<Map<string, Related[]>> {
+    const current = this.cache.guard();
+    const now = this.now(), today = localDay(now, timeZone);
+    return new Map(await Promise.all(events.map(async (event): Promise<[string, Related[]]> => {
       try {
-        const query = guests(event).slice(0, 10).map((email) => `from:${email} OR to:${email}`).join(" OR ");
+        const query = guestAddresses(event).slice(0, 10).map((email) => `from:${email} OR to:${email}`).join(" OR ");
         const message = list((await run("GMAIL_FETCH_EMAILS", { query, max_results: 1, include_payload: false, verbose: false }) as any)?.messages)[0];
         current();
         const at = time(message?.messageTimestamp, 0);
