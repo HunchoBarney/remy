@@ -91,7 +91,7 @@ function Form({ open, close, title, note, target, valid, submit, children }: { o
             <InlineError message={errors[target]} onDismiss={() => line.clearError(target)} />
           </div>
           <DialogFooter>
-            <Button type="submit" disabled={!valid || !ready || saving} className="rounded-full px-4">{saving ? "Saving…" : "Save"}</Button>
+            <Button variant="primary" type="submit" disabled={!valid || !ready || saving} className="rounded-full px-4">{saving ? "Saving…" : "Save"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -104,7 +104,7 @@ function Problem({ id, children }: { id: string; children?: string }) {
 }
 
 /** A text setting shown as its value, changed in a dialog. */
-function TextRow({ label, name, hint, value, suggested = "", note, read, primary, inputProps }: {
+function TextRow({ label, name, hint, value, suggested = "", note, read, inputProps }: {
   label: string
   name: "owner_number" | "owner_name" | "callback_number"
   hint?: string
@@ -112,7 +112,6 @@ function TextRow({ label, name, hint, value, suggested = "", note, read, primary
   suggested?: string
   note?: string
   read: (text: string) => { value: string } | { problem: string }
-  primary?: boolean
   inputProps?: React.ComponentProps<"input">
 }) {
   const { line, ready } = usePhone()
@@ -135,7 +134,7 @@ function TextRow({ label, name, hint, value, suggested = "", note, read, primary
     <>
       <Row label={label} hint={hint}>
         {shown && <span className="max-w-[45%] min-w-0 truncate text-[12.5px] text-muted-foreground tabular" title={shown}>{shown}</span>}
-        <Button size="xs" variant={primary ? "default" : "pill"} className={small} disabled={!ready} aria-label={`${label}: ${value ? "change" : "add"}`} onClick={() => { setChecked(false); setOpen(true) }}>{value ? "Change…" : "Add…"}</Button>
+        <Button size="xs" variant="pill" className={small} disabled={!ready} aria-label={`${label}: ${value ? "change" : "add"}`} onClick={() => { setChecked(false); setOpen(true) }}>{value ? "Change…" : "Add…"}</Button>
       </Row>
       <Form open={open} close={() => setOpen(false)} title={label} note={note} target={`set-${name}`} valid={Boolean(text.trim())} submit={async () => {
         setChecked(true)
@@ -151,7 +150,7 @@ function TextRow({ label, name, hint, value, suggested = "", note, read, primary
 }
 
 /** Sets the PIN. What he typed leaves the window with Save and is cleared at once, whatever the answer. */
-function PinRow({ set, primary }: { set: boolean; primary: boolean }) {
+function PinRow({ set }: { set: boolean }) {
   const { line, ready } = usePhone()
   const [open, setOpen] = useState(false)
   const [pin, setPin] = useState("")
@@ -166,7 +165,7 @@ function PinRow({ set, primary }: { set: boolean; primary: boolean }) {
     <>
       <Row label="PIN">
         {set && <span className="text-[12.5px] text-muted-foreground">Set</span>}
-        <Button size="xs" variant={primary ? "default" : "pill"} className={small} disabled={!ready} aria-label={set ? "Change PIN" : "Set PIN"} onClick={() => { clear(); setProblem(undefined); setOpen(true) }}>{set ? "Change…" : "Set…"}</Button>
+        <Button size="xs" variant="pill" className={small} disabled={!ready} aria-label={set ? "Change PIN" : "Set PIN"} onClick={() => { clear(); setProblem(undefined); setOpen(true) }}>{set ? "Change…" : "Set…"}</Button>
       </Row>
       <Form open={open} close={() => { clear(); setOpen(false) }} title={set ? "Change PIN" : "Set PIN"} note="6 to 10 digits" target="set-pin" valid={Boolean(pin && again)} submit={async () => {
         const wrong = pinProblem(pin, again)
@@ -291,8 +290,8 @@ export function PhoneSettings() {
       {locked && <Locked until={locked} />}
       <RemyNumber phone={phone} />
       <Group title="You">
-        <TextRow label="Your number" name="owner_number" value={phone.owner_number} read={number} primary={!phone.owner_number} inputProps={tel} />
-        <PinRow set={phone.pin_set} primary={Boolean(phone.owner_number) && !phone.pin_set} />
+        <TextRow label="Your number" name="owner_number" value={phone.owner_number} read={number} inputProps={tel} />
+        <PinRow set={phone.pin_set} />
         <SwitchRow label="Allow my PIN from other phones" name="other_phones" on={phone.other_phones} />
       </Group>
       <Group title="Calls to you">

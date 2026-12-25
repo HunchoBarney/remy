@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils"
 import { useWork } from "@/work/store"
 import { atWork, live } from "@/work/model"
 import { agentOf, Dot, Face, Since, statusOf } from "./bits"
-import { useRequestCards } from "./request"
+import { useRequestRows } from "./request"
 import { threadPlace, usePlace, type Route } from "./route"
 import { OpenMicrophone } from "./talk"
 import { useState } from "react"
@@ -48,7 +48,7 @@ function Needs({ route }: { route: Route }) {
   const { confirms } = useRemyState()
   const needs = work.requests.filter((r) => !r.closed).length + confirms.length
   const [open, setOpen] = useState(false)
-  const cards = useRequestCards(work.requests, route)
+  const cards = useRequestRows(work.requests, route)
   if (!needs) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>

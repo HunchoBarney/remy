@@ -105,7 +105,7 @@ function OpenForm({ client, thread }: { client: CodeClient; thread: CodeThread }
         <textarea rows={8} className="code-field mt-1 text-body font-normal" value={body} readOnly={busy} onChange={e => setBody(e.target.value)} /></label>
       <label className="flex items-center gap-2"><Checkbox checked={draft} disabled={busy} onCheckedChange={on => setDraft(on === true)} /> Draft</label>
       {!!changes?.uncommitted && <p className="text-small text-muted-foreground">{count(changes.uncommitted, "uncommitted file")} not included</p>}
-      <Button type="submit" disabled={busy || offline || !title.trim() || !changes?.ahead || isActive(thread)}>
+      <Button variant="primary" type="submit" disabled={busy || offline || !title.trim() || !changes?.ahead || isActive(thread)}>
         {busy ? thread.busy === "push" ? "Pushing…" : "Opening…" : "Open pull request"}</Button>
     </form>
   )

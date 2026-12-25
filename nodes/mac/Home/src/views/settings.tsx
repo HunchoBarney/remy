@@ -88,7 +88,7 @@ export function Confirm({ label, title, text, action, onConfirm, destructive = t
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction variant={destructive ? "destructive" : "default"} onClick={onConfirm}>{action}</AlertDialogAction>
+          <AlertDialogAction variant={destructive ? "destructive" : "primary"} onClick={onConfirm}>{action}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -170,7 +170,7 @@ function Plan() {
               <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground tabular">{status}</p>
             </div>
             <NumberFlow value={percent} suffix="%" className="text-[15px] font-semibold tracking-[-0.01em] tabular" aria-label={percent + "% used"} />
-            <Button size="xs" variant={upgrade ? "default" : "pill"} className="rounded-full px-2.5" onClick={open}>{testBilling ? "Manage plan" : upgrade ? "Upgrade" : "Change plan"}</Button>
+            <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={open}>{testBilling ? "Manage plan" : upgrade ? "Upgrade" : "Change plan"}</Button>
           </div>
           <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
             <motion.div

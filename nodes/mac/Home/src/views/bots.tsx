@@ -136,7 +136,7 @@ function Specialist({ bot, disabled, edit, recent, draft, update }: {
     {errors[`bot-run-${bot.id}`] && <p role="alert" className="text-small text-destructive">{errors[`bot-run-${bot.id}`]}</p>}
     <form className="mt-3 flex items-center gap-2 rounded-full border bg-card p-1 pl-4 shadow-xs focus-within:ring-2 focus-within:ring-ring/40" onSubmit={(e) => { e.preventDefault(); void run(request) }}>
       <input maxLength={2000} aria-label={`Ask ${bot.name}`} placeholder={`Ask ${bot.name}`} className="min-w-0 flex-1 outline-none" value={request} onChange={(e) => update({ text: e.target.value })} />
-      <Button size="icon-sm" className="rounded-full" disabled={blocked || !request.trim()} aria-label="Send to bot"><ArrowUp /></Button>
+      <Button variant="primary" size="icon-sm" className="rounded-full" disabled={blocked || !request.trim()} aria-label="Send to bot"><ArrowUp /></Button>
     </form>
   </>
 }

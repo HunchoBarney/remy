@@ -137,7 +137,7 @@ function Question({ call, question, now }: { call: PhoneCall; question: PhoneQue
         : (
           <form onSubmit={send} className="mt-2 flex gap-2">
             <Input value={text} onChange={(event) => setText(event.target.value || undefined)} maxLength={300} aria-label={`Answer: ${question.text}`} placeholder="Answer" autoComplete="off" className="h-[26px] bg-background text-[13px]" />
-            <Button type="submit" size="sm" className={pill} disabled={!text.trim() || !ready || busy[target]}>{busy[target] ? "Sending…" : "Send"}</Button>
+            <Button variant="primary" type="submit" size="sm" className={pill} disabled={!text.trim() || !ready || busy[target]}>{busy[target] ? "Sending…" : "Send"}</Button>
           </form>
         )}
       <InlineError message={answer ? undefined : errors[target]} onDismiss={() => line.clearError(target)} />

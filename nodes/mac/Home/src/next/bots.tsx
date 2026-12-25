@@ -20,7 +20,7 @@ import { draftBot, isMail } from "./bot-draft"
 import { Words } from "./code/issue-card"
 import { DidRow } from "./did"
 import { PullIcon } from "./pane"
-import { useRequestCards } from "./request"
+import { useRequestRows } from "./request"
 import { addDevice, issuePlace, useAreaPlace, type Route } from "./route"
 import { Older, Side, SideItem } from "./side"
 import { useStopThread } from "./stop"
@@ -295,7 +295,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const stop = useStopThread()
   const now = useMinute()
   const { thread } = nowOf(work, agent)
-  const cards = useRequestCards(work.requests.filter((r) => r.agent === agent.id), route)
+  const cards = useRequestRows(work.requests.filter((r) => r.agent === agent.id), route)
   const threads = work.threads.filter((t) => t.agent === agent.id && t !== thread).sort((a, b) => b.at - a.at)
   const issues = work.issues.filter((i) => i.assignee === agent.id && !closed(i))
   const ran = (d: Did) => Boolean(d.thread) && d.item?.kind === "agent" && d.item.id === agent.id
@@ -421,7 +421,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
     }) })
   }
   return (
-    <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim()} onClick={() => void create()}>Create {bot.name}</Button>}>
+    <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button variant="primary" className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim()} onClick={() => void create()}>Create {bot.name}</Button>}>
       <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-[14px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
       {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => write(e)}><span className="truncate">{e}</span></Button>)}</div> : (
         <div className="mt-5 flex gap-5">

@@ -53,7 +53,7 @@ export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenCh
         <p className="-mt-2 text-xs text-muted-foreground">Sent with your name so the Remy team can follow up.</p>
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
         <DialogFooter>
-          <Button onClick={send} disabled={!text.trim() || sending} className="rounded-full px-4">Send</Button>
+          <Button variant="primary" onClick={send} disabled={!text.trim() || sending} className="rounded-full px-4">Send</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

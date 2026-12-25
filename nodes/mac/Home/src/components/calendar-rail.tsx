@@ -180,7 +180,7 @@ export function CalendarRail({ todos, todosLoading, onFind }: { todos?: OwnToDo[
           <PopoverContent align="start" className="w-72 p-3">
             <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); void find() }}>
               <Input autoFocus value={ask} readOnly={finding} onChange={(e) => setAsk(e.target.value || undefined)} placeholder="30 min with Jordan this week" className="h-8 text-body" />
-              <Button type="submit" size="sm" className="rounded-full px-3" disabled={!ask.trim() || finding || connection !== "online"}>Find</Button>
+              <Button variant="primary" type="submit" size="sm" className="rounded-full px-3" disabled={!ask.trim() || finding || connection !== "online"}>Find</Button>
             </form>
             {connection !== "online" && <p role="status" className="mt-2 text-small text-muted-foreground">Offline. Find needs a connection.</p>}
           </PopoverContent>

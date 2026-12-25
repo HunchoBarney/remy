@@ -15,13 +15,21 @@ import { useClient, useRemyState } from "@/state"
 import { AppIcon } from "./app-icon"
 import { CuaCursor } from "./cua-cursor"
 import { InlineError } from "./inline-error"
+import { Heading, Rows, useNewRows } from "./row"
 import { later } from "./later"
 import { useAwake, useShown } from "@/hooks/use-awake"
 
 const LAPS = 2
 const BorderBeam = later(() => import("border-beam").then((m) => m.BorderBeam))
 
-export function Section({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
+/** In the new app its rows sit on one surface, unless they are `plain`. */
+export function Section({ title, action, children, className, plain }: { title: string; action?: ReactNode; children: ReactNode; className?: string; plain?: boolean }) {
+  if (useNewRows()) return (
+    <section className={className} aria-label={title}>
+      <Heading title={title} action={action} />
+      {plain ? children : <Rows>{children}</Rows>}
+    </section>
+  )
   return (
     <section className={className} aria-label={title}>
       <div className="mb-1 flex h-7 items-center justify-between gap-2 px-3">
@@ -44,7 +52,8 @@ export function ShowMore({ hidden, open, onToggle, className, allowWhileStale }:
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <p className="px-3 py-2 text-small text-muted-foreground">{children}</p>
+  const rows = useNewRows()
+  return <p className={cn("px-3 py-2 text-small text-muted-foreground", rows && "px-3.5 py-3")}>{children}</p>
 }
 
 const verbs = { send: "Send", delete: "Delete", pay: "Pay", other: "Allow" } as const

@@ -104,7 +104,7 @@ export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: st
         {errors["bots-change"] && <p role="alert" className="text-small text-destructive">{errors["bots-change"]}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={() => close()}>Cancel</Button>
-          <Button type="submit" disabled={disabled || !valid}>{existing ? "Save changes" : "Create bot"}</Button>
+          <Button variant="primary" type="submit" disabled={disabled || !valid}>{existing ? "Save changes" : "Create bot"}</Button>
         </div>
       </form>
     </DialogContent>

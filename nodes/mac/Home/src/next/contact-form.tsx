@@ -168,7 +168,7 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
       footer={<>
         {!adding && <Button type="button" variant="ghost" className="-ml-2.5 rounded-full px-3.5 text-destructive hover:text-destructive" disabled={saving} onClick={() => void remove()}>Delete contact</Button>}
         <Button type="button" variant="ghost" className="ml-auto rounded-full px-3.5" disabled={saving} onClick={() => { put(undefined); close() }}>Cancel</Button>
-        <Button type="submit" form={FORM} className="rounded-full px-3.5" disabled={!ready || saving}>{saving ? "Saving…" : "Save"}</Button>
+        <Button variant="primary" type="submit" form={FORM} className="rounded-full px-3.5" disabled={!ready || saving}>{saving ? "Saving…" : "Save"}</Button>
       </>}>
       <form id={FORM} noValidate onSubmit={(e) => void save(e)}>
         <fieldset disabled={saving} className="space-y-2.5 [&_[data-slot=input]]:bg-popover! [&_[data-slot=textarea]]:bg-popover!">

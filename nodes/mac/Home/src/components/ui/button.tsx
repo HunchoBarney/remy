@@ -8,7 +8,10 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "btn-raised bg-clip-border",
+        default: "btn-pill bg-clip-border text-foreground",
+        /** The one button that finishes a dialog, a form or a message he is writing. */
+        primary: "btn-raised bg-clip-border",
+        /** The same as `default`, for what already asks for it by name. */
         pill: "btn-pill bg-clip-border text-foreground",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",

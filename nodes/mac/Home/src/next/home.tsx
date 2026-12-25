@@ -24,7 +24,7 @@ import { agentOf, Dot, Face, Since, statusOf, useMinute } from "./bits"
 import { useNeeds } from "./calls"
 import { DidView, Done } from "./did"
 import { Reminders, useClockAt } from "./reminders"
-import { useRequestCards } from "./request"
+import { useRequestRows } from "./request"
 import { addDevice, issuePlace, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
@@ -87,7 +87,7 @@ function NewChat({ route }: { route: Route }) {
 function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
   const { requests, calls, waiting } = useNeeds()
-  const cards = useRequestCards(requests, route)
+  const cards = useRequestRows(requests, route)
   const [phone, setPhone] = useState(calls)
   if (calls && !phone) setPhone(true)
   const { paused } = useRemyState()
@@ -134,7 +134,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const now = useClockAt(own.map((t) => t.remind_at))
   const rings = (t: OwnToDo) => !t.done && t.remind_at !== undefined && t.remind_at <= now
   const { requests, waiting } = useNeeds()
-  const cards = useRequestCards(requests, route)
+  const cards = useRequestRows(requests, route)
   const running = work.threads.filter((t) => (t.lost && t.state === "running") || atWork(work, t))
   const todos = own.filter((t) => !rings(t))
   const { paused } = useRemyState()

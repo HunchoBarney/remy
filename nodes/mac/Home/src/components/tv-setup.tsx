@@ -232,7 +232,7 @@ function SearchTV({ onDone }: { onDone: () => void }) {
           )}
           {state === "connected" && (
             <div className="mt-4 flex justify-end">
-              <Button size="sm" className="rounded-full px-3.5" onClick={() => finish.current()} autoFocus>Done</Button>
+              <Button variant="primary" size="sm" className="rounded-full px-3.5" onClick={() => finish.current()} autoFocus>Done</Button>
             </div>
           )}
           {state === "failed" && (
@@ -240,7 +240,7 @@ function SearchTV({ onDone }: { onDone: () => void }) {
               <InlineError message={errors.tv ?? pairing?.message ?? "Couldn't connect."} />
               <div className="mt-4 flex justify-end gap-2">
                 <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={back}>Back to the list</Button>
-                <Button size="sm" className="rounded-full px-3.5" onClick={() => pair(picked)} autoFocus>Try again</Button>
+                <Button variant="primary" size="sm" className="rounded-full px-3.5" onClick={() => pair(picked)} autoFocus>Try again</Button>
               </div>
             </>
           )}

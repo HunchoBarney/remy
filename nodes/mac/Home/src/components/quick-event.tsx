@@ -235,7 +235,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
       <InlineError message={state.errors[writeTarget]} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost" onClick={() => { if (!saving) keep(undefined) }}>{saving ? "Close" : "Cancel"}</Button></DialogClose>
-        <Button size="sm" className="rounded-full" disabled={!canSave} onClick={save}>{saving ? "Adding…" : "Add event"}</Button>
+        <Button variant="primary" size="sm" className="rounded-full" disabled={!canSave} onClick={save}>{saving ? "Adding…" : "Add event"}</Button>
       </DialogFooter>
     </DialogContent>
   )

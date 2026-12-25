@@ -191,8 +191,8 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     {thread && extra?.()}
     {!silent && <TalkButton />}
     {running && !text.trim() && onStop
-      ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-      : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
+      ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
+      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
   </>
 
   return (

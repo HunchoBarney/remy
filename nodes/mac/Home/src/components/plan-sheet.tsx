@@ -98,7 +98,7 @@ export function PlanSheet({ paused, container, open }: { paused: boolean; contai
         <AnimatePresence mode="popLayout" initial={false}>
           {view === "landing" && billing?.state !== "past_due" ? (
             <motion.div key="landing" {...blurIn} className="flex flex-col gap-2 pt-1 @md:flex-row">
-              <Button size="lg" className="flex-1 rounded-full" disabled={sending !== null || asked === "topup"} aria-busy={sending === "topup" || undefined} onClick={() => request("topup", `I'd like to add more this month ($${TOP_UP.price}).`)}>
+              <Button variant="primary" size="lg" className="flex-1 rounded-full" disabled={sending !== null || asked === "topup"} aria-busy={sending === "topup" || undefined} onClick={() => request("topup", `I'd like to add more this month ($${TOP_UP.price}).`)}>
                 <Swap on={asked === "topup"}>{`Add more this month — $${TOP_UP.price}`}</Swap>
               </Button>
               {(!top || testBilling) && <Button size="lg" variant="outline" className="flex-1 rounded-full" onClick={() => setView("plans")}>{testBilling ? "See plans" : "Get a bigger plan"}</Button>}

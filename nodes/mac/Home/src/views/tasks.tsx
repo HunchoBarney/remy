@@ -157,7 +157,7 @@ export function Tasks() {
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${appTitle(l.source)} · ${l.name}`}</option>)}
             </select>
           )}
-          <Button key={confirmed?.id} type="submit" size="sm" className="rounded-full px-3" disabled={Boolean(adding) || !title || !confirmed}>{adding ? "Adding…" : "Add"}</Button>
+          <Button variant="primary" key={confirmed?.id} type="submit" size="sm" className="rounded-full px-3" disabled={Boolean(adding) || !title || !confirmed}>{adding ? "Adding…" : "Add"}</Button>
         </form>
         <AnimatePresence initial={false}>
           {parsed && (

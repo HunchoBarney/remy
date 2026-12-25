@@ -273,7 +273,7 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
       <InlineError message={half ? errors[target] ?? words.half : errors[target]} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost" onClick={() => { if (!saving && !half) { keep(undefined); client.clearError(target) } }}>{saving || half ? "Close" : "Cancel"}</Button></DialogClose>
-        {shown.can !== "nothing" && <Button size="sm" className="rounded-full" disabled={!details || saving || connection !== "online" || Boolean(plan.wrong) || !(changed || half || words.typing)} onClick={() => void save()}>{saving ? "Saving…" : half ? "Save again" : "Save"}</Button>}
+        {shown.can !== "nothing" && <Button variant="primary" size="sm" className="rounded-full" disabled={!details || saving || connection !== "online" || Boolean(plan.wrong) || !(changed || half || words.typing)} onClick={() => void save()}>{saving ? "Saving…" : half ? "Save again" : "Save"}</Button>}
       </DialogFooter>
     </DialogContent>
   )

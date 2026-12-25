@@ -224,7 +224,7 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
           ) : (
             <>
               <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" disabled={drafting} onClick={() => edit()}>Edit</Button>
-              <Button size="xs" className="rounded-full px-3" disabled={stale.feed !== undefined || drafting || writing[target] || !draft?.trim()} onClick={send}>{writing[target] ? "Sending…" : "Send"}</Button>
+              <Button variant="primary" size="xs" className="rounded-full px-3" disabled={stale.feed !== undefined || drafting || writing[target] || !draft?.trim()} onClick={send}>{writing[target] ? "Sending…" : "Send"}</Button>
             </>
           )}
         </RowActions>

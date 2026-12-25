@@ -130,7 +130,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
             </TooltipTrigger>
             <TooltipContent>{talking ? "Stop talking" : "Talk to Remy"}</TooltipContent>
           </Tooltip>}
-          <Button size="icon-sm" aria-label="Send" disabled={!canSend} onClick={send} className="rounded-full transition-[opacity,transform]">
+          <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!canSend} onClick={send} className="rounded-full transition-[opacity,transform]">
             <ArrowUp />
           </Button>
         </div>
