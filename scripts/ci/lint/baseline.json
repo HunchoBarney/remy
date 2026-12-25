@@ -129,7 +129,8 @@
       "no-empty": 12,
       "no-floating-promises": 2,
       "no-misused-promises": 4,
-      "rules-of-hooks": 2
+      "rules-of-hooks": 2,
+      "text-size": 313
     },
     "mac": {
       "discarded_notification_center_observer": 2,
