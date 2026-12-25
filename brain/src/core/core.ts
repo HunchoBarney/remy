@@ -264,6 +264,11 @@ export class Core {
     }
   }
 
+  /** Whether he has this log open in a window, so he waits on what happens in it. */
+  shown(log: string): boolean {
+    return [...this.windows()].some(({ logs }) => logs.includes(log));
+  }
+
   /** What a run is doing this moment: its step for every window, its words for those that show it. */
   live({ log, run, step, text, from }: Live): void {
     const news = text === undefined ? undefined : this.write(log, run, text, from);

@@ -38,8 +38,12 @@ test("a reply he approves after someone wrote again isn't sent, keeps his words,
   await button("Send", first).click()
   const why = "Jordan Lee wrote after you were asked, so nothing was sent"
   const held = me.page.getByRole("main").getByRole("article").filter({ hasText: why })
-  await Promise.race([held.waitFor(), until("nothing was said and nothing went", () => rig.services.outbox.length)])
+  await Promise.race([first.getByText(why).waitFor(), until("nothing was said and nothing went", () => rig.services.outbox.length)])
   assert.deepEqual(rig.services.outbox, [])
+  await button("Send", first).waitFor()
+  assert.equal(await first.getByRole("textbox", { name: "Message" }).inputValue(), HIS, "the card he has open doesn't ask again with his words")
+  await me.page.keyboard.press("Escape")
+  await held.waitFor()
   assert.match(await held.innerText(), new RegExp(HIS))
 
   assert.equal(await held.count(), 1)

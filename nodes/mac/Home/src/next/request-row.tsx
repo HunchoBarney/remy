@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { useWords } from "@/hooks/use-words"
 import { emailKey } from "@/lib/contacts"
 import { ago } from "@/lib/format"
+import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { wordsOf, type Request, type RequestKind } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
@@ -53,6 +54,14 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
   const now = useMinute()
   const [open, setOpen] = useState(false)
   const [writing, setWriting] = useState(false)
+  /** `late`: it just took the place of the one before it, so a press meant for that one must not answer it. */
+  const [at, setAt] = useState({ id: request.id, late: false })
+  if (at.id !== request.id) setAt({ id: request.id, late: true })
+  useEffect(() => {
+    if (!at.late) return
+    const settled = setTimeout(() => setAt((now) => ({ ...now, late: false })), 600)
+    return () => clearTimeout(settled)
+  }, [at])
   const place = "answer:" + request.id
   const [filled, setFilled] = useWords<Filled>(place)
   const agent = agentOf(work, request.agent), thread = work.threads.find((t) => t.id === request.thread)
@@ -73,7 +82,7 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
   const more: ReactNode = !request.closed && options && one?.open && !inline ? <Button size="icon-xs" variant="ghost" aria-label="Something else" title="Something else" className="rounded-full text-muted-foreground" onClick={() => setWriting(true)}><Pencil /></Button>
     : !request.closed && !request.questions && <Button size="xs" variant="ghost" className="rounded-full px-2.5" onClick={once(() => say(false))}>Not now</Button>
 
-  const at = ago(request.at, now)
+  const when = ago(request.at, now)
   const to = mail?.to ?? (request.mail && factOf(request, "To")?.match(/[^\s,;"'<>]+@[^\s,;"'<>]+/)?.[0])
   const Icon = icons[request.kind] ?? CircleHelp
   const said = request.detail && thread && request.detail.includes(thread.title)
@@ -82,7 +91,7 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
     <article aria-label={request.title}>
       <Row morph={"request-" + request.id} onPress={show} title={request.title} actions={actions} wide={options && !request.closed} more={more}
         lead={to ? <PersonAvatar person={{ name: request.mail?.names?.[emailKey(to)] ?? to }} app="gmail" /> : <Mark><Icon /></Mark>}
-        about={request.closed ?? request.before ?? (mail ? <span className="wrap-anywhere">{[mail.about, "to " + mail.to, mail.from && "from " + mail.from].filter(Boolean).join(" · ")} · <span className="whitespace-nowrap">{at}</span></span> : <Fits parts={[agent?.name, !said && (thread?.title ?? request.mail?.about?.label), at]} />)}
+        about={request.closed ?? request.before ?? (mail ? <span className="wrap-anywhere">{[mail.about, "to " + mail.to, mail.from && "from " + mail.from].filter(Boolean).join(" · ")} · <span className="whitespace-nowrap">{when}</span></span> : <Fits parts={[agent?.name, !said && (thread?.title ?? request.mail?.about?.label), when]} />)}
         whole={Boolean(whole ?? options)} words={whole ? whole.words : request.edited ?? (request.mail ? wordsOf(request) : request.detail)}>
         {inline && (
           <form className="relative z-[2] mt-1.5 flex gap-1.5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") setWriting(false) }}
@@ -94,8 +103,8 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
         )}
       </Row>
       <DetailCard open={open && present} onOpenChange={setOpen} container={root ?? null} layoutId={"request-" + request.id} title={request.title}
-        eyebrow={<>{asker}{agent && <span className="font-medium text-foreground">{agent.name}</span>}<span className="tabular">{at}</span></>}>
-        <RequestCard request={request} route={route} inCard leave={() => setOpen(false)} />
+        eyebrow={<>{asker}{agent && <span className="font-medium text-foreground">{agent.name}</span>}<span className="tabular">{when}</span></>}>
+        <div inert={at.late} className={cn("transition-opacity", at.late && "opacity-60")}><RequestCard key={request.id} request={request} route={route} inCard leave={() => setOpen(false)} /></div>
       </DetailCard>
     </article>
   )
@@ -114,7 +123,7 @@ export function useRequestRows(requests: Request[], route: Route): ReactNode {
     setGone(false)
     setFirst(ready)
   }
-  // One that asks again takes the place of the one before it, so he never sees both.
+  // One that asks again takes the place of the one before it, so he never sees both, and a card he has open stays open with it.
   const places = useRef(new Map<string, string>()).current
   const placeOf = (r: Request) => {
     const place = places.get(r.id) ?? (r.replaces ? places.get(r.replaces) ?? r.replaces : r.id)
@@ -123,7 +132,7 @@ export function useRequestRows(requests: Request[], route: Route): ReactNode {
   }
   return gone ? null : (
     <AnimatePresence initial={first} onExitComplete={() => setGone(!requests.length)}>
-      {requests.map((r) => <MovingRow key={placeOf(r)}><div data-ask><RequestRow key={r.id} request={r} route={route} /></div></MovingRow>)}
+      {requests.map((r) => <MovingRow key={placeOf(r)}><div data-ask><RequestRow request={r} route={route} /></div></MovingRow>)}
     </AnimatePresence>
   )
 }

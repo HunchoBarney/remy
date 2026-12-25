@@ -512,6 +512,39 @@ test("a draft he asks for while Remy's own work already has it in line goes ahea
   assert.deepEqual(await Promise.all([first, second]), [1, 1]);
 });
 
+test("a draft Home asks for by itself waits behind the place kept for him, and one he presses for doesn't", async () => {
+  const gate = Promise.withResolvers<void>();
+  const asked: string[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    asked.push(/first|unasked|phone|pressed/.exec(unwrapped((await request.json()).input))![0]);
+    if (asked.length === 1) await gate.promise;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant",
+      status: "completed", content: [{ type: "output_text", text: JSON.stringify({ drafts: ["A draft"] }), annotations: [] }] }] }, { headers: { "x-remy-places": "2", "x-remy-per-minute": "1000" } });
+  } };
+  const { instance, ws } = home({ KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "fixture", MODEL: "fixture" });
+  const inside = instance as any;
+  const item = (name: string) => ({ id: `gmail:${gmailFixtureKey}:${name}`, app: "gmail", kind: "reply", title: name, at: Date.now() });
+  inside.answerable = item;
+  inside.inLine(undefined, RANK.later).line.learn(new Headers({ "x-remy-places": "2", "x-remy-per-minute": "1000" }));
+  const draft = (name: string, kind: string, explicit?: true) => {
+    ws.serializeAttachment({ ...ws.deserializeAttachment() as object, kind });
+    return instance.webSocketMessage(ws as never, JSON.stringify({ type: "feed.draft", id: name, items: [name], explicit }));
+  };
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+  const first = inside.draftFeed(ws, [item("first")], RANK.later);
+  await settled();
+  for (const [name, kind, explicit] of [["unasked", "mac"], ["phone", "ios"], ["pressed", "mac", true]] as const) {
+    void draft(name, kind, explicit);
+    await settled();
+  }
+  const whileFirstRuns = [...asked];
+  gate.resolve();
+  await first;
+  await settled();
+  assert.deepEqual(whileFirstRuns, ["first", "phone", "pressed"]);
+  assert.deepEqual(asked, ["first", "phone", "pressed", "unasked"]);
+});
+
 test("KAR-544: legacy Google offers, morning brief and pending scans are evicted by account", async () => {
   const { instance, sql, stored } = home();
   const inside = instance as any;

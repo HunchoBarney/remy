@@ -80,6 +80,7 @@ interface Hub {
   agents?: Agents;
   change<T>(run: (work: Work) => T): Changed & { value: T };
   live(message: Live): void;
+  shown(log: string): boolean;
   /** The message a run was writing when it was last heard of. */
   unfinished(run: string): string | undefined;
 }
@@ -415,7 +416,7 @@ export class Runners {
         const runner = store.get("runner", run.runner!);
         const taken = busy.get(run.runner!) ?? 0;
         const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : no ? no.wait : !runner ? "Waiting for a device to run it."
-          : !runner.online ? `Waiting for ${runner.name} to come online.` : taken >= runner.parallel && !(run.runner === BRAIN_RUNNER && this.hub.work.pressed(run)) ? `Waiting for other work on ${runner.name} to finish.` : undefined;
+          : !runner.online ? `Waiting for ${runner.name} to come online.` : taken >= runner.parallel && !(run.runner === BRAIN_RUNNER && (this.hub.work.pressed(run) || this.hub.shown(run.thread))) ? `Waiting for other work on ${runner.name} to finish.` : undefined;
         threads.add(run.thread);
         if (!wait) busy.set(run.runner!, taken + 1);
         return { run, wait, ask: wait === ASKED && no?.ask };
