@@ -165,7 +165,7 @@ function Viewer({ file, close }: { file: FileInfo; close: () => void }) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close() }}>
       <DialogContent className={cn("gap-3", opens(file) && "sm:max-w-3xl")}>
-        <div className="min-w-0 pr-8"><DialogTitle className="truncate" title={file.name}>{file.name}</DialogTitle><DialogDescription className="text-small tabular">{sized(file.size)}</DialogDescription></div>
+        <div className="min-w-0 pr-8"><DialogTitle className="truncate leading-snug" title={file.name}>{file.name}</DialogTitle><DialogDescription className="text-small tabular">{sized(file.size)}</DialogDescription></div>
         {body}
         <div className="flex min-h-7 items-center gap-2 text-small text-muted-foreground">
           {sure ? <><span className="min-w-0 flex-1 text-pretty">Remy and your computers delete it for good. What the agent did with it stays.</span><Button autoFocus size="sm" variant="ghost" className="rounded-full" onClick={() => setSure(false)}>Cancel</Button><Button size="sm" variant="destructive" className="rounded-full" disabled={busy || offline} onClick={() => void remove()}>Remove</Button></>
@@ -179,12 +179,14 @@ function Viewer({ file, close }: { file: FileInfo; close: () => void }) {
 /** What he sent with a message, above its words. */
 export function SentFiles({ entry: { files = [], removed, text, unsent } }: { entry: Extract<Entry, { kind: "you" }> }) {
   const [open, setOpen] = useState<FileInfo>()
-  // Files he took back with their words went back to his box, and words that weren't sent say so themselves.
-  const note = unsent ? !text && "Not sent" : removed && (removed === 1 ? "You removed a file" : `You removed ${removed} files`)
+  // Files he took back went back to his box, and words that weren't sent say so themselves.
+  const note = unsent ? !text && files.length > 0 && "Not sent" : removed && (removed === 1 ? "You removed a file" : `You removed ${removed} files`)
   if (!files.length && !note) return null
   return (
     <div className="mb-1.5 ml-auto flex w-fit max-w-[88%] flex-col items-end gap-1">
-      {files.length > 0 && <ul aria-label="Files" className="flex max-w-full flex-wrap justify-end gap-1.5">{files.map((file) => <Sent key={file.id} file={file} open={() => setOpen(file)} />)}</ul>}
+      {[true, false].map((pictures) => [pictures, files.filter(({ type }) => isPicture(type) === pictures)] as const).map(([pictures, some]) => some.length > 0 && (
+        <ul key={String(pictures)} aria-label={pictures ? "Pictures" : "Files"} className="flex max-w-full flex-wrap justify-end gap-1.5">{some.map((file) => <Sent key={file.id} file={file} open={() => setOpen(file)} />)}</ul>
+      ))}
       {note && <p className="text-small text-faint">{note}</p>}
       {open && <Viewer file={open} close={() => setOpen(undefined)} />}
     </div>

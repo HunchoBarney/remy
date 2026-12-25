@@ -42,7 +42,7 @@ export function Held({ thread, entries, place }: { thread: Thread; entries: Entr
         <li key={id} className="flex h-8 items-center gap-2 pl-4 text-small text-muted-foreground">
           <Clock aria-hidden className="size-3.5 shrink-0" /><span className="shrink-0">Next</span>
           <span className="min-w-0 flex-1 truncate text-foreground/85" title={text}>{text || files?.map(({ name }) => name).join(", ")}</span>
-          {files && <span title={files.map(({ name }) => name).join(", ")} className="flex shrink-0 items-center gap-1"><Paperclip aria-hidden className="size-3" />{count(files)}</span>}
+          {files && text && <span title={files.map(({ name }) => name).join(", ")} className="flex shrink-0 items-center gap-1"><Paperclip aria-hidden className="size-3" />{count(files)}</span>}
           {whole && <button className={quiet} disabled={offline || busy} onClick={() => void back(id, files, text)}>Edit</button>}
           <Button size="icon-xs" variant="ghost" aria-label="Don’t send" title="Don’t send" disabled={offline || busy} onClick={() => void back(id, files)}><X /></Button>
         </li>
