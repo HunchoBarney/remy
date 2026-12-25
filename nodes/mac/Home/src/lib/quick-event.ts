@@ -64,6 +64,8 @@ const WHICH = "(?:on |this |next |every |each )?"
 const DATED = `(?:,? ${WHICH}${DAY}){0,2}`
 /** A length straight after a time, or after the day beside it: "8pm, 2 hours", "3pm (1 hour)", "8pm Friday 2h". One that runs into another word is part of a name: "9am 2 hour hike". */
 const BARE_AFTER = re(`((?:${TIMED}|\\b${NEAR},? (?:1[0-2]|[1-9]|[01]\\d[0-5]\\d|2[0-3][0-5]\\d)(?![\\d:/]| ?[ap]m))${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${BARE}\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b| ${WHICH}(?:${DAY}|${WEEKDAY}s\\b)| (?:${OFTEN}|weekdays|every (?:day|week|month|year|weekday))(?=$|,))`)
+/** The same in days, which can also follow the day alone: "Saturday 9am, 2 days", "Saturday, 2 days", but not "Saturday 2 day hike". */
+const DAYS_AFTER = re(`((?:${TIMED}|${DAY})${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${AMOUNT}[ -]?(days?|nights?|weeks?)\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b)`)
 const before = (start: string, end: string, said = BARE) => re(`(?<!\\b(?:in|for|after|before|every|each|the|within|by|than|next|last|first|or|and|to|about|around|over|under|of|half|couple|\\d|${Object.keys(COUNT).join("|")}) |[\\w:./–—-])${start}\\(?${said}\\)?(?=${end},? ${TIMED}(?! ?(?:[-–—]|to\\b|until\\b) ?\\d))`)
 /** What a number before the day measures in metres or money: "Freestyle 50m Saturday 9am", "Series B 45m Tuesday 3pm". */
 const NOT_LONG = "\\b(?:freestyle|(?:back|breast)stroke|butterfly|medley|relay|hurdles|track|pool|rais(?:e|ing)|series [a-h]|seed|funding|usd)\\b"
@@ -96,8 +98,10 @@ const NOT_ON = /\b(?:until|till?|from|since|through|thru|before|after|by|startin
 function bareLength(line: string) {
   if (LENGTH.test(line)) return line
   const plain = (said: string) => `for ${said.replace(/^[\s,;(–—-]+|\)$/g, "").replace(/,(?= ?(?:and )?\d)/, "")}`
-  const after = line.replace(BARE_AFTER, (said, when: string) => `${when} ${plain(said.slice(when.length))}`)
-  if (after !== line) return after
+  for (const one of [BARE_AFTER, DAYS_AFTER]) {
+    const after = line.replace(one, (said, when: string) => `${when} ${plain(said.slice(when.length))}`)
+    if (after !== line) return after
+  }
   // A day or more there is a name: "Watch 48 Hours 8pm Friday"
   const found = BARE_BEFORE.map(one => one.exec(line)).find(one => one && lengthOf(one).minutes! < 1440)
   return found ? `${line.slice(0, found.index)}${plain(found[0])}${line.slice(found.index + found[0].length)}` : line
@@ -342,7 +346,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
     else minutes = time === undefined ? half : endSettled ? (until - time + 2880) % 1440 || 1440 : (until - time + 2880) % 720 || 720
     // Past midnight is fine; almost a whole day more likely has its am and pm mixed up
     if (minutes === undefined || minutes <= 0 || (!otherDay && minutes > 960) || (length && length.minutes !== minutes)) { missing.add("end"); minutes = undefined }
-  } else if (length?.days) missing.add("end")
+  } else if (length?.days && (!covers || missing.has("repeat"))) missing.add("end")
   const lasts = minutes ? { minutes } : {}
   if (time === undefined) { missing.add("time"); return answer({ ...onDay, ...lasts }) }
 
@@ -360,6 +364,9 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   }
   if (!start) { missing.add("time"); return answer({ day: day.getTime(), ...lasts }) }
   if (start.getTime() <= now) { missing.add("day"); return answer(known) }
+
+  // Days that also have a time are those days, with the time kept for when he turns All day off
+  if (length?.days && covers && !endPart && !missing.has("end")) return answer({ ...known, day: day.getTime(), all_day: true, days: covers, start: day.getTime(), end: addDays(day, covers).getTime() })
 
   const ends = time + (minutes ?? 0)
   const end = endPart ? at(addDays(day, Math.floor(ends / 1440)), ends % 1440) : new Date(start.getTime() + (minutes ?? 30) * 60_000)

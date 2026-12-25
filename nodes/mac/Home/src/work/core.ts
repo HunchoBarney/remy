@@ -255,7 +255,7 @@ export class CoreSource implements WorkSource {
   entries = (thread: string): Entry[] | undefined => {
     if (this.talks.has(thread)) return this.talks.get(thread)
     const log = this.copy.logs.get(thread)
-    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, this.writing(thread))
+    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, this.writing(thread), this.copy.all("plan").find((plan) => plan.thread === thread)?.updated_at)
     const runs = this.copy.all("run").filter((run) => run.thread === thread && from.active(run))
     if (said && runs.length && runs.every(({ id }) => this.ended.has(id))) said.push({ id: "ended:" + runs[0].id, at: Math.max(this.copy.get("thread", thread)?.last_at ?? 0, said.at(-1)?.at ?? 0), kind: "notice", text: "Stopped" })
     const made = said && share(this.said.get(thread), said)

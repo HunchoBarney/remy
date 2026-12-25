@@ -733,6 +733,38 @@ it("gives words he takes back to change to the one they waited for, whoever the 
   expect(sent().at(-1)).toMatchObject({ thread: lead.id, held: true })
 })
 
+it("finds a goal he archived, and says none matches only when none does", async () => {
+  const old = task("old", { title: "Move the billing page", state: "done" })
+  await open([task("a", { title: "Fix the login", state: "done" })], { plans: [], archived: [] })
+  const read = source.read()
+  let arrive = () => {}
+  const away = vi.fn(() => new Promise<void>((done) => { arrive = done }))
+  Object.assign(source, { away })
+  const store = new WorkStore(source), side = document.body.appendChild(document.createElement("div")), other = createRoot(side)
+  await act(async () => other.render(<TooltipProvider><RemyProvider client={new RemyClient({ send: vi.fn(), subscribe: () => () => {} })}><WorkProvider store={store}><GoalSide route={new Route({ area: "code" })} native={false} /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => side.querySelector<HTMLButtonElement>("button[aria-label='Find a goal']")!.click())
+  const find = (words: string) => act(async () => {
+    const input = side.querySelector<HTMLInputElement>("input")!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, words)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const archived = () => [...side.querySelectorAll("ul[aria-label=Archived] li")].map((li) => li.getAttribute("title"))
+  const says = () => side.querySelector("[role=status]")?.textContent
+  expect(away).not.toHaveBeenCalled()
+  await find("billing")
+  expect(says()).toBe("Loading…")
+  const later = { ...read, archived: [old] }
+  vi.mocked(source.read).mockImplementation(() => later)
+  await act(async () => { arrive(); await find("billing p") })
+  expect([archived(), says()]).toEqual([["Move the billing page"], undefined])
+  await find("nothing like it")
+  expect([archived(), says()]).toEqual([[], "No goal matches"])
+  await find("login")
+  expect([archived(), says()]).toEqual([[], undefined])
+  expect(away).toHaveBeenCalledTimes(1)
+  act(() => other.unmount())
+})
+
 it("finds a goal by its name, its team's work or its project, and folds a project but for what waits for him", async () => {
   const threads = [task("a", { title: "Fix the login", state: "done" }), task("b", { title: "Ship the site", state: "needs_you", project: "remy" }), task("c", { title: "Write tests for signing in", parent: "a", state: "done" })]
   await open(threads, { plans: [], requests: [question("b")] })

@@ -79,7 +79,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, clear, decisio
   const asks = (BotApprovals || CodeHome) && !own ? <>{BotApprovals && <Suspense><BotApprovals openBots={() => go("bots")} /></Suspense>}{slot("decisions")}</> : null
   return (
     <>
-      <div ref={workRoom} className={cn("group/home", own ? "day-list" : "day-decisions")}>
+      <div ref={workRoom} data-clear className={cn("group/home", own ? "day-list" : "day-decisions")}>
         {!own && <><Reading /><Checks /></>}
         <ScanStatus />
         {!own && <StaleLine parts={["apps"]} />}

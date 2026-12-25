@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react"
+import { memo, useCallback, useEffect, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { CircleDot, GitPullRequest, Laptop, Plus, Search, X, type LucideIcon } from "lucide-react"
@@ -44,25 +44,31 @@ function Team({ goal, agent, route }: { goal: Goal; agent?: string; route: Route
 const folds = keptChoice<string[]>("remy.create.folded", [], (v): v is string[] => Array.isArray(v) && v.every((id) => typeof id === "string"))
 const quietRow = "h-[30px] w-full rounded-lg px-2.5 text-left text-small text-sidebar-foreground/55 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
 
-/** What he put away. It is asked for only when he looks. */
-function Archived({ words }: { words: string }) {
+/** What he put away. It is asked for only when he looks, there or for a goal by name. With `none`, no other goal matches his `words`. */
+function Archived({ words, none }: { words: string; none: boolean }) {
   const work = useWork()
   const run = useRun()
   const { source } = useStore()
-  const [state, setState] = useState<"loading" | "failed">()
+  const [state, setState] = useState<"loading" | "failed" | "here">()
   const [open, setOpen] = useState(false)
+  const finding = Boolean(words)
+  const load = useCallback(() => {
+    if (!source.away) return setState("here")
+    setState("loading")
+    source.away().then(() => setState("here"), () => setState("failed"))
+  }, [source])
+  useEffect(() => { if (finding) load() }, [finding, load])
   const look = () => {
     setOpen(!open)
-    if (open || !source.away) return
-    setState("loading")
-    source.away().then(() => setState(undefined), () => setState("failed"))
+    if (!open) load()
   }
   const all = work.archived ?? [], ids = new Set(all.map((t) => t.id))
   const top = all.filter((t) => t.project && !(t.parent && !t.detached && ids.has(t.parent)) && t.title.toLowerCase().includes(words))
   const whole = (t: Thread): string[] => [t.id, ...all.filter((c) => c.parent === t.id && !c.detached).flatMap(whole)]
   return <>
-    <button aria-expanded={open} onClick={look} className={cn(quietRow, "mt-3")}>{open ? "Hide archived" : "Archived"}</button>
-    {open && (top.length ? (
+    {finding ? top.length > 0 && <h3 className="mt-4 px-2.5 py-1 text-small text-sidebar-foreground/55">Archived</h3>
+      : <button aria-expanded={open} onClick={look} className={cn(quietRow, "mt-3")}>{open ? "Hide archived" : "Archived"}</button>}
+    {(finding ? none || top.length > 0 : open) && (top.length ? (
       <ul aria-label="Archived">
         {top.map((t) => (
           <li key={t.id} title={t.title} className="flex h-[30px] items-center gap-2 pr-1 pl-2.5 text-body text-sidebar-foreground/60">
@@ -71,7 +77,7 @@ function Archived({ words }: { words: string }) {
           </li>
         ))}
       </ul>
-    ) : <p role="status" className="px-2.5 py-1 text-small text-sidebar-foreground/55">{state === "loading" ? "Loading…" : state === "failed" ? "Couldn’t load what you archived." : words ? "Nothing archived matches" : "Nothing archived"}</p>)}
+    ) : <p role="status" className={cn("px-2.5 py-1 text-small text-sidebar-foreground/55", finding && "mt-3")}>{state === "failed" ? (finding ? "No goal matches. " : "") + "Couldn’t load what you archived." : state !== "here" ? "Loading…" : finding ? "No goal matches" : "Nothing archived"}</p>)}
   </>
 }
 
@@ -123,9 +129,8 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
           {shown.map(row)}
         </SideGroup>
       })}
-      {words && !found.length && <p role="status" className="mt-4 px-2.5 text-small text-sidebar-foreground/55">No goal matches</p>}
       {!words && <Older />}
-      {work.projects.length > 0 && <Archived words={words} />}
+      {(words || work.projects.length > 0) && <Archived words={words} none={!found.length} />}
     </Side>
   )
 }

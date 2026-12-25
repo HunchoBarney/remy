@@ -210,8 +210,8 @@ export function commands(events: CoreEvent[], from: Lookup): Step[] {
   return [...ran.values()]
 }
 
-/** A log as a conversation: his words, theirs, and the work between them folded into one line. */
-export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>): Entry[] {
+/** A log as a conversation: his words, theirs, and the work between them folded into one line. `changed` is when the plan written there last changed. */
+export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>, changed = 0): Entry[] {
   const out: Entry[] = []
   const steps = new Map<string, { entry: Extract<Entry, { kind: "steps" }>; at: number }>()
   const results = new Map<string, Result>()
@@ -226,6 +226,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
   let loose: Extract<Entry, { kind: "you" }> | undefined, begun = false
   /** His words for a run that was stopped only just now. The brain may queue the same work again in the same moment. */
   let back: { words: Extract<Entry, { kind: "you" }>; run: string; at: number } | undefined
+  /** The run whose last step wrote the plan, and when. */
+  let wrote: { run?: string; at: number } | undefined
   for (const { log, seq, at, run, body } of events) {
     const id = log + ":" + seq
     const by = from.get("run", run)?.agent ?? agentName
@@ -241,6 +243,7 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         } else out.push(body.from === "other" ? { id, at, kind: "other", name: body.name ?? "Someone else", text: body.text } : { id, at, kind: "say", agent: body.agent ?? by, text: body.text })
         break
       case "step": {
+        wrote = body.tool === "draft_plan" && body.state === "done" ? { run, at } : undefined
         const key = run + ":" + body.step
         const seen = steps.get(key)
         const item = stepOf({ log, seq, at, run, body }, from, seen?.entry.items[seen.at])
@@ -283,6 +286,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         begun = true
         if (run && body.state !== "queued") asked.delete(run)
         if (run && words && body.state === "stopped") { words.unsent = true; back = { words, run, at }; break }
+        // When he changes the plan, the brain stops whoever wrote it. He stopped nothing then.
+        if (run && run === wrote?.run && body.state === "stopped" && !body.reason && changed > wrote.at) break
         if (body.state === "failed" || body.state === "stopped") out.push({ id, at, kind: "notice", text: body.reason ?? (body.state === "failed" ? "It couldn’t finish" : "Stopped") })
         break
       }
