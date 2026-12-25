@@ -8,6 +8,7 @@ import { RemyClient } from "@/bridge/client"
 import { codeClient } from "@/bridge/code"
 import { isNative, nativeBridge } from "@/bridge/native"
 import type { Bridge } from "@/bridge/types"
+import { afterHome } from "@/components/later"
 import { RemyProvider } from "@/state"
 import { ChosenShell, loadChosen } from "@/next/chosen"
 import "./index.css"
@@ -42,5 +43,6 @@ if (client) {
   // For as long as the page lives, and before the app's code is here: the brain's answers come while it loads.
   codeClient.bindHome(client)
   client.start()
+  afterHome(() => import("@/bridge/saved-people").then((m) => m.expirePeople()))
   void loadChosen().then(draw, draw)
 } else draw()
