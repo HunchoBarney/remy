@@ -1,5 +1,6 @@
 import { clock } from "@/lib/clock"
 import type { RemyState } from "./client"
+import type { Said } from "./event-edits"
 import type { CalendarSource, CalEvent, Inbound, Mark, Outbound, Part } from "./types"
 
 const DAY = 24 * 60 * 60_000
@@ -195,6 +196,13 @@ export class YearRead {
       for (const { id, shown } of calendars) if (shown && kept.has(id)) kept.set(id, put(kept.get(id), span, events.filter(e => e.calendar === id)))
       if (open?.from === first) this.show(first, open.to, open.loading)
     }
+  }
+
+  /** Changes the kept events. */
+  keep(said: Said) {
+    for (const { events } of this.years.values()) for (const [id, kept] of events) events.set(id, said(kept))
+    const open = this.home.state().calendarYear
+    if (open) this.show(open.from, open.to, open.loading)
   }
 
   /** Takes an account's calendars out of the kept years. */

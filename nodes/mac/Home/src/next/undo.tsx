@@ -4,8 +4,8 @@ import { toast } from "sonner"
 const UNDO_MS = 6000
 const waiting: ((undone: boolean) => void)[] = []
 
-/** Says what is going, with Undo, which ⌘Z presses too. Resolves true when he takes it back, and false once that is over. */
-export const takenBack = (words: string) => new Promise<boolean>((resolve) => {
+/** Says what is going, with Undo, which ⌘Z presses too. Resolves true when he takes it back, and false once that is over, which `over` can make it early. */
+export const takenBack = (words: string, over?: AbortSignal) => new Promise<boolean>((resolve) => {
   const end = (undone: boolean) => {
     if (!waiting.includes(end)) return
     waiting.splice(waiting.indexOf(end), 1)
@@ -15,7 +15,8 @@ export const takenBack = (words: string) => new Promise<boolean>((resolve) => {
     toast.dismiss(notice)
     resolve(undone)
   }
-  let typed = false
+  // One that can end early comes once a save is answered, when he may be typing already
+  let typed = Boolean(over && document.activeElement?.closest("input, textarea, [contenteditable]"))
   const type = () => { typed = true }
   const key = (e: KeyboardEvent) => {
     if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented || waiting.at(-1) !== end) return
@@ -26,6 +27,7 @@ export const takenBack = (words: string) => new Promise<boolean>((resolve) => {
   }
   const notice = toast(<span className="line-clamp-2 wrap-anywhere">{words}</span>, { duration: Infinity, action: { label: "Undo", onClick: () => end(true) }, onDismiss: () => end(false) })
   const timer = setTimeout(() => end(false), UNDO_MS)
+  over?.addEventListener("abort", () => end(false))
   waiting.push(end)
   window.addEventListener("keydown", key)
   window.addEventListener("input", type, true)

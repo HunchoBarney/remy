@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
@@ -400,13 +400,20 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
     void client.write({ type: "feed.draft", items: unasked }, "auto-drafts", "feed")
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, connection, stale.feed, writing["auto-drafts"], unasked.join()])
+  /** What Review drafts has asked for since it opened. */
+  const wanted = useRef(new Set<string>())
   const draftAll = () => {
     if (!current || review || !drafts.length) return
-    const batch = drafts.slice(0, DRAFT_BATCH)
-    setReview(batch.map((i) => i.id))
-    const missing = batch.filter((i) => !i.draft && !i.saved_reply && replyEdits[i.id] === undefined).map((i) => i.id)
-    if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
+    wanted.current.clear()
+    setReview(drafts.slice(0, DRAFT_BATCH).map((i) => i.id))
   }
+  // Where an earlier opening's drafts are still coming, this one's are asked for after those.
+  useEffect(() => {
+    if (!review || !current || writing["bulk-draft"]) return
+    const missing = drafts.filter((i) => review.includes(i.id) && !i.draft && !i.saved_reply && replyEdits[i.id] === undefined && !wanted.current.has(i.id)).map((i) => i.id)
+    missing.forEach((id) => wanted.current.add(id))
+    if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
+  })
   useTriageKeys(current && Boolean(cards || onSeeAll))
   useEffect(() => {
     const open = () => draftAll()

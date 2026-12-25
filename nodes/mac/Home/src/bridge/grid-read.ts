@@ -1,5 +1,6 @@
 import { clock } from "@/lib/clock"
 import type { RemyState } from "./client"
+import type { Said } from "./event-edits"
 import { calendarConflict, gridGap, type TodayRead } from "./today-read"
 import type { CalendarSource, CalEvent, Inbound, Outbound, Part } from "./types"
 
@@ -14,6 +15,12 @@ type Days = { calendars: CalendarSource[]; events: CalEvent[] }
 /** Days that were read whole: when the app was asked for them, and how many of his changes to events came before. */
 interface Span { from: number; to: number; at?: number; changes: number }
 type Read = Extract<Inbound, { type: "calendar" }>
+
+/** Changes the events of both halves of these days. */
+export function keptParts(parts: Partial<Record<Part, Days>>, said: Said, days: { from: number; to: number } | null) {
+  return Object.fromEntries(Object.entries(parts).map(([part, { calendars, events }]) =>
+    [part, { calendars, events: said(events, days ? { from: days.from, to: days.to, calendars } : undefined) }])) as typeof parts
+}
 
 /** What reading the grid's days needs of Home. */
 interface GridHome {
@@ -246,8 +253,8 @@ export class GridRead {
   }
 
   /** Changes the kept events. */
-  keep(said: <E extends CalEvent>(events: E[]) => E[]) {
-    for (const part of ["mac", "brain"] as const) if (this.parts[part]) this.parts[part] = { ...this.parts[part], events: said(this.parts[part].events) }
+  keep(said: Said) {
+    this.parts = keptParts(this.parts, said, this.home.state().calendarGrid)
     this.seen = { ...this.seen, events: said(this.seen.events) }
   }
 }
