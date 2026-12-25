@@ -3,7 +3,7 @@ import { Words } from "@/bridge/words"
 import { sendDraft, type Draft } from "@/lib/draft"
 import { useFields } from "@/lib/fields"
 import { lineAt } from "@/lib/line"
-import { editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Agent, type Answer, type Command, type Entry, type Issue, type Request, type Thread, type Work, type Workspace } from "./model"
+import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Agent, type Answer, type Command, type Entry, type Issue, type Request, type Thread, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -25,6 +25,8 @@ export interface WorkSource {
   invite?(another?: boolean): Promise<void>
   /** Brings conversations whose title has these words into `read`. */
   find?(text: string): Promise<void>
+  /** Brings what he put away into `read`. */
+  away?(): Promise<void>
   /** Tries to load `read` again now. */
   reload?(): void
   /** Loads the rows before the oldest of what was done. */
@@ -86,6 +88,12 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       return here ? i : { ...i, comments: [...comments, { id: "sending", by: "me", at: now, text: command.text }] }
     })
     case "pull.merge": return { ...work, threads: work.threads.map((t) => (t.id === command.thread ? { ...t, merge: { state: "asking" as const } } : t)) }
+    case "thread.set": return { ...work, threads: work.threads.map((t) => (t.id !== command.thread ? t : { ...t, ...chosenFor(command) })) }
+    case "thread.unsay": return { ...work, threads: work.threads.map((t) => (t.id !== command.thread ? t : { ...t, held: t.held?.filter(({ run }) => run !== command.run) })) }
+    case "thread.archive": {
+      if (command.away) return without(work, work.threads.filter((t) => command.threads.includes(t.id)))
+      return { ...work, archived: work.archived?.filter((t) => !command.threads.includes(t.id)) }
+    }
     case "thread.delete": return without(work, withHelpers(work.threads, command.thread))
     case "plan.update": return { ...work, plans: work.plans?.map((p) => (p.id === command.plan ? { ...p, pieces: command.pieces } : p)) }
     case "plan.delete": {

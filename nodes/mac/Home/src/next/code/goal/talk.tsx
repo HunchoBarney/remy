@@ -13,8 +13,9 @@ import type { Route } from "../../route"
 import { useStopThread } from "../../stop"
 import { GoOn, Moment } from "../../thread"
 import { PullIcon } from "../../pane"
-import { Box, Follow, Mark, PaneButton, quiet, Stop, Sure, Words } from "./bits"
-import { agentPlace, alone, boxOf, conversation, drafted, oneEach, planBox, goalPlace, type Goal, type Said, type Tab } from "./goals"
+import { Box, Follow, Mark, PaneButton, quiet, Stop, Sure, Where, Words } from "./bits"
+import { agentPlace, alone, boxOf, conversation, drafted, oneEach, planBox, goalPlace, spoken, type Goal, type Said, type Tab } from "./goals"
+import { Held, Kept } from "./held"
 import { To, ToldLine, useTell } from "./tell"
 
 function Event({ said, goal, route }: { said: Extract<Said, { kind: "event" }>; goal: Goal; route: Route }) {
@@ -73,10 +74,9 @@ export function Asks({ goal, agent, route }: { goal: Goal; agent?: Thread; route
 }
 
 /** The one box beside a goal, for whoever hears it. */
-function Say({ goal }: { goal: Goal }) {
+function Say({ goal, tell, alone: only, stop }: { goal: Goal; tell: ReturnType<typeof useTell>; /** Nothing but the lead is at work, so Stop is in its box. */ alone: boolean; stop: () => void }) {
   const work = useWork()
   const run = useRun()
-  const tell = useTell(goal)
   const [picking, setPicking] = useState(false)
   const { plan, lead } = goal
   const place = boxOf(goal)
@@ -97,7 +97,7 @@ function Say({ goal }: { goal: Goal }) {
     return <Box place={place} label="Change the plan" placeholder={writing ? "Remy is writing the plan" : plan.state === "failed" ? "Say it another way" : "Ask for a different plan"} disabled={writing || work.offline} send={(text) => run({ type: "plan.draft", plan: plan.id, text, was: plan.pieces.map(draftOf) })} />
   }
   const to = <To goal={goal} tell={tell} open={picking} setOpen={setPicking} />
-  if (tell.to === "lead" && lead) return <Ask place={place} thread={lead.id} extra={() => to} placeholder={(live(lead.state) ? "Message " : "Reply to ") + (agentOf(work, lead.agent)?.name ?? "Remy")} />
+  if (tell.to === "lead" && lead) return <Ask place={place} thread={lead.id} extra={() => to} bar={<Where thread={lead} tokens={alone(goal)} />} running={live(lead.state)} stopping={!work.offline && lead.stopping} onStop={only ? stop : undefined} placeholder={(live(lead.state) ? "Message " : "Reply to ") + (agentOf(work, lead.agent)?.name ?? "Remy")} />
   const none = !tell.can || (!tell.count && !tell.again)
   const empty = plan && !tell.able.length && !tell.beside.length ? "No one is at work here now" : "Pick who gets it"
   return (
@@ -126,16 +126,18 @@ export function Talk({ goal, tab, route }: { goal: Goal; /** What of the lead's 
   const { source } = useStore()
   const stop = useStopThread()
   const today = useToday()
+  const tell = useTell(goal)
   const { plan, lead, team } = goal
   const said = useEntries(lead?.id)
   const first: Entry = { kind: "you", id: "goal", at: plan?.at ?? goal.at, text: plan?.goal ?? goal.title }
-  const lines = conversation(lead ? said ?? [] : [first], goal, work.told)
+  const lines = conversation(lead ? spoken(said ?? [], lead.held) : [first], goal, work.told)
   const done = plan?.pieces.filter((p) => p.state === "done").length ?? 0, all = plan?.pieces.length ?? 0
   const started = plan?.state === "started" || plan?.state === "done"
   const drafting = plan?.state === "drafting"
   const on = drafting ? (lead && live(lead.state) ? [lead] : []) : team.filter((t) => live(t.state))
   /** Stopping one stops what it started, so each is asked once. */
   const top = on.filter((t) => !on.some((p) => p.id === t.parent))
+  const solo = !plan && tell.to === "lead" && on.length === 1 && on[0] === lead
   const earlier = lead && source.earlier?.(lead.id)
   const waits = lead && !plan && lead.state !== "running" && lead.state !== "queued" ? team.filter((t) => t.parent === lead.id && live(t.state)).length : 0
   /** What the one he talks to is doing. */
@@ -146,7 +148,7 @@ export function Talk({ goal, tab, route }: { goal: Goal; /** What of the lead's 
         <div className="flex h-9 items-center gap-2">
           <h1 className="min-w-0 flex-1 truncate text-lead font-semibold" title={goal.title}>{goal.title}</h1>
           {started && <span role="status" className="shrink-0 text-small text-foreground/75 tabular">{done} of {all} done</span>}
-          {on.length > 0 ? <Stop count={on.length} stopping={!work.offline && top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
+          {on.length > 0 ? !solo && <Stop count={on.length} stopping={!work.offline && top.every((t) => t.stopping)} stop={() => stop(...top.map((t) => t.id))} /> : started && !plan!.pieces.some((p) => p.state === "going") && <Close goal={goal} route={route} />}
           {plan ? work.deletes && <PlanMenu plan={plan} route={route} /> : lead && <ThreadMenu noun="Goal" thread={lead} route={route} />}
           {!drafted(goal) && <PaneButton close={() => { if (tab && tab !== "live") route.go(goalPlace(goal)) }} />}
         </div>
@@ -158,7 +160,7 @@ export function Talk({ goal, tab, route }: { goal: Goal; /** What of the lead's 
           {lead && !said ? <><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></> : lines.map((line, i) => (
             <div key={line.id} className="space-y-2.5">
               {i > 0 && <Moment before={lines[i - 1].at} at={line.at} today={today} />}
-              {line.kind === "event" ? <Event said={line} goal={goal} route={route} /> : line.kind === "told" ? <ToldLine told={line.told} route={route} /> : <Words entry={line.entry} open={alone(goal)} />}
+              {line.kind === "event" ? <Event said={line} goal={goal} route={route} /> : line.kind === "told" ? <ToldLine told={line.told} route={route} /> : <Kept entry={line.entry} place={boxOf(goal)}><Words entry={line.entry} open={alone(goal)} /></Kept>}
             </div>
           ))}
           {doing && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={doing}>{doing}</span></p>}
@@ -169,7 +171,8 @@ export function Talk({ goal, tab, route }: { goal: Goal; /** What of the lead's 
       </Follow>
       <div className="mx-auto flex max-h-[70%] w-full max-w-[760px] shrink-0 flex-col px-4 pb-4">
         <Asks goal={goal} route={route} />
-        <div className="shrink-0"><Say goal={goal} /></div>
+        {lead && !plan && <Held thread={lead} entries={said} place={boxOf(goal)} />}
+        <div className="shrink-0"><Say goal={goal} tell={tell} alone={solo} stop={() => lead && void stop(lead.id)} /></div>
       </div>
     </section>
   )

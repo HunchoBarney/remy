@@ -250,3 +250,45 @@ it("asks for a repository when the project is only a folder on another computer"
   expect(el.textContent).toContain("That computer needs a repository for this project. Add one in Create.")
   expect(button("Send")!.disabled).toBe(true)
 })
+
+/** A conversation whose agent is at work on another computer, with the line under the box. */
+const talk = (more: Partial<Work["threads"][number]> = {}) => {
+  const threads: Work["threads"] = [{ id: "t", title: "Fix it", agent: "patch", at: 1, state: "running", run: "r", runner: "PC", runner_id: "pc", ...more }]
+  return [{ thread: "t", bar: "PC", running: true, onStop: vi.fn() }, { threads }] as const
+}
+
+it("sends now, or once the work is done, as he chooses, and offers that only while something is at work", async () => {
+  const { el, run, button, press, type } = await open(...talk())
+  expect(button("When done")).toBeUndefined()
+  await type("Then write the notes")
+  await press("When done")
+  expect(run.mock.lastCall![0]).toMatchObject({ type: "thread.say", thread: "t", text: "Then write the notes", held: true })
+  expect(el.querySelector("textarea")!.value).toBe("")
+  await type("And the tests")
+  await act(async () => { el.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true })) })
+  expect(run.mock.lastCall![0]).toMatchObject({ text: "And the tests", held: true })
+  await type("Use the old name")
+  await press("Send")
+  expect(run.mock.lastCall![0]).toMatchObject({ text: "Use the old name" })
+  expect(run.mock.lastCall![0]).not.toHaveProperty("held")
+})
+
+it("keeps Stop in reach while he writes", async () => {
+  const [props, work] = talk()
+  const { button, press, type } = await open(props, work)
+  await type("Wait")
+  expect(button("Send")).toBeDefined()
+  await press("Stop")
+  expect(props.onStop).toHaveBeenCalledOnce()
+})
+
+it("sets how hard a task thinks, before it starts and in its conversation, and only where that does something", async () => {
+  const { run, button } = await open(...talk())
+  await act(async () => { button("Effort")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  await act(async () => [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find((i) => i.textContent!.startsWith("High"))!.click())
+  expect(run.mock.lastCall![0]).toMatchObject({ type: "thread.set", thread: "t", effort: "high" })
+  act(() => root!.unmount())
+  document.body.innerHTML = ""
+  await open(...talk({ runner: undefined, runner_id: undefined }))
+  expect(button("Effort")).toBeUndefined()
+})

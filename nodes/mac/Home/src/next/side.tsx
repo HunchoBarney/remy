@@ -1,5 +1,5 @@
 import { memo, useState, useSyncExternalStore, type ReactNode } from "react"
-import type { LucideIcon } from "lucide-react"
+import { ChevronRight, type LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { Thread } from "@/work/model"
 import { childrenOf, live } from "@/work/model"
@@ -19,10 +19,17 @@ export function SideItem({ icon: Icon, lead, label, count, current, onClick, str
     </button>
   )
 }
-export function SideGroup({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+export function SideGroup({ title, action, count, folded, onFold, children }: { title: string; action?: ReactNode; count?: number; folded?: boolean; onFold?: () => void; children: ReactNode }) {
   return (
     <section aria-label={title} className="mt-4">
-      <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5"><h3 title={title} className="min-w-0 truncate text-meta font-medium text-sidebar-foreground/55">{title}</h3>{action}</div>
+      <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5">
+        <h3 title={title} className="min-w-0 truncate text-meta font-medium text-sidebar-foreground/55">{onFold ? (
+          <button aria-expanded={!folded} onClick={onFold} className="group/fold flex max-w-full items-center gap-1.5 rounded outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
+            <span className="truncate">{title}</span>{Boolean(count) && <span className="tabular opacity-70">{count}</span>}
+            <ChevronRight aria-hidden className={cn("size-3 shrink-0 transition-[transform,opacity]", folded ? "" : "rotate-90 opacity-0 group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100")} />
+          </button>
+        ) : title}</h3>{action}
+      </div>
       {children}
     </section>
   )

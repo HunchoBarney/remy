@@ -1,6 +1,6 @@
 import { clock } from "@/lib/clock"
 import type { MockWork } from "@/work/mock"
-import { live, type Agent, type Answer, type Command, type Entry, type Plan, type PlanPiece, type Pull, type Request, type Thread, type Work } from "@/work/model"
+import { chosenFor, live, type Agent, type Answer, type Command, type Entry, type Plan, type PlanPiece, type Pull, type Request, type Thread, type Work } from "@/work/model"
 import type { WorkSource } from "@/work/store"
 
 /** Slow enough to read each line, quick enough that one changes every few seconds. */
@@ -111,7 +111,7 @@ export class LiveGoals implements WorkSource {
     if (this.shown && this.from === base) return this.shown
     this.from = base
     const gone = new Set(this.seeded)
-    return this.shown = { ...base, agents: [...base.agents, ...team], threads: [...this.threads, ...base.threads.filter((t) => !gone.has(t.id))], requests: [...this.requests, ...base.requests.filter((r) => !r.thread || !gone.has(r.thread))], plans: [this.plan, ...(base.plans ?? [])] }
+    return this.shown = { ...base, archived: [...this.archived, ...(base.archived ?? [])], agents: [...base.agents, ...team], threads: [...this.threads, ...base.threads.filter((t) => !gone.has(t.id))], requests: [...this.requests, ...base.requests.filter((r) => !r.thread || !gone.has(r.thread))], plans: [this.plan, ...(base.plans ?? [])] }
   }
   entries = (thread: string) => this.log.get(thread) ?? this.base.entries(thread)
   open = (thread: string) => (this.log.has(thread) ? () => {} : this.base.open(thread))
@@ -133,10 +133,35 @@ export class LiveGoals implements WorkSource {
     }
     if (command.type === "thread.say" && this.threads.some((t) => t.id === command.thread)) {
       const t = this.threads.find((x) => x.id === command.thread)!
+      if (command.held && live(t.state)) {
+        const run = "later" + ++this.n
+        this.add(t.id, { kind: "you", text: command.text, run })
+        this.change((x) => (x === t ? { held: [...(t.held ?? []), { run, text: command.text }] } : undefined))
+        this.tell()
+        return {}
+      }
       this.add(t.id, { kind: "you", text: command.text })
       this.tell()
       const busy = this.threads.filter((x) => x.state === "running" && x.id !== t.id && (x.parent === t.id || (t.id === "lead" && this.plan.pieces.some((p) => p.thread === x.id)))).length
       setTimeout(() => { this.add(t.id, { kind: "say", agent: t.agent, text: busy ? `I’ve told the ${busy} agents working on it.` : "Got it. I’ll work that in." }); this.tell() }, 1600)
+      return {}
+    }
+    if (command.type === "thread.unsay" && this.threads.some((t) => t.id === command.thread)) {
+      this.log.set(command.thread, this.log.get(command.thread)!.map((e) => (e.kind === "you" && e.run === command.run ? { ...e, unsent: true } : e)))
+      this.change((t) => (t.id === command.thread ? { held: t.held?.filter(({ run }) => run !== command.run) } : undefined))
+      this.tell()
+      return {}
+    }
+    if (command.type === "thread.set" && this.threads.some((t) => t.id === command.thread)) {
+      this.change((t) => (t.id === command.thread ? chosenFor(command) : undefined))
+      this.tell()
+      return {}
+    }
+    if (command.type === "thread.archive" && [...this.threads, ...this.archived].some((t) => command.threads.includes(t.id))) {
+      const moves = (t: Thread) => command.threads.includes(t.id), { threads, archived } = this
+      this.threads = command.away ? threads.filter((t) => !moves(t)) : [...archived.filter(moves), ...threads]
+      this.archived = command.away ? [...threads.filter(moves), ...archived] : archived.filter((t) => !moves(t))
+      this.tell()
       return {}
     }
     if (command.type === "request.answer" && command.request === "ask-words") {
@@ -152,6 +177,7 @@ export class LiveGoals implements WorkSource {
     return this.base.run(command)
   }
 
+  private archived: Thread[] = []
   private tell() { this.shown = undefined; this.listeners.forEach((l) => l()) }
   private add(thread: string, entry: object) { this.log.set(thread, [...(this.log.get(thread) ?? []), { id: "l" + ++this.n, at: clock(), ...entry } as Entry]) }
   private change(to: (t: Thread) => Partial<Thread> | undefined) { this.threads = this.threads.map((t) => { const patch = to(t); return patch ? { ...t, ...patch } : t }) }
@@ -190,6 +216,11 @@ export class LiveGoals implements WorkSource {
       if (!last) continue
       this.jobs.delete(id)
       this.piece(id, { state: "done" })
+      const [next, ...held] = this.threads.find((t) => t.id === id)?.held ?? []
+      if (next) {
+        this.change((t) => (t.id === id ? { held: held.length ? held : undefined, state: "running", run: next.run, step: "Reading what you asked" } : undefined))
+        this.begin(id, { steps: [["Reading what you asked", "Read", "what you asked", ""]], every: 4, ends: "Did what you asked next" }, 1)
+      }
       if (job.tells) this.add("lead", { kind: "say", agent: "remy", text: job.tells })
       this.follow(now)
     }

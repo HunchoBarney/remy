@@ -1,18 +1,18 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useReducedMotionConfig } from "motion/react"
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square, PanelRight } from "lucide-react"
+import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, GitBranch, Monitor, Square, PanelRight } from "lucide-react"
 import { Prose, WebLink } from "@/components/prose"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { quick } from "@/lib/motion"
 import { onResize } from "@/lib/on-resize"
 import { cn } from "@/lib/utils"
-import type { Entry, IssueState } from "@/work/model"
+import type { Entry, IssueState, Thread } from "@/work/model"
 import { useBox, useBoxWords } from "../../ask"
 import { outOfView } from "@/lib/out-of-view"
 import { Since } from "../../bits"
 import { PullIcon, pullState } from "../../pane"
 import { ShortlistCard } from "../../shortlist"
-import { sideOpen, type Look } from "./goals"
+import { NOTE, short, sideOpen, spentOn, type Look } from "./goals"
 import "./flat.css"
 
 /** A thin ring going round while something works. */
@@ -76,7 +76,7 @@ export function Tabs<T extends string>({ tabs, on, pick, label }: { tabs: { tab:
 
 /** Something he said or was told, or what an agent did. */
 export const Words = memo(function Words({ entry, open }: { entry: Entry; /** Its steps show without a press. */ open?: boolean }) {
-  if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[88%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
+  if (entry.kind === "you") return <p className={cn("ml-auto w-fit max-w-[88%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>
   if (entry.kind === "say") return <Prose text={entry.text} />
   if (entry.kind === "steps") return <Steps entry={entry} open={open} />
   if (entry.kind === "notice") return <p className="text-small text-muted-foreground">{entry.text}</p>
@@ -193,6 +193,16 @@ export const Sure = ({ ask, yes, busy, go, cancel }: { ask: string; yes: string;
 
 export const quiet = buttonVariants({ variant: "ghost", size: "sm", className: "rounded-full px-3 text-small" })
 export const plain = buttonVariants({ variant: "pill", size: "sm", className: "rounded-full px-3.5 text-small" })
+
+/** Where one of them works, and what it used. */
+export function Where({ thread, tokens: counts = true }: { thread: Thread; tokens?: boolean }) {
+  const { tokens, more } = spentOn([thread])
+  return <>
+    {thread.runner && <span className="flex shrink-0 items-center gap-1"><Monitor className="size-3" />{thread.runner}</span>}
+    {thread.branch && <span className="flex min-w-0 items-center gap-1 @max-[190px]/facts:hidden" title={thread.branch}><GitBranch className="size-3 shrink-0" /><span className="truncate">{thread.branch}</span></span>}
+    {counts && tokens > 0 && <span className="ml-auto shrink-0 tabular @max-[260px]/facts:hidden" title={NOTE}>{short(tokens)}{more && "+"} tokens</span>}
+  </>
+}
 
 /** Opens and closes the side pane. `close` leaves what an address shows there. */
 export function PaneButton({ close }: { close?: () => void }) {

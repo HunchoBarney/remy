@@ -142,14 +142,11 @@ function Agent({ goal, thread, tab: asked, route }: { goal: Goal; thread: Thread
   const mine = started(goal, thread.id), solo = thread === goal.lead ? [] : mine
   const rows = agentRows(work, goal).filter((r) => solo.some((t) => t.id === r.thread?.id))
   const tab = asked !== "live" && hasPane(thread, here, asked) ? asked : asked === "live" && rows.length ? "live" : "changes"
-  const { tokens, more } = spentOn([thread])
   const issue = work.issues.find((i) => i.id === thread.issue), from = work.threads.find((t) => t.id === thread.parent && !goal.team.includes(t))
   const link = "min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
   const facts: ReactNode[] = [
     from && <button className={link} title={"Started from " + from.title} onClick={() => route.open(from)}>{from.title}</button>,
     issue && <button className={link} title={issue.title} onClick={() => route.go(issuePlace(issue))}>{issue.key || issue.title}</button>,
-    thread.runner && <span className="shrink-0">{thread.runner}</span>, thread.branch && <span className="min-w-0 truncate" title={thread.branch}>{thread.branch}</span>,
-    tokens > 0 && <span className="shrink-0" title={NOTE}>{short(tokens)}{more && "+"} tokens</span>,
   ].filter(Boolean)
   const open = (id?: string) => { const one = goal.team.find((t) => t.id === id); if (one) route.go(agentPlace(goal, one)) }
   return (

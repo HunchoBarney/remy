@@ -148,13 +148,13 @@ it("shows one question at a time, each agent once, and opens the one he presses"
 })
 
 it("stops the whole team only after he says so twice, and one agent at once", async () => {
-  const { press, sent, route } = await open(team())
+  const { press, sent, route, button } = await open(team())
   await press("Stop all")
   expect(sent()).toEqual([])
   await press("Stop")
   expect(sent().map((c) => c.type)).toEqual(["stop", "stop", "stop"])
   await act(async () => route.go({ area: "code", page: "chat", id: "b" }))
-  await act(async () => [...document.querySelectorAll<HTMLButtonElement>("header button")].find((b) => b.textContent === "Stop")!.click())
+  await act(async () => button("Stop")!.click())
   expect(sent().at(-1)).toMatchObject({ type: "stop", thread: "b" })
 })
 
@@ -642,5 +642,38 @@ it("lists the team in the sidebar only where it isn't beside the conversation", 
   expect(list().map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["Patch", null], ["Scout", "page"], ["Juno", null]])
   await act(async () => list()[2].click())
   expect(route.read()).toEqual({ area: "code", page: "chat", id: "c" })
+  act(() => other.unmount())
+})
+
+it("keeps what waits its turn above the box and out of the conversation, and gives the words back to change", async () => {
+  const log: Entry[] = [{ id: "1", at: 1, kind: "you", text: "Fix it", run: "run-a" }, { id: "2", at: 2, kind: "you", text: "Then write the notes\nin two lines", run: "later" }]
+  source.entries = () => log
+  const { sent, press, el } = await open([task("a", { held: [{ run: "later", text: "Then write the notes" }] })], {}, { area: "code", page: "chat", id: "a" })
+  const held = el.querySelector("[aria-label='Sent once this is done']")!
+  expect(held.textContent).toContain("Then write the notes")
+  expect([...el.querySelectorAll("p")].map((p) => p.textContent)).toContain("Fix it")
+  expect([...el.querySelectorAll("p")].map((p) => p.textContent)).not.toContain("Then write the notes\nin two lines")
+  await press("Edit")
+  expect(sent().at(-1)).toMatchObject({ type: "thread.unsay", thread: "a", run: "later" })
+  expect(el.querySelector("textarea")!.value).toBe("Then write the notes\nin two lines")
+})
+
+it("finds a goal by its name, its team's work or its project, and folds a project but for what waits for him", async () => {
+  const threads = [task("a", { title: "Fix the login", state: "done" }), task("b", { title: "Ship the site", state: "needs_you", project: "remy" }), task("c", { title: "Write tests for signing in", parent: "a", state: "done" })]
+  await open(threads, { plans: [], requests: [question("b")] })
+  const side = document.body.appendChild(document.createElement("div")), other = createRoot(side)
+  await act(async () => other.render(<TooltipProvider><RemyProvider client={new RemyClient({ send: vi.fn(), subscribe: () => () => {} })}><WorkProvider store={new WorkStore(source)}><GoalSide route={new Route({ area: "code" })} native={false} /></WorkProvider></RemyProvider></TooltipProvider>))
+  const goals = () => [...side.querySelectorAll("section div[title] > button")].map((b) => b.parentElement!.title)
+  const find = () => side.querySelector<HTMLInputElement>("input")!
+  expect(goals()).toEqual(["Ship the site", "Fix the login"])
+  await act(async () => side.querySelector<HTMLButtonElement>("section[aria-label=remy] h3 button")!.click())
+  expect(goals()).toEqual(["Ship the site"])
+  await act(async () => side.querySelector<HTMLButtonElement>("button[aria-label='Find a goal']")!.click())
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(find(), "signing")
+    find().dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  expect(goals()).toEqual(["Fix the login"])
+  await act(async () => side.querySelector<HTMLButtonElement>("section[aria-label=remy] h3 button")!.click())
   act(() => other.unmount())
 })

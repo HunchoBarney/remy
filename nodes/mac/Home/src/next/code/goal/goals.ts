@@ -21,6 +21,7 @@ export interface Goal {
   at: number
   since?: number
   unread: boolean
+  pinned?: boolean
 }
 /** `thread` is left out for an agent whose work hasn't started, or can't until he says so. */
 export interface AgentRow {
@@ -62,7 +63,7 @@ export function goalsOf(work: Work): Goal[] {
     return {
       id, title, project, plan, lead, team, asks: [...open.sort((a, b) => a.at - b.at), ...requests.filter((r) => r.closed)],
       state: open.length || team.some((t) => t.state === "needs_you") ? "asks" : works ? "works" : failed ? "failed" : "rests",
-      at: Math.max(plan?.at ?? 0, ...team.map((t) => t.at)), since: starts.length ? Math.min(...starts) : undefined, unread: Boolean(lead?.unread),
+      at: Math.max(plan?.at ?? 0, ...team.map((t) => t.at)), since: starts.length ? Math.min(...starts) : undefined, unread: Boolean(lead?.unread), pinned: lead?.pinned,
     }
   }
   const all = [
@@ -155,6 +156,15 @@ export function agentRows(work: Work, goal: Goal): AgentRow[] {
   const next = (plan?.pieces ?? []).filter((p) => (p.state === "blocked" && !team.some((t) => t.id === p.thread)) || (p.state === "waiting" && p === first(p.agent)))
   return [...rows, ...next.map((p): AgentRow => ({ id: byBot ? p.agent : p.id, name: byBot ? bot(p.agent) : p.title, ...(!byBot && { bot: agentOf(work, p.agent) }), says: p.state === "blocked" ? "Can’t start: " + (p.reason ?? p.title) : byBot ? "Next: " + p.title : "Waiting to start", group: "rests", depth: 0, look: p.state === "blocked" ? "failed" : "rests" }))]
 }
+
+/** What still waits for its turn, with all of his words where they are here. */
+export const waiting = (entries: Entry[], held: Thread["held"] = []) => held.map(({ run, text }) => {
+  const entry = entries.find((e) => e.kind === "you" && e.run === run)
+  return { run, text: entry?.kind === "you" ? entry.text : text, whole: Boolean(entry) }
+})
+/** The conversation without what still waits, which is above the box instead. */
+export const spoken = (entries: Entry[], held?: Thread["held"]) =>
+  held?.length ? entries.filter((e) => e.kind !== "you" || !held.some(({ run }) => run === e.run)) : entries
 
 export type Said = { at: number; id: string } & ({ kind: "entry"; entry: Entry } | { kind: "told"; told: Told } | { kind: "event"; what: "Started" | "Finished" | "Couldn’t finish" | "Stopped"; threads: Thread[] })
 const ends = { done: "Finished", failed: "Couldn’t finish", stopped: "Stopped" } as const

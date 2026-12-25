@@ -12,8 +12,9 @@ import type { Route } from "../../route"
 import { useStopThread } from "../../stop"
 import { GoOn, Moment, names, paneOf } from "../../thread"
 import { NextStep, useHere } from "../here"
-import { Follow, Mark, PaneButton, quiet, Stop, Words } from "./bits"
-import { agentPlace, goalPlace, started, type Goal, type Tab } from "./goals"
+import { Follow, Mark, PaneButton, quiet, Stop, Where, Words } from "./bits"
+import { Held, Kept } from "./held"
+import { agentPlace, goalPlace, spoken, started, type Goal, type Tab } from "./goals"
 import { Asks } from "./talk"
 
 /** One of the team at full size: all it was told, said and did, and a box that writes to it alone. */
@@ -26,11 +27,12 @@ export function AgentTalk({ goal, thread, tab, route }: { goal: Goal; thread: Th
   const here = useHere(thread)
   const bot = agentOf(work, thread.agent), name = bot?.name ?? "Someone"
   const on = live(thread.state), asks = thread.state === "needs_you", busy = thread.state === "running" || thread.state === "queued"
-  const said = entries?.filter((e) => e.kind !== "request" && e.kind !== "team")
+  const said = entries && spoken(entries, thread.held).filter((e) => e.kind !== "request" && e.kind !== "team")
   const under = started(goal, thread.id), working = under.filter((t) => live(t.state)).length
   const helpers = busy ? 0 : goal.team.filter((t) => t.parent === thread.id && live(t.state)).length
   // Why it failed or stopped is said once, in the conversation.
   const now = thread.stopping ? "Stopping" : asks || thread.state === "failed" || (thread.state === "stopped" && !helpers) ? undefined : busy ? thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking") : helpers ? `Waiting for ${helpers} ${helpers === 1 ? "helper" : "helpers"}` : undefined
+  const box = "thread:" + thread.id
   const mine = goal.asks.filter((r) => r.thread === thread.id || under.some((t) => t.id === r.thread))
   return (
     <section aria-label={thread.title} className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -40,14 +42,14 @@ export function AgentTalk({ goal, thread, tab, route }: { goal: Goal; thread: Th
         <h1 className="min-w-0 truncate text-lead font-semibold" title={thread.title}>{thread.title}</h1>
         <span className="flex shrink-0 items-center gap-1.5 text-small text-foreground/65"><BotFace agent={bot} size={15} />{name}</span>
         <span className="goal-time mr-auto"><Since from={(on && thread.started_at) || thread.at} /></span>
-        {(on || working > 0) && <Stop count={working + Number(on)} all={false} ask={working ? `Stop ${on ? "it and " : ""}its ${working === 1 ? "helper" : working + " helpers"}?` : undefined} stopping={!work.offline && thread.stopping} stop={() => stop(thread.id)} />}
+        {working > 0 && <Stop count={working + Number(on)} all={false} ask={working ? `Stop ${on ? "it and " : ""}its ${working === 1 ? "helper" : working + " helpers"}?` : undefined} stopping={!work.offline && thread.stopping} stop={() => stop(thread.id)} />}
         <ThreadMenu thread={thread} up={goalPlace(goal)} route={route} />
         <PaneButton close={() => { if (tab !== "live") route.go(agentPlace(goal, thread)) }} />
       </header>
       <div className="mx-auto max-h-1/2 w-full max-w-[760px] shrink-0 overflow-y-auto px-4 empty:hidden"><LiveCalls view="thread" /></div>
       <Follow label="Conversation" stamp={(entries?.length ?? 0) + (entries?.at(-1)?.id ?? "") + (now ?? "") + JSON.stringify(entries?.at(-1) ?? "").length} earlier={source.earlier?.(thread.id)}>
         <div className="mx-auto w-full max-w-[760px] space-y-2.5 px-4 py-3">
-          {!said ? <><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></> : said.map((e, i) => <Fragment key={e.id}>{i > 0 && <Moment before={said[i - 1].at} at={e.at} today={today} />}<Words entry={e} open /></Fragment>)}
+          {!said ? <><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></> : said.map((e, i) => <Fragment key={e.id}>{i > 0 && <Moment before={said[i - 1].at} at={e.at} today={today} />}<Kept entry={e} place={box}><Words entry={e} open /></Kept></Fragment>)}
           {now ? <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
           {said && <GoOn thread={thread} />}
         </div>
@@ -55,7 +57,8 @@ export function AgentTalk({ goal, thread, tab, route }: { goal: Goal; thread: Th
       <div className="mx-auto flex max-h-[70%] w-full max-w-[760px] shrink-0 flex-col px-4 pb-4">
         <Asks goal={mine.length === goal.asks.length ? goal : { ...goal, asks: mine }} agent={thread} route={route} />
         {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={tab === "live" ? undefined : names[tab]} show={(next) => route.go(agentPlace(goal, thread, tab === paneOf[next] ? "live" : paneOf[next]))} />}
-        <div className="shrink-0"><Ask key={thread.id} place={"thread:" + thread.id} thread={thread.id} placeholder={(on ? "Message " : "Reply to ") + name} /></div>
+        <Held thread={thread} entries={entries} place={box} />
+        <div className="shrink-0"><Ask key={thread.id} place={box} thread={thread.id} bar={<Where thread={thread} />} running={on} stopping={!work.offline && thread.stopping} onStop={working ? undefined : () => void stop(thread.id)} placeholder={(on ? "Message " : "Reply to ") + name} /></div>
       </div>
     </section>
   )

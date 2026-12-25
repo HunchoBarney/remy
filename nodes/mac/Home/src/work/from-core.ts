@@ -110,9 +110,11 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
   const latest = (rows: Run[]) => rows.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
   const last = latest(all), work = newest(runs.filter(active)) ?? latest(runs)
   const waits = t.state === "queued" ? all.find((r) => r.state === "queued" && !r.stopping && asked?.has(r.id)) : undefined
-  const run = waits ?? newest(all.filter(active)) ?? (last?.state === "failed" ? last : work)
+  const run = waits ?? newest(all.filter((r) => active(r) && r.state !== "queued")) ?? newest(all.filter(active)) ?? (last?.state === "failed" ? last : work)
   const going = run && active(run)
   const takes = runs.filter((r) => active(r) && r.sent && !r.stopping).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))[0]
+  // What an agent asked of it, or what it owes, isn't his to take back.
+  const held = !takes ? [] : runs.filter((r) => r.state === "queued" && !r.sent && !r.stopping && !r.parent && !r.scheduled).sort((a, b) => a.created_at - b.created_at)
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
   const diff = changesOf(t, results, from)
@@ -125,6 +127,7 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
     ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: run.id }), ...(run?.lost && { lost: true }), spent: whole ? spent(runs) : undefined,
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
+    ...(t.effort && { effort: t.effort }), ...(t.read_only && { looks: true as const }), ...(t.pinned && { pinned: true }), ...(held.length && { held: held.map((r) => ({ run: r.id, text: r.title })) }),
   }
 }
 
@@ -200,13 +203,21 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
   }
   const diffs = [...results.values()].filter((r) => r.kind === "diff" && r.stats)
   const statsOf = (result: Result) => result.stats ?? newest(diffs.filter((r) => r.run === result.run))?.stats
+  /** His words for each run they started that nobody has begun yet. */
+  const asked = new Map<string, Extract<Entry, { kind: "you" }>>()
+  let loose: Extract<Entry, { kind: "you" }> | undefined, begun = false
   for (const { log, seq, at, run, body } of events) {
     const id = log + ":" + seq
     const by = from.get("run", run)?.agent ?? agentName
-    const last = out.at(-1)
+    const last = out.at(-1), said = loose
+    loose = undefined
     switch (body.type) {
       case "message":
-        out.push(body.from === "me" ? { id, at, kind: "you", text: body.text } : body.from === "other" ? { id, at, kind: "other", name: body.name ?? "Someone else", text: body.text } : { id, at, kind: "say", agent: body.agent ?? by, text: body.text })
+        if (body.from === "me") {
+          const words = { id, at, kind: "you" as const, text: body.text }
+          out.push(words)
+          if (!run) loose = words
+        } else out.push(body.from === "other" ? { id, at, kind: "other", name: body.name ?? "Someone else", text: body.text } : { id, at, kind: "say", agent: body.agent ?? by, text: body.text })
         break
       case "step": {
         const key = run + ":" + body.step
@@ -239,9 +250,15 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         }
         break
       }
-      case "run":
+      case "run": {
+        const words = run ? asked.get(run) : undefined
+        if (run && said && body.state === "queued") { said.run = run; if (begun) asked.set(run, said) }
+        begun = true
+        if (run && body.state !== "queued") asked.delete(run)
+        if (words && body.state === "stopped") { words.unsent = true; break }
         if (body.state === "failed" || body.state === "stopped") out.push({ id, at, kind: "notice", text: body.reason ?? (body.state === "failed" ? "It couldn’t finish" : "Stopped") })
         break
+      }
       case "changed":
         out.push({ id, at, kind: "notice", text: body.what })
     }
