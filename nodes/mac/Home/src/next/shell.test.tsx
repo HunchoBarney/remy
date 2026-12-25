@@ -2,6 +2,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
+import { Notebook } from "@/bridge/notes"
 import { RemyClient } from "@/bridge/client"
 import { FRAME_KEY } from "@/bridge/snapshot"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -568,6 +569,29 @@ it("puts one New button first in each area's left column, and ⌘N does the same
   expect(shown.length).toBeGreaterThan(5)
   expect(shown.filter((b) => b.title.endsWith("(⌘N)")).map((b) => b.textContent)).toEqual([])
 }, 30_000)
+
+it("starts a note from Notes and from Memory, and not one he asked for before leaving", async () => {
+  const loading = vi.spyOn(Notebook.prototype, "load").mockResolvedValue()
+  const { el, route, pass, press } = await open()
+  const settle = async () => { await pass(500); await act(async () => { await vi.dynamicImportSettled() }); await pass(500) }
+  const untitled = () => [...el.querySelectorAll("button")].filter((b) => b.textContent!.startsWith("Untitled")).length
+  await act(async () => route.go({ area: "notes" }))
+  await settle()
+  await press("n")
+  await act(async () => route.go({ area: "home" }))
+  loading.mockRestore()
+  await act(async () => route.go({ area: "notes" }))
+  await settle()
+  expect(el.querySelector('[aria-label="Search notes"]')).not.toBeNull()
+  expect(untitled()).toBe(0)
+
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => t.textContent!.startsWith("Memory"))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })) })
+  await settle()
+  await act(async () => el.querySelector<HTMLElement>('[aria-label="New note"]')!.click())
+  await settle()
+  expect(el.querySelector('[aria-label="Search notes"]')).not.toBeNull()
+  expect(untitled()).toBe(1)
+})
 
 it("opens the chat that finds him a time, and keeps his words when it doesn't start", async () => {
   const { client, source, route, pass, button, send } = await open()

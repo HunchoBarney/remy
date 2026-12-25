@@ -73,7 +73,7 @@ function Workspace({ target, openCode }: Props) {
     if (!text && current && !current.title && !current.body && !current.links.length) return openNote(current.id)
     openNote(book.create(text))
   }
-  useAskedNew(status === "ready" && "note", create)
+  useAskedNew(status !== "initial" && status !== "loading" && "note", create)
   return (
     <Tabs data-memory-canvas={tab === "memory" && graph ? "" : undefined} className={cn("h-full min-h-0 gap-3 px-5 pb-3", tab === "memory" && graph && "gap-0 px-0 pb-0")} value={tab} onValueChange={setTab}>
       <div className={cn("flex flex-wrap items-center gap-2", tab === "memory" && graph && "px-5 pb-2")}>
@@ -85,6 +85,7 @@ function Workspace({ target, openCode }: Props) {
           <Button size="xs" variant={graph ? "secondary" : "ghost"} aria-pressed={graph} onClick={() => { setFocus(undefined); setGraph(true) }}><Network />Graph</Button>
           <Button size="xs" variant={!graph ? "secondary" : "ghost"} aria-pressed={!graph} onClick={() => showFacts()}><List />Facts</Button>
         </div>}
+        {(tab === "memory" || (expanded && note)) && <NewButton small label="New note" className={cn("ml-auto", tab === "notes" && "group-data-[room~=610]/view:hidden")} disabled={status !== "ready"} onClick={() => create()} />}
       </div>
       <TabsContent value="memory" className="relative min-h-0 overflow-auto">
         {graph ? <Suspense fallback={<p>Loading…</p>}>

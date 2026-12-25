@@ -396,7 +396,7 @@ const choose = (name: string, value: string) => act(() => {
 })
 const press = (label: string) => act(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === label || b.getAttribute("aria-label") === label)!.click())
 
-const key = (init: KeyboardEventInit = {}) => act(() => { field("Event title and time")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init })) })
+const key = (init: KeyboardEventInit = {}, on = "Event title and time") => act(() => { field(on)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init })) })
 
 it("adds the event on Enter once a day and a time are understood, and only once", async () => {
   const { enter, creates } = await open()
@@ -408,6 +408,7 @@ it("adds the event on Enter once a day and a time are understood, and only once"
   expect(field("Date"), "the line is enough").toBeNull()
   key({ repeat: true })
   key({ isComposing: true })
+  key({ keyCode: 229 })
   expect(creates(), "the key is held, or picks a word").toHaveLength(0)
   key()
   key()
@@ -429,6 +430,31 @@ it.each([
   expect(document.activeElement?.getAttribute("aria-label")).toBe(missing)
   key()
   expect(creates()).toHaveLength(0)
+})
+
+it("adds the event on Enter in the field it went to, once that is filled", async () => {
+  const { enter, creates } = await open()
+  enter("Lunch with Alex tomorrow")
+  key()
+  key({}, "Time")
+  expect(creates()).toHaveLength(0)
+  choose("Time", "13:00")
+  key({}, "Time")
+  expect(creates()).toHaveLength(1)
+  expect(creates()[0].event).toMatchObject({ title: "Lunch with Alex", start: +new Date(2026, 5, 18, 13) })
+})
+
+it("leaves the understood line to the title and the time, with what is left to choose under it", async () => {
+  const { enter } = await open()
+  const button = (label: string) => [...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent === label)
+  const line = () => [...document.querySelectorAll('[role="dialog"] [aria-live]')].find(p => p.textContent!.includes(" · "))!.parentElement!
+  enter("Call mom Friday at 7")
+  expect(line().textContent).toBe("Call mom · Fri, Jun 19 · 7:00 PM – 7:30 PMEdit")
+  expect(button("Make it 7:00 AM")).toBeDefined()
+  enter("Standup every Monday at 7")
+  expect([button("Just once"), button("Make it 7:00 AM")].map(Boolean), "one question at a time").toEqual([true, false])
+  press("Just once")
+  expect(line().textContent).toMatch(/^Standup · Mon, Jun 22 · 7:00 [AP]M – 7:30 [AP]MEdit$/)
 })
 
 it("adds nothing on Enter while offline", async () => {
@@ -583,7 +609,7 @@ it("forgets the other half of the day once he types another hour", async () => {
 it("adds a repeating line just once on a calendar that can't repeat", async () => {
   const { enter, confirm, creates } = await open("mac:work")
   enter("Standup every Monday at 9")
-  expect(dialog()).toContain("or add it just once.")
+  expect(dialog()).toContain("Repeats need Remy’s Google account.")
   expect([field("Repeat"), confirm.disabled]).toEqual([null, true])
   press("Just once")
   act(() => confirm.click())
@@ -596,7 +622,7 @@ it("asks again about repeating once he types another repeating line", async () =
   press("Just once")
   expect(confirm.disabled).toBe(false)
   enter("Yoga every Tuesday at 6pm")
-  expect(dialog()).toContain("or add it just once.")
+  expect(dialog()).toContain("Repeats need Remy’s Google account.")
   expect(confirm.disabled).toBe(true)
 })
 

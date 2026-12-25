@@ -65,8 +65,10 @@ const DATED = `(?:,? ${WHICH}${DAY}){0,2}`
 /** A length straight after a time, or after the day beside it: "8pm, 2 hours", "3pm (1 hour)", "8pm Friday 2h". One that runs into another word is part of a name: "9am 2 hour hike". */
 const BARE_AFTER = re(`((?:${TIMED}|\\b${NEAR},? (?:1[0-2]|[1-9]|[01]\\d[0-5]\\d|2[0-3][0-5]\\d)(?![\\d:/]| ?[ap]m))${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${BARE}\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b| ${WHICH}(?:${DAY}|${WEEKDAY}s\\b)| (?:${OFTEN}|weekdays|every (?:day|week|month|year|weekday))(?=$|,))`)
 const before = (start: string, end: string, said = BARE) => re(`(?<!\\b(?:in|for|after|before|every|each|the|within|by|than|next|last|first|or|and|to|about|around|over|under|of|half|couple|\\d|${Object.keys(COUNT).join("|")}) |[\\w:./–—-])${start}\\(?${said}\\)?(?=${end},? ${TIMED}(?! ?(?:[-–—]|to\\b|until\\b) ?\\d))`)
-/** The same just before a time, or set apart before its day: "Yoga 90 min 7pm Friday", "Yoga, 90 min, Friday 7pm". Beside only the day it could be a name, "Watch 60 Minutes Sunday 7pm", unless it is as short as "Gym 45m tomorrow 9am". */
-const BARE_BEFORE = [before("", ""), before("(?:(?<=[,;] )(?<!(?:hours?|hrs?|h)[,;] )|(?=\\())", `,?${DATED}`), before("", `,?${DATED}`, `${AMOUNT}[ -]?(${SHORT})(?![a-z])`)]
+/** What a number before the day measures in metres or money: "Freestyle 50m Saturday 9am", "Series B 45m Tuesday 3pm". */
+const NOT_LONG = "\\b(?:freestyle|(?:back|breast)stroke|butterfly|medley|relay|hurdles|track|pool|rais(?:e|ing)|series [a-h]|seed|funding|usd)\\b"
+/** The same just before a time, or set apart before its day: "Yoga 90 min 7pm Friday", "Yoga, 90 min, Friday 7pm". Beside only the day it could be a name, "Watch 60 Minutes Sunday 7pm", unless it is as short as "Gym 45m tomorrow 9am" or "Movie 1h 45m tomorrow 7pm". */
+const BARE_BEFORE = [before("", ""), before("(?:(?<=[,;] )(?<!(?:hours?|hrs?|h)[,;] )|(?=\\())", `,?${DATED}`), before("", `,?${DATED}`, `${AMOUNT}[ -]?(hours?|hrs?|h)((?:,? and|,)? ?\\d{1,2} ?m)(?![a-z])`), before("", `,?${DATED}`, `(?<!${NOT_LONG}.*)${AMOUNT}[ -]?(${SHORT})(?![a-z])`)]
 /** A number before a day that has its own time: "Room 12 Monday 3pm". After a day or month it is the date. */
 const TITLE_NUMBER = re(`(?<!\\b(?:at|from|to|until|or|and|@|the|between|${NEAR}),? |${MONTH} |[\\d:./–—-] ?)\\b\\d{1,2}(?=,? +(?!${MONTH} 12 noon)${WHICH}${DAY}(?:,? ${DAY})?,? ${TIMED})`, "gi")
 const MONTH_THEN = re(`^ +(${MONTH}) (\\d\\d)\\b`)

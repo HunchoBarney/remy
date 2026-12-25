@@ -268,6 +268,9 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     return () => window.removeEventListener("keydown", onKey)
   }, [client, mail, native, route, stop, store, toBox, toggleSide])
 
+  // What he asked for in an area that never took it isn't made once he comes back
+  useEffect(() => () => askNew(null), [place.area])
+
   useMailCheck()
   useEffect(loadAfterHome, [])
 

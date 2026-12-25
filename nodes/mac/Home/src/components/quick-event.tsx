@@ -76,15 +76,15 @@ function SharedRows({ line, words, on, disabled, onChange }: { line: Ref<Settles
 const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240, 360, 480]
 const midnight = (day: string) => new Date(`${day}T00:00`)
 /** The fields that say when and where a new event is, filled from his line for him to check or change. */
-function WhenRows({ when, place, saving, onChange, children }: { when: When; place: string; saving?: boolean; onChange: (part: WhenWords & SharedWords) => void; children: ReactNode }) {
+function WhenRows({ when, place, saving, onChange, onKeyDown, children }: { when: When; place: string; saving?: boolean; onChange: (part: WhenWords & SharedWords) => void; onKeyDown: (e: KeyboardEvent) => void; children: ReactNode }) {
   const { allDay, day, repeat, hour, said, minutes, further } = when
   const lengths = [...new Set([...LENGTHS, minutes, said])].filter((one) => one !== undefined).sort((a, b) => a - b)
   return <>
     <div className="grid grid-cols-2 gap-2">
-      <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => onChange({ date: e.target.value, ...(repeat && e.target.value && { repeat: follow(repeat, day, e.target.value) }) })} />
-      {allDay ? <Input type="date" aria-label="Last day" min={day} value={day && further !== undefined ? dayOf(addDays(midnight(day), further).getTime()) : ""} disabled={saving || !day}
+      <Input type="date" aria-label="Date" value={day} disabled={saving} onKeyDown={onKeyDown} onChange={e => onChange({ date: e.target.value, ...(repeat && e.target.value && { repeat: follow(repeat, day, e.target.value) }) })} />
+      {allDay ? <Input type="date" aria-label="Last day" min={day} value={day && further !== undefined ? dayOf(addDays(midnight(day), further).getTime()) : ""} disabled={saving || !day} onKeyDown={onKeyDown}
           onChange={e => onChange({ days: e.target.value ? differenceInCalendarDays(midnight(e.target.value), midnight(day)) : undefined })} />
-        : <Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => onChange({ time: e.target.value })} />}
+        : <Input type="time" aria-label="Time" value={hour} disabled={saving} onKeyDown={onKeyDown} onChange={e => onChange({ time: e.target.value })} />}
       <label className="flex h-8 items-center gap-2.5"><Switch size="sm" aria-label="All day" checked={allDay} disabled={saving} onCheckedChange={whole => onChange({ whole })} />All day</label>
       {allDay ? <span /> : <select aria-label="Duration" className={selectStyle} value={minutes ?? ""} disabled={saving} onChange={e => onChange({ duration: Number(e.target.value) })}>
         {minutes === undefined && <option value="" disabled>How long?</option>}
@@ -100,7 +100,7 @@ const noCalendar = (calendar?: CalendarSource, name?: string) => !calendar ? "Ch
 
 /** Enter pressed once, and not to pick a word. */
 const onEnter = (act: () => void) => (e: KeyboardEvent) => {
-  if (e.key !== "Enter" || e.repeat || e.nativeEvent.isComposing) return
+  if (e.key !== "Enter" || e.repeat || e.nativeEvent.isComposing || e.keyCode === 229) return
   e.preventDefault()
   act()
 }
@@ -108,15 +108,22 @@ const onEnter = (act: () => void) => (e: KeyboardEvent) => {
 /** The time field he still has to fill, if any. */
 const fieldLacking = ({ allDay, day, hour, end }: When) => !day ? "Date" : !allDay && !hour ? "Time" : Number.isFinite(end) ? undefined : allDay ? "Last day" : "Duration"
 
-/** His line as Remy understood it, in one line: the title, when it is, and where. */
-function Understood({ known, ask, overlap }: { known: (string | undefined)[]; ask?: string; overlap?: string }) {
+/** His line as Remy understood it, in one line: the title, when it is, and where. What is left to settle goes under it, beside its `choices`, so the title keeps its room. */
+function Understood({ known, ask, overlap, edit, choices }: { known: (string | undefined)[]; ask?: string; overlap?: string; edit: ReactNode; choices: ReactNode }) {
+  const some = known.some(Boolean)
   return (
-    <DialogDescription aria-live="polite" className="flex min-w-0 flex-1 flex-col pt-[3px]">
-      {known.some(Boolean) && <span className="flex whitespace-pre text-foreground">
-        {known.map((part, i) => part && <Fragment key={i}>{known.slice(0, i).some(Boolean) && <span className="shrink-0"> · </span>}<span className={cn("truncate", i === 1 && "max-w-full shrink-0")}>{part}</span></Fragment>)}
-      </span>}
-      {ask ? <span className="wrap-anywhere">{ask}</span> : overlap !== undefined && <span className="truncate text-coral">Overlaps {overlap}</span>}
-    </DialogDescription>
+    <div className="min-h-[48px]">
+      <div className="flex items-start gap-2">
+        <DialogDescription aria-live="polite" className={cn("min-w-0 flex-1 pt-[3px]", some && "flex whitespace-pre text-foreground")}>
+          {some ? known.map((part, i) => part && <Fragment key={i}>{known.slice(0, i).some(Boolean) && <span className="shrink-0"> · </span>}<span className={cn("truncate", i === 1 && "max-w-full shrink-0")}>{part}</span></Fragment>) : ask}
+        </DialogDescription>
+        {edit}
+      </div>
+      {some && <div className="flex items-start gap-2">
+        <p aria-live="polite" className={cn("min-w-0 flex-1 pt-0.5 text-sm text-muted-foreground", ask ? "wrap-anywhere" : "truncate text-coral")}>{ask ?? (overlap !== undefined && `Overlaps ${overlap}`)}</p>
+        {choices}
+      </div>}
+    </div>
   )
 }
 
@@ -149,7 +156,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const calendars = sources.filter(c => c.writable)
   const calendar = calendars.find(c => c.id === (target ?? pickCalendar(sources)?.id))
   const guests = takesGuests(calendar, state.features)
-  const howOften = when.often ? guests ? "Choose how often it repeats, or add it just once." : "Repeats need the Google Calendar account Remy uses. Choose one of its calendars, or add it just once." : undefined
+  const howOften = when.often ? guests ? "Choose how often it repeats." : "Repeats need Remy’s Google account." : undefined
   const ask = begun ? whenAsks(when, read.title, clock(), drawn?.start) ?? howOften : drawn ? "Add a title." : "Type what it is and when."
   const labels = calendarLabels(calendars)
   const name = calendar && labels.get(calendar.id)
@@ -258,13 +265,11 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
             client.clearError(writeTarget)
           }}
           onKeyDown={onEnter(enter)} />
-        <div className="flex min-h-11 items-start gap-2">
-          <Understood known={known} ask={ask} overlap={overlap?.title} />
-          {when.either !== undefined && <Button size="xs" variant="outline" className="shrink-0 rounded-full" disabled={saving} onClick={() => change({ flipped: when.either })}>Make it {format(new Date(2000, 0, 1, 0, when.either), "h:mm a")}</Button>}
+        <Understood known={known} ask={ask} overlap={overlap?.title} choices={<>
+          {when.either !== undefined && !when.often && <Button size="xs" variant="outline" className="shrink-0 rounded-full" disabled={saving} onClick={() => change({ flipped: when.either })}>Make it {format(new Date(2000, 0, 1, 0, when.either), "h:mm a")}</Button>}
           {when.often && <Button size="xs" variant="outline" className="shrink-0 rounded-full" disabled={saving} onClick={() => change({ once: when.often })}>Just once</Button>}
-          {begun && !fields && <Button size="xs" variant="ghost" className="shrink-0 rounded-full" disabled={saving} onClick={() => { setFields(true); setMissing({ label: lacking() ?? "Date" }) }}>Edit</Button>}
-        </div>
-        {fields && <WhenRows when={when} place={at} saving={saving} onChange={change}>
+        </>} edit={begun && !fields && <Button size="xs" variant="ghost" className="shrink-0 rounded-full" disabled={saving} onClick={() => { setFields(true); setMissing({ label: lacking() ?? "Date" }) }}>Edit</Button>} />
+        {fields && <WhenRows when={when} place={at} saving={saving} onChange={change} onKeyDown={onEnter(enter)}>
           <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => change({ target: e.target.value })}>
             {!calendar && <option value="">Choose calendar</option>}
             {calendars.map(c => <option key={c.id} value={c.id} disabled={!labels.get(c.id)}>{labels.get(c.id) ?? `${c.name || "Unnamed calendar"} (same name as another)`}</option>)}
