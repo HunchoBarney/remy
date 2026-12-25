@@ -60,6 +60,10 @@ as more than one. What was already longer, and how often each rule was already b
 | This makes the code better | `scripts/lint --update`, and commit `baseline.json`. |
 | `baseline.json` conflicts | Take main's version, finish the merge, then `scripts/lint --update` and commit that. |
 
+Text in Home has four sizes: 22, 15, 13 and 12 px, called `text-display`, `text-lead`, `text-body` and `text-small`.
+`text-size` in the baseline counts every other size, in classes, styles and CSS. Letters that belong to a picture, like
+initials, are sized with it in `cqw` or `em`, which the check leaves alone.
+
 A change is only blamed for what it makes worse itself. Moving or splitting something long is fine while the parts
 together are no further over the limit than before. A comment that turns the linter off counts as a problem too. A batch
 from `scripts/land` isn't asked to write down improvements. A branch called `revert-…`, as GitHub names them, brings its
