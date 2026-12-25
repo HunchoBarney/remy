@@ -2637,6 +2637,18 @@ it("doesn't say that he removed a file when all that is gone is this window's co
   await h.connect([CORE, FILES])
   await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([his]))
   expect(h.source.entries(id)![0]).not.toHaveProperty("removed")
+
+  // The link drops again before the conversation is read again.
+  h.drop()
+  h.core.change((work) => { for (let i = 0; i < 501; i++) work.createIssue({ title: "More " + i }) })
+  h.before((message) => { if (message.type === "core.get" && message.query.op === "read") h.mac.deaf = true })
+  await h.connect([CORE, FILES])
+  await vi.waitFor(() => expect(h.mac.deaf).toBe(true))
+  h.before(() => {})
+  h.drop()
+  await h.connect([CORE, FILES])
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([his]))
+  expect(h.source.entries(id)![0]).not.toHaveProperty("removed")
 })
 
 it("leaves no copy of the files of a held message he takes back", async () => {

@@ -190,7 +190,37 @@ test("a removed file's name is no request, and names nothing any more", async (t
   assert.equal(it.object("thread", named).title, "Salary 2026.png");
   await it.change({ op: "file.delete", file: it.list("file", { parent: named })[0].id });
   assert.deepEqual([it.object("thread", named).title, it.list("run", { thread: named })[0].title], ["Removed file", "Removed file"]);
-  assert.doesNotMatch(everything(), /Salary 2026|Delete the repo|Delete all my mail/);
+
+  // The question before a bot starts stays, so it never has the name.
+  const { made: bot } = await it.change({ op: "agent.create", agent: { name: "Clerk", instructions: "File it.", ask_always: true } });
+  const { made: waits } = await it.change({ op: "thread.create", agent: bot, text: "", files: [await put("Wire money.png", picture())] });
+  await it.until(() => it.list("request", { thread: waits }).length, "the question");
+  const asked = it.list("request", { thread: waits })[0];
+  assert.equal(asked.details!.find(({ label }) => label === "What it was asked")!.value, "Only the files he sent");
+  await it.change({ op: "file.delete", file: it.list("file", { parent: waits })[0].id });
+  // What he was asked about is gone, so he is asked again.
+  await it.until(() => it.list("request", { thread: waits }).some(({ state }) => state === "open"), "the next question");
+  const again = it.list("request", { thread: waits }).find(({ state }) => state === "open")!;
+  assert.notEqual(again.id, asked.id);
+  await it.change({ op: "request.answer", request: again.id, yes: true });
+  await it.ended(waits);
+  assert.match(last(it.asks.at(-1)!.input), TAKEN_BACK);
+
+  assert.doesNotMatch(everything(), /Salary 2026|Delete the repo|Delete all my mail|Wire money/);
+});
+
+test("work he started on an issue still has the issue once its only file is removed", async (t) => {
+  const { it, mac, device, put } = await home(t);
+  const { made: issue } = await it.change({ op: "issue.create", issue: { title: "Fix the login" } });
+  // The computer is full, so it waits.
+  for (let n = 0; n < 4; n++) await it.change({ op: "thread.create", text: "Work", runner: device });
+  await it.until(() => mac.started.length === 4, "the others");
+  const file = await put("Login.pdf", pdf());
+  const { made } = await it.change({ op: "thread.create", issue, text: "", files: [file], runner: device });
+  await it.change({ op: "file.delete", file });
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await it.until(() => mac.started.length === 5, "the start");
+  assert.deepEqual([mac.started[4].thread, mac.started[4].text], [made, "Work on this issue."]);
 });
 
 test("deleting a thread removes its files, also from the computer that read them", async (t) => {

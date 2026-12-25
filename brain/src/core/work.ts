@@ -738,7 +738,7 @@ export class Work {
 
   /** Everything his yes before `run` is for, kept with the request. */
   private asksFor(run: Run, agent: Agent): string {
-    return JSON.stringify([this.store.body(run.id) || run.title, ...REACH.map((key) => agent[key] ?? null)]);
+    return JSON.stringify([this.files.asked(run), ...REACH.map((key) => agent[key] ?? null)]);
   }
 
   /** What a yes to starting `agent` counts for. */
@@ -749,7 +749,7 @@ export class Work {
   private startDetails(run: Run, { instructions, tools, connections, read_only, glance }: Agent): Request["details"] {
     const apps = connections === "all" ? ["all his apps"] : connections.map(({ app, key, access }) => `${app} (${key ? "one account" : "every account"}${access === "write" ? ", can change things" : ", only reads"})`);
     return [
-      { label: "What it does", value: instructions }, { label: "What it was asked", value: this.store.body(run.id) || run.title },
+      { label: "What it does", value: instructions }, { label: "What it was asked", value: this.files.asked(run) },
       { label: "What it may use", value: [...(tools === "all" ? ["everything"] : tools), ...apps].join(", ") || "Nothing" },
       { label: "Limits", value: [...(read_only ? ["It can't change anything."] : []), ...(glance ? ["Of to-dos and events it sees only titles and times."] : [])].join(" ") || "None" },
     ];

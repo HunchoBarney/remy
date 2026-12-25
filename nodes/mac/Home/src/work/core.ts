@@ -73,6 +73,8 @@ export class CoreSource implements WorkSource {
   private catching = new Set<string>()
   /** Logs that got an event from further on, which wasn't kept. */
   private behind = new Set<string>()
+  /** Logs to read again, because what belongs to them went with the last copy. */
+  private stale = new Set<string>()
   /** The words being written that a conversation showed when the link dropped or he left it, after which event. They stay until all that came since is here. */
   private kept = new Map<string, { seq: number; lives: [string, from.Live][] }>()
   private listeners = new Set<() => void>()
@@ -848,15 +850,14 @@ export class CoreSource implements WorkSource {
     try {
       let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
       const fresh = !reply || reply.reset
-      if (!reply || reply.reset) {
-        reply = await this.get({ op: "open" })
-      }
+      if (!reply || reply.reset) reply = await this.get({ op: "open" })
       if (turn !== this.starting) return
-      if (fresh) this.copy.clear()
-      // What belongs to these went with it, so they are read whole again.
-      if (fresh) for (const log of this.left) if (!this.shown.has(log)) this.forget(log)
-      if (fresh) this.left.clear()
       if (fresh) {
+        this.copy.clear()
+        // What belongs to these went with it, so they are read whole again.
+        for (const log of this.left) if (!this.shown.has(log)) this.forget(log)
+        this.left.clear()
+        this.stale = new Set(this.shown.keys())
         this.past = reply.more ? {} : undefined
         this.history = { since: Infinity, whole: new Set() }
       }
@@ -879,7 +880,7 @@ export class CoreSource implements WorkSource {
         return Boolean(needed && !features.includes(needed))
       }, UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
-      for (const log of this.shown.keys()) void this.load(log, fresh)
+      for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
         // His latest chat with Remy may be older than everything opened.
         ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
@@ -956,8 +957,8 @@ export class CoreSource implements WorkSource {
     this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next, aim: this.aim } as unknown as Outbound)
   }
 
-  /** Shows one log: watched first, so nothing falls between the read and the next event. `fresh`: what belongs to it went with the last copy. */
-  private async load(log: string, fresh = false) {
+  /** Shows one log: watched first, so nothing falls between the read and the next event. */
+  private async load(log: string) {
     const kind = log.startsWith("thr_") ? "thread" : "issue"
     this.copy.expect(log)
     void this.watch()
@@ -965,13 +966,14 @@ export class CoreSource implements WorkSource {
       if (this.copy.logs.has(log)) {
         this.keep(log)
         await this.catchUp(log)
-        if (kind === "thread" && !fresh) return
+        if (kind === "thread" && !this.stale.has(log)) return
       }
       const [reply] = await Promise.all([
         this.get({ op: "read", kind, id: log }),
         kind === "thread" && this.get({ op: "list", kind: "request", thread: log, limit: 100 }).then((r) => this.copy.apply(r.changes)),
       ])
       this.copy.apply(reply.changes)
+      this.stale.delete(log)
       const read = reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === log ? [c.object as Issue] : [])).at(0)
       if (read && reply.body !== undefined) this.bodies.set(log, { at: read.body_at, text: reply.body })
       if (this.shown.has(log) && !this.copy.logs.has(log)) for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)

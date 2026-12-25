@@ -139,7 +139,15 @@ export class Files {
 
   /** `text`, which is all he wrote for `run`. A run is named after a file that came without words, and that name is never a request. */
   words(run: Run, text: string): string {
-    return text || !this.sentFor(run).length || this.of(run).length ? text : TAKEN_BACK;
+    if (text || !this.sentFor(run).length || this.of(run).length) return text;
+    // The work he starts on an issue still has the issue.
+    const begins = run.issue && this.store.all("run", { thread: run.thread }).every(({ created_at }) => created_at >= run.created_at);
+    return begins ? "Work on this issue." : TAKEN_BACK;
+  }
+
+  /** What `run` was asked, as he is shown it with a question. That stays, so it doesn't have a file's name. */
+  asked(run: Run): string {
+    return this.store.body(run.id) || (this.of(run).length ? "Only the files he sent" : run.title);
   }
 
   /** The same as `of`, with those he removed. */
