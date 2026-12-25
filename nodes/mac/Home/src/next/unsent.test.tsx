@@ -14,7 +14,7 @@ import { DetailHost } from "@/components/details"
 import { HomeEventDetails } from "@/components/event-detail-parts"
 import { EventDetailPanel } from "@/components/event-detail-panel"
 import { PhoneCards } from "@/components/phone-cards"
-import { QuickEvent } from "@/components/quick-event"
+import { NewEventButton, QuickEvent } from "@/components/quick-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { openDetail } from "@/lib/detail"
 import { RemyProvider, useClient } from "@/state"
@@ -326,7 +326,7 @@ it("says when a drawn event is typed into, and when it's stored", async () => {
 })
 
 it("keeps a new event until he cancels it", async () => {
-  const page = () => open(() => <CalendarProvider defaultEvents={[]} createEvent={() => null}><QuickEvent /></CalendarProvider>)
+  const page = () => open(() => <CalendarProvider defaultEvents={[]} createEvent={() => null}><QuickEvent><NewEventButton /></QuickEvent></CalendarProvider>)
   const first = await page()
   await first.press("New event")
   await first.type("Event title and time", "Dentist Friday at 3")

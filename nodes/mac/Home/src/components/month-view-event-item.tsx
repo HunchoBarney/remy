@@ -158,7 +158,7 @@ export function MonthViewEventItem({
         timeLabel={startTimeLabel}
         className={MONTH_ITEM_SLOT_CLASS}
         fallback={
-          <span className="text-[0.6875rem] leading-tight truncate pl-1 pr-1">
+          <span className="text-small leading-tight truncate pl-1 pr-1">
             <span
               className={cn(
                 TIME_COLOR_CLASS,

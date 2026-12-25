@@ -35,7 +35,7 @@ function Working({ route, stop }: { route: Route; stop: () => void }) {
         {list.map((t) => (
           <button key={t.id} onClick={() => { setOpen(false); route.go(threadPlace(t)) }} className={cn("flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-muted focus-visible:bg-muted", t.parent && list.some((p) => p.id === t.parent) && "pl-8")}>
             <Face agent={agentOf(work, t.agent)} size={24} /><span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><span className="flex items-center gap-1.5 text-small text-muted-foreground"><Dot state={t.state!} /><span className="truncate">{statusOf(t)}</span></span></span>
-            {t.started_at && <Since from={t.started_at} />}
+            {t.started_at && <Since from={t.started_at} step={t.step} />}
           </button>
         ))}
         <Button variant="ghost" size="sm" className="mt-1 justify-start text-muted-foreground" onClick={() => { setOpen(false); stop() }}><Square className="size-2.5! fill-current" /> Stop everything <Kbd className="ml-auto">⌘.</Kbd></Button>

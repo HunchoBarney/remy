@@ -217,8 +217,8 @@ it("merges overlaps without treating hidden, all-day or tomorrow's events as tim
 })
 
 it.each(["ok", "calendar"] as const)("only a matching verified %s confirms the actual capped Hold", async type => {
-  const { button, creates, push, reads, el } = open([])
-  expect(el.textContent).toContain("Hold in Studio")
+  const { button, creates, push, reads } = open([])
+  expect(button("Hold")!.title).toBe("Adds Focus to Studio")
   act(() => button("Hold")!.click())
   const { id, event } = creates()[0]
   expect(event).toMatchObject({ start: at(13, 45), end: at(15, 45), calendar: "work" })

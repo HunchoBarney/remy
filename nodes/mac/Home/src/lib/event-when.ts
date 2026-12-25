@@ -86,12 +86,12 @@ export type When = ReturnType<typeof whenOf>
 export const sayWhen = ({ allDay, start, end }: When) =>
   !allDay ? format(start, "EEE, MMM d · h:mm a") : daysLabel(start, end, start, (at) => format(at, "EEE, MMM d"))
 
-/** As much of the event as is known, before anything is asked for. */
-export function sayKnown(title: string, when: When) {
+/** As much of when it is as is known, before anything is asked for. */
+export function sayKnown(when: When) {
   const { allDay, day, hour, start, end } = when
   const ends = () => ` – ${format(end, day === dayOf(end) ? "h:mm a" : "EEE, MMM d · h:mm a")}`
   const some = () => [day && format(new Date(`${day}T00:00`), "EEE, MMM d"), hour && !allDay && format(new Date(`2000-01-01T${hour}`), "h:mm a")].filter(Boolean).join(" · ")
-  return [title, end > start ? sayWhen(when) + (allDay ? "" : ends()) : some(), allDay && "All day"].filter(Boolean).join(" · ")
+  return [end > start ? sayWhen(when) + (allDay ? "" : ends()) : some(), allDay && "All day"].filter(Boolean).join(" · ")
 }
 
 /** What still stops the event from being added, in words, or nothing. */

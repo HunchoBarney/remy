@@ -9,7 +9,7 @@ import { openDetail } from "@/lib/detail"
 import { RemyProvider } from "@/state"
 import { CalendarProvider } from "./calendar-provider"
 import { DetailHost } from "./details"
-import { QuickEvent } from "./quick-event"
+import { NewEventButton, QuickEvent } from "./quick-event"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
@@ -41,7 +41,7 @@ it("a meeting he said no to clashes with nothing on its own card", () => {
 })
 
 it.each([["no", false], ["yes", true]] as const)("a new event at the time of one he answered %s", (status, clash) => {
-  show(<CalendarProvider defaultEvents={[]} createEvent={() => null}><QuickEvent /></CalendarProvider>, [event("e", "Vendor pitch", status)])
+  show(<CalendarProvider defaultEvents={[]} createEvent={() => null}><QuickEvent><NewEventButton /></QuickEvent></CalendarProvider>, [event("e", "Vendor pitch", status)])
   act(() => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === "New event")!.click())
   const box = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
   act(() => {
