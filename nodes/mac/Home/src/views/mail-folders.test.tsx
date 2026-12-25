@@ -44,7 +44,7 @@ const press = (name: string) => act(async () => named(name).click())
 test("one list of folders: those he uses, the rest under More, and hidden it's one named button that remembers", async () => {
   await open()
   const names = () => [...folders()!.querySelectorAll("button[title]")].map((one) => one.getAttribute("title"))
-  await vi.waitFor(() => act(async () => { expect(names().slice(3)).toEqual(["Inbox", "Needs you", "No reply yet", "Sent", "Drafts", "All mail"]) }), 5_000)
+  await vi.waitFor(() => act(async () => { expect(names().slice(3)).toEqual(["Inbox", "Needs you", "No reply yet", "From Remy", "Sent", "Drafts", "All mail"]) }), 5_000)
   await press("More")
   expect(names()).toEqual(expect.arrayContaining(["Starred", "Spam", "Trash", "Promotions", "Travel"]))
   await press("Hide folders")
