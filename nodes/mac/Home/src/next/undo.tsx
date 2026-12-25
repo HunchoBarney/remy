@@ -4,18 +4,18 @@ import { toast } from "sonner"
 const UNDO_MS = 6000
 const waiting: ((undone: boolean) => void)[] = []
 
-/** Says what is going, with Undo, which ⌘Z presses too. Resolves true when he takes it back, and false once that is over, which `over` can make it early. */
-export const takenBack = (words: string, over?: AbortSignal) => new Promise<boolean>((resolve) => {
+/** Says what is going, with Undo, which ⌘Z presses too. Resolves true when he takes it back, and false once that is over, which `over` can make it early. Without words only ⌘Z takes it back, until `over`. */
+export const takenBack = (words: string | false, over?: AbortSignal) => new Promise<boolean>((resolve) => {
   const end = (undone: boolean) => {
     if (!waiting.includes(end)) return
     waiting.splice(waiting.indexOf(end), 1)
     clearTimeout(timer)
     window.removeEventListener("keydown", key)
     window.removeEventListener("input", type, true)
-    toast.dismiss(notice)
+    if (words) toast.dismiss(notice)
     resolve(undone)
   }
-  // One that can end early comes once a save is answered, when he may be typing already
+  // One that can end early may come once a save is answered, when he may be typing already
   let typed = Boolean(over && document.activeElement?.closest("input, textarea, [contenteditable]"))
   const type = () => { typed = true }
   const key = (e: KeyboardEvent) => {
@@ -25,8 +25,8 @@ export const takenBack = (words: string, over?: AbortSignal) => new Promise<bool
     e.preventDefault()
     end(true)
   }
-  const notice = toast(<span className="line-clamp-2 wrap-anywhere">{words}</span>, { duration: Infinity, action: { label: "Undo", onClick: () => end(true) }, onDismiss: () => end(false) })
-  const timer = setTimeout(() => end(false), UNDO_MS)
+  const notice = words ? toast(<span className="line-clamp-2 wrap-anywhere">{words}</span>, { duration: Infinity, action: { label: "Undo", onClick: () => end(true) }, onDismiss: () => end(false) }) : undefined
+  const timer = words ? setTimeout(() => end(false), UNDO_MS) : undefined
   over?.addEventListener("abort", () => end(false))
   waiting.push(end)
   window.addEventListener("keydown", key)

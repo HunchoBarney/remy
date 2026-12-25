@@ -838,14 +838,64 @@ describe("an event he moves or stretches", () => {
     expect(toast.dismiss).not.toHaveBeenCalled()
     drop(18)
     expect(toast.dismiss).toHaveBeenCalledTimes(1)
-    await undo()
-    expect(updates(view)).toHaveLength(2)
     await saved(view)
     vi.mocked(toast.dismiss).mockClear()
     act(() => view.client.refreshCalendar())
     for (const read of view.reads().slice(-2)) view.answer(read, [{ ...review, start: at(20), end: at(21) }])
     expect(toast.dismiss).toHaveBeenCalledTimes(1)
     expect(starts()).toEqual([at(20)])
+  })
+
+  it("takes back one move for each ⌘Z, however many saves are still on their way", async () => {
+    const view = grid()
+    drop(16)
+    drop(18)
+    await undo()
+    expect(starts()).toEqual([at(16)])
+    await undo()
+    expect(starts()).toEqual([review.start])
+    await undo()
+    expect(starts()).toEqual([review.start])
+    for (let n = 1; n <= 4; n++) {
+      expect(updates(view)).toHaveLength(n)
+      await saved(view)
+    }
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), at(18), at(16), review.start])
+    expect([starts(), said()]).toEqual([[review.start], []])
+  })
+
+  it("takes the next move back on a second ⌘Z while the first is still being saved", async () => {
+    const view = grid()
+    await move(view, at(16), at(17))
+    await move(view, at(18), at(19))
+    await undo()
+    await undo()
+    expect(starts()).toEqual([review.start])
+    await saved(view)
+    await saved(view)
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), at(18), at(16), review.start])
+    expect([starts(), said()]).toEqual([[review.start], ["“Review” is now 4:00 PM – 5:00 PM", "“Review” is now 6:00 PM – 7:00 PM"]])
+  })
+
+  it("goes back past a move that was refused on ⌘Z while the next one is saved", async () => {
+    const view = grid()
+    drop(16)
+    drop(18)
+    await act(async () => view.push({ type: "error", id: updates(view)[0].id, error: "Read only" }))
+    expect(starts()).toEqual([at(18)])
+    await undo()
+    expect(starts()).toEqual([review.start])
+    await saved(view)
+    expect(updates(view).at(-1)!.event).toMatchObject({ start: review.start, end: review.end })
+  })
+
+  it("offers no Undo to where it already is when his window saved the same times first", async () => {
+    const view = grid()
+    drop(16)
+    act(() => view.client.edits.saved(review, { start: at(16), end: at(17) }))
+    await undo()
+    await saved(view)
+    expect([starts(), updates(view).length, said()]).toEqual([[at(16)], 1, []])
   })
 
   it("keeps the Undo of a Mac's all-day event, which the Mac ends a second before midnight", async () => {
