@@ -11,6 +11,7 @@ import { WorkProvider, WorkStore } from "@/work/store"
 import { projectChoice } from "../nav"
 import { Route } from "../route"
 import { Issues } from "./issues"
+import { Pulls } from "./pulls"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
@@ -21,19 +22,39 @@ afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; proj
 const issue = (title: string, more: Partial<Issue> = {}): Issue => ({ id: title, key: "R-1", title, state: "doing", priority: 0, labels: [], assignee: "remy", project: "remy", threads: [], at: 1, ...more })
 const task = (id: string, state: RunState, at = 1): Thread => ({ id, title: id, agent: "remy", at, state, project: "remy" })
 
-async function open(change: Partial<Work>) {
+async function open(change: Partial<Work>, pulls?: boolean) {
   const source = new MockWork("live")
-  const shown: Work = { ...source.read(), ...change }
+  let shown: Work = { ...source.read(), ...change }
   vi.spyOn(source, "read").mockImplementation(() => shown)
   const run = vi.spyOn(source, "run").mockResolvedValue({})
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
-  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Issues route={new Route({ area: "code", page: "issues" })} container={null} /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{pulls ? <Pulls route={new Route({ area: "code", page: "pulls" })} /> : <Issues route={new Route({ area: "code", page: "issues" })} container={null} />}</WorkProvider></RemyProvider></TooltipProvider>))
   const button = (within: Element, name: string) => [...within.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
   const row = (title: string) => [...el.querySelectorAll("[role=option]")].find((r) => r.textContent!.includes(title))!
-  return { el, run, button, row }
+  const now = (next: Partial<Work>) => act(async () => { shown = { ...shown, ...next }; source["listeners"].forEach((listener) => listener()) })
+  return { el, run, button, row, now }
 }
+
+it.each([["issues", false, "No issues"], ["pull requests", true, "No pull requests"]])("doesn't say there are no %s before it knows", async (_, pulls, none) => {
+  const { el, now } = await open({ issues: [], threads: [], loading: true }, pulls)
+  expect(el.textContent).not.toContain(none)
+  await now({ loading: false })
+  expect(el.textContent).toContain(none)
+})
+
+it("keeps Start away while the press is saved, also once the issue shows under its new heading", async () => {
+  const { run, button, row, now } = await open({ threads: [], issues: [issue("New", { state: "todo" })] })
+  let answer = (_: object) => {}
+  run.mockReturnValue(new Promise((done) => { answer = done }))
+  await act(async () => button(row("New"), "Start")!.click())
+  await now({ issues: [issue("New")] })
+  expect(row("New").closest("section")!.getAttribute("aria-label")).toBe("In progress")
+  expect(button(row("New"), "Start")).toBeUndefined()
+  await act(async () => answer({}))
+  expect(button(row("New"), "Start")).toBeDefined()
+})
 
 it("offers Start on an issue in progress whose work was stopped, failed or never began", async () => {
   const { run, button, row } = await open({

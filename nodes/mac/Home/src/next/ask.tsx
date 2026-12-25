@@ -99,9 +99,9 @@ function How({ effort, looks, now, onEffort, onLooks }: { effort?: Effort; looks
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button variant="ghost" size="xs" title="How it works" className={cn("shrink-0 rounded-full font-normal", !at && !only && "text-muted-foreground")}><Gauge /> {[at && at.label + " effort", only].filter(Boolean).join(" · ") || "Effort"}</Button></DropdownMenuTrigger>
       <DropdownMenuContent align="start" aria-label="How it works" className="w-60">
-        <DropdownMenuLabel className="text-meta text-muted-foreground">{later ? "From the next work on" : "Effort"}</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-small text-muted-foreground">{later ? "From the next work on" : "Effort"}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={effort ?? ""} onValueChange={(id) => onEffort(EFFORTS.find((e) => e.value === id)?.value)}>
-          {[{ value: "", label: "Usual", hint: "" }, ...EFFORTS].map((e) => <DropdownMenuRadioItem key={e.value} value={e.value}>{e.label}{e.hint && <span className="ml-auto text-meta text-muted-foreground">{e.hint}</span>}</DropdownMenuRadioItem>)}
+          {[{ value: "", label: "Usual", hint: "" }, ...EFFORTS].map((e) => <DropdownMenuRadioItem key={e.value} value={e.value}>{e.label}{e.hint && <span className="ml-auto text-small text-muted-foreground">{e.hint}</span>}</DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuCheckboxItem checked={Boolean(looks)} onCheckedChange={onLooks}>Only look, change nothing</DropdownMenuCheckboxItem>
@@ -266,7 +266,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
         </div>
         {bar && <div className="flex min-w-0 items-center gap-1 pr-1.5 pb-1.5 pl-2">
           {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? Boolean(here.looking) : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
-          <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-xs text-muted-foreground">{bar}</div>
+          <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-small text-muted-foreground">{bar}</div>
           <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
         </div>}
         {!thread && !about && (

@@ -1,7 +1,8 @@
 import { useEffect, useState, type KeyboardEvent } from "react"
-import { ArrowUpRight, ChevronRight, Folder, Play, Plus, Trash2 } from "lucide-react"
+import { ArrowUpRight, Folder, Play, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
+import { Row, Rows } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useWords } from "@/hooks/use-words"
@@ -15,7 +16,7 @@ import { cantCode, closed, live } from "@/work/model"
 import { isTask } from "@/work/from-core"
 import { useRun, useStore, useWork } from "@/work/store"
 import { taker } from "../ask"
-import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, movesOf, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, movesOf, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute, You } from "../bits"
 import { PullIcon } from "../pane"
 import { issuePlace, threadPlace, type Route } from "../route"
 import { takenBack } from "../undo"
@@ -96,16 +97,14 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         {startable && <Button size="sm" variant={result ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => set({ assignee: startable.id, state: "doing" })}><Play className="size-3! fill-current" /> Start {result && "again "}with {startable.name}</Button>}
       </div>}
       {threads.length > 0 && <section aria-label="Work" className="mt-5">
-        <div className="overflow-hidden rounded-card border bg-card [&>*+*]:border-t">
+        <Rows>
           {threads.map((t, i) => (
-            <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted">
-              <Face agent={agentOf(work, t.agent)} size={22} />
-              <span className="min-w-0 flex-1"><span className={cn("block truncate text-body", i ? "text-muted-foreground" : "font-medium")}>{t.title}</span><span className={cn("flex items-center gap-1.5 text-small", !i && ready(t) ? "text-foreground" : "text-muted-foreground")}>{t.state && <><Dot state={t.state} /> <span className="truncate">{line(t, !i)}</span></>}</span></span>
-              {t.pull && <span className="flex items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
-              <ChevronRight className="size-3.5 text-faint" />
-            </button>
+            <Row key={t.id} onPress={() => route.go(threadPlace(t))} label={[t.title, t.state && line(t, !i)].filter(Boolean).join(", ")} lead={<Face agent={agentOf(work, t.agent)} size={26} />}
+              title={i ? <span className="font-normal text-muted-foreground">{t.title}</span> : t.title}
+              about={t.state && <span className={cn("flex items-center gap-1.5", !i && ready(t) && "text-foreground")}><Dot state={t.state} /> <span className="truncate">{line(t, !i)}</span></span>}
+              end={t.pull && <span className="flex items-center gap-1"><PullIcon pull={t.pull} />#{t.pull.number}</span>} />
           ))}
-        </div>
+        </Rows>
       </section>}
       <section aria-label="Smaller issues" className="mt-5">
         {children.map((c) => <button key={c.id} onClick={() => route.go(issuePlace(c))} className="-mx-2 flex h-8 w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={c.state} /><span className="text-small text-muted-foreground tabular">{c.key}</span><span className="min-w-0 flex-1 truncate">{c.title}</span><Face agent={agentOf(work, c.assignee)} size={18} /></button>)}
@@ -114,7 +113,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         </form>}
       </section>
       {own && <section aria-label="Comments" className="mt-5 border-t pt-4">
-        {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <span className="grid size-5 place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.name ?? nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
+        {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <You /> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.name ?? nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
         <form onSubmit={(e) => { e.preventDefault(); void sendText((text, key) => run({ type: "issue.comment", key, issue: issue.id, text })) }}>
           <input aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>

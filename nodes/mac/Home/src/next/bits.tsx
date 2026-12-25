@@ -105,6 +105,9 @@ export function Since({ from, step }: { from: number; step?: string }) {
   return step === "Thinking" ? null : <span className="shrink-0 text-small text-faint tabular">{lasted(from, now)}</span>
 }
 
+/** Him, where a bot would have its face. */
+export const You = () => <span className="grid size-5 shrink-0 place-items-center rounded-full bg-foreground/80 text-small text-background"><span className="text-[0.75em] font-semibold">You</span></span>
+
 export interface Choice { value: string; label: string; icon?: ReactNode; hint?: string }
 /** One picker for every property: opens from a click or a key, type to narrow, Enter to choose. */
 export function Pick({ label, value, choices, onPick, open, onOpenChange, children, align = "start" }: {

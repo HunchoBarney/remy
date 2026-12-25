@@ -1,6 +1,7 @@
 import { Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
 import { LiveCalls } from "@/components/live-calls"
+import { Row, Rows } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -37,22 +38,16 @@ function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
 function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   const work = useWork()
   return (
-    <div className="overflow-hidden rounded-card border bg-card">
+    <Rows>
       {threads.map((t) => (
-        <button key={t.id} onClick={() => route.open(t)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none transition-colors not-first:border-t hover:bg-muted/60 focus-visible:bg-muted">
-          <Face agent={agentOf(work, t.agent)} size={24} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-body font-medium">{t.title}</span>
-            <span className="flex items-center gap-1.5 truncate text-small text-muted-foreground">
-              {t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span>
-            </span>
-          </span>
-          {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
-          {live(t.state) && t.started_at && <Since from={t.started_at} step={t.step} />}
-          <ChevronRight className="size-3.5 shrink-0 text-faint" />
-        </button>
+        <Row key={t.id} onPress={() => route.open(t)} title={t.title} label={[t.title, statusOf(t)].filter(Boolean).join(", ")} lead={<Face agent={agentOf(work, t.agent)} size={26} />}
+          about={<span className="flex items-center gap-1.5">{t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span></span>}
+          end={<span className="flex items-center gap-3">
+            {t.pull && <span className="flex items-center gap-1"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
+            {live(t.state) && t.started_at && <Since from={t.started_at} step={t.step} />}
+          </span>} />
       ))}
-    </div>
+    </Rows>
   )
 }
 
