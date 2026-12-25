@@ -64,8 +64,11 @@ const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
 const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
 
+/** `auto`: it opened by itself. */
+type OpenMail = Omit<About, "kind"> & { auto?: boolean }
+
 /** What the mail area brings: its sidebar, its view, what it has open, and how many wait for him. Until it is on, the area is today's Inbox. */
-export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean } & MailHandOff>; useOn: () => boolean; useOpen: () => Omit<About, "kind"> | undefined; useWaiting: () => number }
+export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean } & MailHandOff>; useOn: () => boolean; useOpen: () => OpenMail | undefined; useWaiting: () => number }
 
 /** Home, Needs you and every conversation show a call's own card, so the line under the bar is for the rest. */
 const showsCalls = ({ area, page, id }: Place) => page === "chat" || (area === "code" && Boolean(id) && page !== "issues") || (area === "home" && (!page || page === "needs" || page === "earlier"))
@@ -171,7 +174,11 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const reduce = Boolean(useReducedMotionConfig())
   const dither = useDither()
   const mail = slot?.useOn() ? slot : undefined
-  const openMail = slot?.useOpen()
+  const opened = slot?.useOpen()
+  // An email that opens by itself while he is asking about something else doesn't take his words or his chat away.
+  const [asked, setAsked] = useState(opened?.id)
+  if (!dock && asked !== opened?.id) setAsked(opened?.id)
+  const openMail = opened && !(dock && opened.auto && asked !== opened.id) ? { id: opened.id, account: opened.account, label: opened.label } : undefined
   const waiting = slot?.useWaiting() ?? 0
   const about = onScreen(place, work, openMail)
   const { Hand, to } = useGiving(route, about, dock, setDock)

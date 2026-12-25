@@ -230,3 +230,137 @@ test("who hasn't answered him has a place of its own, and Escape is the way back
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })
   await see(() => expect(page.querySelector<HTMLElement>("[data-mail-list]")!.hidden).toBe(false))
 }, 20_000)
+
+const key = (name: string) => act(async () => { const at = document.activeElement; (at && at !== document.body ? at : window).dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })) })
+const pass = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)) })
+/** Mail with an unread conversation that opened by itself, of `messages` or more. */
+async function opened(messages = 1, change?: (message: Inbound) => Inbound) {
+  const { client, of } = await open(change)
+  await see(() => expect(page.querySelector("[data-mail-reader] article")).toBeTruthy())
+  const desk = client.mail.desk!
+  const row = desk.snapshot().list.rows.find((one, i, rows) => one.unread && one.messages.length >= messages && rows[i + 1]?.unread)!
+  act(() => desk.go(row, undefined, true))
+  await see(() => expect(desk.threadOf(row).thread).toBeTruthy())
+  await pass(400)
+  return { desk, row, of, changes: () => of("mail.change").flatMap(({ threads, change }) => threads.map((id: string) => [id, change])) }
+}
+
+test("keys that aren't about the email that opened by itself leave it unread, and one that is counts as turning to it", async () => {
+  const { desk, row, changes } = await opened()
+  for (const name of ["?", "c"]) {
+    await key(name)
+    await see(() => expect(document.querySelector("[role=dialog]")).toBeTruthy())
+    await key("Escape")
+    await see(() => expect(document.querySelector("[role=dialog]")).toBeNull())
+  }
+  for (const name of ["z", "x", "x", "/"]) await key(name)
+  await pass(500)
+  expect(document.activeElement).toBe(page.querySelector("[data-mail-search]"))
+  expect(desk.snapshot().open).toMatchObject({ id: row.id, auto: true })
+  expect(changes()).toEqual([])
+  ;(document.activeElement as HTMLElement).blur()
+  await key("s")
+  await see(() => expect(changes().map(([, change]) => change).sort()).toEqual([row.starred ? "unstar" : "star", "read"].sort()))
+}, 20_000)
+
+test("taking the email that opened by itself out of the list leaves the next one unread", async () => {
+  const { desk, row, changes } = await opened()
+  const { rows } = desk.snapshot().list
+  const next = rows[rows.indexOf(row) + 1]
+  await act(async () => page.querySelector<HTMLElement>(`[data-key="${row.account}:${row.id}"] [aria-label="Trash"]`)!.click())
+  await pass(700)
+  expect(desk.snapshot().open).toMatchObject({ id: next.id, auto: true })
+  expect(changes()).toEqual([[row.id, "trash"]])
+}, 20_000)
+
+test("R under an email that opened by itself goes on with the reply he had begun, so his words aren't taken for keys", async () => {
+  const { desk, row, changes } = await opened(2)
+  act(() => desk.go(row))
+  await pass(500)
+  let reply = ""
+  act(() => { reply = desk.answer(desk.threadOf(row).thread!, "reply")!; desk.composer(reply, { text: "Half a reply", touched: true }) })
+  act(() => desk.go(undefined))
+  await act(async () => (document.activeElement as HTMLElement | null)?.blur())
+  act(() => desk.go(row, undefined, true))
+  await see(() => expect(page.querySelector("[data-mail-writer] textarea")).toBeTruthy())
+  const words = page.querySelector<HTMLTextAreaElement>("[data-mail-writer] textarea")!
+  expect(document.activeElement).not.toBe(words)
+  await key("r")
+  expect(document.activeElement).toBe(words)
+  expect(words.selectionStart).toBe("Half a reply".length)
+  const before = changes()
+  for (const name of "He") await key(name)
+  await pass(300)
+  expect(changes()).toEqual(before)
+  expect(desk.snapshot().open).toMatchObject({ id: row.id })
+}, 20_000)
+
+test("with less room the email that opened by itself stays in sight, still unread, and / is the way to search", async () => {
+  let width = 1200
+  const measured = new Set<() => void>()
+  const Real = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class { constructor(private run: () => void) {} observe() { measured.add(this.run) } unobserve() {} disconnect() { measured.delete(this.run) } } as never
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width })
+  try {
+    const { desk, row, changes } = await opened()
+    width = 600
+    await act(async () => measured.forEach((run) => run()))
+    expect(page.querySelector("[data-mail-list]")).toBeNull()
+    await pass(500)
+    expect(page.querySelector("[data-mail-reader]")).toBeTruthy()
+    expect(desk.snapshot().open).toMatchObject({ id: row.id, auto: true })
+    await key("/")
+    expect(desk.snapshot().open).toBeUndefined()
+    expect(document.activeElement).toBe(page.querySelector("[data-mail-search]"))
+    for (const name of "sale") await key(name)
+    await pass(300)
+    expect(changes()).toEqual([])
+  } finally { globalThis.ResizeObserver = Real }
+}, 20_000)
+
+test("beside a list that isn't Gmail's own, archiving opens nothing he can't see there, and no key acts on one", async () => {
+  const { desk, changes } = await opened()
+  await act(async () => page.querySelector<HTMLElement>('button[title="No reply yet"]')!.click())
+  const row = desk.snapshot().list.rows[2]
+  act(() => desk.go(row))
+  await pass(500)
+  await key("e")
+  expect(desk.snapshot()).toMatchObject({ open: undefined, cursor: undefined, aside: "owed" })
+  await pass(500)
+  expect(changes().filter(([id]) => id !== row.id)).toEqual([])
+  act(() => desk.go(desk.snapshot().list.rows[1]))
+  await pass(500)
+  await key("Escape")
+  const before = changes()
+  for (const name of ["#", "e", "s"]) await key(name)
+  await pass(300)
+  expect(changes()).toEqual(before)
+}, 20_000)
+
+test("pictures he let one sender show stay blocked in an email that opened by itself, until he asks", async () => {
+  const { desk, row } = await opened(1, (message) => message.type !== "mail.thread" ? message : { ...message, thread: { ...message.thread, messages: message.thread.messages.map((one) => ({ ...one, html: '<p>Hello</p><img src="https://img.example.net/a.jpg" width="600" height="200">' })) } })
+  const frame = () => page.querySelector("[data-mail-reader] article iframe")?.getAttribute("srcdoc") ?? ""
+  desk.pictures.add(desk.threadOf(row).thread!.messages.at(-1)!.from.email.toLowerCase())
+  act(() => desk.go(undefined))
+  act(() => desk.go(row, undefined, true))
+  await see(() => expect(frame()).toContain("Hello"))
+  expect(frame()).not.toContain("https://img.example.net")
+  act(() => desk.go(undefined))
+  act(() => desk.go(row))
+  await see(() => expect(frame()).toContain("https://img.example.net"))
+}, 20_000)
+
+test("an email's menu is only there with something in it", async () => {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 600 })
+  const { client } = await open()
+  await see(() => expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy())
+  const desk = client.mail.desk!
+  const more = () => page.querySelector('[aria-label="More for this conversation"]')
+  act(() => desk.go(desk.snapshot().list.rows[0]))
+  await see(() => expect(more()).toBeTruthy())
+  act(() => desk.open({ label: "SPAM" }))
+  await see(() => expect(desk.snapshot().list.rows.length).toBeTruthy())
+  act(() => desk.go(desk.snapshot().list.rows[0]))
+  await see(() => expect(page.querySelector('[role=toolbar][aria-label="Conversation"]')).toBeTruthy())
+  expect(more()).toBeNull()
+}, 20_000)

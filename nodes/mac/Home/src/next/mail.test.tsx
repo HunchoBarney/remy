@@ -170,3 +170,34 @@ it("makes an issue of an email in the project he picks, or gives it to a bot, wh
   await until(() => expect(route.read()).toMatchObject({ area: "code", page: "issues", id: expect.any(String) }))
   expect(sent()).toContainEqual(expect.objectContaining({ type: "issue.create", title: subject, patch: expect.objectContaining({ project: projects[0].id }) }))
 }, 15_000)
+
+it("keeps the words he is typing to Remy when an email opens by itself, until he turns to that email", async () => {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 })
+  const { el, press, until, client } = await open()
+  await until(() => expect(client.mail.desk).toBeTruthy())
+  const desk = client.mail.desk!, real = desk.opens.bind(desk)
+  desk.opens = () => ({})
+  await press("Mail")
+  await until(() => expect(desk.snapshot().list.rows.length).toBeGreaterThan(3))
+  await press(/Ask Remy$/)
+  const box = () => el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  await until(() => expect(box()).not.toBeNull())
+  const first = box()
+  await act(async () => { first.focus(); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(first, "What is on my cal"); first.dispatchEvent(new Event("input", { bubbles: true })) })
+  desk.opens = real
+  act(() => desk.point(undefined))
+  await until(() => expect(el.querySelector("[data-mail-reader] article")).not.toBeNull())
+  expect(desk.snapshot().open).toMatchObject({ auto: true })
+  expect(box()).toBe(first)
+  expect(document.activeElement).toBe(first)
+  expect(first.value).toBe("What is on my cal")
+  const { subject } = desk.snapshot().list.rows[0]
+  const named = () => el.querySelector('aside[aria-label="Remy"] p')!.textContent
+  expect(named()).toBe("Mail")
+  await act(async () => { el.querySelector("[data-mail-reader]")!.dispatchEvent(new Event("pointerdown", { bubbles: true })) })
+  await until(() => expect(named()).toBe(subject))
+  await press("Close")
+  await until(() => expect(el.querySelector('aside[aria-label="Remy"]')).toBeNull())
+  await press(/Ask Remy$/)
+  await until(() => expect(named()).toBe(subject))
+}, 15_000)

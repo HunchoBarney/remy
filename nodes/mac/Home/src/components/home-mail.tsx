@@ -80,8 +80,9 @@ export function HomeMail({ needs, judged, onOpen }: { needs: number; judged?: bo
   const answered = checks.some((c) => mailApps.has(c.slug) && c.channel === "feed")
   const loading = connection !== "offline" && !mail?.length && !errors["load-feed"] && (reading.some((app) => mailApps.has(app)) || !loaded.feed || mail !== null && !answered && !failed)
   if (!loading && (!mail || (mail.length ? !all.length : failed))) return null
+  const news = unread > 0 && <span className="text-small text-muted-foreground tabular">{unread}{mailMore && "+"} unread</span>
   return (
-    <Section title="Mail" action={rows ? onOpen && <All onClick={onOpen}>Open Mail</All> : unread > 0 && <span className="text-small text-muted-foreground tabular">{unread}{mailMore && "+"} unread</span>}>
+    <Section title="Mail" action={rows ? <span className="flex items-center gap-2">{news}{onOpen && <All onClick={onOpen}>Open Mail</All>}</span> : news}>
       {loading ? (
         <div role="status" aria-label="Reading mail" className={cn("space-y-1 px-3", rows && "py-3")}>{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div>
       ) : !mail?.length ? <Empty>{connection === "offline" ? "Offline" : "Inbox empty"}</Empty> : (

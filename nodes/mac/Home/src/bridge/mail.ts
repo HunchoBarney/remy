@@ -30,14 +30,16 @@ export class MailError extends Error {
 
 /** What one part of Remy's sorting shows of the list it's over. */
 export type Sorted = "reply" | "matters" | "people" | "plans" | "bills" | "updates" | "promotions"
+/** How much of the inbox a part holds; `more` when older mail may add to it. */
+export interface Part { id: Sorted; count: number; more?: true }
 
 export interface MailList {
   view: MailView
   account?: string
   sorted?: Sorted
   rows: MailRow[]
-  /** How many of the first rows are there because they need him, out of `all` that do. Only the inbox puts them first. */
-  needs?: { shown: number; all: number }
+  /** How many of the first rows are there because they need him, out of `all` that do so far; `more` when older mail may add to them. Only the inbox puts them first. */
+  needs?: { shown: number; all: number; more?: true }
   /** Nothing has arrived yet. */
   loading: boolean
   /** Mailboxes still being read while the others show. */
@@ -140,7 +142,7 @@ export class MailDesk {
   private sends = new Set<string>()
   private local = new Map<string, MailOut>()
   /** The last count, the same list until a count in it changes. */
-  private sorted?: { revision: number; parts: { id: Sorted; count: number }[] }
+  private sorted?: { revision: number; parts: Part[] }
   /** Where he had scrolled each list to, by its key. */
   readonly scroll = new Map<string, number>()
   /** Senders whose pictures he asked for, until Home closes. */
@@ -722,11 +724,14 @@ export class MailDesk {
     return needsOf(rows.filter((row) => !this.wrote(row)), this.fallback())
   }
 
+  /** Whether the inbox goes on past what has been read of it, so a count of it is a least. */
+  private older() { return [...this.lists.get(listKey(INBOX, this.state.mailbox))?.boxes.values() ?? []].some((box) => box.next !== undefined) }
+
   private first: string[] = []
   private needsFirst(rows: MailRow[]): Pick<MailList, "rows" | "needs"> {
-    const { first, ...list } = onTop(rows, this.needs(rows), this.first, this.state.open && mailKey(this.state.open))
+    const { first, needs, ...list } = onTop(rows, this.needs(rows), this.first, this.state.open && mailKey(this.state.open))
     this.first = first
-    return list
+    return { ...list, needs: needs && { ...needs, ...(this.older() && { more: true }) } }
   }
 
   private asHomeSees(row: MailRow): MailRow {
@@ -791,7 +796,7 @@ export class MailDesk {
     const { revision } = this.state
     if (this.sorted?.revision !== revision) {
       const rows = this.inbox()
-      const parts = (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? this.needs(rows) : rows.filter(kinds[id])).length })).filter((entry) => entry.count)
+      const parts: Part[] = (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? this.needs(rows) : rows.filter(kinds[id])).length, ...(id === "reply" && this.older() && { more: true as const }) })).filter((entry) => entry.count)
       const was = this.sorted?.parts
       this.sorted = { revision, parts: was && JSON.stringify(was) === JSON.stringify(parts) ? was : parts }
     }
@@ -1082,19 +1087,19 @@ export class MailDesk {
     return [...groups.values()]
   }
 
-  /** Where he lands when the conversation he's on leaves the list: the next one down, or the one above at the end. */
+  /** Where he lands when the conversation he's on leaves the list: the next one down, or the one above at the end. Beside a list that isn't Gmail's own there is no next one. */
   private follower(rows: MailRow[], changes: MailChange[]): Partial<MailState> {
-    const { list, open, cursor, selected } = this.state
+    const { list, open, cursor, selected, aside } = this.state
     if (!changes.some((change) => leaves(list.view, change))) return {}
     const going = new Set(rows.map(mailKey))
     const at = list.rows.findIndex((row) => mailKey(row) === (open ? mailKey(open) : cursor))
-    const next = at < 0 || !going.has(mailKey(list.rows[at])) ? undefined
+    const next = aside || at < 0 || !going.has(mailKey(list.rows[at])) ? undefined
       : list.rows.slice(at + 1).find((row) => !going.has(mailKey(row))) ?? list.rows.slice(0, at).filter((row) => !going.has(mailKey(row))).at(-1)
     const moved = open && going.has(mailKey(open))
     if (moved && next) void this.thread(next.account, next.id)
     return {
       selected: new Set([...selected].filter((key) => !going.has(key))),
-      ...(moved && { open: next && { account: next.account, id: next.id } }),
+      ...(moved && { open: next && { account: next.account, id: next.id, ...(open.auto && { auto: true as const }) } }),
       ...(cursor && going.has(cursor) && { cursor: next && mailKey(next) }),
     }
   }
@@ -1382,7 +1387,7 @@ export class MailDesk {
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
     const { thread, shown, account } = compose
     const { open } = this.state
-    const away = thread && shown && out.state === "failed" && !(open && mailKey(open) === mailKey({ account, id: thread }))
+    const away = thread && shown && out.state === "failed" && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
     if (!away) return this.sendStuck(key, compose)
     // Someone may have written since. He sees that first, and this message waits there for his next press.
     void this.thread(account, thread).then((read) => {
@@ -1672,7 +1677,7 @@ export class MailDesk {
   private withShown(compose: MailCompose, before = compose.shown): MailCompose {
     if (!compose.thread) return compose
     const { open } = this.state
-    const shown = (open && mailKey(open) === mailKey({ account: compose.account, id: compose.thread }) ? this.threadOf(open).thread?.seen : undefined) ?? before
+    const shown = (open && !open.auto && mailKey(open) === mailKey({ account: compose.account, id: compose.thread }) ? this.threadOf(open).thread?.seen : undefined) ?? before
     return shown ? { ...compose, shown } : compose
   }
 

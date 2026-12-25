@@ -172,7 +172,7 @@ export function Box({ place, label, placeholder, send, disabled, busy, again, ch
         onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return; e.preventDefault(); if (!e.repeat) void submit() }}
         className="field-sizing-content max-h-44 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint" />
       {children}
-      <Button type="submit" size={again ? "sm" : "icon-sm"} aria-label={again ? undefined : "Send"} disabled={!on} className="rounded-full"><ArrowUp />{again && "Send again"}</Button>
+      <Button type="submit" variant="primary" size={again ? "sm" : "icon-sm"} aria-label={again ? undefined : "Send"} disabled={!on} className="rounded-full"><ArrowUp />{again && "Send again"}</Button>
     </form>
   )
 }

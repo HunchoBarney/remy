@@ -75,6 +75,7 @@ function Bar({ row, thread, asks, narrow, onLabel, Hand }: { row?: MailRow; thre
   const back = row && (inLabel(row, "TRASH") || inLabel(row, "SPAM"))
   const spam = label !== "SPAM" && label !== "DRAFT"
   const { last } = asks
+  const hand = Hand && thread && last !== undefined
   const Ask = ({ kind, icon, children }: { kind: Asked; icon: ReactNode; children: string }) => <Button size="xs" variant="ghost" aria-label={children} title={children} className="rounded-full text-muted-foreground" disabled={asks.busy !== undefined} aria-busy={asks.busy === kind} onClick={() => void asks.ask(kind)}>{asks.busy === kind ? <Spinner /> : icon}<span className="@max-[500px]:hidden">{children}</span></Button>
   return (
     <div role="toolbar" aria-label="Conversation" className="flex h-9 shrink-0 items-center gap-0.5 pr-3 pl-4">
@@ -96,14 +97,14 @@ function Bar({ row, thread, asks, narrow, onLabel, Hand }: { row?: MailRow; thre
           <Act label="Next" hint="J" disabled={at === list.rows.length - 1} onClick={() => step(desk, 1)}><ChevronDown /></Act>
         </>
       )}
-      <DropdownMenu>
+      {(hand || spam || !narrow) && <DropdownMenu>
         <DropdownMenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label="More for this conversation" className="rounded-full text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48" onCloseAutoFocus={(e) => { const run = picked.current; picked.current = undefined; if (run) { e.preventDefault(); run() } }}>
-          {Hand && thread && last && <><Hand mail={{ account: thread.account, thread: thread.id, title: thread.subject || "(No subject)", from: `${last.from.you ? "Me" : nameOf(known(last.from))}, ${dayAndTime(last.at, clock())}` }} onPick={(run) => { picked.current = run }} /><DropdownMenuSeparator /></>}
+          {hand && <><Hand mail={{ account: thread.account, thread: thread.id, title: thread.subject || "(No subject)", from: `${last.from.you ? "Me" : nameOf(known(last.from))}, ${dayAndTime(last.at, clock())}` }} onPick={(run) => { picked.current = run }} /><DropdownMenuSeparator /></>}
           {spam && <DropdownMenuItem disabled={!row} onSelect={() => change(desk, "spam", rows)}><ShieldAlert /> Spam<DropdownMenuShortcut>!</DropdownMenuShortcut></DropdownMenuItem>}
           {!narrow && <DropdownMenuItem onSelect={() => { picked.current = () => desk.go(undefined) }}><X /> Close<DropdownMenuShortcut>Esc</DropdownMenuShortcut></DropdownMenuItem>}
         </DropdownMenuContent>
-      </DropdownMenu>
+      </DropdownMenu>}
     </div>
   )
 }

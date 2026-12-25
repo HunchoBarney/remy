@@ -15,7 +15,7 @@ export const mailSlot: MailSlot = {
   useOn: () => useRemyState().features.includes(MAIL_CAPABILITY),
   useOpen: () => {
     const open = useMailContext()
-    return open && { id: open.id, account: open.account, label: open.subject || "(No subject)" }
+    return open && { id: open.id, account: open.account, label: open.subject || "(No subject)", auto: open.auto }
   },
   useWaiting: useMailWaiting,
 }

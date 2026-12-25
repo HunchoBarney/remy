@@ -115,6 +115,11 @@ it("keeps the total and the way to the page on Home when only request cards wait
   expect(el.querySelector('main section[aria-label="Needs you"]')).not.toBeNull()
 })
 
+it("says so on the Needs you page when a check failed and nothing else is there", async () => {
+  const el = await open("needs", new MockWork("empty"), gmail, { type: "feed", items: [], partial: ["gmail"], checks: [{ slug: "gmail", checked_at: Date.now(), status: "failed", last_success: Date.now() - 720_000 }] })
+  expect(el.querySelector('main section[aria-label="Needs you"]')!.textContent).toContain("Not everything could be checked")
+})
+
 it("keeps an answer he is typing into a request when the first mail row arrives", async () => {
   const el = await open(undefined, source, gmail, { type: "feed", items: [] })
   const field = el.querySelector<HTMLInputElement>("main article input")!

@@ -19,15 +19,15 @@ const drops: Record<string, MailChange> = { INBOX: "inbox", STARRED: "star", "":
 const sorts: Record<Sorted, LucideIcon> = { reply: CornerUpLeft, matters: BadgeAlert, people: UsersRound, plans: CalendarRange, bills: Receipt, updates: RefreshCw, promotions: Megaphone }
 const besides: Record<Aside, LucideIcon> = { owed: Hourglass, remy: Sparkles, outlook: Mail }
 
-function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, lead, title, total, quiet, broken }: {
-  icon: ReactNode; label: string; count?: number; active: boolean; onOpen: () => void; onDrop?: (rows: MailRow[]) => void; takes?: (row: MailRow) => boolean; depth?: number; lead?: ReactNode; title?: string; total?: boolean; quiet?: boolean; broken?: boolean
+function Place({ icon, label, count, more, active, onOpen, onDrop, takes, depth = 0, lead, title, total, quiet, broken }: {
+  icon: ReactNode; label: string; count?: number; /** Whether there may be more than `count`. */ more?: boolean; active: boolean; onOpen: () => void; onDrop?: (rows: MailRow[]) => void; takes?: (row: MailRow) => boolean; depth?: number; lead?: ReactNode; title?: string; total?: boolean; quiet?: boolean; broken?: boolean
 }) {
   const carried = useSyncExternalStore(dragging.subscribe, dragging.get, dragging.get)
   const [over, setOver] = useState(false)
   const able = onDrop !== undefined && carried.length > 0 && (!takes || carried.every(takes))
   return (
     <div className="relative">
-      <button type="button" onClick={onOpen} aria-current={active ? "page" : undefined} title={title ?? label} aria-label={count ? `${label}, ${count}${total ? "" : " unread"}` : label}
+      <button type="button" onClick={onOpen} aria-current={active ? "page" : undefined} title={title ?? label} aria-label={count ? `${label}, ${count}${more ? " or more" : ""}${total ? "" : " unread"}` : label}
         onDragOver={(e) => { if (able) { e.preventDefault(); setOver(true) } }} onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); setOver(false); if (able) onDrop(carried); dragging.set([]) }}
         className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
@@ -36,7 +36,7 @@ function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, l
         style={depth ? { paddingLeft: 12 + depth * 14 } : undefined}>
         {icon}
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {count ? <span className="text-small text-muted-foreground tabular">{count.toLocaleString()}</span> : null}
+        {count ? <span className="text-small text-muted-foreground tabular">{count.toLocaleString()}{more && "+"}</span> : null}
       </button>
       {lead}
     </div>
@@ -123,10 +123,10 @@ export function MailSide({ kept }: { kept?: boolean }) {
     return <Place key={label} label={label} active={plain && (list.view.label ?? "") === id} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} total={id === "DRAFT"}
       count={id === "DRAFT" ? drafts.rows.length : id === "INBOX" || id === "SPAM" ? desk.unread(id, mailbox) : undefined} onOpen={() => desk.open(id ? { label: id } : {}, mailbox)} onDrop={drop && ((rows) => id === "INBOX" ? toInbox(desk, rows) : change(desk, drop, rows))} />
   }
-  const sorted = (id: Sorted, count?: number) => {
+  const sorted = (id: Sorted, { count, more }: { count?: number; more?: boolean } = {}) => {
     const Icon = sorts[id]
     const active = !aside && list.sorted === id && !list.view.query
-    return <Place key={id} label={SORTED[id]} count={count} total active={active} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.open({ label: "INBOX" }, mailbox, id)} />
+    return <Place key={id} label={SORTED[id]} count={count} more={more} total active={active} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.open({ label: "INBOX" }, mailbox, id)} />
   }
   const beside = (id: Aside) => {
     const Icon = besides[id], count = asides[id].length
@@ -153,7 +153,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
         </div>
       )}
       {folder(inbox)}
-      {sorted("reply", sorting.find(({ id }) => id === "reply")?.count)}
+      {sorted("reply", sorting.find(({ id }) => id === "reply"))}
       {(["owed", "remy", "outlook"] as const).map(beside)}
       {[sent, draft, all].map(folder)}
       <button type="button" aria-expanded={open} onClick={flip} className="mt-1 flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-body text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
@@ -166,7 +166,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
           {sorting.some(({ id }) => id !== "reply") && (
             <section aria-label="Sorted by Remy">
               <Heading><RemyMark size={13} blink={false} />Remy</Heading>
-              {sorting.map(({ id, count }) => id !== "reply" && sorted(id, count))}
+              {sorting.map((part) => part.id !== "reply" && sorted(part.id, part))}
             </section>
           )}
           {shown.map((account) => {

@@ -29,13 +29,13 @@ import { Waiting } from "./waiting"
 
 const ROW = 56, HEADING = 36, OVERSCAN = 420
 
-type Line = { key: string; top: number; height: number; row?: MailRow; heading?: string; /** How many there are under it, when that is more than it shows. */ all?: number }
+type Line = { key: string; top: number; height: number; row?: MailRow; heading?: string; /** How many there are under it, when that is more than it shows. */ all?: string }
 
 function linesOf({ rows, needs, view }: Pick<MailList, "rows" | "needs" | "view">, now: number): { lines: Line[]; height: number } {
   const lines: Line[] = []
   let top = 0, last = ""
   if (needs) {
-    lines.push({ key: "needs", top, height: HEADING, heading: "Needs you", ...(needs.all > needs.shown && { all: needs.all }) })
+    lines.push({ key: "needs", top, height: HEADING, heading: "Needs you", ...(needs.all > needs.shown && { all: needs.all + (needs.more ? "+" : "") }) })
     top += HEADING
   }
   for (const [i, row] of rows.entries()) {

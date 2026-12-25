@@ -155,7 +155,7 @@ export function MessageBody({ message, account }: { message: MailMessage; accoun
   const desk = useDesk()
   const dark = useTheme().resolvedTheme === "dark"
   const sender = message.from.email.toLowerCase()
-  const [pictures, setPictures] = useState(() => desk.pictures.has(sender))
+  const [pictures, setPictures] = useState(() => desk.pictures.has(sender) && !desk.snapshot().open?.auto)
   const [blank, setBlank] = useState(false)
   const html = message.html?.trim() ? message.html : undefined
   const mail = html === undefined || blank ? undefined : clean(message, pictures, dark)

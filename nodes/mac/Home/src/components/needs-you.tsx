@@ -496,7 +496,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
         ) : !loaded.feed || checkingApps || (empty && (pendingMail || reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className={cn("space-y-1 px-3", newRows && "py-3")}>{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
-        ) : empty && (incomplete.size || errors["load-apps"] || errors["load-feed"]) ? null : empty ? (
+        ) : empty && (incomplete.size || errors["load-apps"] || errors["load-feed"]) ? newRows && <Empty>Not everything could be checked</Empty> : empty ? (
           tab === "you" && onConnect && apps.length === 0 ? (
             <div className="flex flex-col items-start gap-2 px-3 py-3">
               <p className="text-small text-muted-foreground">No connected apps</p>

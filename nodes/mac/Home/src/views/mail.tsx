@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { ConversationList } from "@/components/mail/list"
 import { KeysCard } from "@/components/mail/keys-card"
 import { LabelCard } from "@/components/mail/label-card"
@@ -8,7 +9,7 @@ import { useDesk, useMail } from "@/components/mail/use-mail"
 import { Button } from "@/components/ui/button"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import type { MailDesk } from "@/bridge/mail"
-import { type MailHandOff, type MailRow, takeMailIntent, useMailIntent } from "@/lib/mail"
+import { type MailHandOff, type MailRow, type MailThread, takeMailIntent, useMailIntent } from "@/lib/mail"
 import { setMailRoom, useMailFolders } from "@/lib/mail-folders"
 import { mailKey } from "@/lib/mail-rows"
 import { onResize } from "@/lib/on-resize"
@@ -42,21 +43,39 @@ export function setMailDraft(id: string, text: string): boolean {
   return true
 }
 
+/** Begins an answer, or goes on with the one that's there: either way the next keys are its words. */
+function answer(desk: MailDesk, thread: MailThread, kind: "reply" | "all") {
+  const key = desk.answer(thread, kind)
+  const words = key && document.querySelector<HTMLTextAreaElement>(`[data-mail-writer="${key}"] textarea`)
+  if (!words) return
+  words.focus()
+  words.setSelectionRange(words.value.length, words.value.length)
+}
+
+/** In a narrow window the conversation has the list's place, and the search with it. */
+function search(desk: MailDesk) {
+  const field = () => document.querySelector<HTMLInputElement>("[data-mail-search]")
+  if (!field()) flushSync(() => desk.go(undefined))
+  field()?.focus()
+}
+
 function useKeys(desk: MailDesk, onLabel: () => void, onKeys: () => void) {
   useEffect(() => {
     const press = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element | null)?.closest?.(BLOCKED) || document.querySelector("[role=dialog], [role=alertdialog], [role=menu]")) return
-      const { open, cursor, selected, search, list, aside } = desk.snapshot()
+      const { open, cursor, selected, search: words, list, aside } = desk.snapshot()
       const thread = open && desk.threadOf(open).thread
       const at = aside ? undefined : open ? mailKey(open) : cursor
       const listed = (run: () => void) => aside ? undefined : run
+      /** A key that acts on the open conversation, so he has turned to it. With others picked it acts on those. */
+      const his = (run: () => void) => () => { if (!selected.size) desk.touch(); run() }
       const act: Record<string, (() => void) | undefined> = {
         j: listed(() => step(desk, 1)), ArrowDown: listed(() => step(desk, 1)), k: listed(() => step(desk, -1)), ArrowUp: listed(() => step(desk, -1)),
         Enter: listed(() => { const row = cursor ? desk.row(cursor) : list.rows[0]; if (row) desk.go(row) }),
-        Escape: () => { if (selected.size) desk.select([]); else if (open) desk.go(undefined); else if (aside) desk.open(list.view, desk.snapshot().mailbox, list.sorted); else if (search) desk.search("") },
-        e: () => putAway(desk), "#": () => change(desk, "trash"), "!": () => change(desk, "spam"), s: () => star(desk), U: () => unread(desk), l: () => { if (targets(desk).length) onLabel() },
-        r: thread && (() => desk.answer(thread, "reply")), a: thread && (() => desk.answer(thread, "all")), f: thread && (() => desk.forward(thread)),
-        c: () => desk.write(), "/": () => document.querySelector<HTMLInputElement>("[data-mail-search]")?.focus(), z: () => undo(desk),
+        Escape: () => { if (selected.size) desk.select([]); else if (open) desk.go(undefined); else if (aside) desk.open(list.view, desk.snapshot().mailbox, list.sorted); else if (words) desk.search("") },
+        e: his(() => putAway(desk)), "#": his(() => change(desk, "trash")), "!": his(() => change(desk, "spam")), s: his(() => star(desk)), U: his(() => unread(desk)), l: his(() => { if (targets(desk).length) onLabel() }),
+        r: thread && (() => { desk.touch(); answer(desk, thread, "reply") }), a: thread && (() => { desk.touch(); answer(desk, thread, "all") }), f: thread && (() => { desk.touch(); desk.forward(thread) }),
+        c: () => desk.write(), "/": () => search(desk), z: () => undo(desk),
         x: at === undefined ? undefined : () => pick(desk, at), X: at === undefined ? undefined : () => pick(desk, at, true), "?": onKeys,
       }
       act.o = act.Enter
@@ -65,7 +84,6 @@ function useKeys(desk: MailDesk, onLabel: () => void, onKeys: () => void) {
       const run = act[e.key]
       if (!run) return
       e.preventDefault()
-      desk.touch()
       run()
     }
     window.addEventListener("keydown", press)
@@ -127,17 +145,16 @@ function Desk({ folders, ...handOff }: MailHandOff & { folders?: boolean }) {
 
   const first = useMail((_, desk) => { const opens = desk.opens(); return opens && (opens.row ? mailKey(opens.row) : "") })
   useEffect(() => {
-    const row = wide && first ? desk.opens()?.row : undefined
+    // Asked of the page itself, as `wide` is a guess until it has been measured.
+    const row = wide && first && box && box.clientWidth >= TWO_PANES ? desk.opens()?.row : undefined
     if (row) desk.go(row, undefined, true)
-  }, [desk, wide, first])
+  }, [desk, wide, first, box])
 
-  /** With no room beside the list, one that opened by itself doesn't take the list's place. */
-  const read = open && (wide || !open.auto)
-  const reader = read && <ViewBoundary key="reader"><Suspense fallback={<div className="flex-1" />}><Reader narrow={!wide} onLabel={label} {...handOff} /></Suspense></ViewBoundary>
+  const reader = open && <ViewBoundary key="reader"><Suspense fallback={<div className="flex-1" />}><Reader narrow={!wide} onLabel={label} {...handOff} /></Suspense></ViewBoundary>
   return (
     <div ref={setBox} className="flex h-full min-h-0 gap-2 px-2 pt-1">
-      {(wide || !read) && <div className={wide ? "flex min-h-0 w-[clamp(288px,37%,400px)] shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}><ConversationList onLabel={label} folders={folders} /></div>}
-      {(wide || read) && <div className="flex min-h-0 min-w-0 flex-1 flex-col">{reader || first === undefined && <div className="min-h-0 flex-1 overflow-y-auto pt-10"><Overview /></div>}</div>}
+      {(wide || !open) && <div className={wide ? "flex min-h-0 w-[clamp(288px,37%,400px)] shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}><ConversationList onLabel={label} folders={folders} /></div>}
+      {(wide || open) && <div className="flex min-h-0 min-w-0 flex-1 flex-col">{reader || first === undefined && <div className="min-h-0 flex-1 overflow-y-auto pt-10"><Overview /></div>}</div>}
       {card.current && <Suspense><WriterCard /></Suspense>}
       {labelling && <LabelCard rows={labelling} onClose={() => setLabelling(undefined)} />}
       {keys && <KeysCard onClose={() => setKeys(false)} />}
