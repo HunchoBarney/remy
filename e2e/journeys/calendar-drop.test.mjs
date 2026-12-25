@@ -228,3 +228,35 @@ test("every view, the left column and Home draw it where he dropped it before Go
   await me.go("Calendar")
   await swim().waitFor()
 })
+
+test("the message keeps clear of the event he opens and of his day on Home, with its Undo in reach", async () => {
+  const { page } = me, was = stored(), undo = page.getByRole("button", { name: "Undo" })
+  // Undo stays for 6 seconds, which is too short to look at every size
+  await page.evaluate(() => { const real = window.setTimeout; window.setTimeout = (run, ms, ...rest) => real(run, ms === 6000 ? 600_000 : ms, ...rest) })
+  await drag(was + HOUR)
+  await undo.waitFor()
+  const looks = async (where) => {
+    for (const [width, height] of [[1000, 686], [1600, 900], [1263, 686]]) {
+      await page.setViewportSize({ width, height })
+      await page.waitForTimeout(700)
+      const { under, kept, reach } = await page.evaluate(() => {
+        const notice = document.querySelector("[data-sonner-toast]"), at = notice.getBoundingClientRect()
+        const clear = [...document.querySelectorAll("[data-clear]")].map((one) => one.getBoundingClientRect()).filter((box) => box.width && box.height)
+        const button = notice.querySelector("button[data-action]"), box = button.getBoundingClientRect()
+        return { kept: clear.length, reach: button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+          under: clear.filter((box) => at.left < box.right && box.left < at.right && at.top < box.bottom && box.top < at.bottom).length }
+      })
+      assert.deepEqual([under, reach, await said()], [0, true, 1], where + " at " + width)
+      if (width === 1263) assert.ok(kept, "nothing to keep clear of " + where)
+    }
+  }
+  await page.keyboard.press("Escape")
+  await swim().click()
+  await page.getByRole("dialog", { name: "Event details" }).waitFor()
+  await looks("beside the event")
+  await page.keyboard.press("Escape")
+  await me.go("Home")
+  await looks("on Home")
+  await undo.click()
+  await until("Google hears of the Undo", () => stored() === was)
+})
