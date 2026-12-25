@@ -4683,11 +4683,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const apps = usesApps(job.agent) ? await this.apps((await this.coreSeat()).home) : undefined;
       return apps && new GrantedApps(apps, job.agent, job.readOnly);
     };
-    const client: AgentHome["client"] = async ({ run, scheduled }, waiting) => {
+    const client: AgentHome["client"] = async ({ run, scheduled, his }, waiting) => {
       const { home, install } = await this.coreSeat();
       const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
       return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
-        { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
+        { ...this.inLine(install, () => (his || watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
     };
     return {
       model: this.env.MODEL,
@@ -5156,7 +5156,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           this.bots.change(message.command, {
             node, conn: attached(ws).conn, limit, zone: timeZone, taken: this.working().map((r) => r.slot),
             wait: (work) => this.ctx.waitUntil(work),
-            answer: this.botAnswerer(home, install, timeZone, RANK.asked),
+            answer: this.botAnswerer(home, install, timeZone, op === "run" || op === "approve" ? RANK.first : RANK.asked),
             resolve: (id) => {
               if (!this.followups.resolve(id, sources)) throw new Refusal("That thread changed. Refresh and check it again.");
               waitingOn = this.followups.list(sources);
@@ -7430,8 +7430,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (kept.length !== history.length) await this.ctx.storage.put("history", kept);
   }
 
-  /** Items whose drafts are being written, so a feed.get and a feed.draft never pay twice for one. */
-  private readonly drafting = new Set<string>();
+  /** Items whose drafts are being written, so a feed.get and a feed.draft never pay twice for one, and the rank of the call that writes each. */
+  private readonly drafting = new Map<string, { rank: Rank }>();
   /** Requests waiting on an app's sign-in, by connection and app; memory only, so they never outlive this object. */
   private readonly resumes = new Map<string, Resume>();
 
@@ -7656,10 +7656,17 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const expected = attached(ws).mailActions ? this.withMailReply(item).reply_expected : item.reply_expected === false ? false : undefined;
       return expected !== false && (expected !== null || explicit) && !this.feed.draft(item) && !this.feed.savedFor(item) && !this.drafting.has(item.id);
     }).slice(0, DRAFTS_AT_ONCE);
+    // One he asks for while it waits as Remy's own work is now what he waits on.
+    for (const { id } of items) {
+      const going = this.drafting.get(id);
+      if (going && rank < going.rank) going.rank = rank;
+    }
+    this.lines.get(install ?? this.env.KEYS_TOKEN)?.look();
     if (!wanted.length) return 0;
-    for (const item of wanted) this.drafting.add(item.id);
+    const call = { rank };
+    for (const item of wanted) this.drafting.set(item.id, call);
     try {
-      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, rank),
+      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, () => call.rank),
         dispatch: () => { if (!wanted.every(({ id }) => current(id))) throw new Error("An app was disconnected"); } }), this.env.MODEL, wanted);
       let kept = 0;
       for (const [i, draft] of written.entries()) if (draft && current(wanted[i].id)) {

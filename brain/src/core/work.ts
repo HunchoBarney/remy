@@ -703,6 +703,11 @@ export class Work {
     this.store.setBody(yesTo(run.id), agent.ask_always ? NO_LONGER : this.reach(agent));
   }
 
+  /** Whether he set `run` off himself: his Run now, or his yes to starting it. */
+  pressed(run: Run): boolean {
+    return !run.parent && Boolean(this.store.body(yesTo(run.id)));
+  }
+
   /** Whether `run` may start, still waits for the yes its agent needs, or has to ask for it. A yes counts for exactly what he was shown. */
   start(run: Run): "yes" | "waits" | "ask" {
     const agent = this.store.need("agent", run.agent);
