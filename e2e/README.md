@@ -18,6 +18,8 @@ node e2e/rig.mjs --dir ~/somewhere                 # keep the state and come bac
 node e2e/rig.mjs --core                            # with the Brain's CORE switched on
 node e2e/rig.mjs --next                            # with everything finished but still off: CORE, MAIL_VIEW, MAIL_JUDGE
 node e2e/rig.mjs --code                            # with the real Code engine; --code-signed-in, --code-editing, --folder ~/project
+cd e2e && npm run flows                            # fast warm-pool UI flow & visual/layout suite (all NextApp areas)
+cd e2e && npm run flows -- --no-build              # warm run reusing cached Home, Brain & jarvis-keys builds
 cd e2e && npm test                                 # every journey outside Code
 cd e2e && npm run test:code                        # the journeys through Code; the first run builds its engine
 node --test e2e/journeys/chat.test.mjs             # one of them
@@ -26,6 +28,28 @@ node --test e2e/journeys/chat.test.mjs             # one of them
 A journey that fails prints the text that was on screen and saves a picture in `e2e/shots/`.
 
 Needs Node 24, corepack and Chrome (`REMY_RIG_CHROME` for another path, `REMY_RIG_ENGINE=webkit` for Playwright's WebKit, which is closest to the Mac app). The first run installs the packages of `brain`, `jarvis-keys` and `nodes/mac/Home`. `REMY_RIG_NO_BUILD=1` reuses the last builds of all three.
+
+## Fast warm-pool flow & visual-diff runner
+
+Instead of spawning a cold `workerd` + Chromium process per test file, `flow-runner.mjs` starts **one** warm local SQLite-backed cloud (`remy-brain` + `jarvis-keys` with `CORE=on`, `MAIL_VIEW=on`, `MAIL_JUDGE=on`) and **one** pooled Chromium browser via `lib/pool.mjs`. Each flow in `flows/*.flow.mjs` mints a fresh isolated account, Mac link, stand-in services/model (routed per session), and Playwright `BrowserContext` in milliseconds and executes concurrently without restarting `workerd` or Chrome.
+
+```sh
+cd e2e && npm run flows                            # build once + run all e2e/flows/*.flow.mjs in parallel
+cd e2e && npm run flows -- --no-build              # reuse cached builds in e2e/.cache/
+cd e2e && npm run flows -- --concurrency 4         # control concurrent flows (default: 4)
+cd e2e && npm run flows -- --filter navigation     # run matching flow(s) only
+cd e2e && npm run flows -- --update-baselines      # capture PNG baselines into e2e/baselines/flows/
+cd e2e && npm run flows -- --visual-check          # compare PNGs against baselines (zero-dep zlib pixel diff)
+cd e2e && npm run flows -- --shots                 # save PNG screenshots of every checked state to e2e/shots/flows/
+```
+
+Every `checkState(session, name)` call runs `lib/visual.mjs`:
+- Zero `pageerror` or `console.error` messages
+- Non-empty primary `<main>` content and zero React error-boundary crashes
+- Zero horizontal document/shell overflow
+- Zero overlapping rail nav buttons, clipped primary controls, or Sonner toasts covering composers/buttons
+- Hit-test reachability for visible textboxes/composers and caller-specified selectors
+- Per-step timing budgets and optional zero-dependency PNG pixel-diffing (writing failure screenshots and highlighted diff PNGs to `e2e/shots/flows/`)
 
 ## Testing your branch
 
