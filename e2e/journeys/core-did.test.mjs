@@ -27,7 +27,7 @@ const kept = async () => JSON.stringify((await rig.mac.ask({ type: "did.get" }))
 const home = () => me.page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Home", exact: true }).click()
 
 before(async () => {
-  rig = await startRig({ next: true, connected: ["gmail"], brainVars: { RUNNERS: "on" }, keysVars: { MODEL_PER_MINUTE: "600", MODEL_AT_ONCE: "8" } })
+  rig = await startRig({ next: true, connected: ["gmail"], brainVars: { RUNNERS: "on" }, keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
   runner = new Runner(rig.mac)
   rig.mac.runner = runner
   runner.write = (message) => rig.mac.write(message)

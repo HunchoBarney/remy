@@ -37,7 +37,8 @@ export class HeldDeletes {
     return shown
   }
 
-  private has(event: Pick<CalEvent, "calendar" | "id">) { return this.going.has(calendarEventKey(event)) }
+  /** Whether he is deleting it. */
+  has(event: Pick<CalEvent, "calendar" | "id">) { return this.going.has(calendarEventKey(event)) }
 
   private hold(event: CalEvent, held: boolean) {
     if (held) this.going.set(calendarEventKey(event), event.id)
@@ -72,6 +73,7 @@ export class HeldDeletes {
     const wrong = client.state.errors[target]
     client.clearError(target)
     if (gone) {
+      client.edits.gone(event)
       const left = <E extends CalEvent>(events: E[]) => events.filter((one) => one.calendar !== event.calendar || one.id !== event.id)
       const { calendar, calendarGrid, foundEvents } = client.state
       this.keep(left)
