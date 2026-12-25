@@ -61,7 +61,7 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
   const once = (go: () => void) => (e: React.MouseEvent) => { if (e.detail < 2) go() }
   const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
   const one = request.questions?.length === 1 && !request.questions[0].several ? request.questions[0] : undefined
-  const options = one?.options?.length && one.options.length <= 3 && one.options.join("").length <= 36 ? one.options : undefined
+  const options = one?.options?.length && one.options.length <= 3 && one.options.join("").length <= 36 && short(request.detail ?? "") ? one.options : undefined
   const answer = (id: string, text: string) => void run({ type: "request.answer", request: request.id, answers: { [id]: [text] } }).then((taken) => { if (taken) words.set(place, undefined) })
   const typed = one ? filled?.typed[one.id] ?? "" : ""
   const inline = one && (options ? one.open : !one.options) && (writing || Boolean(typed.trim()))
@@ -80,10 +80,10 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
   const asker = <BotFace agent={agent} size={18} />
   return (
     <article aria-label={request.title}>
-      <Row morph={"request-" + request.id} onPress={show} title={request.title} actions={actions} more={more}
+      <Row morph={"request-" + request.id} onPress={show} title={request.title} actions={actions} wide={options && !request.closed} more={more}
         lead={to ? <PersonAvatar person={{ name: request.mail?.names?.[emailKey(to)] ?? to }} app="gmail" /> : <Mark><Icon /></Mark>}
         about={request.closed ?? request.before ?? (mail ? <span className="wrap-anywhere">{[mail.about, "to " + mail.to, mail.from && "from " + mail.from].filter(Boolean).join(" · ")} · <span className="whitespace-nowrap">{at}</span></span> : <Fits parts={[agent?.name, !said && (thread?.title ?? request.mail?.about?.label), at]} />)}
-        whole={Boolean(whole)} words={whole ? whole.words : request.edited ?? (request.mail ? wordsOf(request) : request.detail)}>
+        whole={Boolean(whole ?? options)} words={whole ? whole.words : request.edited ?? (request.mail ? wordsOf(request) : request.detail)}>
         {inline && (
           <form className="relative z-[2] mt-1.5 flex gap-1.5" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") setWriting(false) }}
             onSubmit={(e) => { e.preventDefault(); if (typed.trim()) answer(one.id, typed.trim()) }}>

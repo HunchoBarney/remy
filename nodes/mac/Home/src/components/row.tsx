@@ -67,17 +67,19 @@ export const Mark = ({ children }: { children: ReactNode }) => <span className="
  * The one row: a picture, what it is, who and when, the words it is about, and on the right what he can do, always in the
  * same places. `slim` is one line. `about` is a list of facts, of which those that fit are shown, or a line of its own.
  */
-export function Row({ lead, title, label, about, words, whole, end, actions, more, detail, morph, onPress, slim, children, className }: {
+export function Row({ lead, title, label, about, words, whole, end, actions, wide, more, detail, morph, onPress, slim, children, className }: {
   lead: ReactNode
   title: ReactNode
   /** What a screen reader calls the row, when its title isn't plain text. */
   label?: string
   about?: ReactNode[] | ReactNode
   words?: ReactNode
-  /** Every word of `words`, for what he can say yes to from here. */
+  /** Every word of the title and of `words`, for what he can say yes to from here. */
   whole?: boolean
   end?: ReactNode
   actions?: ReactNode
+  /** The actions are wide, so in a narrow list they go under the words instead of squeezing them. */
+  wide?: boolean
   /** Less common things to do, which come when he points at the row or gets to it with the keys. */
   more?: ReactNode
   detail?: NonNullable<Detail>
@@ -91,18 +93,18 @@ export function Row({ lead, title, label, about, words, whole, end, actions, mor
   const facts = Array.isArray(about) ? <Fits parts={about} /> : about
   return (
     <PressRow label={label ?? (typeof title === "string" ? title : "")} detail={detail} morph={morph} onPress={onPress} style={{ borderRadius: 0 }}
-      className={cn("shared-row items-center gap-3 px-3.5 hover:bg-(--row) active:bg-(--row) focus-visible:ring-inset", slim ? "min-h-[38px] py-1.5" : "min-h-[52px] py-2", className)}>
+      className={cn("shared-row items-center gap-3 px-3.5 hover:bg-(--row) active:bg-(--row) focus-visible:ring-inset", slim ? "min-h-[38px] py-1.5" : "min-h-[52px] py-2", wide && "@max-[440px]:flex-wrap @max-[440px]:gap-y-1.5", className)}>
       <span className={cn("grid w-8 shrink-0 place-items-center", !slim && "self-start")}>{lead}</span>
       <div className="min-w-0 flex-1">
-        {slim ? <div className="text-body">{title}</div> : <p className="line-clamp-2 text-body font-medium wrap-anywhere text-pretty">{title}</p>}
+        {slim ? <div className="text-body">{title}</div> : <p className={cn("text-body font-medium wrap-anywhere text-pretty", !whole && "line-clamp-2")}>{title}</p>}
         {facts && <div className="text-small text-muted-foreground tabular">{facts}</div>}
         {words && <p className={cn("mt-0.5 text-small text-pretty wrap-anywhere", whole ? "whitespace-pre-line" : "line-clamp-2")}>{words}</p>}
         {children}
       </div>
       {end && <span className="shrink-0 text-small whitespace-nowrap text-muted-foreground tabular">{end}</span>}
       {(actions || more) && (
-        <RowActions className={actions ? "gap-1.5" : "-ml-3 w-0"}>
-          {more && <span className="absolute right-full flex items-center gap-0.5 rounded-full bg-(--row) pl-1 opacity-0 shadow-[0_0_0_4px_var(--row)] transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 empty:hidden">{more}</span>}
+        <RowActions className={cn(actions ? "gap-1.5" : "-ml-3 w-0", wide && "@max-[440px]:basis-full @max-[440px]:pl-11")}>
+          {more && <span className={cn("absolute right-full flex items-center gap-0.5 rounded-full bg-(--row) pl-1 opacity-0 shadow-[0_0_0_4px_var(--row)] transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 empty:hidden", wide && "@max-[440px]:static @max-[440px]:order-last")}>{more}</span>}
           {actions}
         </RowActions>
       )}
