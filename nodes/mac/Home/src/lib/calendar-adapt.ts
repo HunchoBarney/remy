@@ -37,6 +37,9 @@ export function calendarAdd(event: NewEvent, epoch?: string) {
     ...(!event.calendar.startsWith("mac:") && { key, recheck: true as const, manual_key: key }) } as const
 }
 
+/** Longer than the brain takes to read an event, save it and check, so Save isn't offered again while Google may still take the first. */
+export const SAVE_WAIT_MS = 65_000
+
 /** How far ahead Home looks for the next event, even across midnight. */
 export const NEXT_LOOKAHEAD = 3 * 60 * 60_000
 
