@@ -128,7 +128,7 @@ function Frame({ message, account, mail, dark, pictures, onBlank }: { message: M
         openMailto(link.dataset.mailto)
         link.blur()
       }
-      if (inside?.getSelection()?.isCollapsed !== false) el.closest<HTMLElement>("[data-mail-reader]")?.focus({ preventScroll: true })
+      if (inside?.getSelection()?.isCollapsed !== false) el.closest<HTMLElement>("[data-mail-scroll]")?.focus({ preventScroll: true })
     }
     const left = () => setTimeout(() => {
       if (document.activeElement !== frame.current || timer) return

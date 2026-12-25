@@ -55,7 +55,7 @@ const inMail = async (subject, at = me, list = "Inbox") => {
   return { reader, box: reader.locator("[data-mail-writer] textarea") }
 }
 const replyIn = async (subject, at = me) => {
-  const { reader, box } = await inMail(subject, at, "Needs reply")
+  const { reader, box } = await inMail(subject, at, "Needs you")
   await settle(500)
   if (!(await box.count())) await reader.getByRole("button", { name: "Reply", exact: true }).click()
   await box.waitFor()
@@ -180,10 +180,11 @@ test("an email he closed offline is in Drafts once the connection is back", asyn
   await me.page.getByRole("button", { name: /^Inbox/ }).first().click()
   await settle(1_000)
   await me.page.getByRole("button", { name: "Compose" }).first().click()
-  await me.page.getByRole("combobox", { name: "To" }).or(me.page.getByRole("textbox", { name: "To" })).first().fill("ana@example.com,")
-  await me.page.getByRole("textbox", { name: "Subject" }).fill("Lunch on Friday")
+  const message = me.page.getByRole("dialog")
+  await message.getByRole("combobox", { name: "To" }).fill("ana@example.com,")
+  await message.getByRole("textbox", { name: "Subject" }).fill("Lunch on Friday")
   rig.mac.setOnline(false)
-  await me.page.getByRole("textbox", { name: "Message" }).fill("Are you free at noon?")
+  await message.getByRole("textbox", { name: "Message" }).fill("Are you free at noon?")
   await me.page.keyboard.press("Escape")
   await settle(2_000)
   assert.ok(!drafts("Lunch").includes("Are you free at noon?"))

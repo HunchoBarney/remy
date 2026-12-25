@@ -7,7 +7,7 @@ import { startRig } from "../rig.mjs"
 const ROOM = { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" }
 const NAMES = ["Dana Wu", "Jordan Lee", "Marcus Bell", "Mom", "Priya Shah"]
 const ALL = [...NAMES, "Greg Hollis", "Lena Ortiz", "Theo Park"].sort()
-/** Older mail nobody has judged, on pages that load once Needs reply is open. None of it waits for an answer. */
+/** Older mail nobody has judged, on pages that load once Needs you is open. None of it waits for an answer. */
 const OLDER = ["Dr. Amari's office", "Maya Chen", "Sam Ortiz"]
 /** Longer than an email waits for Remy's judgment (MAIL_FALLBACK_MS). */
 const GRACE = 27_000
@@ -27,7 +27,7 @@ const pagedIn = (rig) => {
 }
 const needsReply = async (me) => {
   await me.go("Mail")
-  const reply = button(/^Needs reply/, me.page)
+  const reply = button(/^Needs you/, me.page)
   if (await reply.count() === 0) return []
   await reply.click()
   return (await conversations(me).allInnerTexts()).map((row) => row.split("\n")[1]).sort()

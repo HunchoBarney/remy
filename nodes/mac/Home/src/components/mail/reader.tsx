@@ -191,7 +191,7 @@ function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row
   const close = () => {
     if (composer) desk.close(composer.key)
     if (!messages.length) desk.go(undefined)
-    document.querySelector<HTMLElement>("[data-mail-reader]")?.focus({ preventScroll: true })
+    document.querySelector<HTMLElement>("[data-mail-scroll]")?.focus({ preventScroll: true })
   }
   return (
     <div className="w-full max-w-[860px] pb-6">
@@ -321,9 +321,9 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
   }, [desk, spot, loaded])
 
   return (
-    <section aria-label={thread?.subject || row?.subject || "Conversation"} ref={section} onPointerDownCapture={() => desk.touch()} onKeyDownCapture={() => desk.touch()} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+    <section data-mail-reader aria-label={thread?.subject || row?.subject || "Conversation"} ref={section} onPointerDownCapture={() => desk.touch()} onKeyDownCapture={() => desk.touch()} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       <Bar row={row} thread={thread} asks={asks} narrow={narrow} onLabel={onLabel} {...handOff} />
-      <div ref={scroller} data-mail-reader tabIndex={-1} onScroll={(e) => { if (!thread) return; const { scrollTop } = e.currentTarget; if (scrollTop !== (desk.scroll.get(spot) ?? 0)) desk.touch(); desk.scroll.set(spot, scrollTop) }} className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
+      <div ref={scroller} data-mail-scroll tabIndex={-1} onScroll={(e) => { if (!thread) return; const { scrollTop } = e.currentTarget; if (scrollTop !== (desk.scroll.get(spot) ?? 0)) desk.touch(); desk.scroll.set(spot, scrollTop) }} className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none">
         {thread ? (
           <>
             <Conversation key={key} thread={thread} row={row} drafting={place.draft} asks={asks} />

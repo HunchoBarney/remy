@@ -4,6 +4,8 @@ import type { MailRow } from "./mail"
 import { important, needsHim, unansweredAt } from "./mail-needs"
 import { mailKey, newestFirst } from "./mail-rows"
 
+const DAY = 86_400_000
+
 /** The parts of Remy's sorting of the inbox. */
 export const kinds: Record<Sorted, (row: MailRow) => boolean> = {
   reply: unansweredAt,
@@ -18,9 +20,11 @@ export const kinds: Record<Sorted, (row: MailRow) => boolean> = {
 /** How many of what needs him come first in the inbox. */
 const TOP = 5
 
-/** What needs him of `rows`: what is due soon, whom he hasn't answered, and what is due later. */
-export const needsOf = (rows: MailRow[], fallback: boolean, now = clock()): MailRow[] =>
-  [...new Set([...needsHim(rows, now, fallback).all, ...rows.filter((row) => unansweredAt(row, now, fallback)).sort(newestFirst)])]
+/** What needs him of `rows`: what is due within three days, whom he hasn't answered, and this week's bills whose day is past. A bill due later, or one that names no day, stays with its day in the list. */
+export function needsOf(rows: MailRow[], fallback: boolean, now = clock()): MailRow[] {
+  const due = needsHim(rows, now, fallback).all.filter((row) => unansweredAt(row, now, fallback) || (row.sort?.due ?? Infinity) < now + 3 * DAY)
+  return [...new Set([...due, ...rows.filter((row) => unansweredAt(row, now, fallback)).sort(newestFirst)])]
+}
 
 /** The inbox with `needs` on top, where `before` were last time. The one he has open keeps its place there until he leaves it, so answering it doesn't take it away from under him. */
 export function onTop(rows: MailRow[], needs: MailRow[], before: string[], open?: string) {

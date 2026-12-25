@@ -72,7 +72,7 @@ test("an email he answered in Mail is no longer waiting on him", async () => {
   const me = await person(rig)
   try {
     await me.sees("Design review", 20_000)
-    await me.page.getByRole("button", { name: "See all" }).click()
+    await me.page.getByRole("button", { name: /^All \d/ }).click()
     await me.page.getByRole("button", { name: /^Jordan Lee: Dinner/ }).first().waitFor()
     await me.page.getByRole("button", { name: /^Dana Wu: Contract redlines/ }).first().waitFor({ state: "detached", timeout: 15_000 })
   } finally { await me.close() }
@@ -321,6 +321,9 @@ test("Home's box and Ask Remy are one conversation, and Enter pressed while Remy
     assert.equal(chat.op, "thread.send")
 
     await me.go("Mail")
+    await me.page.locator("[data-mail-reader]").waitFor()
+    await me.page.keyboard.press("Escape")
+    await me.page.locator("[data-mail-reader]").waitFor({ state: "detached" })
     await askRemy()
     await panel.getByText("What's on my calendar tomorrow?", { exact: true }).waitFor()
     from = rig.mac.pageFrames.length
