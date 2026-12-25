@@ -204,6 +204,11 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(second.client.state.stale.calendar).toBeLessThan(tomorrow)
     second.push({ type: "connection", state: "online" })
     second.push({ type: "feed", items: [item("a")] })
+    const [dentist] = second.client.state.calendar!.events
+    void second.client.write({ type: "calendar.delete", event: dentist.id }, "calendar")
+    void second.client.write({ type: "calendar.update", event: dentist }, "calendar")
+    void second.client.write({ type: "event.rsvp", event: dentist.id, response: "accepted" } as never, "calendar")
+    expect(second.sent.filter((message) => /^(calendar\.(delete|update)|event\.rsvp)$/.test(message.type))).toEqual([])
     vi.advanceTimersByTime(1000)
     second.client.dispose()
     expect(localStorage.getItem(SNAPSHOT_KEY)).toContain('"feed"')

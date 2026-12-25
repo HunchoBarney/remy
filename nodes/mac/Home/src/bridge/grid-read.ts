@@ -52,6 +52,8 @@ export class GridRead {
   private parts: Partial<Record<Part, Days>> = {}
   /** Which halves the open read has brought; `parts` may also hold kept ones. */
   private arrived = new Set<Part>()
+  /** Which halves still show days borrowed from Home, which may have been saved long ago. */
+  private borrowed = new Set<Part>()
   /** The days he has seen, kept while the app runs so they show at once, and stay readable offline. */
   private seen = { spans: [] as Span[], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
   /** How often he, Remy or another window changed an event since Home opened. */
@@ -71,7 +73,10 @@ export class GridRead {
     if (again && !refresh) return
     this.stop()
     // Each half he has on screen stays until its new one comes, so a read that fails doesn't empty his days
-    if (!again) this.parts = {}
+    if (!again) {
+      this.parts = {}
+      this.borrowed.clear()
+    }
     let shown = { calendars: grid?.calendars ?? calendar?.calendars ?? [], events: again ? grid.events : [], unseen: again ? grid.unseen : true }
     const { events } = this.seen, online = connection === "online"
     // Days read before a change may show an event where it no longer is, so only offline do they show
@@ -85,6 +90,7 @@ export class GridRead {
       if (reached < to && (!online || !this.seen.spans.length)) {
         const key = (e: CalEvent) => e.calendar + "\n" + e.id, known = new Set(here.map(key))
         here.push(...(calendar?.events ?? []).filter(e => within(e) && !known.has(key(e))))
+        this.borrowed = new Set<Part>(["mac", "brain"])
       }
       const onMac = (id: string) => id.startsWith("mac:")
       // The Mac still answers for its own calendars, which replaces its part
@@ -149,6 +155,7 @@ export class GridRead {
     const part = message.part ?? "brain"
     this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together(message, this.parts.brain) : { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
+    this.borrowed.delete(part)
     if (part === "brain") this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
     const whole = !message.part || this.arrived.size > 1
     const { connection } = this.home.state()
@@ -167,6 +174,16 @@ export class GridRead {
       this.stay()
     }
     this.compare(message, now, read)
+  }
+
+  /** Home's days came. Those borrowed from it go with its old ones, so nothing he can change here is older than what Home shows. */
+  lend(part: Part, { from, to, calendars, events }: Days & { from: number; to: number }) {
+    const grid = this.home.state().calendarGrid
+    if (!grid || !this.borrowed.has(part)) return
+    const key = (e: CalEvent) => e.calendar + "\n" + e.id, now = new Set(events.map(key))
+    const rest = this.parts[part]?.events.filter(e => (e.end <= from || e.start >= to) && !now.has(key(e))) ?? []
+    this.parts[part] = { calendars, events: [...rest, ...events.filter(e => e.start < grid.to && e.end > grid.from)] }
+    this.show({})
   }
 
   /** Shows the halves here. Days that came back the same stay the same objects, so nothing on screen is drawn again. */

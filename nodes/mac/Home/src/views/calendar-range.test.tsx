@@ -111,6 +111,15 @@ it("starts the first week from the days Home already has, still reading the rest
   expect(client.state.calendarGrid).toMatchObject({ loading: false, unseen: false })
 })
 
+it("drops an event Home no longer has from the days borrowed from it, before the week itself is read", () => {
+  const { client, push, go, titles } = home()
+  go(THIS)
+  const { from, to, calendars } = client.state.calendar!
+  push({ type: "calendar", part: "brain", from, to, calendars, events: [event("Moved here", at(22, 17))] })
+  expect(titles()).toEqual(["Moved here"])
+  expect(client.state.calendarGrid).toMatchObject({ loading: true, unseen: true })
+})
+
 it("shows a week he has seen at once when he comes back to it, and draws nothing again when it hasn't changed", () => {
   const { client, go, answer, pass, titles } = home()
   go(NEXT)

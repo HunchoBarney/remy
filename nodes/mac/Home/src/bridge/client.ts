@@ -2082,6 +2082,7 @@ export class RemyClient {
         const merged = { calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events) }
         const reload = checked && read?.outdates(s.calendarGrid, { from: message.from, to: message.to, ...merged }) ? s.calendarGrid : null
         this.set({ calendar: { from: message.from, to: message.to, ...merged, ...read?.says(s.calendar, merged, checked, !!reload), loading: !confirmed && (s.calendar?.loading ?? true) } })
+        if (valid) this.grid.lend(message.part ?? "brain", message)
         if (reload) this.browseCalendar(reload.from, reload.to, true)
         else if (checked && read?.quiet) this.grid.again()
         return
