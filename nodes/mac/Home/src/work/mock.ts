@@ -441,14 +441,7 @@ export class MockWork implements WorkSource {
         }))
         return { id: command.key }
       }
-      case "plan.create": {
-        const id = "pln-" + command.key
-        if (!this.work.plans!.some((p) => p.id === id)) {
-          this.set({ plans: [{ id, at: now, title: (command.goal || command.files?.[0].name || "").split("\n")[0].slice(0, 160), goal: command.goal, files: command.files, project: command.project, state: "drafting", pieces: [] }, ...this.work.plans!] })
-          this.draft(id)
-        }
-        return { id }
-      }
+      case "plan.create": return this.newPlan(command)
       case "plan.draft": this.plan(command.plan, { state: "drafting", reason: undefined }); this.draft(command.plan); return {}
       case "plan.update": this.plan(command.plan, { pieces: command.pieces }); return {}
       case "plan.start": {
@@ -623,6 +616,14 @@ export class MockWork implements WorkSource {
 
   private plan(id: string, change: Partial<Plan>) {
     this.set({ plans: this.work.plans!.map((p) => (p.id === id ? { ...p, ...change } : p)) })
+  }
+  private newPlan({ key, goal, files, project }: Extract<Command, { type: "plan.create" }>): Answer {
+    const id = "pln-" + key
+    if (!this.work.plans!.some((p) => p.id === id)) {
+      this.set({ plans: [{ id, at: clock(), title: (goal || files?.[0].name || "").split("\n")[0].slice(0, 160), goal, files, project, state: "drafting", pieces: [] }, ...this.work.plans!] })
+      this.draft(id)
+    }
+    return { id }
   }
   /** Remy's plan, a moment after he asks. */
   private draft(id: string) {

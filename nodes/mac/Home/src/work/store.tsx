@@ -26,7 +26,7 @@ export interface WorkSource {
   /** What the commands of one run printed, the newest first, as much as one answer holds. More is there below `next`. */
   printed?(run: string, below?: number): Promise<{ printed: Printed[]; next?: number }>
   /** What is in a file he sent. Rejects with a message a person can read. */
-  file?(file: FileInfo): Promise<Blob>
+  file?(file: Pick<FileInfo, "id" | "type">): Promise<Blob>
   /** The picture of someone he saved, as a data URL. */
   photo?(contact: string): Promise<string>
   /** Brings what adds a computer into `read`, a new one if the last is used or nearly over, or he wants another. Rejects with a message a person can read. */

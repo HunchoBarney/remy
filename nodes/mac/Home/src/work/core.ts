@@ -8,22 +8,16 @@ import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreFile, Co
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Carrier } from "./carry"
 import { Copy } from "./copy"
+import { CONTACTS, CORE, DELETE, FILES, neededBy, PLAN, REMINDERS, RUNNERS, TELL } from "./features"
 import * as from from "./from-core"
 import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type FileInfo, type Invite, type IssuePatch, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
+import { Seen } from "./seen"
 import type { WorkSource } from "./store"
 
-export { Refused }
+export { CORE, Refused }
 
-export const CORE = "core.v1"
-const RUNNERS = "runners"
-const TELL = "run.tell"
-const REMINDERS = "core.reminders.v1"
-const CONTACTS = "core.contacts"
-const DELETE = "core.delete"
-const PLAN = "plan.start"
-const FILES = "core.files.v1"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
 type RunnersInbound = { type: "runners.invite"; id: string } | { type: "runners.remove"; id: string; runner: string }
@@ -364,7 +358,7 @@ export class CoreSource implements WorkSource {
 
   private printer = printedBy((what) => this.ask(what), MAX_PATCH)
   private carrier = new Carrier(() => this.client.files, (part) => this.change(part, undefined, PART_MS), (what) => this.ask(what))
-  file = (file: FileInfo) => this.carrier.read(file)
+  file = (file: Pick<FileInfo, "id" | "type">) => this.carrier.read(file)
 
   output = this.printer.output
   printed = this.printer.printed
@@ -880,7 +874,10 @@ export class CoreSource implements WorkSource {
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       const { features } = this.client.state
-      this.drop(({ message }) => message.type === "core.change" && (message.command.op === "run.tell" ? !features.includes(TELL) : message.command.op === "plan.rename" || (message.command.op === "plan.delete" && message.command.everything) ? !features.includes(DELETE) : message.command.op.startsWith("plan.") ? !features.includes(PLAN) : message.command.op === "thread.delete" || message.command.op === "project.delete" ? !features.includes(DELETE) : message.command.op.startsWith("file.") ? !features.includes(FILES) : message.command.op.startsWith("contact.") && !features.includes(CONTACTS)), UNSURE)
+      this.drop(({ message }) => {
+        const needed = message.type === "core.change" && neededBy(message.command)
+        return Boolean(needed && !features.includes(needed))
+      }, UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
@@ -1101,19 +1098,3 @@ const ids = (files?: readonly FileInfo[]) => (files?.length ? files.map(({ id })
 
 /** A field he emptied is cleared, not left as it was. */
 const cleared = <T extends object>(fields: T) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value ?? null])) as { [K in keyof T]: T[K] | null }
-
-/** Which conversations have something he hasn't looked at on this Mac. Everything before the first open counts as seen. */
-class Seen {
-  private at: Record<string, number> = {}
-  private since = 0
-  constructor() {
-    try { const kept = JSON.parse(localStorage.getItem("remy.seen") ?? "null"); if (kept) ({ at: this.at, since: this.since } = kept) } catch { /* Nothing kept yet. */ }
-  }
-  begin(times: number[]) { if (!this.since) { this.since = Math.max(1, ...times); this.keep() } }
-  unread = (id: string, at: number) => at > (this.at[id] ?? this.since)
-  look(id: string, at: number) { if (this.unread(id, at)) { this.at[id] = at; this.keep() } }
-  private keep() {
-    const latest = Object.entries(this.at).sort((a, b) => b[1] - a[1]).slice(0, 300)
-    try { localStorage.setItem("remy.seen", JSON.stringify({ at: Object.fromEntries(latest), since: this.since })) } catch { /* Kept for this window only. */ }
-  }
-}

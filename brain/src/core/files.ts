@@ -1,8 +1,8 @@
 import type { CoreFile, FileRef, Run } from "../core-contract.ts";
 import { decode } from "../phone/audio.ts";
 import { untrusted } from "../untrusted.ts";
-import { CoreError } from "./store.ts";
-import { BRAIN_RUNNER, isActive, type Work } from "./work.ts";
+import { BRAIN_RUNNER, isActive } from "./states.ts";
+import { CoreError, type CoreStore } from "./store.ts";
 
 /**
  * The pictures and files he sends agents. This file is all there is to where they are kept and for how long: in the home's own storage, until he
@@ -48,9 +48,7 @@ export interface Part { file: string; name: string; type: string; size: number; 
 
 /** What may happen to files. Each method that changes something belongs inside `store.change`, like those of `Work`. */
 export class Files {
-  constructor(private readonly work: Work) {}
-
-  private get store() { return this.work.store; }
+  constructor(private readonly store: CoreStore) {}
 
   private row(id: string): { name: string; type: string; size: number; got: number; text: boolean; claimed: boolean } | undefined {
     const row = this.store.sql.exec("SELECT name, type, size, got, text, claimed FROM core_files WHERE id = ?", id).toArray()[0];

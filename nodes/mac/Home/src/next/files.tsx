@@ -15,15 +15,15 @@ import { useRun, useStore, useWork } from "@/work/store"
 const MAX_SHOWN = 1024 * 1024
 const opens = ({ type, text, size }: FileInfo) => isPicture(type) || Boolean(text && size <= MAX_SHOWN)
 
-/** What is in one, read once it is `wanted`, with why when it can't be. */
-function useBlob(id: string, read: () => Promise<Blob | undefined>, wanted = true) {
+/** What is in one, read once it is `wanted`, with why when it can't be. `read` stays the same for as long as the file does. */
+function useBlob(read: () => Promise<Blob | undefined>, wanted = true) {
   const [got, set] = useState<{ blob?: Blob; why?: string }>({})
   useEffect(() => {
     if (!wanted) return
     let gone = false
     read().then((blob) => { if (!gone) set(blob ? { blob } : { why: "It isn’t on this Mac any more." }) }, (error: Error) => { if (!gone) set({ why: error.message }) })
     return () => { gone = true }
-  }, [id, wanted])
+  }, [read, wanted])
   return got
 }
 /** An address the page can show a picture by, for as long as it does. */
@@ -50,7 +50,8 @@ const Chip = ({ file, className }: { file: FileInfo; className?: string }) => {
 
 function Unsent({ file, remove }: { file: FileInfo; remove: () => void }) {
   const { files } = useClient()
-  const url = useAddress(useBlob(file.id, () => files.read(file.id), isPicture(file.type)).blob)
+  const read = useCallback(() => files.read(file.id), [files, file.id])
+  const url = useAddress(useBlob(read, isPicture(file.type)).blob)
   return (
     <li title={file.name} className="group/file relative">
       {isPicture(file.type) ? <span className="block size-12 overflow-hidden rounded-[12px] border bg-muted">{url && <img src={url} alt={file.name} className="size-full object-cover" />}</span> : <Chip file={file} className="pr-7" />}
@@ -128,15 +129,15 @@ function useNear() {
   return [near, ref] as const
 }
 
-function useRead(file: FileInfo) {
+function useRead({ id, type }: FileInfo) {
   const { source } = useStore()
-  return () => source.file?.(file) ?? Promise.resolve(undefined)
+  return useCallback(() => source.file?.({ id, type }) ?? Promise.resolve(undefined), [source, id, type])
 }
 
 function Sent({ file, open }: { file: FileInfo; open: () => void }) {
   const [near, ref] = useNear()
   const picture = isPicture(file.type)
-  const { blob, why } = useBlob(file.id, useRead(file), near && picture), url = useAddress(blob)
+  const { blob, why } = useBlob(useRead(file), near && picture), url = useAddress(blob)
   return (
     <li ref={ref} className="min-w-0">
       <button title={file.name} aria-label={"Open " + file.name} onClick={open} className="block max-w-full rounded-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
@@ -152,7 +153,7 @@ function Viewer({ file, close }: { file: FileInfo; close: () => void }) {
   const run = useRun()
   const [sure, setSure] = useState(false)
   const [busy, setBusy] = useState(false)
-  const { blob, why } = useBlob(file.id, useRead(file), opens(file)), picture = isPicture(file.type)
+  const { blob, why } = useBlob(useRead(file), opens(file)), picture = isPicture(file.type)
   const url = useAddress(picture ? blob : undefined)
   const [text, setText] = useState<string>()
   useEffect(() => { if (blob && !picture) void blob.text().then(setText) }, [blob, picture])

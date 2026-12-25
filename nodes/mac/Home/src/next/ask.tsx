@@ -123,6 +123,19 @@ function How({ effort, looks, now, onEffort, onLooks }: { effort?: Effort; looks
   )
 }
 
+/** What he can mean by the word after an @. */
+function Matches<M extends { key: string; label: string; hint?: string; icon: ReactNode }>({ all, at, below, setAt, choose }: { all: M[]; at: number; below?: boolean; setAt: (at: number) => void; choose: (match: M) => void }) {
+  return (
+    <ul role="listbox" aria-label="Mention" className={cn("absolute right-0 left-0 z-30 overflow-hidden rounded-xl bg-popover p-1 text-body shadow-lg ring-1 ring-foreground/10", below ? "top-full mt-1.5" : "bottom-full mb-1.5")}>
+      {all.map((m, i) => (
+        <li key={m.key} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)} onMouseDown={(e) => { e.preventDefault(); choose(m) }} className={cn("flex h-8 items-center gap-2.5 rounded-lg px-2", i === at && "bg-muted")}>
+          {m.icon}<span className="truncate font-medium">{m.label}</span><span className="ml-auto truncate pl-4 text-small text-muted-foreground">{m.hint}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
 export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, stopping, onStop, onStarted, onAddDevice, silent, team, extra, bar, onPlanned, onProject, onNewProject }: {
   place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean; quiet?: boolean; placeholder?: string
@@ -245,15 +258,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
 
   return (
     <div className="relative">
-      {matches.length > 0 && (
-        <ul role="listbox" aria-label="Mention" className={cn("absolute right-0 left-0 z-30 overflow-hidden rounded-xl bg-popover p-1 text-body shadow-lg ring-1 ring-foreground/10", quiet ? "top-full mt-1.5" : "bottom-full mb-1.5")}>
-          {matches.map((m, i) => (
-            <li key={m.key} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)} onMouseDown={(e) => { e.preventDefault(); choose(m) }} className={cn("flex h-8 items-center gap-2.5 rounded-lg px-2", i === at && "bg-muted")}>
-              {m.icon}<span className="truncate font-medium">{m.label}</span><span className="ml-auto truncate pl-4 text-small text-muted-foreground">{m.hint}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {matches.length > 0 && <Matches all={matches} at={at} below={quiet} setAt={setAt} choose={choose} />}
       {sending && draft.going?.files && <Going files={draft.going.files} />}
       <div {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         {attach.list}

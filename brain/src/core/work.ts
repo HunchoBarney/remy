@@ -6,24 +6,17 @@ import { untrusted } from "../untrusted.ts";
 import { placesOf } from "./places.ts";
 import { Files } from "./files.ts";
 import { Plans } from "./plans.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, NEXT, REMY_AGENT } from "./states.ts";
 
-export const REMY_AGENT = "remy";
-export const BRAIN_RUNNER = "brain";
+export * from "./states.ts";
+
 /** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
 export const BRAIN_PARALLEL = 16;
-export const ACTIVE = ["queued", "running", "needs_you"] as const satisfies RunState[];
-export const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
 /** What an issue with no project's key starts with. */
 const PERSONAL = "TODO";
 const MAX_BLOCKERS = 50;
 /** The most of an issue's comments a run starts with, newest kept. */
 const MAX_COMMENTS = 100_000;
-const NEXT: Record<RunState, readonly RunState[]> = {
-  queued: ["running", "stopped", "failed"],
-  running: ["needs_you", "done", "failed", "stopped"],
-  needs_you: ["running", "done", "failed", "stopped"],
-  done: [], failed: [], stopped: [],
-};
 /** Why a run that ended didn't get what he told it. */
 const ENDED: Partial<Record<RunState, string>> = { done: "It had already finished.", failed: "It had already failed.", stopped: "It was stopped." };
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
@@ -78,8 +71,6 @@ const linked = (link: Issue["links"][number], app: string) => {
   if (link.kind === "mail") return `An email conversation is linked: thread_id "${word(link.thread, app)}", account "${word(link.account, app)}".${title}`;
   return `Linked ${link.kind === "url" ? "page" : `pull request${link.state ? ` (${link.state})` : ""}`}: ${word(link.url, app)}${title}`;
 };
-export const isActive = (run: Run) => (ACTIVE as readonly RunState[]).includes(run.state);
-const isOpen = (issue: Issue) => (OPEN_ISSUE as readonly IssueState[]).includes(issue.state);
 type Cleared<T> = { [K in keyof T]?: T[K] | null };
 /** `set` with each null as undefined, which clears the field. */
 const cleared = <T extends object>(set: Cleared<T>) => Object.fromEntries(Object.entries(set).map(([key, value]) => [key, value ?? undefined])) as Partial<T>;
@@ -114,10 +105,9 @@ type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "comman
 /** What may happen to the home's threads, runs, issues, requests, agents and projects. Each method belongs inside `store.change`. */
 export class Work {
   readonly plans: Plans;
-
   readonly files: Files;
 
-  constructor(readonly store: CoreStore) { this.plans = new Plans(this); this.files = new Files(this); }
+  constructor(readonly store: CoreStore) { this.plans = new Plans(this); this.files = new Files(store); }
 
   /** Remy and the Brain itself, which every home has. */
   seed(): void {
