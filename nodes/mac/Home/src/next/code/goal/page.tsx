@@ -119,7 +119,7 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
               onProject={projectChoice.set} onNewProject={() => setAdding(true)} extra={(at) => at && <Repos project={at} />} />}
         {on.length > 0 && <Group title="In progress" className="mt-8">{on.map((g) => {
           const now = says(g)
-          return <Row key={g.id} lead={<span className="grid size-8 place-items-center"><Mark state={g.state} /></span>} title={g.title} label={[g.title, now].filter(Boolean).join(", ")} about={now && <Now className={g.state === "asks" ? "text-foreground" : undefined}>{now}</Now>} end={<Since from={g.since ?? g.at} />} onPress={() => route.go(goalPlace(g))} />
+          return <Row key={g.id} lead={<span className="grid size-8 place-items-center"><Mark state={g.state} /></span>} title={g.title} label="" about={now && <Now className={g.state === "asks" ? "text-foreground" : undefined}>{now}</Now>} end={<Since from={g.since ?? g.at} />} onPress={() => route.go(goalPlace(g))} />
         })}</Group>}
       </div>
     </div>

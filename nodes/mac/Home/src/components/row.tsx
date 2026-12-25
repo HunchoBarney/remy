@@ -70,7 +70,7 @@ export const Mark = ({ children }: { children: ReactNode }) => <span className="
 export function Row({ lead, title, label, about, words, whole, end, actions, wide, more, detail, morph, onPress, slim, children, className }: {
   lead: ReactNode
   title: ReactNode
-  /** What a screen reader calls the row, when its title isn't plain text. */
+  /** What a screen reader calls the row, when its title isn't plain text. Empty, it reads out all that the row shows. */
   label?: string
   about?: ReactNode[] | ReactNode
   words?: ReactNode
