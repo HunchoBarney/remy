@@ -210,6 +210,19 @@ export function commands(events: CoreEvent[], from: Lookup): Step[] {
   return [...ran.values()]
 }
 
+/** The runs he stopped from this window. `every` keeps them once they have ended, so their chats go on saying so. */
+export class Stops extends Map<string, number> {
+  readonly every = new Set<string>()
+  override set(run: string, revision: number) {
+    this.every.add(run)
+    return super.set(run, revision)
+  }
+  keep(runs: string[]) {
+    for (const run of runs) this.every.add(run)
+    return runs
+  }
+}
+
 /** A log as a conversation: his words, theirs, and the work between them folded into one line. `changed` is when the plan written there last changed, `halted` the runs he stopped himself. */
 export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>, changed = 0, halted?: ReadonlySet<string>): Entry[] {
   const out: Entry[] = []

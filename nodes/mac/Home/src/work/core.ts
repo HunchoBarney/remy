@@ -58,9 +58,7 @@ export class CoreSource implements WorkSource {
   private copy = new Copy()
   private lives = new Map<string, from.Live>()
   /** Runs this Mac stopped, with the version of each that the servers had sent by then. Only for this window. */
-  private ended = new Map<string, number>()
-  /** Every run he stopped from this window, so its chat goes on saying so. */
-  private halted = new Set<string>()
+  private ended = new from.Stops()
   /** Descriptions that were read in full, with the version each one is. */
   private bodies = new Map<string, { at: number; text: string }>()
   private waiting = new Map<string, Waiting>()
@@ -198,7 +196,6 @@ export class CoreSource implements WorkSource {
       for (const { id, thread } of now) if (threads.includes(thread)) {
         // What they sent since he pressed, such as that it is stopping, is older than this Mac's word.
         this.ended.set(id, this.copy.get("run", id)?.revision ?? 0)
-        this.halted.add(id)
         this.lives.delete(id)
       }
       this.changed()
@@ -258,7 +255,7 @@ export class CoreSource implements WorkSource {
   entries = (thread: string): Entry[] | undefined => {
     if (this.talks.has(thread)) return this.talks.get(thread)
     const log = this.copy.logs.get(thread)
-    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, this.writing(thread), this.copy.all("plan").find((plan) => plan.thread === thread)?.updated_at, this.halted)
+    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, this.writing(thread), this.copy.all("plan").find((plan) => plan.thread === thread)?.updated_at, this.ended.every)
     const runs = this.copy.all("run").filter((run) => run.thread === thread && from.active(run))
     if (said && runs.length && runs.every(({ id }) => this.ended.has(id))) said.push({ id: "ended:" + runs[0].id, at: Math.max(this.copy.get("thread", thread)?.last_at ?? 0, said.at(-1)?.at ?? 0), kind: "notice", text: "Stopped" })
     const made = said && share(this.said.get(thread), said)
@@ -469,8 +466,7 @@ export class CoreSource implements WorkSource {
           throw error
         })
         if (!reply) return { unreached: true }
-        for (const run of reply.unconfirmed ?? []) this.halted.add(run)
-        const left = await this.stopped(reply.unconfirmed ?? [])
+        const left = await this.stopped(this.ended.keep(reply.unconfirmed ?? []))
         return { unconfirmed: [...new Set(left.map((run) => copy.get("run", run)?.thread ?? run))] }
       }
       case "request.answer": await this.change({ op: "request.answer", request: command.request, ...("yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }) }); return {}
