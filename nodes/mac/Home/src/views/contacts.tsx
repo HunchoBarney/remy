@@ -9,6 +9,7 @@ import { ContactSidebar, groupsOf, inScope, ScopeMenu, type Scope } from "@/comp
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import { mark } from "@/bridge/contacts"
+import { savedPeople, type Shown } from "@/bridge/saved-people"
 import { openContactsSettings } from "@/lib/call"
 import { clock as currentTime } from "@/lib/clock"
 import { findContacts, fold, type Contact } from "@/lib/contacts"
@@ -19,16 +20,27 @@ import { useClient, useRemyState } from "@/state"
 
 export { ContactSearch } from "@/components/contact-search"
 
-/** What the new app adds: `more` is what else it knows about the person he opened, `tools` what he can do to them, and `make` starts a new contact. */
-interface Extras { more?: (person: Contact) => ReactNode; tools?: (person: Contact) => ReactNode; make?: () => void }
+/** What the new app adds: `keeps` opens it with who was here last, `more` is what else it knows about the person he opened, `tools` what he can do to them, and `make` starts a new contact. */
+interface Extras { keeps?: boolean; more?: (person: Contact) => ReactNode; tools?: (person: Contact) => ReactNode; make?: () => void }
 
 const DAY = 86_400_000
 const PAGE = 10
 /** Fewer people than this fit on a screen or two, where letters would only spread them out. */
 const LETTERS = 40
 
-/** The list under its headings: letters by name, or how long ago for the ones in order of when they last spoke. */
-function listed(people: People, scope: Scope, query: string, pinned: Set<Contact>): ListItem[] {
+const unsaved = { subscribe: () => () => {}, snapshot: (): Shown | undefined => undefined }
+
+/** Everyone to show: with `keeps`, also whoever was here last and hasn't been read again yet. */
+function useShown(live: Contact[], keeps?: boolean) {
+  const client = useClient()
+  const saved = keeps ? savedPeople(client) : unsaved
+  const shown = useSyncExternalStore<Shown | undefined>(saved.subscribe, saved.snapshot, saved.snapshot)
+  const people = useMemo(() => shown ? { ...peopleIn(shown.people), recent: shown.recent } : peopleIn(live), [shown, live])
+  return { people, pending: shown?.pending, settled: shown?.settled ?? true }
+}
+
+/** The list under its headings: letters by name, or how long ago for the ones in order of when they last spoke. `flat` leaves those out. */
+function listed(people: People, scope: Scope, query: string, pinned: Set<Contact>, flat: boolean): ListItem[] {
   if (query.trim()) return findContacts(people.all, query).map(person => ({ person }))
   const cards = scope === "app:mac" || scope === "app:remy"
   const app = scope.startsWith("app:") && !cards ? scope.slice(4) : undefined
@@ -39,6 +51,7 @@ function listed(people: People, scope: Scope, query: string, pinned: Set<Contact
     head = next
     items.push(item)
   }
+  if (scope === "recent" && flat) return people.recent.map(person => ({ person, note: person.last?.title || person.subtitle, at: person.last?.at }))
   if (scope === "recent" || app) {
     const today = new Date(currentTime()).setHours(0, 0, 0, 0)
     const rows = (app ? people.all : people.recent).flatMap(person => {
@@ -60,7 +73,8 @@ function listed(people: People, scope: Scope, query: string, pinned: Set<Contact
   return items
 }
 
-function Notice({ data, waiting }: { data: ReturnType<typeof useDirectory>; waiting: boolean }) {
+/** `expected`: his Mac contacts are on their way, so nothing asks for them. */
+function Notice({ data, waiting, expected }: { data: ReturnType<typeof useDirectory>; waiting: boolean; expected: boolean }) {
   const client = useClient()
   const { connection, paused, errors, partial } = useRemyState()
   const { status, contacts, mac, work } = data
@@ -68,7 +82,7 @@ function Notice({ data, waiting }: { data: ReturnType<typeof useDirectory>; wait
   const text = status === "denied" ? "Contacts is off" : status === "unavailable" ? "Couldn’t read Mac Contacts" : status === "ready" && !mac.length ? "No Mac contacts" : ""
   return (
     <div aria-live="polite" className="shrink-0 text-small text-muted-foreground empty:hidden">
-      {(status === "off" || status === "unavailable" || (status === "reading" && !mac.length)) && (
+      {(status === "unavailable" || (!expected && (status === "off" || (status === "reading" && !mac.length)))) && (
         <Button variant="pill" size="sm" className="my-1 w-full rounded-full" disabled={status === "reading"} onClick={() => contacts.readMac()}>
           <BookUser />{status === "reading" ? "Reading contacts…" : "Show Mac Contacts"}
         </Button>
@@ -108,12 +122,12 @@ const Rows = ({ count }: { count: number }) => (
   </div>
 )
 
-function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras) {
+function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } & Extras) {
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
-  const people = peopleIn(data.named)
+  const { people, pending, settled } = useShown(data.named, keeps)
   const { place } = contacts
-  const { apps, connection, paused, errors, loaded, reading } = useRemyState()
+  const { apps, connection, paused, errors, loaded, reading, settings } = useRemyState()
   const box = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
 
@@ -126,6 +140,10 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
   const [selected, setSelected] = useState(focusId ?? place.id)
   const [hit, setHit] = useState<string>()
 
+  // Headings would push down the rows he is looking at, so they wait until he looks at something else.
+  const [flat, setFlat] = useState(!settled)
+  useLayoutEffect(() => { if (settled) setFlat(false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
   const pinned = useMemo(() => {
     const set = new Set(marks)
     return new Set(set.size ? people.all.filter(person => person.ids.some(id => set.has(mark(id)))) : [])
@@ -134,9 +152,9 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
   const wanted = picked ?? seen ?? best
   const known = [...groups.main, ...groups.companies, ...groups.sources].some(group => group.scope === wanted) ? wanted : best
   const sought = !query && selected ? people.byId.get(selected) : undefined
-  const outside = Boolean(focusId && !picked && sought && !inScope(known, sought, one => pinned.has(one)))
+  const outside = Boolean(focusId && !picked && sought && !(known === "recent" ? people.recent.includes(sought) : inScope(known, sought, one => pinned.has(one))))
   const scope: Scope = outside ? "all" : known
-  const items = useMemo(() => listed(people, scope, query, pinned), [people, scope, query, pinned])
+  const items = useMemo(() => listed(people, scope, query, pinned, flat), [people, scope, query, pinned, flat])
   const rows = useMemo(() => items.flatMap(item => item.person ?? []), [items])
   const at = useRef(0)
   const chosen = useMemo(() => {
@@ -146,6 +164,8 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
     return rows[!query && selected && !person ? Math.min(at.current, rows.length - 1) : 0]
   }, [people, rows, query, hit, selected])
   useEffect(() => { if (!query && chosen) at.current = rows.indexOf(chosen) }, [query, rows, chosen])
+  // The person on screen stays there when the list takes its order.
+  if (!settled && !selected && !query && chosen) setSelected(chosen.id)
   // The list he was shown someone in stays when they go.
   useEffect(() => { if (outside) setPicked("all") }, [outside])
   const shown = useDeferredValue(chosen)
@@ -153,6 +173,7 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
 
   const go = (next: Scope) => {
     setPicked(next)
+    if (settled) setFlat(false)
     setQuery("")
     Object.assign(place, { scope: next, query: "", list: 0 })
     box.current?.querySelector("[data-contact-list]")?.scrollTo(0, 0)
@@ -234,12 +255,12 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
           </InputGroup>
           {(status === "ready" || (status === "reading" && mac.length > 0)) && <Button variant="ghost" size="icon-sm" title="Refresh Mac Contacts" aria-label="Refresh Mac Contacts" disabled={status === "reading"} className="shrink-0 rounded-full text-muted-foreground" onClick={() => contacts.readMac()}><RotateCw /></Button>}
         </div>
-        <Notice data={data} waiting={waiting} />
+        <Notice data={data} waiting={waiting} expected={connection !== "offline" && settings?.contacts !== false && people.all.some(person => pending?.has(person) && person.id.startsWith("mac:"))} />
         {loading ? <Rows count={8} />
           : rows.length ? <ContactList key={query ? "found" : scope} items={items} chosen={chosen} choose={choose} open={openPage} isPinned={person => pinned.has(person)} photos={photos} scroll={query ? 0 : focusId && !picked ? undefined : place.list} onScroll={top => { if (!query) place.list = top }} />
             : <p role="status" className="px-2.5 pt-3 text-body text-muted-foreground">{query.trim() ? "No matching contacts" : scope === "pinned" ? "No pinned contacts" : "No contacts yet"}</p>}
       </section>
-      {shown ? <ContactPage key={shown.ids[0]} person={own!} label={shown} people={people} data={data} more={more?.(own!)} tools={tools?.(own!)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
+      {shown ? <ContactPage key={shown.ids[0]} person={own!} label={shown} pending={Boolean(pending?.has(shown))} people={people} data={data} more={more?.(own!)} tools={pending?.has(shown) ? undefined : tools?.(own!)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
         onScroll={top => place.pages.set(shown.ids[0], top)} openPerson={openPerson} openCompany={organization => go(`org:${fold(organization)}`)} />
         : loading ? <div aria-hidden className="mx-auto w-full max-w-[560px] animate-in space-y-6 px-2.5 pt-1 duration-200 fill-mode-backwards fade-in-0 delay-150"><div className="flex items-center gap-4"><Skeleton className="size-16 rounded-full" /><Skeleton className="h-6 w-44 rounded-full" /></div><Skeleton className="h-40 rounded-[14px]" /></div> : null}</>}
     </div>

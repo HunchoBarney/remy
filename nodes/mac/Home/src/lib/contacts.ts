@@ -230,7 +230,7 @@ export function asSaved<T extends { name: string; email?: string; handle?: strin
 }
 
 /** Where a name sorts: letters first, then everything else. */
-const sortKey = (name: string) => (/^[\p{L}]/u.test(fold(name)) ? "0" : "1") + fold(name)
+export const sortKey = (name: string) => (/^[\p{L}]/u.test(fold(name)) ? "0" : "1") + fold(name)
 
 /**
  * The directory as People shows it: someone known only by an address goes by its name. It is for looking. Recipients and

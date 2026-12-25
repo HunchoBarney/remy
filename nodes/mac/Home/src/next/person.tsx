@@ -27,7 +27,7 @@ export function namesPerson(person: Pick<Contact, "id" | "name">, everyone: Pick
 export function People({ route, container }: { route: Route; container?: HTMLElement | null }) {
   const work = useWork()
   return <>
-    <ContactsView more={(person) => <PersonMore person={person} route={route} />} tools={(person) => <PersonTools person={person} route={route} />} make={work.contacts && (() => route.go(newContact))} />
+    <ContactsView keeps more={(person) => <PersonMore person={person} route={route} />} tools={(person) => <PersonTools person={person} route={route} />} make={work.contacts && (() => route.go(newContact))} />
     <ContactForm route={route} container={container ?? null} />
   </>
 }

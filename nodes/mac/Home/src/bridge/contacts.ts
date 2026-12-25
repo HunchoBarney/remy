@@ -76,7 +76,10 @@ export class ContactDirectory {
   private active?: Set<string>
   private sequence = 0
   private timer?: ReturnType<typeof setTimeout>
-  private readAt = 0
+  /** When Mac Contacts, the contacts he saved in Remy, and the brain's list last arrived. */
+  readAt = 0
+  savedAt = 0
+  workAt = 0
   /** What the open Contacts area asks for, made by that area so Home starts without it. */
   sources?: ContactSources
   private known?: { from: unknown[]; people: Everyone }
@@ -145,13 +148,16 @@ export class ContactDirectory {
       this.kept.delete(slug)
     }
     this.refreshing.clear()
+    this.workAt = Date.now()
     this.set({ work: work?.filter(row => this.visible(row.id, row.app)) ?? null, names: names?.filter(row => this.visible(row.id, row.app)) })
   }
 
   /** What the home keeps now, and how to read one of their pictures. */
   keep(saved: SavedContact[] | undefined, picture?: (contact: string) => Promise<string>) {
     this.picture = picture
-    if (saved !== this.state.saved) this.set({ saved })
+    if (saved === this.state.saved) return
+    this.savedAt = Date.now()
+    this.set({ saved })
   }
 
   /** What the people he saved in Remy are called, by address. It stays while they are read again. */
