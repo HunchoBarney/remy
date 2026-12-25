@@ -53,12 +53,13 @@ function writePeople(key: string | null, people: SavedPerson[]) {
 const connected = (client: RemyClient, ...slugs: string[]) => client.state.apps.some(app => slugs.includes(app.slug) && app.status === "connected")
 
 function heard(client: RemyClient): Heard {
-  const { reading, partial, errors, settings } = client.state
+  const { reading, partial, errors, settings, loaded } = client.state
   const { mac, status, saved, work, meetings, sent } = client.contacts.snapshot()
   return {
     mac: status === "ready" || status === "denied" || (status === "reading" && mac.length > 0) || (status === "off" && settings !== null && !settings.contacts),
     saved: saved !== undefined,
-    mail: Array.isArray(work) && !reading.length && !partial.length && !errors["load-feed"]
+    // Mail only counts for apps that are known to be connected.
+    mail: loaded.apps && Array.isArray(work) && !reading.length && !partial.length && !errors["load-feed"]
       && (!connected(client, "googlecalendar", "outlook") || meetings?.state === "ready") && (!mailFinder(client) || sent?.state === "ready"),
   }
 }
@@ -134,10 +135,12 @@ class SavedPeople {
   /** When meetings and sent mail were last read whole; what they hold while they are read again is from then. */
   private readAt: { meetings?: number; sent?: number } = {}
   private client: RemyClient
+  /** Whose people these are. Once he signs out, nothing more is kept until the page opens again, like the saved Home. */
+  private key = homeKey()
 
   constructor(client: RemyClient) {
     this.client = client
-    this.rows = readPeople(homeKey(), Date.now())
+    this.rows = readPeople(this.key, Date.now())
     this.shown = { people: [], recent: [], pending: new Set(), settled: !this.rows.length }
     this.update()
     client.subscribe(this.check)
@@ -145,6 +148,7 @@ class SavedPeople {
     clearing.add(() => {
       clearTimeout(this.saving)
       this.saving = undefined
+      this.key &&= homeKey()
       this.rows = []
       this.shown = { ...this.shown, settled: true }
       this.update()
@@ -211,7 +215,7 @@ class SavedPeople {
   private save = () => {
     clearTimeout(this.saving)
     this.saving = undefined
-    writePeople(homeKey(), this.rows)
+    writePeople(this.key, this.rows)
   }
 }
 

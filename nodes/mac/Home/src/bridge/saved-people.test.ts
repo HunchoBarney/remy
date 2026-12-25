@@ -1,0 +1,209 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import type { SavedContact } from "@/work/model"
+import { RemyClient } from "./client"
+import { savedPeople } from "./saved-people"
+import { clearing, PEOPLE_KEY } from "./snapshot"
+import type { ConnectedApp, ContactWork, Inbound, MacContact, Outbound } from "./types"
+
+const DAY = 86_400_000
+const START = Date.parse("2026-12-20T17:00:00Z")
+const apps: ConnectedApp[] = [{ slug: "outlook", name: "Outlook", status: "connected" }]
+const mac = (id: string, name: string, emails: string[] = []): MacContact => ({ id, name, organization: "Film Club", emails, phones: ["+1 (415) 555-0103"] })
+const mail = (name: string, handle: string, title = "Friday plans"): ContactWork => ({ app: "outlook", id: `outlook:k:${handle}`, name, handle, title, at: Date.now() - 1000 })
+const saved = (id: string, name: string, email: string) => ({ id, name, emails: [{ value: email }], phones: [] }) as SavedContact
+const cards = [mac("a", "Ana Ruiz", ["ana@example.com"]), mac("b", "Ben Cole", ["ben@example.com"])]
+
+function open() {
+  let emit = (_: Inbound) => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: message => sent.push(message), subscribe: fn => { emit = fn; return () => {} } })
+  client.start()
+  const people = savedPeople(client)
+  const push = (message: Inbound) => emit(message)
+  const online = () => { push({ type: "connection", state: "online" }); push({ type: "apps", id: sent.filter(m => m.type === "apps.list").at(-1)!.id, apps } as Inbound) }
+  const readMac = (entries: MacContact[]) => {
+    client.contacts.readMac(false)
+    push({ type: "contacts.mac", id: sent.filter(m => m.type === "contacts.mac").at(-1)!.id, status: "ready", entries })
+  }
+  const readMail = (contacts: ContactWork[]) => {
+    client.contacts.set({ meetings: { rows: [], state: "ready", at: Date.now() } })
+    push({ type: "feed", id: sent.filter(m => m.type === "feed.get").at(-1)!.id!, contacts, items: [] })
+  }
+  const names = () => people.snapshot().people.map(person => person.name)
+  const pending = () => [...people.snapshot().pending].map(person => person.name)
+  return { client, push, online, readMac, readMail, names, pending, people }
+}
+/** The page goes away as it is, once it has had a second to save. */
+const close = () => { vi.advanceTimersByTime(1000); vi.clearAllTimers(); clearing.clear() }
+const disk = () => localStorage.getItem(PEOPLE_KEY)
+
+function firstDay() {
+  const home = open()
+  home.online()
+  home.readMac(cards)
+  home.readMail([mail("Cleo Park", "cleo@example.com")])
+  close()
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: START })
+  localStorage.clear()
+  window.webkit = { messageHandlers: { remy: { postMessage: () => {} } } }
+  window.remyHomeKey = "home-a"
+})
+afterEach(() => {
+  close()
+  vi.useRealTimers()
+  delete window.webkit
+  delete window.remyHomeKey
+})
+
+it("opens with the names and addresses it had, in the same order, and keeps nothing else about them", () => {
+  firstDay()
+  expect(Object.keys(JSON.parse(disk()!)).sort()).toEqual(["key", "people", "v"])
+  for (const person of JSON.parse(disk()!).people) expect(["at", "emails", "id", "name", "recent"]).toEqual(expect.arrayContaining(Object.keys(person)))
+  for (const kept of ["Film Club", "555", "Friday"]) expect(disk()).not.toContain(kept)
+  const { names, pending, people, client } = open()
+  expect(names().sort()).toEqual(["Ana Ruiz", "Ben Cole", "Cleo Park"])
+  expect(pending()).toHaveLength(3)
+  expect(people.snapshot().recent.map(person => person.name)).toEqual(["Cleo Park"])
+  expect(client.contacts.people(client.state.apps).all).toEqual([])
+})
+
+it("never keeps a number, or someone who has no name or address", () => {
+  const home = open()
+  home.online()
+  home.readMac([mac("a", "")])
+  home.readMail([{ app: "messages", id: "messages:k:1", name: "", handle: "+14155550199", title: "Hi", at: START }])
+  close()
+  expect(disk() ?? "").not.toContain("555")
+})
+
+it("shows nobody after three days and deletes them, however often Remy was opened in between", () => {
+  firstDay()
+  for (const day of [1, 2]) {
+    vi.setSystemTime(START + day * DAY)
+    expect(open().names()).toHaveLength(3)
+    close()
+  }
+  vi.setSystemTime(START + 3 * DAY + 5000)
+  expect(open().names()).toEqual([])
+  expect(disk()).toBeNull()
+})
+
+it("counts three days for each person, from when a source last had them", () => {
+  firstDay()
+  vi.setSystemTime(START + 2 * DAY)
+  const home = open()
+  home.online()
+  home.readMac(cards)
+  close()
+  vi.setSystemTime(START + 3 * DAY + 5000)
+  expect(open().names().sort()).toEqual(["Ana Ruiz", "Ben Cole"])
+  expect(disk()).not.toContain("cleo")
+})
+
+it("lets someone's three days run out in an open window too", () => {
+  firstDay()
+  const home = open()
+  expect(home.names()).toHaveLength(3)
+  vi.advanceTimersByTime(3 * DAY + 5000)
+  expect(home.names()).toEqual([])
+  expect(disk()).toBeNull()
+})
+
+it("deletes everyone at sign-out, on screen and on disk, and keeps nobody the last home still sends", () => {
+  firstDay()
+  const home = open()
+  home.online()
+  home.push({ type: "snapshot.clear" })
+  expect(home.names()).toEqual([])
+  expect(disk()).toBeNull()
+  home.client.contacts.update([mail("Cleo Park", "cleo@example.com")])
+  home.push({ type: "home.key", key: "home-b" })
+  vi.advanceTimersByTime(5000)
+  home.client.contacts.update([mail("Dev Shah", "dev@example.com")])
+  vi.advanceTimersByTime(5000)
+  expect(disk()).toBeNull()
+})
+
+it("shows nobody to another account, or to none, and deletes the copy", () => {
+  for (const key of ["home-b", null]) {
+    window.remyHomeKey = "home-a"
+    firstDay()
+    expect(disk()).not.toBeNull()
+    window.remyHomeKey = key
+    expect(open().names()).toEqual([])
+    expect(disk()).toBeNull()
+    close()
+  }
+})
+
+it("drops someone he deleted as soon as the source answers, and they don't come back", () => {
+  firstDay()
+  const home = open()
+  home.readMac([cards[1]])
+  expect(home.names()).not.toContain("Ana Ruiz")
+  expect(disk()).not.toContain("ana@")
+  close()
+  expect(open().names()).not.toContain("Ana Ruiz")
+})
+
+it("drops a contact deleted in Remy at once, without waiting to save", () => {
+  const first = open()
+  first.client.contacts.keep([saved("1", "Ana Ruiz", "ana@example.com"), saved("2", "Ben Cole", "ben@example.com")])
+  close()
+  const home = open()
+  expect(home.names().sort()).toEqual(["Ana Ruiz", "Ben Cole"])
+  home.client.contacts.keep([saved("2", "Ben Cole", "ben@example.com")])
+  expect(home.names()).toEqual(["Ben Cole"])
+  expect(disk()).not.toContain("ana@")
+})
+
+it("keeps people where they were as each source answers, and takes today's order once when all have", () => {
+  firstDay()
+  const home = open()
+  const before = home.names()
+  home.readMac(cards)
+  expect(home.names()).toEqual(before)
+  expect(home.pending()).toEqual(["Cleo Park"])
+  expect(home.people.snapshot().settled).toBe(false)
+  home.online()
+  home.push({ type: "settings", settings: { epoch: "e", account_key: "k", apps: [], hotkey: "", contacts: true } as never })
+  home.readMail([{ ...mail("Dev Shah", "dev@example.com"), at: Date.now() - 500 }, mail("Cleo Park", "cleo@example.com")])
+  expect(home.pending()).toEqual([])
+  expect(home.people.snapshot().settled).toBe(true)
+  expect(home.names()).toEqual(["Dev Shah", "Cleo Park", "Ana Ruiz", "Ben Cole"])
+})
+
+it("lets nobody go because mail answered before his apps did", () => {
+  firstDay()
+  localStorage.setItem("remy.home.snapshot", "")
+  const home = open()
+  home.push({ type: "connection", state: "online" })
+  home.readMail([mail("Cleo Park", "cleo@example.com")])
+  expect(home.pending()).toContain("Cleo Park")
+  expect(disk()).toContain("cleo@")
+})
+
+it("keeps who mail named while offline or while mail can't be read, and lets nobody go for it", () => {
+  firstDay()
+  const home = open()
+  home.push({ type: "connection", state: "offline" })
+  expect(home.names()).toHaveLength(3)
+  home.online()
+  home.push({ type: "feed", id: "x", contacts: [], items: [], partial: ["outlook"] } as never)
+  expect(home.names()).toContain("Cleo Park")
+})
+
+it("opens as if nothing was saved when the copy can't be read or there is no room to write it", () => {
+  localStorage.setItem(PEOPLE_KEY, "{oops")
+  expect(open().names()).toEqual([])
+  expect(disk()).toBeNull()
+  close()
+  const full = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("full") })
+  firstDay()
+  full.mockRestore()
+  expect(disk()).toBeNull()
+})
