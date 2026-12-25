@@ -1,4 +1,4 @@
-import { isPicture, isText, pictureIn, tooBig, type FileInfo } from "@/work/files"
+import type { FileInfo } from "@/work/files"
 
 /** Where what is in his unsent files is kept between opens. */
 export interface Shelf {
@@ -49,23 +49,6 @@ const onThisMac: Shelf = {
   },
 }
 
-/** The other pictures this Mac can open, as one every agent can see. */
-async function seen(file: File): Promise<File> {
-  if (!/^image\/(?:hei[cf]|tiff|bmp|avif)$/.test(file.type) && !/\.(?:hei[cf]|tiff?|bmp|avif)$/i.test(file.name)) return file
-  const url = URL.createObjectURL(file)
-  try {
-    const image = new Image()
-    image.src = url
-    await image.decode()
-    const canvas = document.createElement("canvas")
-    canvas.width = image.naturalWidth
-    canvas.height = image.naturalHeight
-    canvas.getContext("2d")!.drawImage(image, 0, 0)
-    const made = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.9))
-    return made ? new File([made], file.name.replace(/\.\w+$/, "") + ".jpg", { type: made.type }) : file
-  } catch { return file } finally { URL.revokeObjectURL(url) }
-}
-
 /**
  * What is in the pictures and files he added and hasn't sent, by the id his draft has. Like his words (words.ts) they are there again after the
  * window closes, under the signed-in home's key only, and nothing here leaves this Mac until he sends the message.
@@ -90,18 +73,8 @@ export class UnsentFiles {
 
   /** Takes a copy of it, so what he does to the file afterwards changes nothing. Rejects with why it can't be added. */
   async add(given: File): Promise<FileInfo> {
-    const file = await seen(given), name = file.name.replace(/[/\\\p{Cc}]/gu, "-").trim().slice(-200) || "File"
-    const early = tooBig({ name, type: "", size: file.size })
-    if (early) throw new Error(early)
-    let data: ArrayBuffer
-    try { data = await file.arrayBuffer() } catch { throw new Error(`Couldn’t read ${name}. A folder can’t be added.`) }
-    if (!data.byteLength) throw new Error(`${name} is empty.`)
-    const bytes = new Uint8Array(data), picture = pictureIn(bytes), said = file.type.split(";")[0]
-    const type = picture ?? (/^[\w.+-]+\/[\w.+-]+$/.test(said) && !isPicture(said) ? said.slice(0, 100) : "application/octet-stream")
-    const info: FileInfo = { id: "fil_" + crypto.randomUUID(), name, type, size: data.byteLength, ...(!picture && isText(bytes) && { text: true as const }) }
-    const why = tooBig(info)
-    if (why) throw new Error(why)
-    const blob = new Blob([data], { type })
+    const { info, data } = await (await import("./adding")).take(given)
+    const blob = new Blob([data], { type: info.type })
     this.held.set(info.id, blob)
     await this.store(info.id, blob)
     return info

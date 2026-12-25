@@ -29,7 +29,7 @@ async function withFiles(t: Parameters<typeof setUp>[0]) {
   const root = join(all.root, "runner", "files");
   /** Every file under the runner's folder for them. */
   const kept = () => (existsSync(root) ? readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)) : []);
-  return { ...all, core, put, start, kept };
+  return { ...all, core, put, start, kept, all: root };
 }
 
 /** An engine that notes what it is given and goes on until it is told "stop". */
@@ -120,6 +120,26 @@ test("a file arrives whole through a lost connection and a restarted runner, and
   assert.ok(!kept().some((path) => path.includes(gone)));
 });
 
+test("a file that can't be stored doesn't end work that is going, but nothing starts without one", { skip }, async (t) => {
+  const { core, put, start, all } = await withFiles(t);
+  const { engine, given } = listener();
+  start(engine);
+  await core.online();
+  const project = core.project({ checks: [] }), thread = core.thread(project, "Work");
+  await core.wait("the start", () => given.length === 1);
+  // Nothing can be stored where a file is in the way of the folder.
+  writeFileSync(all, "in the way");
+  core.change({ op: "thread.send", thread, text: "Use this", files: [put("big.bin", randomBytes(100))] });
+  core.change({ op: "thread.send", thread, text: "stop now" });
+  assert.equal((await core.ended(core.runs(thread)[0]!.id)).state, "done");
+  assert.match(given[1]!, /^Use this\n\n[^]+\n- A file that this computer couldn't store\. Tell him, so he can make room and send it again: "big\.bin"$/);
+  assert.equal(given[2], "stop now");
+  const next = core.thread(project, "Read this", { files: [put("big.bin", randomBytes(100))] });
+  assert.equal((await core.ended(core.runs(next)[0]!.id)).state, "failed");
+  assert.equal(given.length, 3);
+  rmSync(all);
+});
+
 test("the real Codex shows the model his pictures, also one that comes while it works", { skip: skip || (!process.env.CODEX_DIR && "set CODEX_DIR to an unpacked Codex package") }, async (t) => {
   const { root, core, put, start } = await withFiles(t);
   // The smallest real pictures, because Codex opens them.
@@ -158,6 +178,10 @@ test("a name fits every disk, and only pictures that are in the store are shown"
     const line = (...path: string[]) => `- ${JSON.stringify(join(root, ...path))} (image/png, 4 KB)`;
     const words = [line("files", "w1", "fil_1", "a.png"), line("files", "w1", "fil_2", "b.png"), line("else", "w1", "fil_1", "c.png"), line("files", "w1", "fil_9", "d.png"), `- "${root}/files/w1/../../else/w1/fil_1/c.png" (image/png, 4 KB)`].join("\n");
     assert.deepEqual(store.pictures(words).map(({ id }) => id), ["fil_1"]);
+    assert.deepEqual([store.pictures(words, "w1").length, store.pictures(words, "w2").length], [1, 0], "another task's stays with it");
+    mkdirSync(join(root, "beside"));
+    writeFileSync(join(root, "beside", "c.png"), picture());
+    assert.deepEqual(store.pictures(`- "${root}/files/../beside/c.png" (image/png, 4 KB)`), []);
     writeFileSync(join(root, "files", "w1", "fil_2.12.3"), "half of one");
     store.forget(["fil_2", ".."]);
     assert.deepEqual(readdirSync(join(root, "files", "w1")), ["fil_1"]);

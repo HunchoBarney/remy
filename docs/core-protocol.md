@@ -125,9 +125,9 @@ He can send agents pictures and files. A client offers it when `features.types` 
 
 **Who gets them.**
 
-- Remy and the bots on the Brain see pictures and read text up to 200 KB. For anything else the message is refused, and says that an agent on a computer can take it. What is in a file is marked as data for the model, never as his words.
+- Remy and the bots on the Brain see pictures and read text up to 200 KB. For anything else the message is refused, and says that an agent on a computer can take it. What is in a file is marked as data for the model, never as his words. Text that doesn't fit a model call is left out, oldest first, and the model is told which.
 - A computer gets a file only while a run that was given it is going there, and asks for it with `runner.read`. One whose `runner.hello` lacks `files` gets no such message, and he is told to update Remy there.
-- In a plan, Remy says which piece gets which file. One that no piece names goes to all.
+- In a plan, Remy says which piece gets which file. One that no piece of the first draft names goes to all. After that he decides, and a new draft gives back none that he took away.
 - On a runner with users of its own, an agent can read only what was sent to its thread. On his Mac every agent works as him, so one that knew the path could open another thread's, like his other files there.
 - No other home can read them, and no agent's tool can send one.
 
@@ -136,11 +136,11 @@ He can send agents pictures and files. A client offers it when `features.types` 
 | Where | What | Until |
 |---|---|---|
 | His home in the Brain | The whole file, in its Durable Object | He removes it, or deletes the thread or goal it was sent to. An upload that no message took goes after a day |
-| A computer whose agent got it | A copy outside the project, so it can't end up in a commit | The same. A computer that is offline deletes it when it connects again |
+| A computer whose agent got it | A copy outside the project, so it can't end up in a commit | The same. A computer that is offline deletes it when it connects again. A runner he removed from Remy deletes all of them once it hears that. A Mac he removed keeps them until its tasks are deleted there |
 | The Mac he adds it on | What he hasn't sent yet, in Home's own storage | He sends it, takes it out or signs out |
 
-- `file.delete {file}` removes one and leaves the thread. The message then says that a file was removed, without its name.
-- **What stays.** An agent may have copied a file into its work or written about it. A picture that a model saw is also in the coding engine's own conversation on that computer, and goes with that. Neither is searched for when he removes the file.
+- `file.delete {file}` removes one and leaves the thread. The message then says that a file was removed, without its name, and a thread that was named after it is called "Removed file".
+- **What stays.** An agent may have copied a file into its work or written about it, and what it was told on that computer has the file's name. A picture that a model saw is also in the coding engine's own conversation on that computer, and goes with that. Neither is searched for when he removes the file.
 - **Recovery.** Cloudflare can put a Durable Object back to any moment of the last 30 days, so what was deleted from the Brain can be recovered by whoever runs it for that long. Remy has no button for it.
 
 ## Runners

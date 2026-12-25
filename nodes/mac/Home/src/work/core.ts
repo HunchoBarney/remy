@@ -879,7 +879,7 @@ export class CoreSource implements WorkSource {
         return Boolean(needed && !features.includes(needed))
       }, UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
-      for (const log of this.shown.keys()) void this.load(log)
+      for (const log of this.shown.keys()) void this.load(log, fresh)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
         // His latest chat with Remy may be older than everything opened.
         ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
@@ -956,8 +956,8 @@ export class CoreSource implements WorkSource {
     this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next, aim: this.aim } as unknown as Outbound)
   }
 
-  /** Shows one log: watched first, so nothing falls between the read and the next event. */
-  private async load(log: string) {
+  /** Shows one log: watched first, so nothing falls between the read and the next event. `fresh`: what belongs to it went with the last copy. */
+  private async load(log: string, fresh = false) {
     const kind = log.startsWith("thr_") ? "thread" : "issue"
     this.copy.expect(log)
     void this.watch()
@@ -965,7 +965,7 @@ export class CoreSource implements WorkSource {
       if (this.copy.logs.has(log)) {
         this.keep(log)
         await this.catchUp(log)
-        if (kind === "thread") return
+        if (kind === "thread" && !fresh) return
       }
       const [reply] = await Promise.all([
         this.get({ op: "read", kind, id: log }),

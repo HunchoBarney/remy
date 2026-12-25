@@ -1,5 +1,7 @@
 import { expect, it } from "vitest"
-import { fromBase64, isText, pictureIn, sized, toBase64, tooBig, unfit, unfitGoal, type FileInfo } from "./files"
+import { isText, pictureIn, tooBig } from "@/bridge/adding"
+import { fromBase64, sized, toBase64, type FileInfo } from "./files"
+import { unfit, unfitGoal } from "./unfit"
 import { emptyWork, type Coder } from "./model"
 
 const MB = 1024 * 1024

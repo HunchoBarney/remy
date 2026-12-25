@@ -57,13 +57,23 @@ export class FileStore {
     this.ask = ask;
   }
 
-  /** `text` with a line for each of `files`, once they are here. They are only for `as`, where work has users of its own. */
-  async bring({ runId, work, text, files, as, signal }: { runId: string; work: string; text: string; files: readonly FileRef[] | undefined; as?: Identity; signal: AbortSignal }): Promise<string> {
+  /**
+   * `text` with a line for each of `files`, once they are here. They are only for `as`, where work has users of its own. `late`: the agent
+   * is at work already, so one that can't be stored doesn't end that, and the agent says so.
+   */
+  async bring({ runId, work, text, files, as, late, signal }: { runId: string; work: string; text: string; files: readonly FileRef[] | undefined; as?: Identity; late?: boolean; signal: AbortSignal }): Promise<string> {
     if (!files?.length) return text;
     const at = (file: FileRef) => join(this.root, work, file.id, nameOnDisk(file.name));
-    for (const file of files) if (!existsSync(at(file))) await this.fetch(runId, file, at(file), as, signal);
+    const missed = new Set<FileRef>();
+    for (const file of files) {
+      if (!existsSync(at(file))) await this.fetch(runId, file, at(file), as, signal).catch((error) => {
+        if (!late || signal.aborted) throw error;
+        missed.add(file);
+      });
+    }
     // One that came first can be removed while a later one is still on its way.
-    const lines = files.map((file) => (existsSync(at(file)) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})` : "- A file that he removed again."));
+    const lines = files.map((file) => (existsSync(at(file)) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
+      : missed.has(file) ? `- A file that this computer couldn't store. Tell him, so he can make room and send it again: ${JSON.stringify(nameOnDisk(file.name))}` : "- A file that he removed again."));
     return [...(text ? [text] : []), [LEAD, ...lines].join("\n")].join("\n\n");
   }
 
@@ -73,15 +83,15 @@ export class FileStore {
   /** The Brain is back, and may have missed what it was asked. */
   again(): void { for (const { ask } of this.waiting.values()) ask(); }
 
-  /** Those that a message with these words has, as far as a model takes them. */
-  pictures(text: string): Picture[] {
+  /** Those that a message with these words has, as far as a model takes them. With `work`, only what was sent there: the words can repeat what another agent said. */
+  pictures(text: string, work?: string): Picture[] {
     let left = MAX_SHOWN;
     return [...text.matchAll(LINE)].flatMap(([, quoted]) => {
       let path: string;
       try { path = JSON.parse(quoted!); } catch { return []; }
       if (!path.startsWith(this.root + sep)) return [];
-      const [, id, name, ...more] = path.slice(this.root.length + 1).split(sep);
-      if (!id || !name || more.length || [id, name].includes("..")) return [];
+      const [place, id, name, ...more] = path.slice(this.root.length + 1).split(sep);
+      if (!place || !id || !name || more.length || [place, id, name].includes("..") || (work !== undefined && place !== work)) return [];
       try {
         const { size } = statSync(path);
         if (size > Math.min(left, MAX_PICTURE)) return [];
@@ -104,8 +114,8 @@ export class FileStore {
     }
   }
 
-  /** Deletes everything that was sent to one place of work. */
-  clear(work: string): void { this.remove(join(this.root, work)); }
+  /** Deletes everything that was sent to one place of work, or to this computer. */
+  clear(work = ""): void { this.remove(join(this.root, work)); }
 
   private remove(path: string): void { rmSync(path, { recursive: true, force: true, maxRetries: 5 }); }
 

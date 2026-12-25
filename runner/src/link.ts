@@ -10,8 +10,8 @@ interface Handlers {
   receive(message: Down): void;
   /** True while something is running or unsent. An idle link sends nothing often. */
   active(): boolean;
-  /** He removed this computer or another copy took its place, so nobody waits for its work any more. */
-  removed(): void;
+  /** He removed this computer (`gone`) or another copy took its place, so nobody waits for its work any more. */
+  removed(gone: boolean): void;
 }
 
 const BUSY_PING_MS = 15_000;
@@ -97,9 +97,9 @@ export class Link {
         else if (!this.closed) {
           // An answer that comes once it is connected again is about a sign-in from before.
           const { opens } = this;
-          void this.options.removed?.().then((is) => { if (is && opens === this.opens) this.handlers.removed(); }, () => {});
+          void this.options.removed?.().then((is) => { if (is && opens === this.opens) this.handlers.removed(true); }, () => {});
         }
-        if (code === REMOVED || code === REPLACED) this.handlers.removed();
+        if (code === REMOVED || code === REPLACED) this.handlers.removed(code === REMOVED);
         resolve({ welcomed, code });
       };
       this.beat = () => {

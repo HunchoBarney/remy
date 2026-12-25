@@ -2,6 +2,7 @@ import type { CoreFile, FileRef, Run } from "../core-contract.ts";
 import { decode } from "../phone/audio.ts";
 import { untrusted } from "../untrusted.ts";
 import { BRAIN_RUNNER, isActive } from "./states.ts";
+import { firstLine } from "./line.ts";
 import { CoreError, type CoreStore } from "./store.ts";
 
 /**
@@ -23,8 +24,13 @@ export const PART = 480 * 1024;
 const WAIT_MS = 24 * 60 * 60 * 1000;
 /** What Remy and the bots on the Brain can read. A longer text belongs with an agent that has it as a file. */
 export const MAX_READ_TEXT = 200 * 1024;
-/** The most of the files in a conversation that goes into one model call, newest first. */
+/** The most of the pictures in a conversation that goes into one model call, newest first. */
 const MAX_CALL = 12 * MB;
+
+/** What is left for an agent of a message that had only files. */
+const TAKEN_BACK = "(He sent only files here, without a word, and removed them again.)";
+/** What a thread or run that was named after a file is called once he removed that. */
+const REMOVED = "Removed file";
 
 export const isPicture = (type: string) => /^image\/(?:png|jpeg|gif|webp)$/.test(type);
 export const sized = (bytes: number) => (bytes >= MB ? `${(bytes / MB).toFixed(bytes < 10 * MB ? 1 : 0).replace(/\.0$/, "")} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
@@ -127,9 +133,19 @@ export class Files {
   }
 
   /** Everything he sent that is work for `run`. */
-  of({ id, thread }: Run): FileRef[] {
+  of(run: Run): FileRef[] {
+    return this.refs(this.sentFor(run));
+  }
+
+  /** `text`, which is all he wrote for `run`. A run is named after a file that came without words, and that name is never a request. */
+  words(run: Run, text: string): string {
+    return text || !this.sentFor(run).length || this.of(run).length ? text : TAKEN_BACK;
+  }
+
+  /** The same as `of`, with those he removed. */
+  private sentFor({ id, thread }: Run): string[] {
     const rows = this.store.sql.exec("SELECT body FROM core_events WHERE log = ? AND taker = ? AND json_extract(body, '$.files') IS NOT NULL ORDER BY seq", thread, id).toArray();
-    return this.refs(rows.flatMap(({ body }) => JSON.parse(String(body)).files as string[]));
+    return rows.flatMap(({ body }) => JSON.parse(String(body)).files as string[]);
   }
 
   refs(ids?: readonly string[]): FileRef[] {
@@ -152,7 +168,18 @@ export class Files {
     return this.read(id, offset);
   }
 
-  /** Removes one for good, here and on every computer that read it. */
+  /** He removes one. Its thread stays, and keeps nothing that was named after it. */
+  remove(id: string): void {
+    const { store } = this;
+    const file = store.get("file", id), thread = file && store.get("thread", file.parent);
+    this.drop(id);
+    if (!thread) return;
+    const [title, preview] = [80, 160].map((length) => firstLine(file.name, length));
+    if (thread.title === title || thread.preview === preview) store.set("thread", thread, { ...(thread.title === title && { title: REMOVED }), ...(thread.preview === preview && { preview: REMOVED }) });
+    for (const run of store.all("run", { thread: thread.id })) if (run.title === title) store.set("run", run, { title: REMOVED });
+  }
+
+  /** Drops one for good, here and on every computer that read it. */
   drop(id: string): void {
     const { store } = this;
     for (const { runner } of store.sql.exec("SELECT runner FROM core_file_readers WHERE file = ?", id).toArray()) {
@@ -180,10 +207,10 @@ export class Files {
 
   /**
    * `items` for a model of the Brain's: each that has `files` gets what is in them. They are never kept with the run, so one that was
-   * removed is gone from the next call on.
+   * removed is gone from the next call on. `room` is how much text fits.
    */
-  shown(items: readonly unknown[]): unknown[] {
-    let left = MAX_CALL;
+  shown(items: readonly unknown[], room: number): unknown[] {
+    let left = MAX_CALL, text = room;
     return [...items].reverse().map((item) => {
       const { files, ...message } = item as { files?: string[]; content?: unknown };
       if (!files) return item;
@@ -192,7 +219,7 @@ export class Files {
         if (!file) return [{ type: "input_text", text: "(A file he sent here was removed.)" }];
         const name = untrusted("file name", file.name);
         if (!this.reads(file)) return [{ type: "input_text", text: `He sent a file you can't open (${file.type.replace(/[^\w/.+-]/g, "")}, ${sized(file.size)}). It is called:\n${name}` }];
-        if ((left -= file.size) < 0) return [{ type: "input_text", text: `(An older file, left out to make room. It is called:\n${name})` }];
+        if (isPicture(file.type) ? (left -= file.size) < 0 : (text -= file.size) < 0) return [{ type: "input_text", text: `(A file he sent, left out because the conversation is too long for it. It is called:\n${name})` }];
         const data = this.whole(file);
         return isPicture(file.type)
           ? [{ type: "input_text", text: `A picture he sent, called:\n${name}` }, { type: "input_image", image_url: `data:${file.type};base64,${data}`, detail: "auto" }]

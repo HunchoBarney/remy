@@ -1,6 +1,7 @@
 import type { AppAction } from "../apps.ts";
 import type { About, Agent, CoreChange, Effort, Plan, Request, Run, Schedule, Usage } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
+import { MAX_READ_TEXT } from "./files.ts";
 import { nextRun } from "./schedule.ts";
 import { asksToRun, BRAIN_RUNNER, isActive, REMY_AGENT, speaker, START, type Work } from "./work.ts";
 
@@ -271,7 +272,8 @@ export class Agents {
     const { run } = job;
     for (let attempt = 0; ; attempt++) {
       try {
-        const reply = await this.body.think(job, this.hub.work.files.shown(fit([developer(this.body.guide(job)), ...this.items(run.id)])), signal, (on) => this.waits(run, on));
+        const said = fit([developer(this.body.guide(job)), ...this.items(run.id)]);
+        const reply = await this.body.think(job, this.hub.work.files.shown(said, Math.max(MAX_READ_TEXT, MAX_INPUT - JSON.stringify(said).length)), signal, (on) => this.waits(run, on));
         if (this.stopped || !this.hub.store.get("run", run.id)) return false;
         this.hub.change((work) => {
           this.add(run.id, reply.items);
@@ -365,7 +367,7 @@ export class Agents {
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
       this.choosing(run.thread),
     ].filter(Boolean).join("\n\n");
-    return [...before, ...(about ? [developer(about)] : []), { role: "user", content: files.length ? text : text || run.title, ...(files.length ? { files: files.map(({ id }) => id) } : {}) }];
+    return [...before, ...(about ? [developer(about)] : []), { role: "user", content: files.length ? text : this.hub.work.files.words(run, text) || run.title, ...(files.length ? { files: files.map(({ id }) => id) } : {}) }];
   }
 
   /** The card he was given to choose from here in the last day, so "the second one" has a meaning. Its words are the web's. */

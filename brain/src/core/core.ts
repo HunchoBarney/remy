@@ -245,9 +245,10 @@ export class Core {
         const object = store.need(query.kind, query.id);
         const found = as(query.kind, [object]);
         if (query.kind === "thread") {
+          const plan = (object as CoreObjects["thread"]).plan ?? this.work.plans.writtenIn(query.id)?.id;
           found.push(...as("run", store.list("run", { thread: query.id }).objects), ...as("request", store.all("request", { state: ["open"], thread: query.id })),
             ...as("result", store.list("result", { thread: query.id }).objects),
-            ...as("file", [query.id, (object as CoreObjects["thread"]).plan ?? []].flat().flatMap((parent) => this.work.files.sentTo(parent))));
+            ...as("file", [query.id, plan ?? []].flat().flatMap((parent) => this.work.files.sentTo(parent))));
         } else if (query.kind === "issue") {
           const { blocked_by, links } = object as CoreObjects["issue"];
           found.push(...as("thread", links.flatMap((link) => (link.kind === "thread" ? store.get("thread", link.id) ?? [] : []))));

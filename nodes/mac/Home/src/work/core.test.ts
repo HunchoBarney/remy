@@ -25,6 +25,7 @@ vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResp
 interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
   createThread(draft: { issue?: string; title?: string; parent?: string; project?: string; runner?: string }): { id: string }
+  createIssue(draft: { title: string }): { id: string }
   startRun(thread: string, draft: { text: string; parent?: string }): Run
   again(run: Run): void
   createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
@@ -2622,6 +2623,20 @@ it("removes a file here and there, and says on its message that he did", async (
   expect(h.source.entries(id)![0]).not.toHaveProperty("files")
   await expect(h.source.file(file)).rejects.toThrow()
   expect(h.core.store.all("file")).toEqual([])
+})
+
+it("doesn't say that he removed a file when all that is gone is this window's copy of what changed", async () => {
+  const h = await open()
+  await h.connect([CORE, FILES])
+  const file = await upload(h, "notes.txt", "Ship it"), id = await h.start("Read this", { files: [file] })
+  h.source.open(id)
+  const his = { kind: "you", files: [{ id: file.id, name: "notes.txt" }] }
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([his]))
+  h.drop()
+  h.core.change((work) => { for (let i = 0; i < 501; i++) work.createIssue({ title: "Issue " + i }) })
+  await h.connect([CORE, FILES])
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([his]))
+  expect(h.source.entries(id)![0]).not.toHaveProperty("removed")
 })
 
 it("leaves no copy of the files of a held message he takes back", async () => {

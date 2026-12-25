@@ -5,10 +5,12 @@ import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
 import { placesOf } from "./places.ts";
 import { Files } from "./files.ts";
+import { firstLine } from "./line.ts";
 import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, NEXT, REMY_AGENT } from "./states.ts";
 
 export * from "./states.ts";
+export { firstLine };
 
 /** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
 export const BRAIN_PARALLEL = 16;
@@ -53,10 +55,6 @@ export const MAX_TOLD = 24;
 const LONG_WORDS = /[^]{1,16000}/gu;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
-export const firstLine = (text: string, length: number) => {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length > length ? `${line.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : line;
-};
 /** Who a message is from, for an agent. A name is whatever its sender or another app gave, so it never stands alone or starts a line: one could be "He". */
 export const speaker = ({ from, name }: { from: "me" | "agent" | "other"; name?: string }) =>
   from === "me" ? "He" : `${from === "agent" ? "Agent" : "Someone else"}${name ? ` (${name.replace(/\s+/g, " ")})` : ""}`;
@@ -381,7 +379,7 @@ export class Work {
     const files = this.files.of(run);
     const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
     this.order(store.set("run", run, { sent: true, reason: undefined, access }), {
-      op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
+      op: "start", thread: thread.id, title: run.title, text: this.files.words(run, store.body(run.id)), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
       ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,

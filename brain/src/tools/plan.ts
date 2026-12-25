@@ -23,7 +23,7 @@ export function planGuide({ store, work }: Core, plan: Plan): string {
     `Give the plan with draft_plan: the fewest pieces that make sense, often 2 to 5 and never more than ${MAX_PIECES}. Each goes to one agent that sees only its own text, so write everything it needs there: the goal, what you know, limits and what to end with. Let pieces run at the same time unless one truly needs what another makes, and say so with after. Two that would change the same files go one after the other. A piece that waits gets what the earlier ones said, but starts from the project's usual branch.`,
     computers.length ? `Work on a repository needs code: true. Computers: ${computers.map(({ name, parallel, online }) => `${name} (${parallel} at once${online ? "" : ", offline now"})`).join(", ")}.` : "None of his computers is set up for code, so leave code out.",
     bots.length ? `His bots, by name:\n${bots.map((bot) => `- ${bot.name}${may(bot, "code") ? " (can write code)" : ""}: ${bot.instructions.replace(/\s+/g, " ").slice(0, 200)}`).join("\n")}\nUse one only where it fits. Otherwise leave agent off, and Remy does it.` : "He has no bots, so leave agent off.",
-    files.length ? `He sent ${files.length === 1 ? "a file" : "files"} with the goal. An agent gets one only if you give it to its piece, by number, and one you give to nobody goes to every piece. Only an agent with code: true can open files that aren't pictures or short text.\n${untrusted("file names", files.map(({ name, type, size }, n) => `${n + 1}. ${name} (${type}, ${sized(size)})`).join("\n"))}` : "",
+    files.length ? `He sent ${files.length === 1 ? "a file" : "files"} with the goal. An agent gets one only if you give it to its piece, by number${plan.pieces.length ? ". Leave out those he took from a piece" : ", and one you give to nobody goes to every piece"}. Only an agent with code: true can open files that aren't pictures or short text.\n${untrusted("file names", files.map(({ name, type, size }, n) => `${n + 1}. ${name} (${type}, ${sized(size)})`).join("\n"))}` : "",
     plan.pieces.length ? `The plan as it is now, with his own changes in it. Give all of it again with what he asks for changed, and keep the rest word for word.\n${untrusted("the plan", JSON.stringify(inOrder(plan.pieces).map(({ title, text, agent, runner, after, files: its = [] }, _, placed) => ({
       title, text, after: after.map((id) => placed.findIndex((piece) => piece.id === id) + 1),
       ...(its.length && { files: its.map((id) => files.findIndex((file) => file.id === id) + 1).filter(Boolean) }),
@@ -53,7 +53,9 @@ export function draftTool(core: Core, plan: Plan, run: Run): Tool {
         const files = core.work.files.sentTo(plan.id);
         const wants = given.map((piece) => new Set([piece?.files ?? []].flat().map(Number)));
         if (wants.some((its) => [...its].some((n) => !files[n - 1]))) throw new CoreError("invalid", files.length ? `He sent ${files.length} files. Give them by number, from 1.` : "He sent no files.");
-        const meant = (n: number) => files.flatMap(({ id }, at) => (wants[n].has(at + 1) || !wants.some((its) => its.has(at + 1)) ? [id] : []));
+        // Later he has had his say about who gets what.
+        const first = !store.need("plan", plan.id).pieces.length;
+        const meant = (n: number) => files.flatMap(({ id }, at) => (wants[n].has(at + 1) || (first && !wants.some((its) => its.has(at + 1))) ? [id] : []));
         const pieces = given.map((piece, n): PlanDraftPiece => {
           const wanted = String(piece?.agent ?? "").trim().toLowerCase();
           const agent = wanted ? store.all("agent").find((agent) => !agent.deleted && agent.name.toLowerCase() === wanted) : store.need("agent", REMY_AGENT);

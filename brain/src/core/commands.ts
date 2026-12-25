@@ -238,7 +238,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "plan.rename": return { made: work.plans.rename(command.plan, command.title, command.expect).id };
     case "plan.delete": work.plans.remove(command.plan, command.everything); return {};
     case "file.put": return { next: work.files.put(command) };
-    case "file.delete": work.files.drop(command.file); return {};
+    case "file.delete": work.files.remove(command.file); return {};
     case "pull.merge": return { made: work.merge(command.thread, command.url).id };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */

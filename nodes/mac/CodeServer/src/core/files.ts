@@ -1,6 +1,6 @@
 import { linkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, extname, join } from "node:path";
-import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts";
+import type { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import { FileStore } from "../../../../../runner/src/files.ts";
 import type { FileRef } from "../../../../../runner/src/protocol.ts";
 
@@ -29,7 +29,7 @@ export class SentFiles extends FileStore {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
-      return [{ type: "image", id: ChatAttachmentId.make(name), name: basename(path), mimeType: type, sizeBytes: bytes.length }];
+      return [{ type: "image", id: name as ChatAttachmentId, name: basename(path), mimeType: type, sizeBytes: bytes.length }];
     });
   }
 
@@ -65,11 +65,11 @@ export class Brought {
     this.work = work;
   }
 
-  /** Waits until all of them are here. */
-  async bring({ text, files }: Words): Promise<string> {
+  /** Waits until all of them are here. `late`: the work began already, and one that can't be stored doesn't end it. */
+  async bring({ text, files }: Words, late = true): Promise<string> {
     const { signal } = (this.fetching = new AbortController());
     try {
-      return await this.store.bring({ runId: this.runId, work: this.work, text, files, signal });
+      return await this.store.bring({ runId: this.runId, work: this.work, text, files, late, signal });
     } finally {
       this.fetching = undefined;
     }
@@ -79,7 +79,7 @@ export class Brought {
   async whole(key: string, said: Words): Promise<string | undefined> {
     if (!said.files) return said.text;
     const here = this.there.get(key);
-    if (here === undefined) this.there.set(key, await this.bring(said));
+    if (here === undefined) this.there.set(key, await this.bring(said, key !== this.runId));
     return here;
   }
 

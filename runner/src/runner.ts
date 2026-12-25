@@ -112,7 +112,11 @@ export class Runner {
         };
       },
       receive: (message) => this.receive(message),
-      removed: () => { for (const live of this.live.values()) live.abort.abort(new Stopped("stop")); },
+      removed: (gone) => {
+        for (const live of this.live.values()) live.abort.abort(new Stopped("stop"));
+        // Nothing will ask for them to go later. One that is still open is deleted when the Brain next says so.
+        if (gone) try { this.files.clear(); } catch { /* It says so at every try to connect. */ }
+      },
       active: () => this.live.size > 0 || [...this.runs.values()].some((run) => run.saved.seen < run.seq),
     });
     for (const journal of this.runs.values()) {
@@ -521,21 +525,21 @@ export class Runner {
         journal.update({ from });
       }
       const { session, gave } = this.conversation(journal);
-      const bring = ({ text, files }: Words) => this.files.bring({ runId: spec.runId, work: basename(cwd), text, files, as, signal });
+      const bring = ({ text, files }: Words, late: boolean) => this.files.bring({ runId: spec.runId, work: basename(cwd), text, files, as, late, signal });
       // He is heard in the order he spoke, also when one message waits for its files.
       let last: Promise<string> = Promise.resolve("");
-      const inOrder = (words: Words) => {
-        last = last.then(() => bring(words));
+      const inOrder = (words: Words, late = true) => {
+        last = last.then(() => bring(words, late));
         last.catch(() => {});
         return last;
       };
       const summary = journal.saved.summary ?? (await this.options.engines[spec.engine]!.run({
-        spec: { ...spec, prompt: await inOrder({ text: spec.prompt, files: spec.files }) }, cwd, env, as, signal,
+        spec: { ...spec, prompt: await inOrder({ text: spec.prompt, files: spec.files }, false) }, cwd, env, as, signal,
         session,
         ...(spec.context !== gave && { context: spec.context }),
         again: journal.saved.session !== undefined,
-        said: await Promise.all(live.said.map(inOrder)),
-        pictures: (text) => this.files.pictures(text),
+        said: await Promise.all(live.said.map((words) => inOrder(words))),
+        pictures: (text) => this.files.pictures(text, basename(cwd)),
         saveSession: (session) => journal.update({ session }),
         gaveContext: () => { if (spec.context !== undefined) journal.update({ gave: spec.context }); },
         emit: (kind, data) => this.emit(journal, kind, data),

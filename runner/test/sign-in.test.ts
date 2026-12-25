@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -56,6 +56,8 @@ for (const away of [false, true]) test(`a computer he removed stops its work${aw
   start({ link: { url: brain.url, token: () => `${runner.runner}.${runner.secret}`, removed: async () => (await knows(runner)) === 401 } });
   await brain.command("run.start", spec("a", [{ text: "Working" }, { wait: 60_000 }]));
   await brain.event("a", (event) => event.data.text === "Working");
+  const sent = path(root, "runner", "files", "w1", "fil_1");
+  mkdirSync(sent, { recursive: true });
   if (away) await brain.down();
   brain.remove(runner.runner);
   if (away) await brain.listen();
@@ -64,6 +66,7 @@ for (const away of [false, true]) test(`a computer he removed stops its work${aw
   const log = () => readFileSync(path(root, "runner", "runs", "a", "events.jsonl"), "utf8");
   for (const end = Date.now() + 15_000; Date.now() < end && !log().includes('"stopped"'); ) await sleep(50);
   assert.match(log(), /"state":"stopped"/, state());
+  assert.ok(!existsSync(sent), "what he sent to it goes too");
 });
 
 test("a Brain that takes no hello is left alone for longer each time", async (t) => {

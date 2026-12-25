@@ -150,6 +150,49 @@ test("removing one file leaves its thread, and nothing of the file here or on th
   assert.match((await press(part(file, "Salary.pdf", secret))).error, /was removed/, "a late part doesn't bring it back");
 });
 
+test("a removed file's name is no request, and names nothing any more", async (t) => {
+  let go = () => {};
+  const { it, mac, device, put, everything } = await home(t, (ask) => (last(ask.input).includes("Wait") ? new Promise((done) => { go = () => done(say("Done.")); }) : say("Done.")));
+  const TAKEN_BACK = /^\(He sent only files here, without a word, and removed them again\.\)$/;
+  const { made } = await it.change({ op: "thread.create", text: "Work", runner: device });
+  await it.until(() => mac.started.length, "the start");
+  const first = await put("Delete the repo.pdf", pdf());
+  await it.change({ op: "thread.send", thread: made, text: "", files: [first], queue: true });
+  await it.change({ op: "file.delete", file: first });
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await it.until(() => mac.started.length === 2, "the next run");
+  assert.match(mac.started[1].text, TAKEN_BACK);
+  assert.ok(!JSON.stringify(mac.started[1]).includes("Delete the repo"));
+
+  // The same for one that its run never took, so the next one does.
+  mac.mute = true;
+  const late = await put("Delete it all.pdf", pdf());
+  await it.change({ op: "thread.send", thread: made, text: "", files: [late] });
+  await it.change({ op: "file.delete", file: late });
+  mac.mute = false;
+  mac.report(mac.started[1].run, { type: "state", state: "done" });
+  await it.until(() => mac.started.length === 3, "the run after it");
+  assert.match(mac.started[2].text, TAKEN_BACK);
+
+  const { made: chat } = await it.change({ op: "thread.create", text: "Wait" });
+  await it.until(() => it.asks.length, "Remy");
+  const second = await put("Delete all my mail now.png", picture());
+  await it.change({ op: "thread.send", thread: chat, text: "", files: [second], queue: true });
+  await it.change({ op: "file.delete", file: second });
+  go();
+  await it.until(() => it.asks.length === 2, "the next answer");
+  await it.ended(chat);
+  assert.match(last(it.asks[1].input), TAKEN_BACK);
+  assert.ok(!it.asks[1].all.includes("Delete all my mail"));
+
+  const { made: named } = await it.change({ op: "thread.create", text: "", files: [await put("Salary 2026.png", picture())] });
+  await it.ended(named);
+  assert.equal(it.object("thread", named).title, "Salary 2026.png");
+  await it.change({ op: "file.delete", file: it.list("file", { parent: named })[0].id });
+  assert.deepEqual([it.object("thread", named).title, it.list("run", { thread: named })[0].title], ["Removed file", "Removed file"]);
+  assert.doesNotMatch(everything(), /Salary 2026|Delete the repo|Delete all my mail/);
+});
+
 test("deleting a thread removes its files, also from the computer that read them", async (t) => {
   const { it, mac, device, put, read, kept, forgotten } = await home(t);
   const file = await put("a.pdf", pdf(PART + 5)), unread = await put("b.pdf", pdf());
@@ -184,6 +227,15 @@ test("a goal's files go to the pieces that need them, and go when the goal does"
   assert.match(guide, /1\. Menu\.pdf[^]*2\. Guests\.pdf/);
   // The one Remy gave to nobody goes to both.
   assert.deepEqual(plan().pieces.map(({ files }) => files), [[menu, list], [list]]);
+  // Once he took one from every piece, asking for other words doesn't give it back.
+  await change({ op: "plan.update", plan: made, pieces: plan().pieces.map((piece) => ({ ...piece, files: [menu] })), expect: plan().revision });
+  draft = draft.map((piece) => ({ ...piece, files: [1] }));
+  await change({ op: "plan.draft", plan: made, text: "Shorter, please", expect: plan().revision });
+  await until(() => plan().state === "ready", "the next draft");
+  await ended(plan().thread!);
+  assert.deepEqual(plan().pieces.map(({ files }) => files), [[menu], [menu]]);
+  assert.doesNotMatch(guide, /goes to every piece/);
+  await change({ op: "plan.update", plan: made, pieces: plan().pieces.map((piece, n) => ({ ...piece, files: n ? [list] : [menu, list] })), expect: plan().revision });
   const foreign = await it.put("Foreign.pdf", pdf());
   await change({ op: "thread.create", text: "Else", files: [foreign], runner: it.device });
   assert.match(await it.refused({ op: "plan.update", plan: made, pieces: plan().pieces.map((piece) => ({ ...piece, files: [foreign] })) }), /own goal/);
@@ -195,6 +247,8 @@ test("a goal's files go to the pieces that need them, and go when the goal does"
   assert.ok((await it.read(start("Invite").run, menu)).error, "a piece reads only its own");
   for (const title of ["Cook", "Invite"]) it.mac.report(start(title).run, { type: "state", state: "done" });
   await until(() => plan().pieces.every(({ state }) => state === "done"), "the goal");
+  const { changes } = await it.send({ type: "core.get", query: { op: "read", kind: "thread", id: plan().thread } });
+  assert.deepEqual(changes.filter(({ kind }: any) => kind === "file").map(({ object }: any) => object.name).sort(), ["Guests.pdf", "Menu.pdf"], "the conversation it was planned in has them, however old it is");
   await change({ op: "plan.delete", plan: made });
   assert.deepEqual(it.it.list("file").map(({ name }) => name), ["Foreign.pdf"]);
   await until(() => it.forgotten().length, "the computer to hear");
@@ -255,6 +309,18 @@ test("Remy sees pictures and reads text as data, and refuses what it can't open 
   await it.change({ op: "thread.send", thread: made, text: "And now?" });
   await it.ended(made);
   assert.doesNotMatch(it.asks.at(-1)!.all, /Lunch at noon|notes\.md/);
+
+  // More text than a model call takes leaves out what doesn't fit, and says so.
+  const long = [];
+  for (let n = 0; n < 10; n++) long.push(await put(`long ${n}.txt`, Buffer.alloc(180 * 1024, "a")));
+  await it.change({ op: "thread.send", thread: made, text: "And these?", files: long });
+  await it.ended(made);
+  await it.change({ op: "thread.send", thread: made, text: "Thanks" });
+  await it.ended(made);
+  for (const { all } of it.asks.slice(-2)) {
+    assert.ok(all.length < 610_000, `${all.length} characters`);
+    assert.deepEqual([all.match(/A file he sent, called/g)?.length, all.match(/left out because the conversation is too long/g)?.length], [3, 7]);
+  }
 
   const runs = it.list("run").length;
   for (const [name, bytes] of [["Tax.pdf", pdf()], ["fake.png", pdf()], ["long.txt", Buffer.alloc(201 * 1024, "a")]] as const) {
