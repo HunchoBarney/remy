@@ -27,8 +27,8 @@ export class ModelLine {
   private places = Infinity;
   private perMinute = Infinity;
   private arrived = 0;
-  private running: Turn[] = [];
-  private sent: { minute: number; turns: Turn[] } = { minute: 0, turns: [] };
+  private running: Rank[] = [];
+  private sent: { minute: number; ranks: Rank[] } = { minute: 0, ranks: [] };
   private shutUntil = 0;
   private waiting: { turn: Turn; go: () => void; drop: (reason: unknown) => void }[] = [];
   private timer?: ReturnType<typeof setTimeout>;
@@ -76,17 +76,17 @@ export class ModelLine {
     this.serve();
   }
 
-  private start(turn: Turn): Leave {
+  private start({ rank }: Turn): Leave {
     const { sent } = this;
-    this.running.push(turn);
-    sent.turns.push(turn);
+    this.running.push(rank);
+    sent.ranks.push(rank);
     let left = false;
     return (refused) => {
       if (left) return;
       left = true;
-      this.running.splice(this.running.indexOf(turn), 1);
+      this.running.splice(this.running.indexOf(rank), 1);
       if (refused !== undefined) {
-        sent.turns.splice(sent.turns.indexOf(turn), 1);
+        sent.ranks.splice(sent.ranks.indexOf(rank), 1);
         this.shutUntil = Math.max(this.shutUntil, Date.now() + refused);
       }
       this.serve();
@@ -95,21 +95,20 @@ export class ModelLine {
 
   /** What he doesn't wait on always leaves him a place, and calls to use it with: he may press something at any moment. */
   private hasRoom(rank: Rank, now: number): boolean {
-    const { running, places, perMinute, sent: { turns } } = this;
-    if (now < this.shutUntil || running.length >= places || turns.length >= perMinute) return false;
+    const { running, places, perMinute, sent: { ranks } } = this;
+    if (now < this.shutUntil || running.length >= places || ranks.length >= perMinute) return false;
     if (rank === RANK.first) return true;
-    // Asked now, not when it was sent: he may have opened a conversation, or left it, since.
-    const others = (list: Turn[]) => list.filter((other) => other.rank !== RANK.first).length;
+    const others = (list: Rank[]) => list.filter((other) => other !== RANK.first).length;
     const without = (share: number) => Math.max(1, Math.floor(perMinute * (1 - share)));
-    if (others(running) >= Math.max(1, places - 1) || turns.length >= without(HIS_LAST)) return false;
-    return now % MINUTE_MS >= SHARE_ENDS_MS || others(turns) < without(HIS_SHARE);
+    if (others(running) >= Math.max(1, places - 1) || ranks.length >= without(HIS_LAST)) return false;
+    return now % MINUTE_MS >= SHARE_ENDS_MS || others(ranks) < without(HIS_SHARE);
   }
 
   /** Sends whoever fits, and looks again when the next limit eases. */
   private serve(): void {
     clearTimeout(this.timer);
     const now = Date.now(), minute = Math.floor(now / MINUTE_MS);
-    if (this.sent.minute !== minute) this.sent = { minute, turns: [] };
+    if (this.sent.minute !== minute) this.sent = { minute, ranks: [] };
     const rank = ({ turn }: { turn: Turn }) => (turn.rank === RANK.later && now - turn.since >= LONG_MS ? RANK.asked : turn.rank);
     this.waiting.sort((a, b) => rank(a) - rank(b) || a.turn.at - b.turn.at);
     while (this.waiting.length && this.hasRoom(this.waiting[0].turn.rank, now)) this.waiting.shift()!.go();

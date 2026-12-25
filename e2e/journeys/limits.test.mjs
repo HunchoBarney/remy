@@ -74,6 +74,8 @@ test("four calls cut off by a crash give their places back about a minute later,
   }
   const calls = async (count, ms) => { for (const end = Date.now() + ms; sent.length < count; await wait(50)) assert.ok(Date.now() < end, `only ${sent.length} of ${count} calls were made in ${ms} ms`) }
   await me.go("Chat")
+  // Work leaves him one of the four places. Only a question in a conversation he has open takes it.
+  await me.ask("Hello", { wait: 90_000 })
   const asked = me.ask("Errand chat", { wait: 240_000 })
   asked.catch(() => {})
   for (const name of ["red", "green", "blue"]) await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", title: `The ${name} one`, text: `Errand ${name}` } })

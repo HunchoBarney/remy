@@ -47,17 +47,20 @@ test("no more calls run at once than fit, and work always leaves a place free fo
   assert.equal(calls.at(-1), "task 4");
 });
 
-test("a call counts as what it is now, not as what it was when it was sent", async (t) => {
+test("opening work that is under way doesn't give the place kept for him to other work", async (t) => {
   const { it, ask, calls, settle } = line(t, { places: 4, perMinute: 20 });
   let open = false;
   void it.enter(it.turn(() => (open ? RANK.first : RANK.asked)));
-  for (const name of many(20, "task ")) void ask(name, RANK.asked);
+  for (const name of many(5, "task ")) void ask(name, RANK.asked);
   await settle();
-  assert.equal(calls.length, 2);
-  open = true;
-  it.look();
+  for (const now of [true, false]) {
+    open = now;
+    it.look();
+    await settle();
+  }
+  void ask("Chat", RANK.first);
   await settle();
-  assert.equal(calls.length, 3, "his own question, once he has it open, no longer takes a place from the other work");
+  assert.equal(calls.at(-1), "Chat");
 });
 
 test("work leaves him a quarter of a minute's calls, and all but the last tenth at the end of it", async (t) => {
