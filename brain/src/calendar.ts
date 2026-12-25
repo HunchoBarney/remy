@@ -2,6 +2,7 @@ import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, un
 import type { ScanRead } from "./bulk.ts";
 import { type Check, readPage } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
+import { CalendarPrep } from "./calendar-prep.ts";
 import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
@@ -177,10 +178,6 @@ const SEARCH_RESULTS = 30;
 const MAX_ATTENDEES = 50;
 /** How long accepting an invite may take before its answer goes, then for each call. Together they fit in the time Home waits (ACCEPT_WAIT_MS). */
 export const ACCEPT_MS = { before: 15_000, read: 10_000, write: 20_000, reread: 10_000 };
-/** Today's next meetings with guests that get a prep thread: one Gmail search each, kept for the day. */
-const PREP_EVENTS = 3;
-/** A failed prep search is tried again after this long, not on every read. */
-const PREP_RETRY_MS = 60 * 60 * 1000;
 const GOOGLE_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
 const OUTLOOK_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", organizer: "yes", declined: "no", tentativelyAccepted: "maybe", notResponded: "pending", none: "pending" };
 
@@ -266,8 +263,6 @@ export const proof = (url: unknown, label = "Open event"): Pick<ActivityItem, "v
 export function optional<T extends Record<string, unknown>>(fields: T): Partial<T> {
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== null && value !== "")) as Partial<T>;
 }
-
-const guestAddresses = (event: CalEvent) => (event.attendees ?? []).filter((attendee) => !attendee.you && attendee.email).map((attendee) => attendee.email!.replace(/[^\w.+@-]/g, "")).filter(Boolean);
 
 /** The native id after "<app>:". */
 export const native = (id: string) => id.slice(id.indexOf(":") + 1);
@@ -623,14 +618,15 @@ export class Calendar {
   private readonly answering = new Set<string>();
 
   private readonly undos: Undos;
+  private readonly prep: CalendarPrep;
 
   constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string) {
     this.cache = new PlanCache(sql, now, scope);
     this.undos = new Undos(sql, now);
+    this.prep = new CalendarPrep(sql, now, this.cache);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
       all_day INTEGER NOT NULL, place TEXT, link TEXT, notes TEXT, by_remy INTEGER NOT NULL)`);
     sql.exec("CREATE TABLE IF NOT EXISTS calendar_shown (id TEXT PRIMARY KEY, shown INTEGER NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS calendar_prep (event TEXT NOT NULL, day TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (event, day))");
   }
 
   /** Remy's own calendar and every calendar of `apps` (the connected ones), each with whether the window shows it. `strict` fails when an app can't be read instead of leaving it out. */
@@ -720,9 +716,14 @@ export class Calendar {
     const own = calendars.find((calendar) => calendar.id === REMY)?.shown ? this.own(from, end) : [];
     const all = [...own, ...results.flatMap(({ events }) => events)].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
     console.log(JSON.stringify({ event: "calendar_read", calendars: calendars.length, events: all.length, apps: [...new Set(read.map((calendar) => calendar.source))] }));
-    const { prep, missing } = run && apps.includes("gmail") ? this.keptPrep(all, timeZone) : { prep: new Map<string, Related[]>(), missing: [] };
+    const today = localDay(this.now(), timeZone);
+    const { prep, missing } = run && apps.includes("gmail") ? this.prep.kept(all.filter((event) => localDay(event.start, timeZone) === today), today) : { prep: new Map<string, Related[]>(), missing: [] };
     if (missing.length) {
-      const found = this.findPrep(missing, run!, timeZone);
+      const found = this.prep.find(missing, today, async (query) => {
+        const message = list((await run!("GMAIL_FETCH_EMAILS", { query, max_results: 1, include_payload: false, verbose: false }) as any)?.messages)[0];
+        const at = time(message?.messageTimestamp, 0);
+        return message?.threadId ? [{ kind: "thread", app: "gmail", title: text(message.subject, 200) ?? "(no subject)", ...(at ? { at } : {}), url: `https://mail.google.com/mail/u/0/#all/${message.threadId}` }] : [];
+      });
       if (later) later(found);
       else for (const [id, rows] of await found) prep.set(id, rows);
     }
@@ -764,45 +765,6 @@ export class Calendar {
     if (!google.writable || !id.startsWith(googleEventId(googleScope(google), ""))) return;
     const primary = (await this.calendars(["googlecalendar"], google.run, true, google)).find((calendar) => calendar.default);
     if (primary) await this.readEvents(primary, google.run, from, to, timeZone, google);
-  }
-
-  /** For today's next PREP_EVENTS meetings with guests, the last Gmail thread with any of them that is kept for the day, and the meetings still to search for. */
-  private keptPrep(events: CalEvent[], timeZone: string): { prep: Map<string, Related[]>; missing: CalEvent[] } {
-    const now = this.now();
-    const today = localDay(now, timeZone);
-    const chosen = events.filter((event) => !event.all_day && event.end > now && localDay(event.start, timeZone) === today && guestAddresses(event).length).slice(0, PREP_EVENTS);
-    this.sql.exec("DELETE FROM calendar_prep WHERE day != ?", today);
-    const prep = new Map<string, Related[]>();
-    const missing = chosen.filter((event) => {
-      const kept = this.sql.exec("SELECT value FROM calendar_prep WHERE event = ? AND day = ?", event.id, today).toArray()[0];
-      const value = kept ? JSON.parse(String(kept.value)) : undefined;
-      if (Array.isArray(value)) prep.set(event.id, value);
-      return !Array.isArray(value) && !(value && now - Number(value.failed) < PREP_RETRY_MS);
-    });
-    return { prep, missing };
-  }
-
-  /** One Gmail search for each of these meetings, kept for the day. */
-  private async findPrep(events: CalEvent[], run: Execute, timeZone: string): Promise<Map<string, Related[]>> {
-    const current = this.cache.guard();
-    const now = this.now(), today = localDay(now, timeZone);
-    return new Map(await Promise.all(events.map(async (event): Promise<[string, Related[]]> => {
-      try {
-        const query = guestAddresses(event).slice(0, 10).map((email) => `from:${email} OR to:${email}`).join(" OR ");
-        const message = list((await run("GMAIL_FETCH_EMAILS", { query, max_results: 1, include_payload: false, verbose: false }) as any)?.messages)[0];
-        current();
-        const at = time(message?.messageTimestamp, 0);
-        const found: Related[] = message?.threadId ? [{ kind: "thread", app: "gmail", title: text(message.subject, 200) ?? "(no subject)", ...(at ? { at } : {}),
-          url: `https://mail.google.com/mail/u/0/#all/${message.threadId}` }] : [];
-        this.sql.exec("INSERT OR REPLACE INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", event.id, today, JSON.stringify(found));
-        return [event.id, found];
-      } catch (error) {
-        current();
-        this.sql.exec("INSERT OR REPLACE INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", event.id, today, JSON.stringify({ failed: now }));
-        console.error(JSON.stringify({ event: "calendar_prep_failed", error: error instanceof Error ? error.name : "error" }));
-        return [event.id, []];
-      }
-    })));
   }
 
   /**

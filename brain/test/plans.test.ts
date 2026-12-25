@@ -327,16 +327,19 @@ test("today's events don't wait for a slow search for past email, which follows 
       end: { dateTime: new Date(NOW + HOUR).toISOString() }, attendees: [{ email: "guest@example.test" }] }] },
     GMAIL_FETCH_EMAILS: { messages: [{ threadId: "prep", subject: "Review notes" }] },
   }, []);
-  let release = () => {};
+  let release = () => {}, searches = 0;
   const searched = new Promise<void>((done) => { release = done; });
-  const run: typeof fake.run = async (tool, args) => { if (tool === "GMAIL_FETCH_EMAILS") await searched; return fake.run(tool, args); };
+  const run: typeof fake.run = async (tool, args) => { if (tool === "GMAIL_FETCH_EMAILS") { searches++; await searched; } return fake.run(tool, args); };
   let searching: Promise<Map<string, { title: string }[]>> | undefined;
   const read = () => calendar.get(["googlecalendar", "gmail"], run, NOW, NOW + DAY, PACIFIC, true, undefined, undefined, true, false, (prep) => { searching = prep; });
   const { events: [event] } = await read();
   assert.equal(event.title !== undefined && event.prep, undefined);
   assert.ok(searching);
+  const first = searching;
+  await read();
   release();
-  assert.equal((await searching).get(event.id)?.[0].title, "Review notes");
+  for (const found of [first, searching]) assert.equal((await found).get(event.id)?.[0].title, "Review notes");
+  assert.equal(searches, 1);
   searching = undefined;
   assert.equal((await read()).events[0].prep?.[0].title, "Review notes");
   assert.equal(searching, undefined);

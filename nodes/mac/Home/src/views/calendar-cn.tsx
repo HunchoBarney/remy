@@ -150,6 +150,12 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     return () => { stop() }
   }, [client])
   const byId = useMemo(() => new Map(events.map((e) => [calendarEventKey(e), e])), [events])
+  const saved = state.calendarGrid?.saved
+  /** Its row from the saved Home lacks its notes, guests and repeats, so nothing can be changed by it until the real one comes. */
+  const refreshing = useCallback((id: string) => {
+    const calendar = byId.get(id)?.calendar
+    return calendar !== undefined && saved?.includes(calendar.startsWith("mac:") ? "mac" : "brain") === true
+  }, [byId, saved])
   const infos: CalendarInfo[] = useMemo(() => calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account })), [calendars])
   const mapped: DetailedCalendarEvent[] = useMemo(() => {
     const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
@@ -185,6 +191,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   const requestDelete = (id: string) => {
     const event = byId.get(id)
     if (!event) return
+    if (refreshing(id)) return client.sayHeld()
     // A question is asked where he pressed; a plain event of his own just goes, with Undo
     if (isShared(event) || offline({ calendarId: event.calendar })) return setOpen({ event, deleting: true })
     void client.deletes.remove(event, inWindow(event.calendar), takenBack(`Deleting “${event.title}”`))
@@ -230,7 +237,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           setOpen({ event: was })
         }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete, offline, guests, invite: signedIn, edit, more, words: client.words }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline, refreshing, guests, invite: signedIn, edit, more, words: client.words }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />

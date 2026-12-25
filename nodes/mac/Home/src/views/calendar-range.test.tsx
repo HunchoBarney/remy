@@ -120,6 +120,15 @@ it("drops an event Home no longer has from the days borrowed from it, before the
   expect(client.state.calendarGrid).toMatchObject({ loading: true, unseen: true })
 })
 
+it("stops saying a week is loading once its read fails, until he tries again", () => {
+  const { client, push, go, asked } = home()
+  go(THIS)
+  push({ type: "error", id: asked()[0].id, error: "Timed out" })
+  expect(client.state.calendarGrid).toMatchObject({ loading: false, unseen: true })
+  act(() => client.browseCalendar(...THIS, true))
+  expect(client.state.calendarGrid).toMatchObject({ loading: true, unseen: true })
+})
+
 it("shows a week he has seen at once when he comes back to it, and draws nothing again when it hasn't changed", () => {
   const { client, go, answer, pass, titles } = home()
   go(NEXT)

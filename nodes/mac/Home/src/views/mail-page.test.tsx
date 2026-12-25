@@ -94,6 +94,31 @@ test("the inbox Home last had shows while Mail reads it, can't be changed, and a
   expect(list()).toBeNull()
 }, 20_000)
 
+test("a press on a row from the inbox Home last had waits for that row's own mailbox when another answers first", async () => {
+  let held = true
+  const late: { account: string; say: () => void }[] = [], rows: { account: string; id: string; messages: string[] }[] = []
+  const { client } = await open(undefined, "busy", (message, say) => {
+    if (message.type !== "mail.page" || !held) return say()
+    rows.push(...message.page?.rows ?? [])
+    late.push({ account: message.page!.account, say })
+  })
+  await see(() => expect(new Set(rows.map((row) => row.account)).size).toBe(2))
+  const { account, id, messages } = rows.at(-1)!
+  await act(async () => {
+    client.state = { ...client.state, mail: [{ id: `gmail:${account}:${messages.at(-1)}`, app: "gmail", title: "Kept from Home", at: Date.now() - 60_000, from: { name: "Ana Ruiz" }, connection_key: account }] }
+    client.mail.desk!.open({ label: "INBOX" })
+  })
+  const list = () => document.querySelector('[aria-label="Reading your inbox"]')
+  await see(() => expect(list()?.textContent).toContain("Kept from Home"))
+  await act(async () => list()!.querySelector("button")!.click())
+  held = false
+  await act(async () => { late.filter((page) => page.account !== account).forEach(({ say }) => say()) })
+  expect(list()).toBeNull()
+  expect(client.mail.desk!.snapshot().open).toBeUndefined()
+  await act(async () => { late.filter((page) => page.account === account).forEach(({ say }) => say()) })
+  await see(() => expect(client.mail.desk!.snapshot().open).toMatchObject({ account, id }))
+}, 20_000)
+
 test("a sorted folder with nothing in its first pages still lets him go further back", async () => {
   const { client, of } = await open((message) => message.type === "mail.page" && message.page ? { ...message, page: { ...message.page, rows: [], next: "older" } } : message)
   await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())

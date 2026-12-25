@@ -313,7 +313,7 @@ export function EventContextMenu({
 
       {!edit && <Separator />}
 
-      {edit && <MenuItem disabled={home?.offline(event)} onSelect={() => { onClose(); edit(); }}>
+      {edit && <MenuItem disabled={home?.offline(event) || home?.refreshing?.(event.id)} onSelect={() => { onClose(); edit(); }}>
         <Pencil className="size-3.5" />
         Edit
       </MenuItem>}

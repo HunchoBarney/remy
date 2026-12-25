@@ -273,14 +273,17 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
   const today = new Date(now).toDateString()
   const { mail } = useRemyState()
   const last = useMemo(() => (mail ?? []).filter((row) => row.app === "gmail" && (!list.account || row.connection_key === list.account)).sort((a, b) => b.at - a.at), [mail, list.account])
-  const reading = list.loading && !list.rows.length && list.view.label === "INBOX" && !list.view.query && !list.sorted && last.length > 0
+  const inbox = list.view.label === "INBOX" && !list.view.query && !list.sorted
+  const reading = inbox && list.loading && !list.rows.length && last.length > 0
   const [asked, setAsked] = useState<HomeMailRow>()
   useEffect(() => {
     if (!asked || reading) return
+    const row = inbox ? conversationOf(desk, asked) : undefined
+    // Each mailbox answers for itself, so the one it is in may still be on its way
+    if (!row && inbox && list.waiting.some((account) => !asked.connection_key || account === asked.connection_key)) return
     setAsked(undefined)
-    const row = conversationOf(desk, asked)
     if (row && !desk.snapshot().open) desk.go(row)
-  }, [asked, reading, desk])
+  }, [asked, reading, inbox, list.waiting, desk])
   const { lines, height } = useMemo(() => linesOf(list.rows, clock(), !list.view.query), [list.rows, list.view.query, today])
   const id = desk.listId
   const [view, setView] = useState({ top: desk.scroll.get(id) ?? 0, height: 900 })

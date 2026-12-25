@@ -116,7 +116,7 @@ export interface RemyState {
   paused: boolean
   calendar: { from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; loading: boolean; checkedAt?: number; incomplete?: string[]; conflicting?: boolean } | null
   /** `unseen` when it couldn't be read and not all of these days were read before. */
-  calendarGrid: (NonNullable<RemyState["calendar"]> & { unseen?: boolean }) | null
+  calendarGrid: (NonNullable<RemyState["calendar"]> & { unseen?: boolean; /** Halves still drawn from the saved Home, whose rows lack notes and guests: they can only be looked at. */ saved?: Part[] }) | null
   /** The year open in Calendar. Events from the brain's calendars have only their times. */
   calendarYear: { from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; loading: boolean; unseen: boolean } | null
   mutes: { app: string; id: string; name: string }[]
@@ -508,8 +508,13 @@ export class RemyClient {
         default: return false
       }
     })()
-    if (held) toast(this.state.connection === "offline" ? "This is from before Remy lost its connection. Try again once it's back." : "Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
+    if (held) this.sayHeld()
     return held
+  }
+
+  /** Why nothing happened when he pressed something from the saved Home. */
+  sayHeld() {
+    toast(this.state.connection === "offline" ? "This is from before Remy lost its connection. Try again once it's back." : "Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
   }
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
@@ -1387,6 +1392,7 @@ export class RemyClient {
   }
 
   private fail(target: string, error: string) {
+    if (target === "load-grid") this.grid.stopped()
     const s = this.state
     if (target === "mail-search") return this.set({ mailSearch: s.mailSearch && { query: s.mailSearch.query, rows: [], failed: true } })
     if (target === "event-search") {
@@ -1605,7 +1611,7 @@ export class RemyClient {
     this.cancelReads("load-calendar")
     const id = "calendar-load-" + nextId()
     this.todayRead = new TodayRead(id, !!quiet, this.todayRead?.gap)
-    this.send({ type: "calendar.get", id, from, to, check_today: true, ...(quiet === true && grid ? { also: { from: grid.from, to: grid.to } } : {}), ...(retry ? { retry: true as const } : {}) }, "load-calendar")
+    this.send({ type: "calendar.get", id, from, to, check_today: true, prep: "later", ...(quiet === true && grid ? { also: { from: grid.from, to: grid.to } } : {}), ...(retry ? { retry: true as const } : {}) }, "load-calendar")
   }
 
   browseCalendar(from: number, to: number, refresh = false, uncached = false) {

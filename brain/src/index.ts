@@ -335,7 +335,7 @@ type Inbound =
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
-  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; also?: { from: number; to: number }; open?: true; year?: true; retry?: true }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; also?: { from: number; to: number }; open?: true; prep?: "later"; year?: true; retry?: true }
   | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string; seen?: string[] }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "did.get"; id: string; before?: number; agent?: string }
@@ -6069,10 +6069,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         // The list was often read for today a moment before the days open in Calendar are read again
         const check = both ? "just_read" : checkToday && message.open === true ? "days" : checkToday;
         let searching: Promise<Map<string, Related[]>> | undefined;
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true, (prep) => {
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true, message.prep === "later" ? (prep) => {
           prep.catch(() => {});
           searching = prep;
-        });
+        } : undefined);
         if (!checkToday) await this.ctx.storage.put("calendarRange", { from, to });
         current();
         if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));

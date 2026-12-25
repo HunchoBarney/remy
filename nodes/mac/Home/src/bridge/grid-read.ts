@@ -68,7 +68,7 @@ export class GridRead {
   constructor(private home: GridHome) {}
 
   open(from: number, to: number, refresh = false, uncached = false) {
-    const { calendarGrid: grid, calendar, connection } = this.home.state()
+    const { calendarGrid: grid, calendar, connection, stale, macFresh } = this.home.state()
     const again = grid?.from === from && grid.to === to
     if (again && !refresh) return
     this.stop()
@@ -77,7 +77,8 @@ export class GridRead {
       this.parts = {}
       this.borrowed.clear()
     }
-    let shown = { calendars: grid?.calendars ?? calendar?.calendars ?? [], events: again ? grid.events : [], unseen: again ? grid.unseen : true }
+    let shown: Pick<NonNullable<RemyState["calendarGrid"]>, "calendars" | "events" | "unseen" | "saved"> =
+      { calendars: grid?.calendars ?? calendar?.calendars ?? [], events: again ? grid.events : [], unseen: again ? grid.unseen : true, saved: again ? grid.saved : undefined }
     const { events } = this.seen, online = connection === "online"
     // Days read before a change may show an event where it no longer is, so only offline do they show
     const spans = this.seen.spans.filter(span => !online || span.changes === this.changes)
@@ -86,17 +87,19 @@ export class GridRead {
       const calendars = this.seen.calendars.length ? this.seen.calendars : shown.calendars
       const within = (e: CalEvent) => e.start < to && e.end > from
       const here = online && reached < to ? [] : events.filter(within)
+      let saved: Part[] | undefined
       // Until any days are read here, the ones Home already shows
       if (reached < to && (!online || !this.seen.spans.length)) {
         const key = (e: CalEvent) => e.calendar + "\n" + e.id, known = new Set(here.map(key))
         here.push(...(calendar?.events ?? []).filter(e => within(e) && !known.has(key(e))))
         this.borrowed = new Set<Part>(["mac", "brain"])
+        if (stale.calendar !== undefined) saved = macFresh.calendar ? ["brain"] : ["mac", "brain"]
       }
       const onMac = (id: string) => id.startsWith("mac:")
       // The Mac still answers for its own calendars, which replaces its part
       this.parts = { mac: { calendars: calendars.filter(c => onMac(c.id)), events: here.filter(e => onMac(e.calendar)) },
         brain: { calendars: calendars.filter(c => !onMac(c.id)), events: here.filter(e => !onMac(e.calendar)) } }
-      shown = { calendars: calendars.length ? calendars : shown.calendars, events: here, unseen: reached < to }
+      shown = { calendars: calendars.length ? calendars : shown.calendars, events: here, unseen: reached < to, saved }
     }
     this.home.set({ calendarGrid: { from, to, ...shown, loading: true } })
     this.ask(from, to, uncached)
@@ -125,7 +128,7 @@ export class GridRead {
     this.arrived.clear()
     this.asksApp = app
     this.changesAsked = this.changes
-    this.home.send({ type: "calendar.get", from, to, ...(app && { check_today: true as const, open: true as const }) })
+    this.home.send({ type: "calendar.get", from, to, prep: "later", ...(app && { check_today: true as const, open: true as const }) })
   }
 
   /** Reads the open days again if they are old and he is looking. What shows stays until the answer comes, and for good if it fails. */
@@ -162,7 +165,7 @@ export class GridRead {
     const loading = !whole && connection !== "offline"
     if (!loading) this.home.answered(id)
     const read = whole && connection === "online"
-    const now = this.show({ loading: grid.loading && loading, ...(read && { unseen: false }) })!
+    const now = this.show({ loading: grid.loading && loading, saved: grid.saved?.filter(half => half !== part), ...(read && { unseen: false }) })!
     if (read) {
       // A moved event keeps its id, so its old time goes even from days not read now
       const moved = new Set(now.events.map(e => e.calendar + "\n" + e.id)), { from } = grid, to = Math.min(grid.to, from + MOST_DAYS)
@@ -176,14 +179,18 @@ export class GridRead {
     this.compare(message, now, read)
   }
 
-  /** Home's days came. Those borrowed from it go with its old ones, so nothing he can change here is older than what Home shows. */
-  lend(part: Part, { from, to, calendars, events }: Days & { from: number; to: number }) {
+  /** Home's days came, so they replace those borrowed from it, and nothing he can change here is older than what Home shows. */
+  lend(part: Part, { calendars, events }: Days) {
     const grid = this.home.state().calendarGrid
     if (!grid || !this.borrowed.has(part)) return
-    const key = (e: CalEvent) => e.calendar + "\n" + e.id, now = new Set(events.map(key))
-    const rest = this.parts[part]?.events.filter(e => (e.end <= from || e.start >= to) && !now.has(key(e))) ?? []
-    this.parts[part] = { calendars, events: [...rest, ...events.filter(e => e.start < grid.to && e.end > grid.from)] }
-    this.show({})
+    this.parts[part] = { calendars, events: events.filter(e => e.start < grid.to && e.end > grid.from) }
+    this.show({ saved: grid.saved?.filter(half => half !== part) })
+  }
+
+  /** The read failed. What shows stays. */
+  stopped() {
+    const grid = this.home.state().calendarGrid
+    if (grid?.loading) this.home.set({ calendarGrid: { ...grid, loading: false } })
   }
 
   /** Shows the halves here. Days that came back the same stay the same objects, so nothing on screen is drawn again. */

@@ -216,6 +216,16 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(open().client.state.calendar).toBeNull()
   })
 
+  it("doesn't pass off days saved before today was among them as today's", () => {
+    const first = open()
+    first.push({ type: "connection", state: "online" })
+    first.push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: [{ id: "trip", calendar: "c", title: "Trip", start: today(), end: today() + 9 * 86_400_000, all_day: true }] })
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    vi.setSystemTime(today() + 3 * 86_400_000 + 8 * 3_600_000)
+    expect(open().client.state.calendar).toBeNull()
+  })
+
   it("adds past email to the meetings on screen when it follows them, but none once Gmail was removed", () => {
     const { client, push } = open()
     push({ type: "connection", state: "online" })

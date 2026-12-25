@@ -72,9 +72,9 @@ export function readSnapshot(now: number, today: number, key: string | null): (S
       const value = saved[part]
       if (!value || typeof value.at !== "number" || now - value.at > SNAPSHOT_MAX_AGE_MS || value.at > now + 60_000) continue
       if (part === "calendar" && saved.calendar!.from !== today) {
-        const { from, parts: halves } = saved.calendar!
+        const { from, to, parts: halves } = saved.calendar!
         // With nothing left from today on, it can't say whether today is free
-        if (from < today && [halves.mac, halves.brain].some((half) => half?.events.some((event) => event.end > today))) earlier = saved.calendar
+        if (from < today && to > today && [halves.mac, halves.brain].some((half) => half?.events.some((event) => event.end > today))) earlier = saved.calendar
         continue
       }
       Object.assign(kept, { [part]: value })

@@ -100,6 +100,10 @@ it("doesn't say Recent is empty while his apps are still being read", () => {
   expect(container.textContent).not.toContain("No contacts yet")
   push({ type: "feed", items: [], contacts: [], reading: [] })
   expect(container.textContent).toContain("No contacts yet")
+  push({ type: "feed", items: [], contacts: [], reading: ["gmail"] })
+  expect(container.textContent).not.toContain("No contacts yet")
+  act(() => { client.set({ errors: { ...client.state.errors, "load-feed": "Timed out" } }) })
+  expect(container.textContent).toContain("No contacts yet")
 })
 
 it("ignores old replies after a timeout, retry and account change", () => {
