@@ -1,5 +1,5 @@
 import { useRef, useState } from "react"
-import { CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen, UserRoundPlus } from "lucide-react"
+import { CircleDot, Folder, MessageCircle, NotebookText, SquarePen, UserRoundPlus } from "lucide-react"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { ContactSearch } from "@/components/contact-search"
 import { EventSearch } from "@/components/event-search"
@@ -14,7 +14,7 @@ import { useRun, useWork } from "@/work/store"
 import { agentOf, Face, IssueGlyph } from "./bits"
 import { areas, arrange, layoutChoice, projectChoice, settingsArea } from "./nav"
 import { newContact } from "./contact-edit"
-import { issuePlace, threadPlace, type Route } from "./route"
+import { issuePlace, newChat, threadPlace, type Route } from "./route"
 
 /** Words that ask something. Those that also start a name or a title need a third word to count. */
 const question = (text: string) => /\?$|^(who|what|when|where|why|how|which)\b\S*\s+\S|^(is|are|was|were|am|do|does|did|can|could|will|would|should|have|has)\s+\S+\s+\S/i.test(text)
@@ -22,7 +22,7 @@ const question = (text: string) => /\?$|^(who|what|when|where|why|how|which)\b\S
 const matches = (value: string, search: string, found?: string[]) => (found?.length || (" " + value).toLowerCase().includes(" " + search.trim().toLowerCase()) ? 1 : 0)
 
 /** One search over everything, and every command. */
-export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox, land }: { open: boolean; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; feedback: () => void; inbox?: () => void; land: () => void }) {
+export function Palette({ open, onOpenChange, route, stop, dock, feedback, land }: { open: boolean; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; feedback: () => void; land: () => void }) {
   const work = useWork()
   const run = useRun()
   const client = useClient()
@@ -66,9 +66,9 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
         <CommandList className="max-h-[min(440px,60vh)] scroll-pb-11">
           <CommandEmpty>No matches</CommandEmpty>
           {question(q) && asks}
-          <CommandGroup heading="Go to">{[...areas, settingsArea].map(({ area, label, icon: Icon }) => { const at = shown.findIndex((s) => s.area === area); return <CommandItem key={area} value={"go " + label} onSelect={() => then(() => route.go(route.last(area)))}><Icon /> {label}{at >= 0 && <CommandShortcut>⌘{at + 1}</CommandShortcut>}</CommandItem> })}{inbox && <CommandItem value="go Inbox" onSelect={() => then(inbox)}><Inbox /> Inbox</CommandItem>}</CommandGroup>
+          <CommandGroup heading="Go to">{[...areas, settingsArea].map(({ area, label, icon: Icon }) => { const at = shown.findIndex((s) => s.area === area); return <CommandItem key={area} value={"go " + label} onSelect={() => then(() => route.go(route.last(area)))}><Icon /> {label}{at >= 0 && <CommandShortcut>⌘{at + 1}</CommandShortcut>}</CommandItem> })}</CommandGroup>
           <CommandGroup heading="Do">
-            <CommandItem value="New chat task" onSelect={() => then(() => route.go({ area: "home", page: "new" }))}><SquarePen /> New chat{!inPeople && <CommandShortcut>⌘N</CommandShortcut>}</CommandItem>
+            <CommandItem value="New chat task" onSelect={() => then(() => route.go(newChat))}><SquarePen /> New chat{["home", "settings"].includes(route.read().area) && <CommandShortcut>⌘N</CommandShortcut>}</CommandItem>
             {work.contacts && <CommandItem value="New contact add person" onSelect={() => then(() => route.go(newContact))}><UserRoundPlus /> New contact{inPeople && <CommandShortcut>⌘N</CommandShortcut>}</CommandItem>}
             <CommandItem value="Issues list" onSelect={() => then(() => route.go({ area: "code", page: "issues" }))}><CircleDot /> Issues</CommandItem>
             <CommandItem value="Ask Remy about this" onSelect={() => then(dock)}><MessageCircle /> Ask Remy about this<CommandShortcut>⌘J</CommandShortcut></CommandItem>

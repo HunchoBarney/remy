@@ -158,6 +158,7 @@ export function EventDetailPopover({
   const { editEvent } = useCalendarSeriesScope();
   const eventActions = useCalendarEventActions();
   const home = React.useContext(HomeEventDetails);
+  const copies = home?.refreshing?.(event.id) ? null : eventActions;
   const panelRef = React.useRef<HTMLDivElement>(null);
   /** Just created, as a draft or by `addEventFromRange`: its title should be focused */
   const isNew = pendingEventId === event.id;
@@ -394,11 +395,11 @@ export function EventDetailPopover({
             eventActions ? () => eventActions.cutEvent(event.id) : undefined
           }
           onCopy={
-            eventActions ? () => eventActions.copyEvent(event.id) : undefined
+            copies ? () => copies.copyEvent(event.id) : undefined
           }
           onDuplicate={
-            eventActions
-              ? () => eventActions.duplicateEvent(event.id)
+            copies
+              ? () => copies.duplicateEvent(event.id)
               : undefined
           }
           onDelete={

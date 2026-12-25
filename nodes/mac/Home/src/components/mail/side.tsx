@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
-import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Inbox, Mails, Megaphone, PanelLeft, PenLine, Plus, Receipt, RefreshCw, Send, ShieldAlert, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
+import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Inbox, Mails, Megaphone, PanelLeft, Plus, Receipt, RefreshCw, Send, ShieldAlert, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
+import { NewButton } from "@/components/new-button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { Sorted } from "@/bridge/mail"
 import type { MailAccount, MailChange, MailLabel, MailRow } from "@/lib/mail"
@@ -126,7 +127,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
   return (
     <nav aria-label="Mail" className="flex h-full min-h-0 flex-col overflow-y-auto px-2 pt-1 pb-4 scrollbar-none">
       <div className="mb-3 flex shrink-0 items-center gap-1">
-        <Button className="min-w-0 flex-1 rounded-full" onClick={() => desk.write()}><PenLine />Compose</Button>
+        <NewButton label="Compose" className="w-auto min-w-0 flex-1 shrink" onClick={() => desk.write()} />
         {!kept && <Tooltip>
           <TooltipTrigger asChild><Button data-mail-folders size="icon" variant="ghost" aria-label="Hide folders" aria-expanded className="rounded-full text-muted-foreground" onClick={() => showMailFolders(false)}><PanelLeft /></Button></TooltipTrigger>
           <TooltipContent side="bottom" sideOffset={4}>Hide folders</TooltipContent>

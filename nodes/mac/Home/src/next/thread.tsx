@@ -48,7 +48,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
             </span>
           </span>
           {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
-          {live(t.state) && t.started_at && <Since from={t.started_at} />}
+          {live(t.state) && t.started_at && <Since from={t.started_at} step={t.step} />}
           <ChevronRight className="size-3.5 shrink-0 text-faint" />
         </button>
       ))}
@@ -109,11 +109,12 @@ export const Moment = memo(function Moment({ before, at, today }: { before?: num
 /** What it is doing now, in its place in the conversation. */
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
   const agent = agentOf(useWork(), thread.agent)
+  const doing = helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")
   return (
     <div aria-label={(agent?.name ?? "Remy") + (helpers || thread.state === "queued" ? " is waiting" : " is working")} role="status" className="flex items-center gap-2.5">
       <span className="talk-lead w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
-      <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
-      {thread.started_at && <Since from={thread.started_at} />}
+      <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{doing}</TextShimmer>
+      {thread.started_at && <Since from={thread.started_at} step={doing} />}
     </div>
   )
 }

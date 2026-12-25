@@ -137,6 +137,7 @@ export function withoutRemoved(message: Inbound, keys: Set<string>, noGmail = fa
       const events = message.events?.filter(e => !gone.has(e.calendar))
       return { ...message, calendars: message.calendars?.filter(keep), events: noGmail ? events?.map(e => withoutPrep(e, "gmail")) : events, checks: message.checks?.filter(c => !c.key || !keys.has(c.key)) }
     }
+    case "calendar.prep": return noGmail ? undefined : message
     case "tasks": {
       const gone = new Set(message.lists?.filter(l => !keep(l)).map(l => l.id))
       return { ...message, lists: message.lists?.filter(keep), tasks: message.tasks?.filter(t => !gone.has(t.list)) }

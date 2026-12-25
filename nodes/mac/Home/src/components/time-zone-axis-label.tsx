@@ -308,9 +308,7 @@ export function TimeZoneAxisLabel({
                 handleOpenChange(true);
               }}
               className={cn(
-                // Its own size: next to a text color in one class list,
-                // tailwind-merge would drop the custom `text-xxs`
-                "rounded-sm px-1 py-0.5 text-xxs leading-none outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                "rounded-sm px-1 py-0.5 text-small leading-none outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 isTravel ? "hover:bg-primary-foreground/15" : "hover:bg-accent",
                 open && !isTravel && "bg-accent",
               )}

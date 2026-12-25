@@ -325,7 +325,7 @@ test("a call Remy made says who it was to and whether they were reached, never w
   await instance.phoneCall({ ...call, id: "c2", kind: "you" }, []);
   const rows = await open().did();
   assert.deepEqual(rows.map((row) => [row.id, row.text, row.state, row.why]), [["call:c1", "Called Luigi's", "done", "You asked Remy to."]]);
-  assert.doesNotMatch(JSON.stringify(rows), /marzipan|555/);
+  assert.doesNotMatch(JSON.stringify(rows.map((row) => ({ ...row, at: 0 }))), /marzipan|555/);
   const end = (outcome?: string) => { const { text, state } = called({ id: "x", who: "Luigi's", outcome } as never); return [text, state]; };
   assert.deepEqual([end("no_answer"), end("busy"), end("dropped"), end("voicemail"), end("declined"), end()], [
     ["Called Luigi's, but nobody answered", "failed"], ["Called Luigi's, but the line was busy", "failed"], ["Called Luigi's, but the call dropped", "failed"],
