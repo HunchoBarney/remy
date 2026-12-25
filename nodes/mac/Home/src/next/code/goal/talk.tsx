@@ -52,7 +52,7 @@ function Asks({ goal, agent, route }: { goal: Goal; agent?: Thread; route: Route
   const says = (request.closed ? name : name + " needs you") + (thread && thread !== goal.lead && !oneEach(goal) ? " · " + thread.title : "")
   const next = asks[(asks.indexOf(request) + 1) % asks.length]
   return (
-    <section aria-label="Needs you" className="mb-2 min-h-0 overflow-y-auto rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
+    <section data-clear aria-label="Needs you" className="mb-2 min-h-0 overflow-y-auto rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
       <p className="flex items-center gap-2 text-small text-muted-foreground"><Mark state={request.closed ? "rests" : "asks"} />
         <span className="min-w-0 flex-1 truncate">{thread && thread !== agent && !alone(goal) ? <button onClick={() => route.go(agentPlace(goal, thread))} className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{says}</button> : says}</span>
         {asks.length > 1 && <button aria-label="Next question" onClick={() => setAt({ ...at, id: next.id, late: false, his: Boolean(next.closed) })} className="flex items-center gap-0.5 rounded-sm tabular outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{asks.indexOf(request) + 1} of {asks.length}<ChevronRight className="size-3" /></button>}
@@ -151,7 +151,7 @@ export function Talk({ goal, agent, route }: { goal: Goal; agent?: Thread; route
             </div>
           ))}
           {doing && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={doing}>{doing}</span></p>}
-          {lead && said && <GoOn thread={lead} />}
+          {lead && said && <GoOn thread={lead} box={boxOf(goal)} />}
           {drafting && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" />Splitting it into tasks</p>}
           {plan?.state === "ready" && <p className="text-body">Here is the plan. Change what you like, then start it.</p>}
         </div>

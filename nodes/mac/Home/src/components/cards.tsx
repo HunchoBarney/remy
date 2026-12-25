@@ -74,7 +74,7 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const beam = awake && !reduce && (late || seen === undefined || now - seen < LAPS * 3200)
   return (
     <div className="relative">
-      <div data-live className="rounded-[14px] border bg-card p-3">
+      <div data-live data-clear className="rounded-[14px] border bg-card p-3">
         <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
           <span className="size-1.5 rounded-full bg-coral" />
           <span className="font-medium text-foreground/90">Needs your yes</span>

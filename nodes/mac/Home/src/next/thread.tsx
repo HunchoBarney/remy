@@ -11,7 +11,7 @@ import { onResize } from "@/lib/on-resize"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread, type Work } from "@/work/model"
 import { useEntries, useRun, useStore, useWork } from "@/work/store"
-import { Ask } from "./ask"
+import { Ask, useBoxWords } from "./ask"
 import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, statusOf, useToday } from "./bits"
 import { NextStep, useHere } from "./code/here"
 import { ThreadMenu } from "./manage"
@@ -118,12 +118,13 @@ export function Working({ thread, lead, helpers }: { thread: Thread; lead: boole
   )
 }
 
-/** Goes on with what was cut off when its computer closed, in the same conversation. Pressed again, or in two places, it is the same press. */
-export function GoOn({ thread, className }: { thread: Thread; className?: string }) {
+/** Goes on with what was cut off when its computer closed, in the same conversation. Pressed again, or in two places, it is the same press. Words he is typing to it in `box` go on with it instead. */
+export function GoOn({ thread, box = "thread:" + thread.id, className }: { thread: Thread; box?: string; className?: string }) {
   const { offline } = useWork()
   const run = useRun()
   const [going, setGoing] = useState(false)
-  if (!thread.cut) return null
+  const [words] = useBoxWords(box)
+  if (!thread.cut || words.trim()) return null
   const go = async () => { setGoing(true); await run({ type: "thread.say", thread: thread.id, text: "Go on.", key: "go-on:" + thread.cut }); setGoing(false) }
   return <Button size="sm" variant="pill" className={cn("flex rounded-full px-3.5 text-small", className)} disabled={offline || going} onClick={() => void go()}>Continue</Button>
 }

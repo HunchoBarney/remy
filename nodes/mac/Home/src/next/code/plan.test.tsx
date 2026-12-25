@@ -94,6 +94,37 @@ it("keeps words that couldn't be saved in their field, and starts nothing withou
   expect(button("Start 3 tasks")).toBeDefined()
 })
 
+it("takes in a task he typed and hasn't added before it starts", async () => {
+  const { all, type, button, press, sent } = await open({ plans: [plan()] })
+  const field = () => all<HTMLInputElement>("input", "Add a task")[0]
+  await type(field(), "Leave the database alone")
+  expect(button("Start 3 tasks")).toBeUndefined()
+  await press("Add this task")
+  expect(sent()).toMatchObject([{ type: "plan.update", plan: "pln", pieces: [{}, {}, {}, { title: "Leave the database alone" }] }])
+  expect(field().value).toBe("")
+  expect(button("Start 3 tasks")).toBeDefined()
+})
+
+it("doesn't start while he is writing a change to the plan", async () => {
+  const { el, all, type, button } = await open({ plans: [plan()] })
+  const box = all<HTMLTextAreaElement>("textarea", "Change the plan")[0]
+  await type(box, "Leave the database alone")
+  expect(button("Start 3 tasks").disabled).toBe(true)
+  expect(el.textContent).toContain("Send or clear the change you’re writing first")
+  await type(box, "")
+  expect(button("Start 3 tasks").disabled).toBe(false)
+})
+
+it("doesn't write a plan again without the change he is writing", async () => {
+  const { el, all, type, button } = await open({ plans: [plan({ state: "failed", reason: "It stopped." })] })
+  const box = all<HTMLTextAreaElement>("textarea", "Change the plan")[0]
+  await type(box, "Leave the database alone")
+  expect(button("Try again").disabled).toBe(true)
+  expect(el.textContent).toContain("Send or clear the change you’re writing first")
+  await type(box, "")
+  expect(button("Try again").disabled).toBe(false)
+})
+
 it("never saves his words over someone else's in the same field without his say", async () => {
   const { el, all, type, leave, now, press, sent, button } = await open({ plans: [plan()] })
   const title = () => all<HTMLInputElement>("input", "Task")[0]

@@ -65,7 +65,7 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
   const decide = (allow: boolean) => reply({ type: "answer", threadId: thread.id, approvalId: approval.id, allow })
   const error = actions.error(key)
   return (
-    <form className="mb-3" role="group" aria-label={approval.kind === "question" ? "Question" : "Permission request"} onSubmit={e => {
+    <form data-clear className="mb-3" role="group" aria-label={approval.kind === "question" ? "Question" : "Permission request"} onSubmit={e => {
       e.preventDefault()
       if (complete && !pending && !offline) reply({ type: "answerQuestion", threadId: thread.id, approvalId: approval.id, answers })
     }}>

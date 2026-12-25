@@ -174,6 +174,7 @@ it("says when Stop wasn't confirmed, and lets him press it again", async () => {
 it("allows a command once, with no second question, even though other tasks moved on", async () => {
   mount({ status: "waiting", approval })
   const allow = v.button("Allow once")
+  expect(allow.closest("[data-clear]")?.textContent, "notices keep off it").toContain(approval.detail)
   act(() => v.push({ threads: [...v.client.getSnapshot().threads, { ...task, id: "other", status: "running" }] }))
   await act(async () => { allow.click(); allow.click() })
   expect(v.asked()).toEqual([{ type: "answer", threadId: "cart", approvalId: "a1", allow: true }])
