@@ -21,6 +21,9 @@ const { Home } = await import("../src/index.ts");
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 10, 26, 22);
+// Home reads the clock itself, so the fake mail below stays as old as it says whatever day this runs.
+const real = Date.now, began = real();
+Date.now = () => NOW + real() - began;
 /** Whether a call is the full scan's search for this month's promotions, the one that pages through a fixture of fresh promotions. */
 const newestPromotions = (query: unknown) => /^in:inbox category:promotions after:\S+$/.test(String(query));
 
