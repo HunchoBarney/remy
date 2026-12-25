@@ -201,10 +201,7 @@ export class Work {
 
   private dropThread(name: string): void {
     const { store } = this;
-    const { workspace } = store.need("thread", name);
-    for (const { run, place } of placesOf(store.all("run", { thread: name }).filter(({ runner }) => runner !== BRAIN_RUNNER), workspace)) {
-      if (store.get("runner", place.runner)) this.order(run, { op: "close", thread: name, workspace: place });
-    }
+    for (const { run, place } of placesOf(store, name, BRAIN_RUNNER)) this.order(run, { op: "close", thread: name, workspace: place });
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
       if (kind !== "result") store.setBody(id, "");
       store.remove(kind, id);
@@ -717,6 +714,11 @@ export class Work {
   /** He asked for `run`, which is his yes for `agent` as it is now, unless it asks before each run. */
   agreed(run: Run, agent: Agent): void {
     this.store.setBody(yesTo(run.id), agent.ask_always ? NO_LONGER : this.reach(agent));
+  }
+
+  /** Whether he set `run` off himself: his Run now, or his yes to starting it. */
+  pressed(run: Run): boolean {
+    return !run.parent && Boolean(this.store.body(yesTo(run.id)));
   }
 
   /** Whether `run` may start, still waits for the yes its agent needs, or has to ask for it. A yes counts for exactly what he was shown. */

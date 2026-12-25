@@ -118,7 +118,7 @@ export interface Step {
   ms?: number
 }
 /** A command with what it printed, or why that isn't there. */
-export type Printed = { step: string } & ({ text: string } | { error: string })
+export type Printed = { step: string } & ({ text: string } | { error: string; gone?: true })
 type Base = { id: string; at: number }
 export type Entry = Base & (
   /** `run` is the work these words started. `unsent` when that was stopped before anyone read them. */

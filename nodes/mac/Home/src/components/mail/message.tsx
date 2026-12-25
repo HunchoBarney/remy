@@ -35,7 +35,7 @@ function Files({ message, account }: { message: MailMessage; account: string }) 
           <li key={file.id} className="min-w-0">
             <button type="button" disabled={opening === file.id} onClick={() => void open(file)} title={file.name} className="flex max-w-64 items-center gap-2.5 rounded-xl border bg-background/60 py-1.5 pr-3.5 pl-2.5 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">
               <span className="grid size-7 shrink-0 place-items-center text-muted-foreground">{opening === file.id ? <Spinner /> : <Icon className="size-5" strokeWidth={1.5} />}</span>
-              <span className="min-w-0"><span className="block truncate leading-4 font-medium">{file.name}</span><span className="block text-meta text-muted-foreground">{[fileKind(file.name, file.mime), fileSize(file.size)].filter(Boolean).join(" · ")}</span></span>
+              <span className="min-w-0"><span className="block truncate leading-4 font-medium">{file.name}</span><span className="block text-small text-muted-foreground">{[fileKind(file.name, file.mime), fileSize(file.size)].filter(Boolean).join(" · ")}</span></span>
             </button>
           </li>
         )
@@ -80,10 +80,10 @@ export function Message({ thread, message, open, onToggle, mine, many }: { threa
 
   if (!open) return (
     <button type="button" aria-expanded={false} onClick={onToggle} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">
-      <PersonAvatar person={{ name: nameOf(from) }} className="size-7" />
+      <PersonAvatar person={{ name: nameOf(from) }} />
       <span className="shrink-0 font-medium">{name}</span>
       <span dir="auto" className="min-w-0 flex-1 truncate text-muted-foreground">{message.snippet}</span>
-      <span className="shrink-0 text-meta text-muted-foreground tabular">{when(message.at, now)}</span>
+      <span className="shrink-0 text-small text-muted-foreground tabular">{when(message.at, now)}</span>
     </button>
   )
   const to = [...message.to, ...message.cc].map((person) => short(known(person), mine))
@@ -91,7 +91,7 @@ export function Message({ thread, message, open, onToggle, mine, many }: { threa
   return (
     <article aria-label={`${name}, ${exactly(message.at)}`} className="px-3 py-3">
       <header className="flex items-start gap-3">
-        <PersonAvatar person={{ name: nameOf(from) }} className="size-9" />
+        <PersonAvatar person={{ name: nameOf(from) }} />
         <div className="min-w-0 flex-1" onClick={(e) => { if (onToggle && e.target === e.currentTarget) onToggle() }}>
           <p className="flex min-w-0 items-baseline gap-2"><span dir="auto" className="truncate font-semibold">{name}</span>{!from.you && from.name && <span className="min-w-0 shrink-[4] truncate text-small text-muted-foreground">{message.from.email}</span>}</p>
           <button type="button" aria-expanded={details} onClick={() => setDetails(!details)} className="flex max-w-full items-center gap-0.5 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"><span className="truncate">{recipients ? "to " + recipients : "Details"}</span><ChevronDown className={cn("size-3 shrink-0 transition-transform", details && "rotate-180")} /></button>

@@ -56,9 +56,9 @@ const ALOUD = "[He said this out loud. It isn't a yes to anything that waits for
 const saysYes = (text: string) => affirmative(text) || YES.test(text.trim());
 
 const keyOf = (node: string, id: string) => `${node}:said:${id}`;
-/** Every run that a Stop on `thread` reaches and that is still going. */
+/** Every run that a Stop on `thread` reaches and that is still going, its own first. */
 const going = (work: Work, thread: string) =>
-  [...new Map(work.stopsWith(thread).flatMap((id) => [work.store.need("run", id), ...work.under(id)]).map((run) => [run.id, run])).values()].filter(isActive);
+  [...new Map(work.stopsWith(thread).flatMap((id) => [work.store.need("run", id), ...work.under(id)]).map((run) => [run.id, run])).values()].filter(isActive).sort((a, b) => Number(b.thread === thread) - Number(a.thread === thread));
 /** What waits for him in `thread`. A bot that asks before each scheduled run asks for the thread that run will go in. */
 const waiting = ({ store }: Work, thread: string) =>
   store.all("request", { state: ["open"] }).filter((request) => (request.thread ? request.thread === thread : request.agent !== undefined && scheduleThread(store, request.agent) === thread));

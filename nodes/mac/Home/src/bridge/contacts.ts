@@ -62,7 +62,7 @@ function savedPins(): string[] {
   } catch { return [] }
 }
 
-type Send = (message: Extract<NodeOut, { type: "contacts.mac" | "contacts.photo" | "contacts.messages" }> | { type: "calendar.get"; id: string; from: number; to: number }) => void
+type Send = (message: Extract<NodeOut, { type: "contacts.mac" | "contacts.photo" | "contacts.messages" }> | { type: "calendar.get"; id: string; from: number; to: number; prep: "later" }) => void
 
 export class ContactDirectory {
   private state: Directory = { ...empty, pinned: savedPins() }

@@ -81,7 +81,7 @@ export class CoreWire {
       if (!read) up.push({ type: "runner.part", fetch, error: "This runner doesn't have that." });
       else {
         this.replies.set(fetch, (reply) => {
-          if ("error" in reply) return [{ type: "runner.part", fetch, error: reply.error.message.slice(0, 500) }];
+          if ("error" in reply) return [{ type: "runner.part", fetch, error: reply.error.message.slice(0, 500), ...(reply.error.code === "unknown" && { gone: true }) }];
           const { text, truncated, next = offset + PART } = reply.result as { text: string; truncated: boolean; next?: number };
           return [{ type: "runner.part", fetch, text: text.slice(0, PART), ...((truncated || text.length > PART) && { next }) }];
         });

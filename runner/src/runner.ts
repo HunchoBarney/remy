@@ -7,7 +7,7 @@ import { Link, type LinkOptions } from "./link.ts";
 import { Mask, plain, Printed } from "./output.ts";
 import { run, RUN_MARK, sweep } from "./proc.ts";
 import {
-  checkRunId, checkSpec, type Command, type Commands, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, type RunEvent, RunnerError, type RunnerInfo, type RunSpec, type RunState,
+  checkRunId, checkSpec, type Command, type Commands, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, type RunEvent, RunnerError, type RunnerInfo, type RunSpec, type RunState, whyNot,
 } from "./protocol.ts";
 import { type Author, type Users, Workspaces } from "./workspace.ts";
 
@@ -318,7 +318,7 @@ export class Runner {
     for (const event of journal.events.toReversed()) if (event.seq < below && event.data.started) {
       const step = `e${event.seq}`;
       let line: string;
-      try { line = JSON.stringify({ step, text: this.printed(journal, event) }); } catch (error) { line = JSON.stringify({ step, error: (error as Error).message }); }
+      try { line = JSON.stringify({ step, text: this.printed(journal, event) }); } catch (error) { line = JSON.stringify({ step, ...whyNot(error) }); }
       if (text && text.length + line.length >= PRINTED_PART) return { text, truncated: true, next };
       text += `${line}\n`;
       next = event.seq;

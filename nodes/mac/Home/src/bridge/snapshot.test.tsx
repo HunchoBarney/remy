@@ -3,9 +3,11 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
+import { withoutRemoved } from "./connections"
 import { mockCardOffers } from "./mock-cards"
 import { FRAME_KEY, homeKey, ROOM_KEY, SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
+import { eventDeletion } from "@/lib/calendar-adapt"
 import { RemyProvider } from "@/state"
 import { CatchUp } from "@/components/catchup"
 import { NextUp } from "@/components/next-up"
@@ -186,6 +188,61 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     const { client } = open()
     expect(client.state.calendar).toBeNull()
     expect(client.state.feed.length).toBe(2)
+  })
+
+  it("shows what yesterday's calendar knew of today for one opening, marked as old, and keeps it on disk no longer", () => {
+    const tomorrow = today() + 86_400_000
+    const first = open()
+    first.push({ type: "connection", state: "online" })
+    const event = (id: string, start: number) => ({ id, calendar: "c", title: id, start, end: start + 3_600_000 })
+    first.push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: [event("Standup", today() + 9 * 3_600_000), event("Dentist", tomorrow + 9 * 3_600_000)] })
+    first.push({ type: "feed", items: [item("a")] })
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    vi.setSystemTime(tomorrow + 8 * 3_600_000)
+    const second = open()
+    expect(second.client.state.calendar).toMatchObject({ from: tomorrow, events: [{ title: "Dentist" }] })
+    expect(second.client.state.stale.calendar).toBeLessThan(tomorrow)
+    second.push({ type: "connection", state: "online" })
+    second.push({ type: "feed", items: [item("a")] })
+    const [dentist] = second.client.state.calendar!.events
+    const changed = ({ client, sent }: ReturnType<typeof open>) => {
+      void client.write({ type: "calendar.delete", event: eventDeletion(dentist) }, "delete-dentist", "calendar")
+      client.send({ type: "calendar.update", event: dentist }, "calendar-edit")
+      client.send({ type: "event.rsvp", event: dentist.id, answer: "yes" }, "rsvp-dentist")
+      return sent.map((message) => message.type).filter((type) => ["calendar.delete", "calendar.update", "event.rsvp"].includes(type))
+    }
+    expect(changed(second)).toEqual([])
+    vi.advanceTimersByTime(1000)
+    second.client.dispose()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toContain('"feed"')
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Dentist")
+    const third = open()
+    expect(third.client.state.calendar).toBeNull()
+    third.push({ type: "connection", state: "online" })
+    third.push({ type: "calendar", part: "brain", from: tomorrow, to: tomorrow + 3 * 86_400_000, calendars: [], events: [dentist] })
+    expect(changed(third)).toEqual(["calendar.delete", "calendar.update", "event.rsvp"])
+  })
+
+  it("doesn't pass off days saved before today was among them as today's", () => {
+    const first = open()
+    first.push({ type: "connection", state: "online" })
+    first.push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: [{ id: "trip", calendar: "c", title: "Trip", start: today(), end: today() + 9 * 86_400_000, all_day: true }] })
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    vi.setSystemTime(today() + 3 * 86_400_000 + 8 * 3_600_000)
+    expect(open().client.state.calendar).toBeNull()
+  })
+
+  it("adds past email to the meetings on screen when it follows them, but none once Gmail was removed", () => {
+    const { client, push } = open()
+    push({ type: "connection", state: "online" })
+    push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: ["a", "b"].map((id) => ({ id, calendar: "c", title: id, start: today() + 15 * 3_600_000, end: today() + 16 * 3_600_000 })) })
+    const prep = { a: [{ kind: "thread" as const, app: "gmail", title: "Agenda", at: 1 }] }
+    const titles = () => client.state.calendar!.events.map((event) => event.prep?.[0].title)
+    push({ type: "calendar.prep", prep })
+    expect(titles()).toEqual(["Agenda", undefined])
+    expect(withoutRemoved({ type: "calendar.prep", prep }, new Set(["gone"]), true)).toBeUndefined()
   })
 
   it("forgets the saved Home and what it put on screen when the Mac signs out", () => {

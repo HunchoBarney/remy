@@ -92,7 +92,7 @@ export function DraftBox({ draft, text, onText, onFocus, maybeSent, placeholder,
         <span className="text-muted-foreground">To</span>
         {draft.to.map((p) => (
           <span key={p.name} className="inline-flex items-center gap-1.5 rounded-full bg-muted py-0.5 pr-2 pl-0.5">
-            <PersonAvatar person={p} size="sm" className="size-4! [&_[data-slot=avatar-fallback]]:text-[7px]" />
+            <PersonAvatar person={p} size="sm" className="size-4!" />
             {p.name}
           </span>
         ))}

@@ -392,7 +392,7 @@ export function AgendaView({
                   return (
                     <Fragment key={day.date.toISOString()}>
                       {showWeekNumbers && startsWeek && (
-                        <div className="px-3 pt-2 text-xxs font-medium text-muted-foreground @xl/agenda:px-6">
+                        <div className="px-3 pt-2 text-small font-medium text-muted-foreground @xl/agenda:px-6">
                           Week {weekNumber}
                         </div>
                       )}

@@ -312,7 +312,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
         return "Told it.";
       })),
       make("stop_work", "Stop the work in a thread and everything it started.", object({ thread: string("The thread's id."), ...(all ? { all: { type: "boolean", description: "Stop all work everywhere. Only when he asked for that." } } : {}) }), guarded(({ thread, all: everything }) => {
-        const waiting = write((work) => work.stopRuns((all && everything === true ? work.activeRuns().filter((other) => other.root !== run?.root).map((other) => other.id) : work.stopsWith(reach(thread).id)).filter((id) => id !== run?.id))).value;
+        const waiting = write((work) => work.stopRuns((all && everything === true ? work.activeRuns().filter((other) => other.root !== run?.root).map((other) => other.id) : work.stopsWith(reach(thread).id).flatMap((id) => id === run?.id ? store.all("run", { parent: id }).map((helper) => helper.id) : id)))).value;
         return waiting.length ? `Stopping. ${waiting.length} still ${waiting.length === 1 ? "has" : "have"} to confirm.` : "Stopped.";
       })),
     ] : []),

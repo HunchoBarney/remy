@@ -20,7 +20,7 @@ export function ConnectionProgress() {
   const { connectingApps, apps, errors, connection } = useRemyState()
   if (!Object.keys(connectingApps).length) return null
   return (
-    <div role="status" className="mx-5 mb-2 max-h-28 shrink-0 space-y-1 overflow-y-auto rounded-xl bg-muted px-3.5 py-2 text-[12.5px]">
+    <div role="status" className="mx-5 mb-2 max-h-28 shrink-0 space-y-1 overflow-y-auto rounded-xl bg-muted px-3.5 py-2 text-small">
       {Object.entries(connectingApps).map(([slug, { name, phase, id, at }]) => (
         <div key={slug} className="flex items-center gap-2">
           <p className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-medium">{apps.find(a => a.slug === slug)?.name ?? name ?? (slug === "gmail" ? "Gmail" : slug === "googlecalendar" ? "Google Calendar" : slug)}</span>

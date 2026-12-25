@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { FolderGit2 } from "lucide-react"
+import { Group, Row } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -13,7 +14,8 @@ import { addDevice, useAreaPlace, type Route } from "../../route"
 import { NewProject } from "../project"
 import { Repositories } from "../repos"
 import { useHere } from "../here"
-import { Mark, Row } from "./bits"
+import { Since } from "../../bits"
+import { Mark, Now } from "./bits"
 import { agentPlace, agentRows, alone, goalPlace, goalsOf, drafted, made, openAt, sideOpen, type Goal, type Tab } from "./goals"
 import { AgentTalk } from "./agent"
 import { Talk } from "./talk"
@@ -116,10 +118,10 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
           : <Ask place="code" project={project?.id} team autoFocus placeholder="What should we build?"
               onPlanned={(id) => route.go({ area: "code", page: "goal", id })} onStarted={route.open} onAddDevice={() => route.go(addDevice)}
               onProject={projectChoice.set} onNewProject={() => setAdding(true)} extra={(at) => at && <Repos project={at} />} />}
-        {on.length > 0 && <section aria-label="In progress" className="mt-8">
-          <h2 className="px-3 pb-1.5 text-small font-medium text-foreground/70">In progress</h2>
-          <div className="goal-lines">{on.map((g) => <div key={g.id} data-row=""><Row mark={<Mark state={g.state} />} name={g.title} says={says(g)} asks={g.state === "asks"} since={g.since ?? g.at} onClick={() => route.go(goalPlace(g))} /></div>)}</div>
-        </section>}
+        {on.length > 0 && <Group title="In progress" className="mt-8">{on.map((g) => {
+          const now = says(g)
+          return <Row key={g.id} lead={<span className="grid size-8 place-items-center"><Mark state={g.state} /></span>} title={g.title} label="" about={now && <Now className={g.state === "asks" ? "text-foreground" : undefined}>{now}</Now>} end={<Since from={g.since ?? g.at} />} onPress={() => route.go(goalPlace(g))} />
+        })}</Group>}
       </div>
     </div>
   )

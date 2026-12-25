@@ -24,11 +24,11 @@ const button = (name, within = me.page) => within.getByRole("button", { name })
 /** The number on Mail in the rail. */
 const badge = () => me.page.evaluate(() => Number.parseInt(document.querySelector("nav[aria-label=Areas] button[aria-label=Mail]")?.getAttribute("aria-description") ?? "0"))
 const conversations = () => me.page.locator("[aria-label=Conversations] [role=listitem]")
-/** Needs reply pages in older mail, and lists a person's email until Remy has read it (lib/mail-needs.ts), so compare only once it has. */
+/** Needs you pages in older mail, and lists a person's email until Remy has read it (lib/mail-needs.ts), so compare only once it has. */
 const mailRead = () => rig.mac.pageFrames.findLast(({ to, message }) => to === "page" && message.mail)?.message.mail.every((one) => one.reply_expected !== null || !one.matters)
 const needsReply = async () => {
   await me.go("Mail")
-  await button(/^Needs reply/).click()
+  await button(/^Needs you/).click()
   return (await conversations().allInnerTexts()).map((row) => row.split("\n")[1]).sort()
 }
 /** Who and what is on Needs you, all of it. */
@@ -50,7 +50,7 @@ test("Mail and Home count the same people from the start, and each invite once",
   assert.ok(!home.includes("Google: \""), home)
 })
 
-test("an email he answers on Home leaves Needs reply and the Mail badge", async () => {
+test("an email he answers on Home leaves Needs you and the Mail badge", async () => {
   await me.go("Home")
   await me.page.getByRole("button", { name: "Review", exact: true }).first().click()
   await button(/^Send/).first().click()
@@ -69,7 +69,7 @@ test("an email he answers in Mail leaves Needs you", async () => {
   await eventually(() => waits("Dinner Saturday?"), false)
 })
 
-test("an email he puts off on Home leaves Needs reply and the Mail badge", async () => {
+test("an email he puts off on Home leaves Needs you and the Mail badge", async () => {
   await needsYou()
   const card = me.page.locator("[data-item]").filter({ hasText: "Dana Wu" }).first()
   await card.getByRole("button", { name: "Review", exact: true }).click()
@@ -79,7 +79,7 @@ test("an email he puts off on Home leaves Needs reply and the Mail badge", async
   await eventually(needsReply, ["Marcus Bell", "Mom"])
 })
 
-test("an email Remy answers after his yes leaves Needs reply, the Mail badge and Needs you", async () => {
+test("an email Remy answers after his yes leaves Home, the Mail badge and Needs you", async () => {
   await me.go("Chat")
   await me.ask("Reply to Marcus saying Thursday works.")
   await approve(/^Send$/)

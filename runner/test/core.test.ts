@@ -425,4 +425,10 @@ test("the core's messages are translated without the core", () => {
   assert.equal(part(600_000, "x".repeat(10), false).next, undefined);
   wire.down({ type: "runner.fetch", fetch: "f", run: "run_1", key: "changes", offset: 0 });
   assert.equal((wire.up({ type: "reply", key: "f", result: { text: "x", truncated: true, next: 2 ** 32 + 1 } })[0] as any).next, 2 ** 32 + 1, "a runner may name what comes next itself");
+  const failed = (code: string) => {
+    wire.down({ type: "runner.fetch", fetch: "f", run: "run_1", key: "e4", offset: 0 });
+    return wire.up({ type: "reply", key: "f", error: { code, message: "No." } } as any);
+  };
+  assert.deepEqual(failed("unknown"), [{ type: "runner.part", fetch: "f", error: "No.", gone: true }]);
+  assert.deepEqual(failed("failed"), [{ type: "runner.part", fetch: "f", error: "No." }]);
 });

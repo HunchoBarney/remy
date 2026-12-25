@@ -345,6 +345,38 @@ test("saying Stop, and Remy stopping work, end what he queued for the helpers to
   }
 });
 
+test("an agent that stops its own thread stops its helpers with what he queued for them, and goes on itself", async () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { thread, run } = start(it, "Lead");
+  const helper = `thr_${crypto.randomUUID()}`;
+  it.mac.begin(`run_${crypto.randomUUID()}`, helper, { parent: run });
+  it.run();
+  it.change({ op: "thread.send", thread: helper, text: "Then write the notes", queue: true });
+  it.run();
+  const stop = workTools(it.core, { agent: it.object("agent", "remy"), run: it.object("run", run) }, () => { throw new Error("nothing to ask"); }).find((tool) => tool.name === "stop_work") as { invoke(context: RunContext, input: string): Promise<unknown> };
+  await stop.invoke(new RunContext(), JSON.stringify({ thread }));
+  it.run();
+  assert.deepEqual(it.runs(helper).map((run) => run.state), ["stopped", "stopped"]);
+  assert.equal(it.object("run", run).state, "running");
+});
+
+test("a spoken Stop sent again has the same answer when a helper's thread was deleted since", async () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { thread, run } = start(it, "Lead");
+  const helper = `thr_${crypto.randomUUID()}`;
+  it.mac.begin(`run_${crypto.randomUUID()}`, helper, { parent: run });
+  it.run();
+  it.change({ op: "thread.send", thread: helper, text: "Then write the notes", queue: true });
+  it.run();
+  takes(it.core, "mac", "s1", "Stop", thread, () => false);
+  const ask = () => said(it.core, { id: "s1", text: "Stop", node: "mac", shows: () => {}, aloud: new Set(), stop: new AbortController().signal, gone: () => false }, 1000);
+  const heard = ask();
+  it.run();
+  assert.equal((await heard)!.text, "Stopped “Lead”.");
+  it.change({ op: "thread.delete", thread: helper });
+  assert.equal((await ask())!.text, "I can't say that “Lead” stopped. Part of it was deleted since.");
+});
+
 test("work he stops on its own computer takes what he queued behind it along", () => {
   const it = online(new RunnerStandIn("Studio Mac", 9));
   const { thread, run } = start(it, "Lead"), other = start(it, "Other");
@@ -810,6 +842,10 @@ test("what a step printed is read from the computer that ran it, while it runs a
   for (const wrong of [{ run: "run_other" }, { run, step: "../e4" }, { run, step: "changes" }, { run, step: 4 }, { run: 5 }, { run, offset: 0.5 }]) assert.match((await fetch(wrong)).error!, /gone/, JSON.stringify(wrong));
   const kept = JSON.stringify(["core_objects", "core_events"].map((table) => it.core.store.sql.exec(`SELECT * FROM ${table}`).toArray()));
   assert.ok(kept.includes("npm test") && !kept.includes("PRINTED"));
+  for (const [gone, code] of [[true, "not_found"], [undefined, "refused"]] as const) {
+    it.mac.hear = (message) => message.type === "runner.fetch" ? it.mac.link!({ type: "runner.part", fetch: message.fetch, error: "No.", ...(gone && { gone }) }) : hear(message);
+    assert.deepEqual(await fetch({ run, step: "e4" }), { type: "error", id: "f", code, error: "No." });
+  }
   it.drop();
   assert.match((await it.core.fetch({ type: "core.fetch", id: "f", run, step: "e4" }) as { error: string }).error, /Studio Mac is offline/);
 });

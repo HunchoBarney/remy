@@ -126,3 +126,13 @@ export function rowOf(thread: MailThread): MailRow {
     ...(thread.sort && { sort: thread.sort }),
   }
 }
+
+/** How many more or fewer are unread under each mailbox's labels once `rows` change. */
+export const unreadShifts = (rows: MailRow[], changes: MailChange[]) => rows.flatMap((row) => {
+  const after = changes.reduce(changeRow, row)
+  const labels = new Set([...row.labels, ...after.labels].filter((label) => label !== "UNREAD"))
+  return [...labels].flatMap((label): [string, string, number][] => {
+    const by = Number(after.unread && after.labels.includes(label)) - Number(row.unread && row.labels.includes(label))
+    return by ? [[row.account, label, by]] : []
+  })
+})

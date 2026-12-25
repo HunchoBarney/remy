@@ -44,20 +44,21 @@ const until = async (what, check) => {
   for (let tries = 0; tries < 400; tries++) { if (await check()) return; await me.page.waitForTimeout(50) }
   assert.fail("never happened: " + what)
 }
-/** How many messages say where it is now. */
-const said = () => me.page.locator("[data-sonner-toast]:not([data-removed=true])").filter({ hasText: "“Morning swim” is now" }).count()
+/** The messages that say it is now here, or anywhere. One that is fading out has been taken down already. */
+const message = (ms) => me.page.locator("[data-sonner-toast]:not([data-removed=true])").filter({ hasText: "“Morning swim” is now " + (ms ? says(ms) : "") })
+const said = () => message().count()
 /** Notes every place the event is drawn in from now on, frame by frame, and every message that says it is somewhere else. */
 const watch = () => me.page.evaluate(() => {
   const seen = window.seen = [], lies = window.lies = []
-  let wrong
+  let wrong = 0, since = performance.now()
   const look = () => {
     if (window.seen !== seen) return
     const now = [...document.querySelectorAll("[data-remy-calendar] > :not(aside) [aria-label^='Morning swim,']")].map((one) => one.getAttribute("aria-label")).join(" + ") || "nowhere"
     if (seen.at(-1) !== now) seen.push(now)
     const [, from, to] = /is now (.+) – (.+ .M)/.exec([...document.querySelectorAll("[data-sonner-toast]:not([data-removed=true])")].map((one) => one.textContent).join()) ?? []
-    // A closing message takes a frame or two to go
-    if (!from || now.includes(`${from} to ${to}`)) wrong = undefined
-    else if (performance.now() - (wrong ??= performance.now()) > 100) lies.push(`${from} – ${to} while at ${now}`)
+    // Closing a message takes a few frames, however long the page takes to draw one: six are 100 ms on a quick page
+    if (!from || now.includes(`${from} to ${to}`)) [wrong, since] = [0, performance.now()]
+    else if (++wrong > 6 || performance.now() - since > 1_000) lies.push(`${from} – ${to} while at ${now}`)
     requestAnimationFrame(look)
   }
   look()
@@ -180,12 +181,36 @@ test("⌘Z twice takes back both moves", async () => {
   await drag(was + HOUR)
   await drag(was + 2 * HOUR)
   for (const back of [1, 0]) {
-    await page.getByText(/^“Morning swim” is now/).waitFor()
+    await message(was + (back + 1) * HOUR).waitFor()
     await page.waitForTimeout(500)
     await page.keyboard.press("Meta+z")
     await until(`Google has it ${back} hours later`, () => stored() === was + back * HOUR)
   }
   await until("it is drawn where it was", async () => (await swim().getAttribute("aria-label")).includes(`, ${says(was)} to`))
+})
+
+test("⌘Z takes back each move at once while Google is still saving", async () => {
+  const { page } = me, was = stored()
+  const drawn = async (hours) => (await swim().getAttribute("aria-label")).includes(`, ${says(was + hours * HOUR)} to`)
+  rig.fault(SAVE, { delay: 1_500 })
+  await drag(was + HOUR)
+  await drag(was + 2 * HOUR)
+  await message(was + 2 * HOUR).waitFor()
+  for (const back of [1, 0]) {
+    await page.keyboard.press("Meta+z")
+    await until(`it is drawn ${back} hours later`, () => drawn(back))
+  }
+  assert.equal(stored(), was + 2 * HOUR, "Google hasn't answered yet")
+  await until("Google has it where it was", () => stored() === was)
+  assert.deepEqual(await lies(), [])
+  await drag(was + HOUR)
+  await page.keyboard.press("Meta+z")
+  await until("it is back before its save is answered", () => drawn(0))
+  assert.equal(stored(), was, "Google hasn't answered yet")
+  await until("Google has the move", () => stored() === was + HOUR)
+  await until("Google has it back", () => stored() === was)
+  await page.waitForTimeout(1_500)
+  assert.deepEqual([await drawn(0), await said(), await lies()], [true, 0, []])
 })
 
 test("a move Google refuses goes back, and Remy says so", async () => {

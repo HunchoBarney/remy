@@ -51,6 +51,7 @@ export class Route {
     this.listeners.forEach((l) => l())
   }
 }
+export const newChat: Place = { area: "home", page: "new" }
 export const addDevice: Place = { area: "devices", page: "add" }
 /** What Remy remembers, beside his notes. A place of its own each time, so asking again opens it again. */
 export const memory = (): Place => ({ area: "notes", page: "memory" })

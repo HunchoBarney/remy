@@ -17,8 +17,8 @@ export function CalendarOffer({ home }: { home?: boolean }) {
     : !calendars || calendars.some((c) => c.source !== "remy")) return null
   const phase = connectingApps.googlecalendar?.phase
   return (
-    <section aria-label="Connect your calendar" className="mb-2 shrink-0">
-      <div className="flex items-center gap-3 rounded-[14px] border bg-card py-2.5 pr-2.5 pl-3.5">
+    <section aria-label="Connect your calendar" className="mb-2 shrink-0 in-[.day-list]:mb-0">
+      <div className="flex items-center gap-3 rounded-[14px] border bg-card py-2.5 pr-2.5 pl-3.5 in-[.day-list]:border-0 in-[.day-list]:pr-3.5">
         <CalendarDays aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <p className="min-w-0 flex-1 text-small text-pretty">Connect Google Calendar to see your events here.</p>
         <Button size="xs" variant="pill" className="shrink-0 rounded-full px-3" disabled={phase === "opening" || phase === "browser"} onClick={() => client.connectApp("googlecalendar")}>Connect Google Calendar</Button>

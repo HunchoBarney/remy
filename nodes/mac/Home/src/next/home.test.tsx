@@ -7,6 +7,7 @@ import { mockCardOffers } from "@/bridge/mock-cards"
 import { ROOM_KEY, writeSnapshot } from "@/bridge/snapshot"
 import type { ConnectedApp, Inbound, Task, TaskList } from "@/bridge/types"
 import { LATE_MS } from "@/components/held"
+import { NewRows } from "@/components/row"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { dueAt } from "@/lib/format"
@@ -38,7 +39,7 @@ async function open(page: string | undefined, work: MockWork, ...messages: objec
   root = createRoot(el)
   function Page() {
     const [route] = useState(() => new Route({ area: "home", page }))
-    return <><HomeSide route={route} /><main><HomeArea route={route} container={null} /></main></>
+    return <><HomeSide route={route} /><main><NewRows value={null}><HomeArea route={route} container={null} /></NewRows></main></>
   }
   await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(work)}><Page /></WorkProvider></RemyProvider></TooltipProvider>))
   await push({ type: "connection", state: "online" }, ...messages)
@@ -57,7 +58,7 @@ it("counts what waits on him the same in the sidebar, on Home and on the Needs y
     const main = el.querySelector("main")!
     const counted = [...el.querySelectorAll("[role=navigation] button")].find((b) => b.textContent!.startsWith("Needs you"))!
     expect(counted.textContent).toBe("Needs you" + (requests + 2))
-    if (!page) expect(main.textContent).toContain(requests + 2 + " total")
+    if (!page) expect(main.textContent).toContain("All " + (requests + 2))
     else {
       expect(main.querySelector('[aria-label="Direction"]')?.textContent).toBe(`For you ${requests + 2}Waiting on others 1`)
       const cards = [...main.querySelectorAll("article")]
@@ -66,7 +67,7 @@ it("counts what waits on him the same in the sidebar, on Home and on the Needs y
       expect(main.querySelectorAll("[data-item]")).toHaveLength(2)
     }
     const row = main.querySelector('[data-item="f1"]')!
-    expect(row.textContent).toContain("↳ Draft Yes, Tuesday works.")
+    expect(row.textContent).toContain("Draft: Yes, Tuesday works.")
     expect(row.textContent).toContain("Review")
     close()
   }
@@ -94,7 +95,7 @@ it("counts a call that needs his yes once everywhere, and shows its card above t
     await push({ type: "phone", id, phone: { number: "+14155550100", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 12, calls: [call], requests: [] } })
     const main = el.querySelector("main")!, total = read.requests.length + 2
     expect([...el.querySelectorAll("[role=navigation] button")].find((b) => b.textContent!.startsWith("Needs you"))!.textContent).toBe("Needs you" + total)
-    expect(main.textContent).toContain(page ? `For you ${total}` : `${total} total`)
+    expect(main.textContent).toContain(page ? `For you ${total}` : `All ${total}`)
     const shown = () => main.querySelectorAll("[role=group][aria-label='Phone call: Juniper Room']")
     await vi.waitFor(async () => { await act(async () => {}); expect(shown().length).toBeGreaterThan(0) })
     const cards = shown()
@@ -108,9 +109,15 @@ it("counts a call that needs his yes once everywhere, and shows its card above t
 it("keeps the total and the way to the page on Home when only request cards wait", async () => {
   const el = await open(undefined, source, gmail, { type: "feed", items: [] })
   const needs = el.querySelector('main section[aria-label="Needs you"]')!
-  expect(needs.textContent).toContain(source.read().requests.length + " total")
-  await act(async () => [...needs.querySelectorAll("button")].find((b) => b.textContent === "See all")!.click())
-  expect(el.querySelector('main section[aria-label="Waiting on you"]')).not.toBeNull()
+  expect(needs.textContent).toContain("All " + source.read().requests.length)
+  await act(async () => [...needs.querySelectorAll("button")].find((b) => b.textContent!.startsWith("All "))!.click())
+  expect(el.querySelector("main [data-home]")).toBeNull()
+  expect(el.querySelector('main section[aria-label="Needs you"]')).not.toBeNull()
+})
+
+it("says so on the Needs you page when a check failed and nothing else is there", async () => {
+  const el = await open("needs", new MockWork("empty"), gmail, { type: "feed", items: [], partial: ["gmail"], checks: [{ slug: "gmail", checked_at: Date.now(), status: "failed", last_success: Date.now() - 720_000 }] })
+  expect(el.querySelector('main section[aria-label="Needs you"]')!.textContent).toContain("Not everything could be checked")
 })
 
 it("keeps an answer he is typing into a request when the first mail row arrives", async () => {
@@ -261,9 +268,29 @@ it("keeps his to-dos to five rows and says how many more there are", async () =>
   expect(after.closest("section")!.textContent).toContain("2 more")
 })
 
+/** Lays the hours out `top` px below where the next event's line starts. */
+const hoursAt = (top: () => number) => vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return new DOMRect(0, this.matches("[role=region][aria-label=Today]") ? top() : 0) })
+
+it("keeps the hours where they are when the next event takes less room or none", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 23, 14) })
+  let top = 48
+  const layout = hoursAt(() => top)
+  try {
+    const el = await open(undefined, new MockWork("empty"))
+    const hours = el.querySelector('[role=region][aria-label="Today"]')!
+    const from = top - hours.scrollTop
+    for (top of [32, 6]) {
+      await act(async () => { vi.setSystemTime(Date.now() + 16 * 60_000); window.dispatchEvent(new Event("focus")) })
+      const passed = (Date.now() - new Date(2026, 11, 23, 14).getTime()) / 3_600_000 * 44
+      expect(top - hours.scrollTop).toBeCloseTo(from - passed, 0)
+    }
+  } finally { layout.mockRestore(); vi.useRealTimers() }
+})
+
 it("follows now in the hours, except for a while after he scrolls them", async () => {
   const at = (hour: number, minute = 0) => new Date(2026, 11, 23, hour, minute)
   vi.useFakeTimers({ toFake: ["Date"], now: at(8) })
+  const layout = hoursAt(() => 48)
   try {
     const el = await open(undefined, new MockWork("empty"))
     const hours = el.querySelector('[role=region][aria-label="Today"]')!
@@ -276,12 +303,13 @@ it("follows now in the hours, except for a while after he scrolls them", async (
     expect(hours.scrollTop).toBe(0)
     await pass(at(16, 30))
     expect(hours.scrollTop).toBe(399)
-  } finally { vi.useRealTimers() }
+  } finally { layout.mockRestore(); vi.useRealTimers() }
 })
 
 it("keeps the hours where he scrolled them when the hour turns early in the morning, and at midnight", async () => {
   const at = (hour: number, minute = 0) => new Date(2026, 11, 23, hour, minute)
   vi.useFakeTimers({ toFake: ["Date"], now: at(3, 57) })
+  const layout = hoursAt(() => 48)
   try {
     const el = await open(undefined, new MockWork("empty"))
     const hours = el.querySelector<HTMLElement>('[role=region][aria-label="Today"]')!, whole = hours.firstElementChild as HTMLElement
@@ -305,7 +333,7 @@ it("keeps the hours where he scrolled them when the hour turns early in the morn
     expect(whole.style.height).toBe(`${24 * 44}px`)
     await pass(at(24, 30))
     expect(hours.scrollTop).toBe(3)
-  } finally { vi.useRealTimers() }
+  } finally { layout.mockRestore(); vi.useRealTimers() }
 })
 
 it("keeps the hours at midnight going into and out of a day the clocks change", async () => {
@@ -390,7 +418,7 @@ it("lists a to-do for the whole day, one with a time and one from another app on
     const el = await open(undefined, work, { type: "tasks", lists, tasks })
     const labels = (within: string) => [...el.querySelectorAll(within + " li")].map((li) => li.querySelector('[aria-label*=", "]')?.getAttribute("aria-label") ?? li.textContent)
     expect(labels('[aria-label$="to-dos with a due date"]')).toEqual(["Water the plants, due Today", "Call the bank, due 4:00 PM", "Send the form, due 5:00 PM", "Tidy the desk, due Today", "Pack, due Fri"])
-    const due = el.querySelector('[aria-label="Reminders"]')!
+    const due = el.querySelector('main section[aria-label="Needs you"]')!
     expect(due.textContent).toContain("Pay rent")
     expect(due.textContent).not.toMatch(/Call the bank|Water the plants|Send the form/)
     for (const title of ["Pay rent", "Water the plants", "Send the form"]) expect(el.querySelector("main")!.textContent!.split(title)).toHaveLength(2)
@@ -409,7 +437,7 @@ it("puts a reminder above everything at its time, until he says done or snoozes 
   const mom = await make("Call mom", now - 5 * MIN), soon = await make("Take the bread out", now + 400)
   await make("Next week", now + 7 * 24 * 60 * MIN)
   const el = await open(undefined, work)
-  const due = () => [...el.querySelectorAll('[aria-label="Reminders"] li')].filter((li) => !li.closest("[inert]")).map((li) => li.querySelector(".text-body")!.textContent)
+  const due = () => [...el.querySelectorAll('main section[aria-label="Needs you"] [aria-label*=", reminder "]')].filter((row) => !row.closest("[inert]")).map((row) => row.querySelector(".text-body")!.textContent)
   const press = (label: string) => act(async () => { document.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click(); await new Promise((r) => setTimeout(r, 10)) })
   const of = (id: string) => work.read().issues.find((i) => i.id === id)!
   expect(due()).toEqual(["Call mom"])
@@ -589,4 +617,11 @@ it("lets him give a to-do a day and a time, and take them off again", async () =
   await press("Change due date")
   await press("Remove date")
   expect(due()).toBeUndefined()
+})
+
+it("shows what today's Remy asks a yes for at once, even while his bots' work is still being read", async () => {
+  const loading = new MockWork("empty")
+  loading.read = ((now) => () => now)({ ...loading.read(), loading: true })
+  const el = await open(undefined, loading, gmail, { type: "confirm", id: "c1", kind: "send", prompt: "Send an email to Dana", expires_at: Date.now() + 60_000 })
+  expect(el.querySelector("main")!.textContent).toContain("Send an email to Dana")
 })

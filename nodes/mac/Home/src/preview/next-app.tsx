@@ -79,7 +79,7 @@ export default function NextPreview() {
     return new RemyClient(withWhoopFixtures(withPhoneFixtures(desk ? withMailDesk(bridge, desk) : bridge, params.get("phone") ?? ""), params.get("whoop") ?? ""))
   }, [])
   source.carry = (file) => client.files.read(file.id)
-  const [store] = useState(() => new WorkStore(goal ? new LiveGoals(source) : source, sayRefused(() => route), undefined, () => client.words))
+  const [store] = useState(() => new WorkStore(goal ? new LiveGoals(source) : source, sayRefused(() => route, client), undefined, () => client.words))
   const [code] = useState(() => (import.meta.env.DEV && codeHere(params.get("code") ?? "")) || codeClient)
   return (
     <MotionConfig reducedMotion="user">

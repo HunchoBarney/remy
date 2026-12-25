@@ -157,6 +157,20 @@ test("nothing can be hidden from the linter without that counting", (t) => {
   assert.match(repo.pull({ "brain/src/.gitignore": "b.ts\n" }).text, /no-explicit-any/)
 })
 
+test("the app's text keeps to its four sizes, and letters in a picture are sized with it", (t) => {
+  const repo = repository(t, { "nodes/mac/Home/src/old.tsx": `export const old = "text-[11px]"\n` })
+  assert.deepEqual(repo.baseline().problems.home, { "text-size": 1 })
+  const tried = (path, text) => { const done = repo.pull({ ["nodes/mac/Home/src/" + path]: text }); repo.git("reset", "-q", "--hard", "origin/main"); return done }
+  const code = [`"flex text-[14px]"`, `"hover:text-xs"`, `"text-base/5"`, `"text-meta"`, `"text-[0.8rem]"`, `{ fontSize: 11 }`, `{ fontSize: "11px" }`, `"font:14px/1.5 Inter"`]
+  const css = ["font-size: 12.5px", "font: 600 19px/1.6 Inter", "font-size: var(--text-xs)", "font-size: clamp(17px, 5vw, 21px)"]
+  const inCode = tried("a.tsx", code.map((value, i) => `export const a${i} = ${value}\n`).join("")).text, inCss = tried("a.css", css.map((value) => `.a { ${value}; }\n`).join("")).text
+  code.forEach((value, i) => assert.match(inCode, new RegExp(`a\\.tsx,line=${i + 1}::text-size: .+ isn't one of the app's four text sizes`), value))
+  css.forEach((value, i) => assert.match(inCss, new RegExp(`a\\.css,line=${i + 1}::text-size`), value))
+  assert.equal(tried("a.tsx", `export const a = ["text-small text-body text-lead text-display text-[13px] text-[42cqw] text-[#111111] text-muted-foreground", { fontSize: 12 }, "font:15px/1.5 Inter"]\n`).code, 0)
+  assert.equal(tried("a.css", "@theme { --text-xs: 11px; }\n.a { font: 600 22px/28px Inter; font-size: 0.9em; color: var(--text-muted); }\n").code, 0)
+  assert.equal(tried("a.test.tsx", `export const a = "text-xs"\n`).code, 0)
+})
+
 test("a batch of improvements passes, and so does a revert of one", (t) => {
   const repo = repository(t, { "brain/src/a.ts": "export const a: any = 1\nexport const b: any = 1\n" })
   const old = repo.baseline(), better = { "brain/src/a.ts": "export const a = 1\nexport const b = 1\n" }

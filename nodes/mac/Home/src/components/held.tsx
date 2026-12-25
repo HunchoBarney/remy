@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { homeKey, ROOM_KEY, SNAPSHOT_MAX_AGE_MS } from "@/bridge/snapshot"
 import { cn } from "@/lib/utils"
+import { useNewRows } from "./row"
 import { Skeleton } from "./ui/skeleton"
 
 /** The space the shared core's rows last took on Home: how tall each request was, how many conversations were working, and when each to-do is due. None of what they say. */
@@ -60,20 +61,22 @@ function Blank({ held, className, children }: { held: Held; className?: string; 
 /** The requests' space. Once the core is slow or can't be read this says so for all of Home, also with no request to keep space for, since unread is not nothing. */
 export function HeldAsks({ held }: { held: Held }) {
   const asks = held.room?.asks ?? []
+  const rows = useNewRows()
   const said = held.state === "reading" ? <span className="sr-only">Loading</span> : says[held.state]
   return (
     <div role="status">
-      {asks.length ? asks.map((height, i) => <div key={i} className="pb-2" style={{ height }}><Blank held={held} className="h-full rounded-[14px]">{!i && said}</Blank></div>)
-        : <p className="px-3 text-small text-muted-foreground">{said}</p>}
+      {asks.length ? asks.map((height, i) => <div key={i} className={rows ? "shared-row px-3.5 py-2.5" : "pb-2"} style={{ height }}><Blank held={held} className="h-full rounded-[14px]">{!i && said}</Blank></div>)
+        : <p className={cn("text-small text-muted-foreground", rows ? "shared-row px-3.5 py-3" : "px-3")}>{said}</p>}
     </div>
   )
 }
 
 export function HeldWorking({ held }: { held: Held }) {
+  const rows = useNewRows()
   return (
     <div aria-hidden>
       {Array.from({ length: held.room?.working ?? 0 }, (_, i) => (
-        <div key={i} className="relative px-3 py-1.5">
+        <div key={i} className={cn("relative", rows ? "shared-row px-3.5 py-2.5" : "px-3 py-1.5")}>
           <span className="block text-body">&nbsp;</span><span className="block text-small">&nbsp;</span>
           <Blank held={held} className="absolute inset-x-3 inset-y-1 rounded-row" />
         </div>

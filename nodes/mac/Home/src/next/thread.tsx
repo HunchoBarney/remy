@@ -1,6 +1,7 @@
 import { Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
 import { LiveCalls } from "@/components/live-calls"
+import { Row, Rows } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -28,29 +29,23 @@ import { useStopThread } from "./stop"
 function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   const work = useWork()
   return (
-    <div className="overflow-hidden rounded-card border bg-card">
+    <Rows>
       {threads.map((t) => (
-        <button key={t.id} onClick={() => route.open(t)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none transition-colors not-first:border-t hover:bg-muted/60 focus-visible:bg-muted">
-          <Face agent={agentOf(work, t.agent)} size={24} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-body font-medium">{t.title}</span>
-            <span className="flex items-center gap-1.5 truncate text-small text-muted-foreground">
-              {t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span>
-            </span>
-          </span>
-          {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
-          {live(t.state) && t.started_at && <Since from={t.started_at} />}
-          <ChevronRight className="size-3.5 shrink-0 text-faint" />
-        </button>
+        <Row key={t.id} onPress={() => route.open(t)} title={t.title} label="" lead={<Face agent={agentOf(work, t.agent)} size={26} />}
+          about={<span className="flex items-center gap-1.5">{t.state && <Dot state={t.state} />}<span className="truncate">{statusOf(t)}</span></span>}
+          end={<span className="flex items-center gap-3">
+            {t.pull && <span className="flex items-center gap-1"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
+            {live(t.state) && t.started_at && <Since from={t.started_at} step={t.step} />}
+          </span>} />
       ))}
-    </div>
+    </Rows>
   )
 }
 
 export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
-  if (entry.kind === "you") return <div><SentFiles entry={entry} />{entry.text && <p className={cn("ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>}</div>
-  if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
+  if (entry.kind === "you") return <div><SentFiles entry={entry} />{entry.text && <p className={cn("ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>}</div>
+  if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-body leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
   if (entry.kind === "made") return (
     <div className="talk-made ml-8 rounded-card border bg-card px-3 py-2 text-body">
       <div className="flex items-start gap-2">
@@ -94,17 +89,18 @@ export const shown = (entries: Entry[] | undefined, work: Work) => entries?.filt
 
 /** When what follows was said, where the conversation starts or picks up again. */
 export const Moment = memo(function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
-  return before === undefined || apart(before, at) ? <p className="text-center text-meta text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
+  return before === undefined || apart(before, at) ? <p className="text-center text-small text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
 })
 
 /** What it is doing now, in its place in the conversation. */
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
   const agent = agentOf(useWork(), thread.agent)
+  const doing = helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")
   return (
     <div aria-label={(agent?.name ?? "Remy") + (helpers || thread.state === "queued" ? " is waiting" : " is working")} role="status" className="flex items-center gap-2.5">
       <span className="talk-lead w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
-      <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
-      {thread.started_at && <Since from={thread.started_at} />}
+      <TextShimmer as="span" duration={2} className="min-w-0 truncate text-body leading-[20px]">{doing}</TextShimmer>
+      {thread.started_at && <Since from={thread.started_at} step={doing} />}
     </div>
   )
 }
@@ -178,7 +174,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           <header className="mx-auto w-full max-w-[720px] shrink-0 px-6 pb-2">
             {parent && <button onClick={() => route.open(parent)} className="mb-0.5 flex max-w-full items-center gap-1 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><BotFace agent={agentOf(work, parent.agent)} size={14} /><span className="truncate">{parent.title}</span><ChevronRight className="size-3" /></button>}
             <div className="flex items-center gap-1">
-              <h2 className="truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]" title={thread.title}>{thread.title}</h2>
+              <h2 className="truncate text-lead font-semibold" title={thread.title}>{thread.title}</h2>
               <ThreadMenu thread={thread} route={route} />
             </div>
             <div className="mt-0.5 -ml-2 flex flex-wrap items-center gap-0.5">
@@ -188,7 +184,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
               {thread.state === "failed" && <span className={cn(chip, "text-destructive")}><Dot state="failed" /> {stateWords.failed}</span>}
               {issue && <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go(issuePlace(issue))}><IssueGlyph state={issue.state} size={13} /> {issue.key || "To-do"}</button>}
               {project && <span className={chip}><Folder className="size-3.5" /> {project.name}</span>}
-              {thread.branch && <span className={cn(chip, "max-w-56")} title={thread.branch}><GitBranch className="size-3.5 shrink-0" /> <span className="truncate font-mono text-meta">{thread.branch}</span></span>}
+              {thread.branch && <span className={cn(chip, "max-w-56")} title={thread.branch}><GitBranch className="size-3.5 shrink-0" /> <span className="truncate font-mono text-small">{thread.branch}</span></span>}
               {project && !here && <span className="ml-auto flex items-center gap-0.5">
                 <Button size="xs" variant="ghost" aria-pressed={pane === "changes"} aria-label="Changes" title="Changes" className="aria-pressed:bg-muted" onClick={() => toggle("changes")}><FileDiff />{thread.added !== undefined && <span className="tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}</Button>
                 <Button size="icon-xs" variant="ghost" aria-pressed={pane === "terminal"} aria-label="Terminal" title="Terminal" className="aria-pressed:bg-muted" onClick={() => toggle("terminal")}><SquareTerminal /></Button>

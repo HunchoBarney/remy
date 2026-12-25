@@ -27,7 +27,7 @@ const Row = memo(function Row({ item, top, index, count, chosen, pinned, photo }
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
           <span dir="auto" className="min-w-0 flex-1 truncate text-body font-medium">{person.name}</span>
-          {at !== undefined && <span className="shrink-0 text-meta text-muted-foreground tabular">{dayLabel(at) === "Today" ? clock(at) : dayLabel(at)}</span>}
+          {at !== undefined && <span className="shrink-0 text-small text-muted-foreground tabular">{dayLabel(at) === "Today" ? clock(at) : dayLabel(at)}</span>}
         </span>
         {note && <span dir="auto" className="block truncate text-small text-muted-foreground">{note}</span>}
       </span>
@@ -115,7 +115,7 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
           const index = from + i
           return item.person
             ? <Row key={item.person.ids[0]} item={item} top={tops[index]} index={index} count={items.length} chosen={index === selected} pinned={isPinned(item.person)} photo={photos[photoKey(item.person) ?? ""]} />
-            : <h3 key={"head-" + item.head} style={{ top: tops[index], height: HEAD }} className="absolute inset-x-0 flex items-end px-2.5 pb-1 text-meta font-medium text-muted-foreground">{item.head}</h3>
+            : <h3 key={"head-" + item.head} style={{ top: tops[index], height: HEAD }} className="absolute inset-x-0 flex items-end px-2.5 pb-1 text-small font-medium text-muted-foreground">{item.head}</h3>
         })}
       </div>
     </div>

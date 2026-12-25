@@ -386,7 +386,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
               {running && thread ?
                 <Button variant="destructive" className="ml-auto" disabled={stopping || thread.status === "stopping"}
                   onClick={e => { if (e.detail < 2) void run({ type: "stop", threadId: thread.id }, `stop:${thread.id}`) }}><Square /> Stop</Button> :
-                <Button aria-label="Send" title="Send" size="icon-lg" className="ml-auto rounded-full" disabled={!canSend}
+                <Button variant="primary" aria-label="Send" title="Send" size="icon-lg" className="ml-auto rounded-full" disabled={!canSend}
                   onClick={e => { if (e.detail < 2) send() }}><ArrowUp /></Button>}
             </div>
           </div>

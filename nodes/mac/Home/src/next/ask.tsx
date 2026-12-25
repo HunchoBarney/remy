@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { useGrow } from "@/hooks/use-grow"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
 import { unfit, unfitGoal, type FileInfo } from "@/work/files"
@@ -112,9 +112,9 @@ function How({ effort, looks, now, onEffort, onLooks }: { effort?: Effort; looks
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button variant="ghost" size="xs" title="How it works" className={cn("shrink-0 rounded-full font-normal", !at && !only && "text-muted-foreground")}><Gauge /> {[at && at.label + " effort", only].filter(Boolean).join(" · ") || "Effort"}</Button></DropdownMenuTrigger>
       <DropdownMenuContent align="start" aria-label="How it works" className="w-60">
-        <DropdownMenuLabel className="text-meta text-muted-foreground">{later ? "From the next work on" : "Effort"}</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-small text-muted-foreground">{later ? "From the next work on" : "Effort"}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={effort ?? ""} onValueChange={(id) => onEffort(EFFORTS.find((e) => e.value === id)?.value)}>
-          {[{ value: "", label: "Usual", hint: "" }, ...EFFORTS].map((e) => <DropdownMenuRadioItem key={e.value} value={e.value}>{e.label}{e.hint && <span className="ml-auto text-meta text-muted-foreground">{e.hint}</span>}</DropdownMenuRadioItem>)}
+          {[{ value: "", label: "Usual", hint: "" }, ...EFFORTS].map((e) => <DropdownMenuRadioItem key={e.value} value={e.value}>{e.label}{e.hint && <span className="ml-auto text-small text-muted-foreground">{e.hint}</span>}</DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuCheckboxItem checked={Boolean(looks)} onCheckedChange={onLooks}>Only look, change nothing</DropdownMenuCheckboxItem>
@@ -142,6 +142,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const run = useRun()
   const store = useStore()
   const client = useClient()
+  const { features } = useRemyState()
   const kept = useMemo(() => drafts(client), [client])
   const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
   const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
@@ -238,8 +239,8 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     {bar && running && ready && onStop && <Button size="icon-sm" variant="ghost" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>}
     {/* It takes the place of Send as his words leave, so the second click of a double one doesn't stop what he just wrote to. */}
     {running && !ready && onStop
-      ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-      : <Button size="icon-sm" aria-label="Send" disabled={!ready || sending || attach.adding || work.offline || Boolean(codes && !coder || cannot || no)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
+      ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
+      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!ready || sending || attach.adding || work.offline || Boolean(codes && !coder || cannot || no)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
   </>
 
   return (
@@ -282,14 +283,14 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               e.preventDefault()
               if (!e.repeat) void send(e.altKey && bar && running ? true : undefined)
             }}
-            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint", team && "min-h-[72px]")}
+            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint", team && "min-h-[72px]")}
           />
           {!team && !bar && buttons}
         </div>
         {bar && <div className="flex min-w-0 items-center gap-1 pr-1.5 pb-1.5 pl-2">
           {attach.button}
           {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? Boolean(here.looking) : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
-          <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-xs text-muted-foreground">{bar}</div>
+          <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-small text-muted-foreground">{bar}</div>
           <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
         </div>}
         {!thread && !about && (
@@ -313,16 +314,16 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
             )}
             {codes && !cannot && <How effort={shown.effort} looks={shown.looks} onEffort={(effort) => pick({ effort }, effort === shown.effort)} onLooks={(looks) => pick({ looks: looks || undefined }, looks === Boolean(shown.looks))} />}
             {cannot && !work.loading && (
-              <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
+              <span className="flex items-center gap-1 px-1 text-small text-muted-foreground">
                 {cannot}
-                {cannot === NO_CODER && onAddDevice && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
+                {cannot === NO_CODER && onAddDevice && features.includes("devices.link") && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
               </span>
             )}
-            {project && codes && coder && !cannot && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
+            {project && codes && coder && !cannot && <span className="flex items-center gap-1 px-1 text-small text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
             {issue && <Button variant="ghost" size="xs" className="max-w-52 rounded-full font-normal" onClick={() => edit({ issue: undefined })} aria-label={"Remove " + issue.title}><CircleDot /> <span className="truncate">{issue.key || issue.title}</span> <X /></Button>}
             {guess && !project && (
               <Button variant="ghost" size="xs" onClick={() => { edit({ project: guess.id }); area.current?.focus() }} className="rounded-full border border-dashed border-foreground/25 font-normal text-muted-foreground">
-                Work in {guess.name} <kbd className="font-sans text-meta text-faint">Tab</kbd>
+                Work in {guess.name} <kbd className="font-sans text-small text-faint">Tab</kbd>
               </Button>
             )}
             {team && <span className="-mr-0.5 ml-auto flex items-center gap-1.5">{buttons}</span>}

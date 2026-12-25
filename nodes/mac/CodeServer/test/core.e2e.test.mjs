@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import { coreBrain, hasCore } from "../../../../runner/test/core-brain.ts";
 import { bundle } from "../build.mjs";
-import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
+import { agentTools, codexFrames, codexPids, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { gitHub } from "./hub.mjs";
 import { git, gitServer, plainRepo } from "./repos.mjs";
 
@@ -139,8 +139,8 @@ const setUp = async ({ env = {}, args = [], hub = false, local = hub, tools, pub
     await core.wait("Codex works on it", () => mac.given().length >= count);
   };
   mac.request = () => core.wait("a request", () => core.requests()[0]);
-  /** What Codex was given to do, each turn's and each steer's. */
-  mac.given = (method = /^turn\/(start|steer)$/) => codexFrames(run).filter(({ direction, frame }) => direction === "in" && method.test(frame.method)).map(({ frame }) => frame.params.input.map(({ text }) => text ?? "").join(" "));
+  /** What Codex was given to do, each turn's and each steer's, without what the processes in `before` got. */
+  mac.given = (method = /^turn\/(start|steer)$/, before = []) => codexFrames(run).filter(({ pid, direction, frame }) => direction === "in" && method.test(frame.method) && !before.includes(pid)).map(({ frame }) => frame.params.input.map(({ text }) => text ?? "").join(" "));
   mac.begun = () => mac.given(/^turn\/start$/);
   mac.times = (text) => mac.given().filter((given) => given.includes(text)).length;
   mac.said = (thread) => core.log(thread).filter(({ type, from }) => type === "message" && from === "agent").map(({ text }) => text);
@@ -312,7 +312,9 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     const searched = steps(looks).filter(({ step }) => step === search.step).at(-1);
     assert.equal(searched.title, "Searched the web: FIFA World Cup 2026 ticket prices official");
     assert.match((await core.read(mac.first(looks), searched.step)).text, /FIFA World Cup 2026/);
-    assert.match((await core.read(mac.first(looks), "e999")).error, /didn't keep more/);
+    const none = await core.read(mac.first(looks), "e999");
+    assert.match(none.error, /didn't keep more/);
+    assert.equal(none.code, "not_found");
   });
 
   test("a step that was cut short is closed, also when the helper was killed meanwhile, and stays readable", async () => {
@@ -629,13 +631,15 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     say();
     await core.wait("the helper has it", had);
     await mac.kill();
-    await mac.start();
     // The Codex that died with the helper may have been given them too, without having read them.
-    await later("the next Codex gets it", () => mac.begun().some((text) => text.includes("One more thing.")));
+    const died = codexPids(mac);
+    const again = () => mac.given(undefined, died).filter((text) => text.includes("One more thing.")).length;
+    await mac.start();
+    await later("the next Codex gets it", () => again() > 0);
     await core.ended(mac.first(thread));
     await mac.tasks();
     await steady(() => mac.given().length, 3_000);
-    assert.equal(mac.begun().filter((text) => text.includes("One more thing.")).length, 1);
+    assert.equal(again(), 1);
     assert.equal(mac.times(LONG), 1);
     assert.equal(core.runs(thread).length, 1);
   });

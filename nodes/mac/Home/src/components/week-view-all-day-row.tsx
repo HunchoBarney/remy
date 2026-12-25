@@ -120,7 +120,7 @@ export function WeekViewAllDayRow({
     >
       {/* All-day label, as wide as the time axis below it */}
       <div
-        className="border-border text-muted-foreground flex flex-shrink-0 items-start justify-end border-r px-2 py-2 text-xxs"
+        className="border-border text-muted-foreground flex flex-shrink-0 items-start justify-end border-r px-2 py-2 text-small"
         style={{ width: timeAxisWidth }}
       >
         All-day

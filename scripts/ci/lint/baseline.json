@@ -39,9 +39,9 @@
     "brain/src/keys.ts keysClient": 202,
     "brain/src/tools/apps.ts appsTool": 328,
     "brain/src/tools/plans.ts planReads": 160,
-    "brain/src/tools/work.ts workTools": 245,
+    "brain/src/tools/work.ts workTools": 244,
     "nodes/mac/Home/src/bridge/client.ts apply": 566,
-    "nodes/mac/Home/src/bridge/client.ts receive": 177,
+    "nodes/mac/Home/src/bridge/client.ts receive": 170,
     "nodes/mac/Home/src/bridge/mock-mail-desk.ts withMailDesk": 268,
     "nodes/mac/Home/src/bridge/mock-phone.ts withPhoneFixtures": 200,
     "nodes/mac/Home/src/bridge/mock.ts seed": 574,
@@ -50,7 +50,7 @@
     "nodes/mac/Home/src/components/agenda-view.tsx AgendaView": 220,
     "nodes/mac/Home/src/components/availability-layer.tsx AvailabilityLayer": 420,
     "nodes/mac/Home/src/components/calendar-event-item.tsx AllDayEventItem": 371,
-    "nodes/mac/Home/src/components/calendar-event-item.tsx CalendarEventItem": 495,
+    "nodes/mac/Home/src/components/calendar-event-item.tsx CalendarEventItem": 478,
     "nodes/mac/Home/src/components/calendar-provider.tsx CalendarStateProvider": 2180,
     "nodes/mac/Home/src/components/calendar-rail.tsx CalendarRail": 164,
     "nodes/mac/Home/src/components/contact-person.tsx ContactPage": 151,
@@ -123,13 +123,14 @@
     },
     "home": {
       "await-thenable": 1,
-      "exhaustive-deps": 26,
+      "exhaustive-deps": 24,
       "linter-off": 17,
       "no-cycle": 2,
       "no-empty": 12,
       "no-floating-promises": 2,
       "no-misused-promises": 4,
-      "rules-of-hooks": 2
+      "rules-of-hooks": 2,
+      "text-size": 74
     },
     "mac": {
       "discarded_notification_center_observer": 2,

@@ -136,7 +136,7 @@ function Files({ client, threadId }: { client: CodeClient; threadId: string }) {
       {uncommitted > 0 && !active && <form className="mb-4" onSubmit={e => { e.preventDefault(); void commit() }}>
         <textarea aria-label="Commit message" rows={2} className="code-field resize-none" value={message} readOnly={busy} onChange={e => setMessage(e.target.value)} />
         {!!folder?.project?.hooks.length && <p className="mt-1 text-small text-muted-foreground">Git hooks don’t run here: {folder.project.hooks.join(", ")}</p>}
-        <Button type="submit" className="mt-2" disabled={busy || offline || !message.trim() || !amount}>
+        <Button variant="primary" type="submit" className="mt-2" disabled={busy || offline || !message.trim() || !amount}>
           {thread.busy === "commit" ? "Committing…" : `Commit ${count(amount, "file")}`}</Button>
       </form>}
       <div className="mb-1 flex items-center gap-2 text-small text-muted-foreground">

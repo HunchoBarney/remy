@@ -27,10 +27,10 @@ export function PersonAvatar({ person, size = "default", app, className }: { per
   return (
     <Avatar size={size} className={cn("shrink-0", className)}>
       {person.avatar && <AvatarImage src={person.avatar} alt="" />}
-      <AvatarFallback className={cn("text-[10px] font-semibold", size === "lg" && "text-[12px]", tint(person.name))}>{initials(person.name, size === "sm" ? 1 : 2)}</AvatarFallback>
+      <AvatarFallback className={cn("font-semibold", tint(person.name))}>{initials(person.name, size === "sm" ? 1 : 2)}</AvatarFallback>
       {app && (
         <AvatarBadge className="size-3.5! bg-background p-px">
-          <AppLogo src={logoOf(app)} name={app} className="size-full rounded-[3px] text-[7px]" />
+          <AppLogo src={logoOf(app)} name={app} className="size-full rounded-[3px]" />
         </AvatarBadge>
       )}
     </Avatar>
@@ -41,7 +41,7 @@ export function People({ people, max = 4, size = "sm" }: { people: Person[]; max
   return (
     <AvatarGroup>
       {people.slice(0, max).map((p) => <PersonAvatar key={p.name} person={p} size={size} />)}
-      {people.length > max && <AvatarGroupCount className="text-[10px] tabular">+{people.length - max}</AvatarGroupCount>}
+      {people.length > max && <AvatarGroupCount className="text-small tabular">+{people.length - max}</AvatarGroupCount>}
     </AvatarGroup>
   )
 }

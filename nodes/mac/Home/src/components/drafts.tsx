@@ -59,7 +59,7 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
         <InlineError message={errors["bulk-send"] ?? errors["bulk-draft"]} />
         <DialogFooter>
           <Button variant="ghost" className="rounded-full" disabled={sending} onClick={onClose}>Cancel</Button>
-          <Button className="rounded-full" disabled={!chosen.length || !ready || sending} onClick={send}>{sending ? "Sending…" : `Send ${chosen.length} ${chosen.length === 1 ? "reply" : "replies"}`}</Button>
+          <Button variant="primary" className="rounded-full" disabled={!chosen.length || !ready || sending} onClick={send}>{sending ? "Sending…" : `Send ${chosen.length} ${chosen.length === 1 ? "reply" : "replies"}`}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -46,8 +46,9 @@ The brain also sends, with no `id`:
 **What a step printed.** A `step` event has `full: true` when `core.fetch` can open it, also while it runs, and comes again under the same `step` when it ends, with `exit` for a command that ended by itself. The second one leaves out what the first said.
 
 - The brain asks the computer that ran it each time and stores nothing of the answer. When that computer is offline, the error names it.
+- What is gone for good says `gone: true` in a line of JSON, and `not_found` as the `code` of an error. A client offers to try again only for the rest.
 - A client reads an open step again about once a second while it runs and once after it ended, and only while he looks at it.
-- For all commands of a run, `text` has one line of JSON for each, newest first: `{step, text}`, or `{step, error}` when its computer doesn't have that one any more. `next` goes on with older ones.
+- For all commands of a run, `text` has one line of JSON for each, newest first: `{step, text}`, or `{step, error, gone?}` when its computer can't show that one. `next` goes on with older ones.
 
 **Notifications.** A device that also lists `core.alerts.v1` gets `core.alerts {open: [{id, thread?, agent?, text, at}]}` when it connects and each time a request is made, answered, withdrawn or expires. It is always everything that waits for him, and may be empty.
 
@@ -123,7 +124,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 | `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run. `waiting {reason?}` says what a queued run waits for there. A `stopped` with `cut: true` was cut off because the device closed: it stays stopped until he goes on with it |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
 | `runner.live {run, step?, text?, from?}` | The current step, or words of the message being written and where in it they begin. The brain holds them in memory, and stores them only when the device goes offline, in case it never comes back. So the device sends all of that message again after `runner.ready`, but no words at all to a brain whose `runner.ready` lacks `live`: that one doesn't know `from`. Only what the agent says to him: never a file, a diff or what a command printed |
-| `runner.part {fetch, text?, next?, error?}` | The answer to `runner.fetch` |
+| `runner.part {fetch, text?, next?, error?, gone?}` | The answer to `runner.fetch`. `gone: true`: it never has that again |
 
 | Brain sends | Meaning |
 |---|---|

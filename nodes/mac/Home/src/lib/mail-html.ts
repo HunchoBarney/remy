@@ -284,7 +284,7 @@ const BASE = `
 html,body{height:auto!important;min-height:0!important;max-height:none!important}
 html{overflow:hidden!important}
 body{overflow:visible!important}
-body{margin:0;color:#1b1e26;background:#fff;font:14px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",system-ui,sans-serif;overflow-wrap:anywhere;-webkit-text-size-adjust:none}
+body{margin:0;color:#1b1e26;background:#fff;font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",system-ui,sans-serif;overflow-wrap:anywhere;-webkit-text-size-adjust:none}
 #remy-mail{display:flow-root}
 img{max-width:100%}
 img[data-blocked],img[data-cid]{background:rgb(127 127 140/.12);border-radius:4px}

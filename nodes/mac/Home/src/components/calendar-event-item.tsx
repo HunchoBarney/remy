@@ -14,6 +14,7 @@ import {
 } from "./calendar-provider";
 import { SeriesChangeDot } from "./event-series-scope-dialog";
 import {
+  EVENT_OVERLAP_PERCENT,
   formatTime,
   formatTimeRange,
   getEventLabel,
@@ -122,6 +123,42 @@ function getPressedEdge(offsetY: number, height: number) {
  */
 export const EVENT_FOCUS_RING_CLASS =
   "focus-visible:after:pointer-events-none focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:rounded-[inherit] focus-visible:after:border-2 focus-visible:after:border-ring";
+
+/** Height from which an event shows its time under its title */
+const EVENT_TIME_MIN_HEIGHT = 40;
+
+/** Height from which an event without room for its time shows two lines of title */
+const EVENT_TWO_LINE_MIN_HEIGHT = 32;
+
+/** The words of an event `height` pixels tall. A time that doesn't fit whole under the title wraps out of sight */
+const getTimeGridTextClass = (height: number) =>
+  cn(
+    "relative flex h-full overflow-hidden pl-1",
+    height < EVENT_TIME_MIN_HEIGHT
+      ? "items-center"
+      : "flex-col flex-wrap content-start",
+  );
+
+/** Its title: whole lines only, ending in "…" when there are more words than room */
+const getTimeGridTitleProps = (height: number, className: string) => {
+  const lines =
+    height < EVENT_TWO_LINE_MIN_HEIGHT
+      ? 1
+      : height < EVENT_TIME_MIN_HEIGHT
+        ? 2
+        : Math.floor((height - 8) / 15);
+  return {
+    className: cn(
+      "w-full text-small leading-tight font-medium",
+      lines === 1 ? "truncate" : "line-clamp-2 break-words",
+      className,
+    ),
+    style: lines > 1 ? { WebkitLineClamp: lines } : undefined,
+  };
+};
+
+/** Its time, on one line */
+const TIME_GRID_TIME_CLASS = "w-full truncate text-small leading-tight";
 
 /**
  * Box for custom `renderEventContent` output in a time-grid block: above the
@@ -352,7 +389,7 @@ export function CalendarEventItem({
       : (positionedEvent.height / 100) *
         (dayEndHour - dayStartHour) *
         hourHeight;
-  const isCompact = heightInPixels < 40;
+  const isCompact = heightInPixels < EVENT_TIME_MIN_HEIGHT;
   /**
    * A resize preview drawn next to the real event (its anchor or another
    * day's segment), not an event the user can focus
@@ -383,7 +420,8 @@ export function CalendarEventItem({
       <div
         aria-hidden
         className={cn(
-          "absolute rounded-sm px-2 py-1 pointer-events-none opacity-30 overflow-hidden",
+          "absolute rounded-sm pr-1 pl-2 pointer-events-none opacity-30 overflow-hidden",
+          isCompact ? "py-0" : "py-1",
           className,
         )}
         style={{
@@ -409,17 +447,12 @@ export function CalendarEventItem({
           className={TIME_GRID_SLOT_CLASS}
           fallback={
             <div
-              className={cn(
-                "relative flex flex-col h-full pl-1 overflow-hidden",
-                isCompact && "flex-row items-center gap-1",
-              )}
+              className={getTimeGridTextClass(heightInPixels)}
             >
               <span
-                className={cn(
-                  "font-medium text-[0.625rem] leading-tight break-words",
+                {...getTimeGridTitleProps(heightInPixels, cn(
                   styles.text,
-                  "dark:text-event-foreground/80",
-                )}
+                  "dark:text-event-foreground/80"))}
               >
                 <SeriesChangeDot eventId={event.id} />
                 {event.title}
@@ -427,7 +460,7 @@ export function CalendarEventItem({
               {!isCompact && (
                 <span
                   className={cn(
-                    "text-[0.625rem] whitespace-nowrap",
+                    TIME_GRID_TIME_CLASS,
                     styles.text,
                     "dark:text-event-foreground dark:mix-blend-overlay",
                   )}
@@ -497,7 +530,8 @@ export function CalendarEventItem({
         tabIndex={-1}
         aria-hidden
         className={cn(
-          "absolute rounded-sm px-2 py-1",
+          "absolute rounded-sm pr-1 pl-2",
+          heightPx < EVENT_TIME_MIN_HEIGHT ? "py-0" : "py-1",
           "pointer-events-none cursor-grabbing",
           "overflow-hidden select-none opacity-80 shadow-lg",
           className,
@@ -514,21 +548,26 @@ export function CalendarEventItem({
         />
         <EventContentSlot
           {...contentProps}
-          isCompact={heightPx < 40}
+          isCompact={heightPx < EVENT_TIME_MIN_HEIGHT}
           className={TIME_GRID_SLOT_CLASS}
           fallback={
             <div
-              className={cn(
-                "relative flex flex-col h-full pl-1 overflow-hidden",
-                heightPx < 40 && "flex-row items-center gap-1",
-              )}
+              className={getTimeGridTextClass(heightPx)}
             >
-              <span className="font-medium text-[0.625rem] leading-tight break-words text-event-foreground dark:text-event-foreground flex items-center gap-0.5">
+              <span
+                {...getTimeGridTitleProps(heightPx, cn(
+                  "text-event-foreground dark:text-event-foreground"))}
+              >
                 <SeriesChangeDot eventId={event.id} />
                 {event.title}
               </span>
-              {heightPx >= 40 && (
-                <span className="text-[0.625rem] whitespace-nowrap text-event-foreground dark:text-event-foreground">
+              {heightPx >= EVENT_TIME_MIN_HEIGHT && (
+                <span
+                  className={cn(
+                    TIME_GRID_TIME_CLASS,
+                    "text-event-foreground dark:text-event-foreground",
+                  )}
+                >
                   {timeRangeLabel}
                 </span>
               )}
@@ -603,7 +642,8 @@ export function CalendarEventItem({
       onKeyDown={handleKeyDown}
       onContextMenu={handleContextMenu}
       className={cn(
-        "absolute px-2 py-1",
+        "absolute pr-1 pl-2",
+        isCompact ? "py-0" : "py-1",
         hasTopRounding && "rounded-t-md",
         hasBottomRounding && "rounded-b-md",
         "cursor-default hover:z-10 focus:outline-none",
@@ -616,6 +656,10 @@ export function CalendarEventItem({
       style={{
         ...colorStyle,
         ...posStyle,
+        // Its words stop where the next event is drawn over it
+        ...(positionedEvent.column < positionedEvent.totalColumns - 1 && {
+          paddingRight: `${EVENT_OVERLAP_PERCENT}%`,
+        }),
         zIndex: isSelected ? 20 : positionedEvent.column,
       }}
     >
@@ -658,14 +702,10 @@ export function CalendarEventItem({
         className={TIME_GRID_SLOT_CLASS}
         fallback={
           <div
-            className={cn(
-              "relative flex flex-col h-full pl-1 overflow-hidden",
-              isCompact && "flex-row items-center gap-1",
-            )}
+            className={getTimeGridTextClass(heightInPixels)}
           >
             <span
-              className={cn(
-                "font-medium text-[0.625rem] leading-tight break-words flex items-center gap-0.5",
+              {...getTimeGridTitleProps(heightInPixels, cn(
                 isSelected
                   ? "text-event-foreground dark:text-event-foreground"
                   : cn(
@@ -674,8 +714,7 @@ export function CalendarEventItem({
                       eventIsPast && "opacity-60",
                     ),
                 isDeclined && "line-through",
-                showsDeclined && DECLINED_EVENT_TEXT_CLASS,
-              )}
+                showsDeclined && DECLINED_EVENT_TEXT_CLASS))}
             >
               <SeriesChangeDot eventId={event.id} />
               {/* An untitled event shows its time in the title's place, as
@@ -688,7 +727,7 @@ export function CalendarEventItem({
             {!isCompact && (
               <span
                 className={cn(
-                  "text-[0.625rem] whitespace-nowrap",
+                  TIME_GRID_TIME_CLASS,
                   isSelected
                     ? "text-event-foreground dark:text-event-foreground"
                     : cn(
@@ -919,7 +958,7 @@ export function AllDayEventItem({
           fallback={
             <span
               className={cn(
-                "relative font-medium text-[0.625rem] leading-tight whitespace-nowrap",
+                "relative min-w-0 truncate font-medium text-small leading-tight",
                 spanStart && "pl-1",
                 styles.text,
                 "dark:text-event-foreground/80",
@@ -976,7 +1015,7 @@ export function AllDayEventItem({
           fallback={
             <span
               className={cn(
-                "relative font-medium text-[0.625rem] leading-tight whitespace-nowrap pl-1",
+                "relative min-w-0 truncate font-medium text-small leading-tight pl-1",
                 styles.text,
                 "dark:text-event-foreground/80",
               )}
@@ -1128,7 +1167,7 @@ export function AllDayEventItem({
           <>
             <span
               className={cn(
-                "relative font-medium text-[0.625rem] leading-tight whitespace-nowrap",
+                "relative min-w-0 truncate font-medium text-small leading-tight",
                 spanStart && "pl-1",
                 isSelected
                   ? "text-event-foreground dark:text-event-foreground"
@@ -1147,7 +1186,7 @@ export function AllDayEventItem({
             {hasStartTime && (
               <span
                 className={cn(
-                  "relative text-[0.625rem] leading-tight whitespace-nowrap shrink-0",
+                  "relative text-small leading-tight whitespace-nowrap shrink-0",
                   isSelected
                     ? "text-event-foreground dark:text-event-foreground"
                     : cn(
