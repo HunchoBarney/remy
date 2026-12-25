@@ -722,6 +722,80 @@ test("a schedule keeps his local time across clock changes and its chosen days",
   assert.equal(at(9 * 60, "2026-12-21T17:00:00Z", [1]), "2026-12-28T17:00:00.000Z");
 });
 
+const sendTo = (who: string) => use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: `${who}@b.c`, subject: who, body: "x" } });
+const isSent = () => Response.json({ result_type: "completed", data: { data: { id: "m1", threadId: "t1", labelIds: ["SENT"] }, successful: true } });
+
+test("his yes is carried out at once and once, not after the model call his agent was making, and the next call goes ahead of other work", async (t) => {
+  const limits = { headers: { "x-remy-places": "2", "x-remy-per-minute": "1000" } };
+  const reply = (item: Item) => Response.json({ id: "r", object: "response", status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1 } }, limits);
+  let wrapping = 0;
+  const it = lab(t, (ask) => {
+    if (ask.all.includes("chore")) return new Promise<Item>(() => {});
+    if (/He said yes/.test(ask.all)) return reply(say("Sent it."));
+    if (!ask.all.includes("He has been asked")) return reply(sendTo("ana"));
+    wrapping++;
+    return new Promise<Item>(() => {});
+  });
+  it.onApp(() => Promise.resolve(isSent()));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write to Ana" })).made;
+  const [request] = await it.asked();
+  await it.until(() => wrapping);
+  for (let i = 0; i < 3; i++) await it.change({ op: "thread.create", text: `chore ${i}` });
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.deepEqual([it.ran.map(({ args }) => args.subject), wrapping, it.said(thread)], [["ana"], 1, ["Sent it."]]);
+  assert.equal(it.asks.filter(({ all }) => all.includes("chore")).length, 1, "other work left him a place");
+});
+
+test("his yes waits neither for its turn in the line nor for another email that is still going out", async (t) => {
+  let slow: (() => void) | undefined;
+  const it = lab(t, (ask) => {
+    if (/He said yes/.test(ask.all)) return say("Both went.");
+    return ask.all.includes("He has been asked") ? new Promise<Item>(() => {}) : [sendTo("ana"), sendTo("bo")];
+  });
+  it.onApp(() => it.ran.at(-1)!.args.subject === "ana" ? new Promise((resolve) => { slow = () => resolve(isSent()); }) : Promise.resolve(isSent()));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write to both" })).made;
+  const asked = await it.asked(2);
+  const yes = (who: string) => it.change({ op: "request.answer", request: asked.find(({ details }) => JSON.stringify(details).includes(who))!.id, yes: true });
+  await yes("ana@b.c");
+  await it.until(() => slow, "the first email");
+  await yes("bo@b.c");
+  await it.until(() => it.ran.length === 2, "the second email");
+  slow!();
+  await it.ended(thread);
+  assert.deepEqual([it.ran.map(({ args }) => args.subject), it.said(thread)], [["ana", "bo"], ["Both went."]]);
+});
+
+test("a yes and a Stop in one moment end the run, and nothing goes out twice", async (t) => {
+  const slow: (() => void)[] = [];
+  const it = lab(t, (ask) => ask.all.includes("He has been asked") ? new Promise<Item>(() => {}) : [sendTo("ana"), sendTo("bo")]);
+  it.onApp(() => new Promise((resolve) => { slow.push(() => resolve(isSent())); }));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write to both" })).made;
+  const asked = await it.asked(2);
+  await it.change({ op: "request.answer", request: asked[0].id, yes: true });
+  await it.until(() => slow.length, "the first email");
+  await Promise.allSettled([it.change({ op: "request.answer", request: asked[1].id, yes: true }), it.change({ op: "run.stop", thread })]);
+  slow.forEach((end) => end());
+  await it.ended(thread);
+  assert.equal(it.object("thread", thread).state, "stopped");
+  const subjects = it.ran.map(({ args }) => args.subject);
+  assert.equal(new Set(subjects).size, subjects.length);
+});
+
+test("a bot he runs himself doesn't wait for other work to finish", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("chore") ? new Promise<Item>(() => {}) : say("Done."));
+  await it.open();
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Daily", instructions: "Plan." } })).made;
+  for (let i = 0; i < 17; i++) await it.change({ op: "thread.create", text: `chore ${i}` });
+  await it.until(() => it.list("run", { state: ["running"] }).length === 16);
+  const thread = (await it.change({ op: "agent.run", agent: bot })).made;
+  await it.ended(thread);
+  assert.deepEqual([it.said(thread), it.list("run", { state: ["queued"] }).length], [["Done."], 1]);
+});
+
 test("many runs go at once up to the Brain's limit, and one that waits for him gives up its place", async (t) => {
   const waiting: (() => void)[] = [];
   const it = lab(t, async (ask) => {

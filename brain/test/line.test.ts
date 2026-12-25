@@ -31,23 +31,23 @@ test("what he waits for goes first, then what he asked for, then Remy's own read
   assert.deepEqual(calls, ["going", "chat", "task 1", "task 2", "mail", "mail 2"]);
 });
 
-test("no more calls run at once than fit, and work leaves a place free for the next step of an answer", async (t) => {
+test("no more calls run at once than fit, and work always leaves a place free for what he presses", async (t) => {
   const { ask, calls, end, after, settle } = line(t, { places: 4 });
-  void ask("chat", RANK.first);
   for (const name of many(8, "task ")) void ask(name, RANK.asked);
   await settle();
-  assert.deepEqual(calls, ["chat", "task 1", "task 2", "task 3"]);
-  await end("chat");
-  assert.equal(calls.length, 4, "Chat's place is still his");
-  void ask("chat's next step", RANK.first);
+  assert.deepEqual(calls, ["task 1", "task 2", "task 3"]);
+  await after(50_000);
+  assert.equal(calls.length, 3, "the last place is his, however long he presses nothing");
+  void ask("his yes", RANK.first);
   await settle();
-  assert.equal(calls.at(-1), "chat's next step");
-  await end("chat's next step");
-  await after(30_000);
-  assert.equal(calls.at(-1), "task 4", "work gets the place once Chat is quiet");
+  assert.equal(calls.at(-1), "his yes");
+  await end("his yes");
+  assert.equal(calls.length, 4);
+  await end("task 1");
+  assert.equal(calls.at(-1), "task 4");
 });
 
-test("work leaves him a quarter of a minute's calls, and uses what he left at the end of it", async (t) => {
+test("work leaves him a quarter of a minute's calls, and all but the last tenth at the end of it", async (t) => {
   const { ask, calls, after, settle } = line(t, { perMinute: 20 });
   for (const name of many(40, "task ")) void ask(name, RANK.asked);
   await settle();
@@ -58,11 +58,15 @@ test("work leaves him a quarter of a minute's calls, and uses what he left at th
   await after(44_999);
   assert.equal(calls.length, 16);
   await after(1);
-  assert.equal(calls.length, 20);
-  await after(14_999);
-  assert.equal(calls.length, 20);
+  assert.equal(calls.length, 18);
+  await after(14_000);
+  void ask("his yes", RANK.first);
+  await settle();
+  assert.equal(calls.at(-1), "his yes", "what he presses last in a busy minute doesn't wait for the next");
+  await after(999);
+  assert.equal(calls.length, 19);
   await after(1);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 34);
 });
 
 test("a call that is refused keeps its place in line, and nothing is sent until it may be", async (t) => {
@@ -95,7 +99,7 @@ test("a jarvis-keys that doesn't say its limits is held to the usual ones from i
   t.mock.timers.tick(400);
   await Promise.resolve();
   assert.equal(sent, 1);
-  for (const leave of first.slice(1, 4)) leave();
+  for (const leave of first.slice(1, 5)) leave();
   await Promise.resolve();
   assert.equal(sent, 2);
 });
