@@ -1,0 +1,155 @@
+name: cua-auto-update
+
+on:
+  schedule:
+    # Daily check for new non-nightly cua-driver-rs releases.
+    - cron: '15 10 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional specific cua-driver-rs semver to pin (e.g. 0.86.0); leave blank for latest
+        required: false
+        type: string
+
+concurrency:
+  group: cua-auto-update
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update-cua-pin:
+    name: Update Cua driver pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Run update-pin unit tests
+        run: node --test nodes/mac/ThirdParty/Cua/update-pin.test.mjs
+
+      - name: Check for a newer cua-driver-rs release
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_VERSION: ${{ inputs.version }}
+        run: |
+          args=(--check --json)
+          if [ -n "$TARGET_VERSION" ]; then
+            args+=(--version "$TARGET_VERSION")
+          fi
+          set +e
+          out="$(node nodes/mac/ThirdParty/Cua/update-pin.mjs "${args[@]}")"
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 0 ]; then
+            echo "update_available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$rc" -eq 2 ]; then
+            echo "update_available=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          else
+            exit "$rc"
+          fi
+
+      - name: Apply verified cua-driver-rs pin update
+        id: apply
+        if: steps.check.outputs.update_available == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_VERSION: ${{ inputs.version }}
+        run: |
+          args=(--apply --json)
+          if [ -n "$TARGET_VERSION" ]; then
+            args+=(--version "$TARGET_VERSION")
+          fi
+          node nodes/mac/ThirdParty/Cua/update-pin.mjs "${args[@]}" > "$RUNNER_TEMP/cua-update.json"
+          cat "$RUNNER_TEMP/cua-update.json"
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, "previous_version=" + data.previousVersion + "\n");
+            fs.appendFileSync(out, "version=" + data.version + "\n");
+            fs.appendFileSync(out, "tag_name=" + data.tagName + "\n");
+            fs.appendFileSync(out, "upstream_commit=" + data.upstreamCommit + "\n");
+            fs.appendFileSync(out, "tarball_sha256=" + data.tarballSha256 + "\n");
+            fs.appendFileSync(out, "binary_sha256=" + data.binarySha256 + "\n");
+            fs.appendFileSync(out, "member=" + data.member + "\n");
+            fs.appendFileSync(out, "checksums_verified=" + String(data.checksumsVerified) + "\n");
+          ' "$RUNNER_TEMP/cua-update.json"
+
+      - name: Verify vendor trust and test isolation
+        if: steps.check.outputs.update_available == 'true'
+        run: |
+          node --test nodes/mac/ThirdParty/Cua/update-pin.test.mjs
+          python3 -I -B nodes/mac/scripts/release/test-vendor-trust.py
+          python3 -I -B scripts/ci/check-test-isolation.py
+
+      - name: Open or update pull request
+        if: steps.check.outputs.update_available == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PREV_VERSION: ${{ steps.apply.outputs.previous_version }}
+          NEW_VERSION: ${{ steps.apply.outputs.version }}
+          TAG_NAME: ${{ steps.apply.outputs.tag_name }}
+          UPSTREAM_COMMIT: ${{ steps.apply.outputs.upstream_commit }}
+          TARBALL_SHA256: ${{ steps.apply.outputs.tarball_sha256 }}
+          BINARY_SHA256: ${{ steps.apply.outputs.binary_sha256 }}
+          MEMBER: ${{ steps.apply.outputs.member }}
+          CHECKSUMS_VERIFIED: ${{ steps.apply.outputs.checksums_verified }}
+        run: |
+          if git diff --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          BRANCH="chore/cua-driver-auto-update"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add nodes/mac/ThirdParty/Cua/pin.json
+          for extra in nodes/mac/Sources/Remy/CuaDependency.swift nodes/mac/ThirdParty/Cua/THIRD_PARTY_NOTICES.md; do
+            if ! git diff --quiet -- "$extra"; then
+              git add "$extra"
+            fi
+          done
+
+          git commit -m "chore(cua): bump cua-driver pin to ${NEW_VERSION}"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w 0)" \
+            push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          TITLE="chore(cua): update cua-driver pin to ${NEW_VERSION}"
+          BODY="$(cat <<EOF
+          Automated update of the pinned `cua-driver-rs` release from **${PREV_VERSION}** to **${NEW_VERSION}**.
+
+          ### Verification
+          - **Tag:** [`${TAG_NAME}`](https://github.com/trycua/cua/releases/tag/${TAG_NAME})
+          - **Upstream commit:** `${UPSTREAM_COMMIT}`
+          - **Tarball SHA-256:** `${TARBALL_SHA256}` (verified against `checksums.txt`: ${CHECKSUMS_VERIFIED})
+          - **Archive member:** `${MEMBER}`
+          - **Extracted binary SHA-256:** `${BINARY_SHA256}`
+          - **`CUA_PRE_DISPATCH_REFUSALS`:** verified against upstream Rust source at `${UPSTREAM_COMMIT}`
+          - **Checks:** `update-pin.test.mjs`, `test-vendor-trust.py`, and `check-test-isolation.py` passed
+          - **Peer-check pin:** `peer_check.sha256` remains `null` until rebuilt and approved on macOS
+          EOF
+          )"
+
+          EXISTING_PR="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$TITLE" --body "$BODY"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+          fi

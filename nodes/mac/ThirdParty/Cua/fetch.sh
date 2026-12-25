@@ -1,21 +1,39 @@
 #!/bin/bash
-# Stages the pinned cua-driver (pin.json, the same 0.38.0 build the old app
-# embedded and its CuaDependency checks) at <dest>/cua-driver. The installed
-# CuaDriver.app copy satisfies the pin offline; otherwise the release tarball
-# is fetched and verified. Any hash mismatch fails the build.
+# Stages the pinned cua-driver (pin.json, matching CuaDependency) at
+# <dest>/cua-driver. The installed CuaDriver.app copy satisfies the pin
+# offline; otherwise the release tarball is fetched and verified. Any hash
+# mismatch fails the build.
+#
+# Set REMY_CUA_AUTO_UPDATE=1 for local dev builds to refresh pin.json to the
+# latest verified non-nightly cua-driver-rs release before staging. Default
+# builds (REMY_CUA_AUTO_UPDATE=0) remain strictly deterministic and pinned.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 pin() {
   python3 -I -c 'import functools,json,sys; print(functools.reduce(dict.__getitem__, sys.argv[2:], json.load(open(sys.argv[1]))))' "$HERE/pin.json" "$@"
 }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+case "${REMY_CUA_AUTO_UPDATE:-0}" in
+  0|1) ;;
+  *) echo "REMY_CUA_AUTO_UPDATE must be 0 or 1" >&2; exit 1 ;;
+esac
+case "${REMY_CUA_PEER_CHECK:-0}" in
+  0|1) ;;
+  *) echo "REMY_CUA_PEER_CHECK must be 0 or 1" >&2; exit 1 ;;
+esac
+if [ "${1:-}" != --verify-executable ] && [ "${REMY_CUA_AUTO_UPDATE:-0}" = 1 ]; then
+  if [ "${REMY_CUA_PEER_CHECK:-0}" = 1 ]; then
+    echo "cua-driver auto-update is incompatible with REMY_CUA_PEER_CHECK=1" >&2
+    exit 1
+  fi
+  node "$HERE/update-pin.mjs" --apply --pin "$HERE/pin.json"
+fi
 case "${REMY_CUA_PEER_CHECK:-0}" in
   0) WANT="$(pin sha256)" ;;
   1)
     WANT="$(pin peer_check sha256)"
     [[ "$WANT" =~ ^[a-f0-9]{64}$ ]] || { echo "cua-driver peer-check release pin is not approved" >&2; exit 1; }
     ;;
-  *) echo "REMY_CUA_PEER_CHECK must be 0 or 1" >&2; exit 1 ;;
 esac
 verify() {
   [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sha "$1")" = "$WANT" ] || {
