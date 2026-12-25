@@ -224,6 +224,8 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
     const press = now.press ?? crypto.randomUUID()
     keep({ ...now, press })
     const saved = await client.write({ type: "event.save", calendar: event.calendar, event: event.id, press, scope, tell: told.length > 0 && (now.tell ?? true), was: seenOf(details), change: next }, target, "event.saved", SAVE_WAIT_MS)
+    const { title = event.title, start = event.start, end = event.end, all_day = event.all_day, place = event.place, notes = event.notes, repeat } = next
+    if (saved && !saved.half && repeat === undefined) client.edits.saved(event, { title, start, end, all_day, place, notes })
     client.refreshCalendar()
     if (saved?.half) {
       if (!here.current) toast.error(saved.said)

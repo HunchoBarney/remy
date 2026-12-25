@@ -1,31 +1,255 @@
-import type { CalEvent, Inbound } from "./types"
+import { toast } from "sonner"
+import { lastDay } from "@/lib/whole-days"
+import type { RemyClient, RemyState } from "./client"
+import type { CalendarSource, CalEvent, Inbound } from "./types"
 
 const ANSWER_MS = 15_000
 
-/** Plain changes to events, each waiting to hear that whoever keeps the event has saved it. */
+type Days = { from: number; to: number; calendars: CalendarSource[] }
+/** Changes a list of events. With `days`, the list is every event on them. */
+export type Said = <E extends CalEvent>(events: E[], days?: Days) => E[]
+/** Says where the event is now, with Undo. Resolves true when he takes it back; `over` ends it. */
+export type Offer = (now: CalEvent, over: AbortSignal) => Promise<boolean>
+
+type Times = Pick<CalEvent, "start" | "end" | "all_day">
+const sameTimes = (a: Times, b: Times) => a.start === b.start && Boolean(a.all_day) === Boolean(b.all_day) &&
+  (a.all_day ? +lastDay(a.start, a.end) === +lastDay(b.start, b.end) : a.end === b.end)
+
+/** One event he is changing, or can still take a move of back. */
+interface Change {
+  id: string; calendar: string
+  /** As last saved. */
+  kept: CalEvent
+  /** What isn't answered yet, the first of them on its way. */
+  left: { sent: CalEvent; undo?: true }[]
+  /** His saved moves, the latest last. */
+  moves: { was: CalEvent; now: CalEvent }[]
+  offer?: Offer
+  /** The message up about it. */
+  over?: AbortController
+}
+
+const now = ({ kept, left }: Change): CalEvent => left.reduce((event, { sent }) => ({ ...event, ...sent }), kept)
+/** The Mac names an event by when it starts. */
+const named = (id: string, { start }: CalEvent) => id.startsWith("mac:") ? id.replace(/@\d+$/, `@${start}`) : id
+/** Whether this is the event, under any name it has had since its first save went out. */
+const is = (change: Change, { id, calendar }: Pick<CalEvent, "id" | "calendar">) =>
+  calendar === change.calendar && (id === change.id || [change.kept, ...change.left.map(({ sent }) => sent)].some((at) => named(change.id, at) === id))
+
+function put<E extends CalEvent>(event: E, { title, start, end, all_day, place, link, notes }: CalEvent): E {
+  const moved = !sameTimes(event, { start, end, all_day }), elsewhere = event.place !== place
+  if (!moved && !elsewhere && event.title === title && event.link === link && event.notes === notes) return event
+  return { ...event, title, start, end, all_day, place, link, notes, ...((moved || elsewhere) && { leave_by: undefined, travel: undefined }), ...(elsewhere && { pin: undefined, lat: undefined, lon: undefined }) }
+}
+
+/** Puts an event where he left it, also on days it wasn't on. A year knows some events only by their times. */
+const placing = (change: Change, at: CalEvent): Said => (events, days) => {
+  const { start, end, all_day } = at
+  let i = events.findIndex((one) => is(change, one))
+  if (i < 0 && !days) i = events.findIndex((one) => !one.title && one.calendar === change.calendar && sameTimes(one, change.kept))
+  if (i >= 0) {
+    const next = events[i].title ? put(events[i], at) : { ...events[i], start, end, all_day }
+    return next === events[i] ? events : events.map((one, n) => n === i ? next : one)
+  }
+  const here = days && start < days.to && end > days.from && days.calendars.some(({ id }) => id === change.calendar)
+  return here ? [...events, { ...at, id: change.id } as (typeof events)[number]] : events
+}
+
+const PLACES = ["calendar", "calendarGrid", "calendarYear", "agenda", "foundEvents", "eventSearch"] as const
+/** One place Home keeps events, with this said of them. It stays the same object when nothing in it changes. */
+function saidIn(state: RemyState, key: (typeof PLACES)[number], said: Said) {
+  const { calendar, calendarGrid, calendarYear, eventSearch } = state
+  const inside = <T extends { events: CalEvent[] } | null>(value: T, days?: Days): T => {
+    const events = value && said(value.events, days)
+    return !value || events === value.events ? value : { ...value, events }
+  }
+  switch (key) {
+    case "calendar": return inside(calendar, calendar ?? undefined)
+    case "calendarGrid": return inside(calendarGrid, calendarGrid ?? undefined)
+    case "calendarYear": return inside(calendarYear)
+    case "foundEvents": return said(state.foundEvents)
+    case "eventSearch": return eventSearch?.rows ? { ...eventSearch, rows: said(eventSearch.rows) } : eventSearch
+    case "agenda": return state.agenda.map((item) => {
+      if (item.kind !== "event" || !item.calendar) return item
+      const was = { id: item.id, calendar: item.calendar, title: item.title, start: item.at, end: item.end ?? item.at, place: item.place, link: item.link }
+      const [{ title, start: at, end, place, link }] = said([was])
+      return title === was.title && at === was.start && end === was.end && place === was.place && link === was.link ? item : { ...item, title, at, end, place, link }
+    }).sort((a, b) => a.at - b.at)
+  }
+}
+
+/** His plain changes to events: each shows everywhere from the moment he lets go, and goes back if it isn't saved. */
 export class EventEdits {
-  private waiting = new Map<string, (saved: boolean) => void>()
+  private changes: Change[] = []
+  private asked = new Map<string, Change>()
+  /** Given up on, though they may still land. */
+  private late = new Set<string>()
+  private last?: { from: RemyState; shown: RemyState }
 
-  /** `ask` sends the change and returns its id, or nothing if it was held back. */
-  constructor(private ask: (event: CalEvent) => string | undefined) {}
+  /** `keep` changes the events kept outside the state. `ask` sends a change and returns its id, or nothing if it was held back. */
+  constructor(private client: RemyClient, private set: (patch: Partial<RemyState>) => void, private keep: (said: Said) => void, private ask: (event: CalEvent) => string | undefined) {}
 
-  /** Resolves true once the change is saved, and false if it was refused, held back or never answered. */
-  save(event: CalEvent): Promise<boolean> {
-    const id = this.ask(event)
-    if (!id) return Promise.resolve(false)
-    return new Promise((resolve) => {
-      this.waiting.set(id, resolve)
-      setTimeout(() => this.settle(id, false), ANSWER_MS)
-    })
+  /** What the screens show: every event where he left it. */
+  shown(state: RemyState): RemyState {
+    const out = this.changes.filter(({ left }) => left.length)
+    if (!out.length) return state
+    const was = this.last
+    if (was?.from === state) return was.shown
+    const said: Said = (events, days) => out.reduce((list, change) => placing(change, now(change))(list, days), events)
+    const shown = { ...state, ...Object.fromEntries(PLACES.map((key) => [key, was && was.from[key] === state[key] ? was.shown[key] : saidIn(state, key, said)])) }
+    this.last = { from: state, shown }
+    return shown
+  }
+
+  /** Saves an event as he left it. One event's saves go out one at a time, so a slow one can't land last. */
+  save(event: CalEvent, offer?: Offer) {
+    const { calendarGrid, calendar } = this.client.state
+    let change = this.changes.find((one) => is(one, event))
+    const row = [calendarGrid, calendar].flatMap((days) => days?.events ?? []).find((one) => change ? is(change, one) : one.id === event.id && one.calendar === event.calendar)
+    if (!change) this.changes.push(change = { id: event.id, calendar: event.calendar, kept: row ?? event, left: [], moves: [] })
+    else if (row && !change.left.length) Object.assign(change, { id: row.id, kept: row })
+    change.offer = offer
+    this.add(change, event)
+  }
+
+  /** Shows what was saved of an event some other way, until its calendar is read again. */
+  saved(event: CalEvent, part: Partial<CalEvent>) {
+    const change = this.changes.find((one) => is(one, event))
+    for (const one of change?.left ?? []) one.sent = { ...one.sent, ...part }
+    this.land(change ?? { id: event.id, calendar: event.calendar, kept: event, left: [], moves: [] }, part)
+    this.draw()
+  }
+
+  /** It is deleted, so nothing more is said or shown of it. */
+  gone(event: CalEvent) {
+    const change = this.changes.find((one) => is(one, event))
+    if (!change) return
+    this.end(change)
+    for (const [id, one] of this.asked) if (one === change) this.asked.delete(id)
+    this.changes = this.changes.filter((one) => one !== change)
+    this.draw()
+  }
+
+  private add(change: Change, sent: CalEvent, undo?: true) {
+    const before = now(change), after = { ...before, ...sent }, waiting = change.left.at(-1), here = sameTimes(before, after)
+    if (!here) this.end(change)
+    // A title goes out letter by letter, so what hasn't left yet goes as one
+    if (here && change.left.length > 1) waiting!.sent = { ...waiting!.sent, ...sent }
+    else change.left.push({ sent, undo })
+    this.draw()
+    if (change.left.length === 1) this.next(change)
+  }
+
+  private next(change: Change) {
+    const id = this.ask({ ...change.left[0].sent, id: named(change.id, change.kept) })
+    if (!id) return this.settle(change, undefined)
+    this.asked.set(id, change)
+    setTimeout(() => {
+      if (!this.asked.has(id)) return
+      this.late.add(id)
+      this.answer(id, undefined, this.client.state.errors["calendar-edit"])
+    }, ANSWER_MS)
   }
 
   answered(message: Inbound) {
     if (!("id" in message) || !message.id) return
-    if (message.type === "calendar" || message.type === "ok" || message.type === "error") this.settle(message.id, message.type !== "error")
+    if (message.type === "calendar" || message.type === "ok") {
+      this.answer(message.id, true)
+      if (this.late.delete(message.id)) this.client.refreshCalendar()
+    }
+    if (message.type === "error") this.answer(message.id, false, message.error)
   }
 
-  private settle(id: string, saved: boolean) {
-    this.waiting.get(id)?.(saved)
-    this.waiting.delete(id)
+  private answer(id: string, saved: boolean | undefined, wrong?: string) {
+    const change = this.asked.get(id)
+    if (this.asked.delete(id)) this.settle(change!, saved, wrong)
+  }
+
+  /** `saved` is undefined when it was held back or never answered. */
+  private settle(change: Change, saved: boolean | undefined, wrong?: string) {
+    const [{ sent, undo }] = change.left, was = change.kept
+    if (saved) {
+      this.land(change, sent)
+      if (!undo && !sameTimes(was, change.kept)) change.moves.push({ was, now: change.kept })
+    }
+    // One that may still land would undo what is sent after it
+    if (saved === undefined) change.left = []
+    else change.left.shift()
+    this.draw()
+    const { state } = this.client
+    if (!saved && state.connection === "online") this.client.refreshCalendar()
+    // Calendar says it above the days
+    if (wrong && !state.calendarGrid && !state.calendarYear) toast.error(`“${sent.title}”${saved === undefined ? ":" : " wasn’t changed."} ${wrong}`)
+    if (change.left.length) this.next(change)
+    else void this.rest(change)
+  }
+
+  /** Writes what was saved over what was read before. */
+  private land(change: Change, part: Partial<CalEvent>) {
+    const at = { ...change.kept, ...part, id: change.id }, said = placing(change, at)
+    this.keep(said)
+    const { state } = this.client
+    this.set(Object.fromEntries(PLACES.map((key) => [key, saidIn(state, key, said)])))
+    change.kept = at
+  }
+
+  /** Once nothing is on its way, says where the event is and offers his last move back. */
+  private async rest(change: Change) {
+    const move = change.moves.at(-1)
+    if (change.over) return
+    if (!move || !change.offer || !sameTimes(move.now, change.kept) || this.astray(change)) return this.drop(change)
+    const over = change.over = new AbortController(), unwatch = this.client.subscribe(() => this.look(change))
+    const undone = await change.offer(change.kept, over.signal)
+    unwatch()
+    if (change.over !== over) return
+    change.over = undefined
+    if (!undone) return this.drop(change)
+    change.moves.pop()
+    const { start, end, all_day } = move.was, { title, place, link, notes } = this.found(change) ?? now(change)
+    // The Mac keeps whatever it isn't sent
+    this.add(change, { id: change.id, calendar: change.calendar, title, start, end, all_day, ...(!change.id.startsWith("mac:") && { place, link, notes }) }, true)
+  }
+
+  /** Ends the message of an event that was moved some other way, or has gone. */
+  private look(change: Change) {
+    if (!change.over || !this.astray(change)) return
+    this.end(change)
+    this.drop(change)
+  }
+
+  /** Whether it isn't where he left it: moved some other way, gone, or on its way out. */
+  private astray(change: Change) {
+    const { calendarGrid: grid, calendar } = this.client.shown, days = grid ?? calendar, row = this.found(change), at = now(change)
+    if (this.client.deletes.has({ id: row?.id ?? change.id, calendar: change.calendar }) || this.client.deletes.has({ id: named(change.id, at), calendar: change.calendar })) return true
+    return row ? !sameTimes(row, at) : Boolean(days && !grid?.loading && at.start < days.to && at.end > days.from)
+  }
+
+  forget() {
+    for (const change of this.changes) this.end(change)
+    this.changes = []
+    this.asked.clear()
+    this.late.clear()
+    this.last = undefined
+  }
+
+  private found(change: Change) {
+    const { calendarGrid, calendar } = this.client.shown
+    return (calendarGrid ?? calendar)?.events.find((one) => is(change, one))
+  }
+
+  private end(change: Change) {
+    const { over } = change
+    change.over = undefined
+    over?.abort()
+  }
+
+  private drop(change: Change) {
+    change.moves = []
+    if (!change.left.length) this.changes = this.changes.filter((one) => one !== change)
+  }
+
+  private draw() {
+    this.last = undefined
+    this.set({})
   }
 }

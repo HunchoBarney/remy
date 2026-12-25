@@ -82,6 +82,27 @@ it("shows a year he comes back to at once, without saying it is loading, and wit
   expect(text()).not.toContain("Loading events…")
 })
 
+it("keeps a moved event's dot when days asked for before the move come after all", () => {
+  const { client, sent, years, reads, press, push, answer, dots } = open()
+  press("y")
+  answer(years()[0], marks)
+  answer(years()[1], marks)
+  press("w")
+  const week = reads().at(-1)!
+  const swim: CalEvent = { id: "swim", calendar: "work", title: "Swim", start: at(12, 22, 9), end: at(12, 22, 10) }
+  const late = (read: typeof week, events: CalEvent[]) => push({ type: "calendar", id: read.id, from: read.from, to: read.to, calendars: [work], events, age: 0 })
+  late(week, [swim])
+  act(() => client.refreshCalendar())
+  const old = reads().filter((read) => read.from === week.from).at(-1)!
+  act(() => client.edits.save({ ...swim, start: at(12, 23, 9), end: at(12, 23, 10) }))
+  push({ type: "calendar", id: sent.find(m => m.type === "calendar.update")!.id, from: week.from, to: week.to, calendars: [work], events: [] })
+  press("y")
+  expect(dots()).toContain("2026-12-23")
+  late(old, [swim])
+  expect(dots()).toContain("2026-12-23")
+  expect(dots()).not.toContain("2026-12-22")
+})
+
 it("puts what today's own check finds in the year he leaves open, without reading the year again", () => {
   const { years, reads, press, push, answer, dots, pass } = open()
   const tomorrow: CalEvent = { id: "new", calendar: "work", title: "New", start: at(12, 23, 9), end: at(12, 23, 10) }

@@ -328,7 +328,7 @@ export class Whoop {
 
   /** Last night's sleep and its recovery, asked of WHOOP now and kept nowhere. */
   async day(timeZone: string): Promise<WhoopReading> {
-    const generation = this.grant()?.open.generation;
+    const generation = this.grant()?.open.generation, { cancelled } = this;
     try {
       const { status, data } = await this.read(sleepsPath(this.now()));
       if (status !== 200) return { state: "unavailable" };
@@ -338,7 +338,8 @@ export class Whoop {
           if (error instanceof WhoopError) return { state: "unavailable" as const };
           throw error;
         });
-      if (this.grant()?.open.generation !== generation) return { state: "signed_out" };
+      // He may have disconnected with the sign-in still being opened for its goodbye.
+      if (cancelled !== this.cancelled || this.grant()?.open.generation !== generation) return { state: "signed_out" };
       return night ? { state: "ok", sleep: night.sleep, recovery } : { state: "none" };
     } catch (error) {
       if (error instanceof SignedOut) return { state: "signed_out" };
