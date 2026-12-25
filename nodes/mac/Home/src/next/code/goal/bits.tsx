@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useReducedMotionConfig } from "motion/react"
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square } from "lucide-react"
+import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square, PanelRight } from "lucide-react"
 import { Prose, WebLink } from "@/components/prose"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { quick } from "@/lib/motion"
@@ -12,7 +12,7 @@ import { outOfView } from "@/lib/out-of-view"
 import { Since } from "../../bits"
 import { PullIcon, pullState } from "../../pane"
 import { ShortlistCard } from "../../shortlist"
-import type { Look } from "./goals"
+import { sideOpen, type Look } from "./goals"
 import "./flat.css"
 
 /** A thin ring going round while something works. */
@@ -193,3 +193,9 @@ export const Sure = ({ ask, yes, busy, go, cancel }: { ask: string; yes: string;
 
 export const quiet = buttonVariants({ variant: "ghost", size: "sm", className: "rounded-full px-3 text-small" })
 export const plain = buttonVariants({ variant: "pill", size: "sm", className: "rounded-full px-3.5 text-small" })
+
+/** Opens and closes the side pane. `close` leaves what an address shows there. */
+export function PaneButton({ close }: { close?: () => void }) {
+  const open = sideOpen.use()
+  return <Button variant="ghost" size="icon-sm" aria-label={open ? "Hide details" : "Show details"} title={open ? "Hide details" : "Show details"} aria-expanded={open} className="shrink-0 text-muted-foreground" onClick={() => { sideOpen.set(!open); if (open) close?.() }}><PanelRight /></Button>
+}

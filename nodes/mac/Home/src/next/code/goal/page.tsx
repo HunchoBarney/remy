@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { FolderGit2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useWords } from "@/hooks/use-words"
-import type { Project } from "@/work/model"
+import { cn } from "@/lib/utils"
+import type { Project, Thread } from "@/work/model"
 import { useWork } from "@/work/store"
 import { Ask, useBoxWords } from "../../ask"
 import { projectChoice, useProject } from "../../nav"
@@ -12,7 +13,8 @@ import { addDevice, useAreaPlace, type Route } from "../../route"
 import { NewProject } from "../project"
 import { Repositories } from "../repos"
 import { Mark, Row } from "./bits"
-import { agentRows, goalPlace, goalsOf, openAt, type Goal } from "./goals"
+import { agentRows, goalPlace, goalsOf, drafted, openAt, sideOpen, type Goal, type Tab } from "./goals"
+import { AgentTalk } from "./agent"
 import { Talk } from "./talk"
 import { Work } from "./work"
 
@@ -20,17 +22,38 @@ import { Work } from "./work"
 export function Create({ route }: { route: Route }) {
   const work = useWork()
   const place = useAreaPlace(route, "code")
+  const beside = sideOpen.use()
   const goals = goalsOf(work)
   const { goal, agent, tab } = openAt(goals, place)
   if (goal) return (
-    <div className="goal-window flex" data-agent={agent && agent !== goal.lead ? "" : undefined}>
-      <Talk key={"t" + goal.id} goal={goal} agent={agent} route={route} />
-      <Work key={"w" + goal.id} goal={goal} agent={agent} tab={tab} route={route} />
-    </div>
+    <Open key={goal.id} goal={goal} agent={agent} tab={tab} route={route} />
   )
-  if (place.id && work.loading) return <div className="space-y-3 p-4"><Skeleton className="h-6 w-72" /><Skeleton className="h-24" /></div>
+  if (place.id && work.loading) return <div role="status" aria-label="Loading" className="flex"><div className="flex min-w-0 flex-1 flex-col px-4"><div className="flex h-9 items-center"><Skeleton className="h-5 w-72" /></div><div className="mx-auto w-full max-w-[728px] flex-1 space-y-2.5 pt-3"><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></div></div>{beside && <div className={PANE} />}</div>
   if (place.id) return <div className="grid place-items-center text-body text-muted-foreground"><span>This work is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "code" })}>New goal</Button></span></div>
   return <Start goals={goals} route={route} />
+}
+
+const PANE = "flex w-[42%] max-w-[460px] min-w-[300px] shrink-0"
+/** A goal with its lead, or one of its team at full size, and beside it what that one has to show. */
+function Open({ goal, agent, tab = "live", route }: { goal: Goal; agent?: Thread; tab?: Tab; route: Route }) {
+  const kept = sideOpen.use()
+  const box = useRef<HTMLDivElement>(null)
+  /** The line he pressed, which has the keyboard again when he comes back to the list. */
+  const pressed = useRef<string>(undefined)
+  const other = agent && agent !== goal.lead ? agent : undefined, opened = other?.id
+  useEffect(() => {
+    if (!pressed.current || document.activeElement !== document.body) return
+    box.current?.querySelector<HTMLElement>(opened ? "[aria-label='All agents']" : `aside [data-row="${CSS.escape(pressed.current)}"] button`)?.focus()
+    if (!opened) pressed.current = undefined
+  }, [opened])
+  // What an address or a plan shows beside it opens the pane, also when he keeps it closed.
+  const shown = kept || tab !== "live" || drafted(goal)
+  return (
+    <div ref={box} className="flex" onClickCapture={(e) => { const row = (e.target as Element).closest<HTMLElement>("aside [data-row]"); if (row && !opened) pressed.current = row.dataset.row }}>
+      {other ? <AgentTalk key={other.id} goal={goal} thread={other} tab={tab} route={route} /> : <Talk goal={goal} tab={agent && tab} route={route} />}
+      {shown && <div className={cn(PANE, drafted(goal) && "w-1/2 max-w-none")}><Work goal={goal} agent={agent} tab={tab} route={route} /></div>}
+    </div>
+  )
 }
 
 const Repos = ({ project }: { project: Project }) => (
@@ -57,7 +80,7 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
   useEffect(() => { if (!work.loading) keep(words ? project?.id : undefined) }, [work.loading, words, project?.id, keep])
   const on = goals.filter((g) => g.state === "asks" || g.state === "works" || g.plan?.state === "ready")
   const says = (g: Goal) => {
-    const { plan, team } = g, open = g.asks.find((r) => !r.closed), busy = agentRows(work, g).filter((r) => r.group === "works").length
+    const { plan, team } = g, open = g.asks.find((r) => !r.closed), busy = agentRows(work, g).filter((r) => r.look === "works").length
     if (open) return open.title
     if (plan?.state === "started") return `${plan.pieces.filter((p) => p.state === "done").length} of ${plan.pieces.length} done`
     if (plan?.state === "drafting") return "Splitting it into tasks"
