@@ -48,7 +48,7 @@ export function byUse(emails: string[], rows: MailRow[]) {
   return [...emails].sort((a, b) => { const x = rank(a), y = rank(b); return x === y ? 0 : x - y })
 }
 
-export function ContactActions({ person, mail, chat }: { person: Contact; mail: MailRow[]; chat: ChatMessage[] }) {
+export function ContactActions({ person, pending, mail, chat }: { person: Contact; pending: boolean; mail: MailRow[]; chat: ChatMessage[] }) {
   const client = useClient()
   const phones = person.phones.filter(dialable)
   const emails = person.emails.filter(emailable)
@@ -57,7 +57,7 @@ export function ContactActions({ person, mail, chat }: { person: Contact; mail: 
   const texted = [...phones, ...emails].find(same)
   const several = phones.length > 1
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <fieldset disabled={pending} className="flex min-w-0 flex-wrap items-center gap-2">
       {emails.length > 0 && <Reach label="Email" icon={Mail} values={byUse(emails, mail)} labels={person.labels} pick={to => emailPerson(client, to)} />}
       {(texted || phones.length > 0) && <Reach label="Message" icon={MessageCircle} values={texted ? [texted] : phones} labels={person.labels} pick={to => messagePerson(client, to)} />}
       {phones.length > 0 && (
@@ -71,7 +71,7 @@ export function ContactActions({ person, mail, chat }: { person: Contact; mail: 
             : <DropdownMenuItem onSelect={() => callPerson(client, phones[0], "facetime")}><Video />FaceTime</DropdownMenuItem>}
         </Reach>
       )}
-    </div>
+    </fieldset>
   )
 }
 
@@ -85,11 +85,11 @@ function CopyButton({ value }: { value: string }) {
 }
 
 /** Every address and number, each one a press away from a mail or a call, and who else has it when it is on another card. */
-export function ContactFields({ person, handles, openPerson }: { person: Contact; handles: [string, string][]; openPerson: (id: string) => void }) {
+export function ContactFields({ person, pending, handles, openPerson }: { person: Contact; pending: boolean; handles: [string, string][]; openPerson: (id: string) => void }) {
   const client = useClient()
   const rows = [
     ...person.phones.map(value => ({ value, kind: "Phone", key: phoneKey(value), press: dialable(value) ? () => callPerson(client, value) : undefined, verb: "Call" })),
-    ...person.emails.map(value => ({ value, kind: "Email", key: emailKey(value), press: emailable(value) ? () => emailPerson(client, value) : undefined, verb: "Email" })),
+    ...person.emails.map(value => ({ value, kind: "Email", key: emailKey(value), press: !pending && emailable(value) ? () => emailPerson(client, value) : undefined, verb: "Email" })),
     ...handles.map(([kind, value]) => ({ value, kind, key: "", press: undefined, verb: "" })),
     ...[["Birthday", sayBirthday(person.saved?.birthday)], ["Address", person.saved?.address], ["Notes", person.saved?.notes]].flatMap(([kind, value]) => value ? [{ value, kind: kind!, key: "", press: undefined, verb: "" }] : []),
   ]

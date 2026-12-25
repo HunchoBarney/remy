@@ -230,7 +230,10 @@ export function asSaved<T extends { name: string; email?: string; handle?: strin
 }
 
 /** Where a name sorts: letters first, then everything else. */
-const sortKey = (name: string) => (/^[\p{L}]/u.test(fold(name)) ? "0" : "1") + fold(name)
+export const sortKey = (name: string) => (/^[\p{L}]/u.test(fold(name)) ? "0" : "1") + fold(name)
+
+/** Someone known only by an address, going by `name`. */
+export const named = (person: Contact, name: string): Contact => ({ ...person, name, subtitle: person.name, search: fold(name) + "\n" + person.search, sort: sortKey(name) })
 
 /**
  * The directory as People shows it: someone known only by an address goes by its name. It is for looking. Recipients and
@@ -239,7 +242,7 @@ const sortKey = (name: string) => (/^[\p{L}]/u.test(fold(name)) ? "0" : "1") + f
 export function namedPeople(people: Contact[], names: Map<string, string>): Contact[] {
   return people.map(person => {
     const name = !person.mac && !person.saved && person.name === person.emails[0] ? names.get(emailKey(person.name)) : undefined
-    return name ? { ...person, name, subtitle: person.name, search: fold(name) + "\n" + person.search, sort: sortKey(name) } : person
+    return name ? named(person, name) : person
   }).sort(newestFirst)
 }
 

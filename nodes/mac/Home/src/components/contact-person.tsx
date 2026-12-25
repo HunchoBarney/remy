@@ -100,9 +100,11 @@ const personRoom = room(700)
  * `more` is what the new app's shared work says about them, in place of his to-dos from other apps, which that has too.
  * `label` is `person` as People shows them. Mail, meetings, to-dos and notes go by `person`, so a shown name joins nobody.
  */
-export function ContactPage({ person, label, people, data, more, tools, pinned, scroll, onScroll, openPerson, openCompany }: {
+export function ContactPage({ person, label, pending, people, data, more, tools, pinned, scroll, onScroll, openPerson, openCompany }: {
   person: Contact
   label: Contact
+  /** Only what was saved of them is here yet, so they can be read and nothing else. */
+  pending: boolean
   people: People
   data: ReturnType<typeof useDirectory>
   more?: ReactNode
@@ -129,13 +131,14 @@ export function ContactPage({ person, label, people, data, more, tools, pinned, 
   const query = mailQuery(person.emails)
   const gmail = connection === "online" && features.includes("mail.v1") && apps.some(app => app.slug === "gmail" && app.status === "connected")
   useEffect(() => {
+    if (pending) return
     const timer = setTimeout(() => {
       if (card) sources.loadPhoto(card)
       if (card) sources.loadChat({ contact: card })
       else if (handle) sources.loadChat({ handle })
     }, SETTLE_MS)
     return () => clearTimeout(timer)
-  }, [sources, card, handle, data.status])
+  }, [sources, card, handle, pending, data.status])
   useEffect(() => {
     const timer = setTimeout(() => contacts.loadPicture(person), SETTLE_MS)
     return () => clearTimeout(timer)
@@ -198,10 +201,11 @@ export function ContactPage({ person, label, people, data, more, tools, pinned, 
             )}
           </div>
           {tools}
-          <Button variant="ghost" size="icon-sm" aria-label={pinned ? "Unpin contact" : "Pin contact"} aria-pressed={pinned} className="rounded-full" onClick={() => contacts.pin(person)}><Pin className={pinned ? "fill-current" : undefined} /></Button>
+          <Button variant="ghost" size="icon-sm" aria-label={pinned ? "Unpin contact" : "Pin contact"} aria-pressed={pinned} className="rounded-full" disabled={pending} onClick={() => contacts.pin(person)}><Pin className={pinned ? "fill-current" : undefined} /></Button>
         </header>
-        <div className="mt-4 px-2.5"><ContactActions person={person} mail={found ?? sent.filter(row => inMail(person, row))} chat={chat} /></div>
-        <div className="mt-4 px-2.5"><ContactFields person={person} handles={handles} openPerson={openPerson} /></div>
+        <div className="mt-4 px-2.5"><ContactActions person={person} pending={pending} mail={found ?? sent.filter(row => inMail(person, row))} chat={chat} /></div>
+        <div className="mt-4 px-2.5"><ContactFields person={person} pending={pending} handles={handles} openPerson={openPerson} /></div>
+        {pending && (connection === "offline" || state.paused) && <p role="status" className="mt-2 px-2.5 text-small text-muted-foreground">{state.paused ? "The rest shows once Remy is running again" : "The rest shows once you’re back online"}</p>}
 
         <div className="mt-6 grid gap-x-8 gap-y-5 group-data-[room~=700]/person:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-5">

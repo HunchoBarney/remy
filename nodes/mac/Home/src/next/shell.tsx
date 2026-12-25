@@ -278,6 +278,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   useEffect(loadAfterHome, [])
 
   useLayoutEffect(() => client.contacts.keep(work.contacts, store.source.photo), [client, store, work.contacts])
+  // Someone he deleted leaves the saved People even if he never opens it
+  useEffect(() => { if (work.contacts) void import("@/bridge/saved-people").then((m) => m.savedPeople(client), () => {}) }, [client, work.contacts])
 
   useEffect(() => {
     const onFocus = () => { client.checkConnections(); client.refreshFeed() }

@@ -9,26 +9,41 @@ import { ContactSidebar, groupsOf, inScope, ScopeMenu, type Scope } from "@/comp
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import { mark } from "@/bridge/contacts"
+import { savedPeople, type Shown } from "@/bridge/saved-people"
 import { openContactsSettings } from "@/lib/call"
 import { clock as currentTime } from "@/lib/clock"
 import { findContacts, fold, type Contact } from "@/lib/contacts"
 import { letterOf, peopleIn, type People } from "@/lib/person"
 import { dayLabel } from "@/lib/format"
 import { room } from "@/lib/room"
+import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 
 export { ContactSearch } from "@/components/contact-search"
 
-/** What the new app adds: `more` is what else it knows about the person he opened, `tools` what he can do to them, and `make` starts a new contact. */
-interface Extras { more?: (person: Contact) => ReactNode; tools?: (person: Contact) => ReactNode; make?: () => void }
+/** What the new app adds: `keeps` opens it with who was here last, `more` is what else it knows about the person he opened, `tools` what he can do to them, and `make` starts a new contact. */
+interface Extras { keeps?: boolean; more?: (person: Contact) => ReactNode; tools?: (person: Contact) => ReactNode; make?: () => void }
 
 const DAY = 86_400_000
 const PAGE = 10
 /** Fewer people than this fit on a screen or two, where letters would only spread them out. */
 const LETTERS = 40
 
-/** The list under its headings: letters by name, or how long ago for the ones in order of when they last spoke. */
-function listed(people: People, scope: Scope, query: string, pinned: Set<Contact>): ListItem[] {
+const nothing = () => {}
+const unsaved = { subscribe: () => nothing, snapshot: (): Shown | undefined => undefined, look: () => nothing, settle: nothing }
+
+/** Everyone to show: with `keeps`, also whoever was here last and hasn't been read again yet. */
+function useShown(live: Contact[], keeps?: boolean) {
+  const client = useClient()
+  const saved = keeps ? savedPeople(client) : unsaved
+  const shown = useSyncExternalStore<Shown | undefined>(saved.subscribe, saved.snapshot, saved.snapshot)
+  const people = useMemo(() => shown ? { ...peopleIn(shown.people), recent: shown.recent, ...(shown.byName && { byName: shown.byName }) } : peopleIn(live), [shown, live])
+  useLayoutEffect(() => saved.look(), [saved])
+  return { people, pending: shown?.pending, held: Boolean(shown?.held), settle: saved.settle }
+}
+
+/** The list under its headings: letters by name, or how long ago for the ones in order of when they last spoke. `flat` leaves those out. */
+function listed(people: People, scope: Scope, query: string, pinned: Set<Contact>, flat: boolean): ListItem[] {
   if (query.trim()) return findContacts(people.all, query).map(person => ({ person }))
   const cards = scope === "app:mac" || scope === "app:remy"
   const app = scope.startsWith("app:") && !cards ? scope.slice(4) : undefined
@@ -39,6 +54,7 @@ function listed(people: People, scope: Scope, query: string, pinned: Set<Contact
     head = next
     items.push(item)
   }
+  if (scope === "recent" && flat) return people.recent.map(person => ({ person, note: person.last?.title || person.subtitle, at: person.last?.at }))
   if (scope === "recent" || app) {
     const today = new Date(currentTime()).setHours(0, 0, 0, 0)
     const rows = (app ? people.all : people.recent).flatMap(person => {
@@ -53,22 +69,23 @@ function listed(people: People, scope: Scope, query: string, pinned: Set<Contact
     return items
   }
   const rows = people.byName.filter(person => inScope(scope, person, one => pinned.has(one)))
-  if (scope !== "all" && !cards) return rows.map(person => ({ person }))
+  if (flat || (scope !== "all" && !cards)) return rows.map(person => ({ person }))
   const pins = rows.filter(person => pinned.has(person))
   for (const person of pins) under("Pinned", { person })
   for (const person of rows) if (!pinned.has(person)) under(rows.length > LETTERS ? letterOf(person) : pins.length ? "Everyone" : "", { person })
   return items
 }
 
-function Notice({ data, waiting }: { data: ReturnType<typeof useDirectory>; waiting: boolean }) {
+/** `expected`: his Mac contacts are on their way, so nothing asks for them. `below`: under the list, where it pushes no row down. */
+function Notice({ data, waiting, expected, below }: { data: ReturnType<typeof useDirectory>; waiting: boolean; expected: boolean; below: boolean }) {
   const client = useClient()
   const { connection, paused, errors, partial } = useRemyState()
   const { status, contacts, mac, work } = data
   const apps = connection === "offline" || paused ? "Connected apps offline" : errors["load-feed"] || errors["load-apps"] || (work === null && !waiting) ? "App contacts unavailable" : partial.length ? "Some apps unavailable" : ""
   const text = status === "denied" ? "Contacts is off" : status === "unavailable" ? "Couldn’t read Mac Contacts" : status === "ready" && !mac.length ? "No Mac contacts" : ""
   return (
-    <div aria-live="polite" className="shrink-0 text-small text-muted-foreground empty:hidden">
-      {(status === "off" || status === "unavailable" || (status === "reading" && !mac.length)) && (
+    <div aria-live="polite" className={cn("shrink-0 text-small text-muted-foreground empty:hidden", below && "order-last")}>
+      {(status === "unavailable" || (!expected && (status === "off" || (status === "reading" && !mac.length)))) && (
         <Button variant="pill" size="sm" className="my-1 w-full rounded-full" disabled={status === "reading"} onClick={() => contacts.readMac()}>
           <BookUser />{status === "reading" ? "Reading contacts…" : "Show Mac Contacts"}
         </Button>
@@ -108,20 +125,23 @@ const Rows = ({ count }: { count: number }) => (
   </div>
 )
 
-function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras) {
+function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } & Extras) {
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
-  const people = peopleIn(data.named)
+  const { people, pending, held, settle } = useShown(data.named, keeps)
   const { place } = contacts
-  const { apps, connection, paused, errors, loaded, reading } = useRemyState()
+  const { apps, connection, paused, errors, loaded, reading, settings } = useRemyState()
   const box = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
 
   const waiting = work === undefined && connection !== "offline" && !paused && !errors["load-feed"]
-  const best: Scope = people.recent.length || (waiting && !mac.length) ? "recent" : "all"
+  const best: Scope = people.recent.length || (waiting && !mac.length && !pending?.size) ? "recent" : "all"
   const [picked, setPicked] = useState<Scope | undefined>(focusId ? undefined : place.scope)
   const [seen, setSeen] = useState<Scope>()
   if (!picked && !seen && people.all.length > 0) setSeen(best)
+  // Each app brings its own people, so nobody is known to be missing until all of them have answered
+  const finding = waiting || (connection === "online" && ((reading.length > 0 && !errors["load-feed"]) || data.meetings?.state === "loading" || data.sent?.state === "loading"))
+  if (keeps && seen === "recent" && !finding && people.all.length > 0 && !people.recent.length) setSeen("all")
   const [query, setQuery] = useState(focusId ? "" : place.query)
   const [selected, setSelected] = useState(focusId ?? place.id)
   const [hit, setHit] = useState<string>()
@@ -134,9 +154,9 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
   const wanted = picked ?? seen ?? best
   const known = [...groups.main, ...groups.companies, ...groups.sources].some(group => group.scope === wanted) ? wanted : best
   const sought = !query && selected ? people.byId.get(selected) : undefined
-  const outside = Boolean(focusId && !picked && sought && !inScope(known, sought, one => pinned.has(one)))
+  const outside = Boolean(focusId && !picked && sought && !(known === "recent" ? people.recent.includes(sought) : inScope(known, sought, one => pinned.has(one))))
   const scope: Scope = outside ? "all" : known
-  const items = useMemo(() => listed(people, scope, query, pinned), [people, scope, query, pinned])
+  const items = useMemo(() => listed(people, scope, query, pinned, held), [people, scope, query, pinned, held])
   const rows = useMemo(() => items.flatMap(item => item.person ?? []), [items])
   const at = useRef(0)
   const chosen = useMemo(() => {
@@ -146,13 +166,18 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
     return rows[!query && selected && !person ? Math.min(at.current, rows.length - 1) : 0]
   }, [people, rows, query, hit, selected])
   useEffect(() => { if (!query && chosen) at.current = rows.indexOf(chosen) }, [query, rows, chosen])
+  // The person on screen stays there when the list takes its order.
+  if (held && !selected && !query && chosen) setSelected(chosen.id)
   // The list he was shown someone in stays when they go.
   useEffect(() => { if (outside) setPicked("all") }, [outside])
-  const shown = useDeferredValue(chosen)
+  // Both at once, so nobody who is still waiting can be acted on in between.
+  const waits = Boolean(chosen && pending?.has(chosen))
+  const { shown, unread } = useDeferredValue(useMemo(() => ({ shown: chosen, unread: waits }), [chosen, waits]))
   const own = shown && (peopleIn(data.people).byId.get(shown.id) ?? shown)
 
   const go = (next: Scope) => {
     setPicked(next)
+    settle()
     setQuery("")
     Object.assign(place, { scope: next, query: "", list: 0 })
     box.current?.querySelector("[data-contact-list]")?.scrollTo(0, 0)
@@ -209,8 +234,6 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
   }
 
   const nobody = !people.all.length
-  // Each app brings its own people, so nobody is known to be missing until all of them have answered
-  const finding = waiting || (online && ((reading.length > 0 && !errors["load-feed"]) || data.meetings?.state === "loading" || data.sent?.state === "loading"))
   const loading = nobody ? finding || (online && !loaded.apps && !errors["load-apps"]) || status === "reading" : finding && !query && scope === "recent" && !rows.length
   return (
     <div ref={box} className="grid h-full min-h-0 grid-cols-[minmax(208px,34%)_minmax(0,1fr)] gap-x-3 pr-2 pl-3 group-data-[room~=660]/contacts:grid-cols-[264px_minmax(0,1fr)] group-data-[room~=660]/contacts:gap-x-6 group-data-[room~=800]/contacts:grid-cols-[168px_236px_minmax(0,1fr)] group-data-[room~=800]/contacts:gap-x-3 group-data-[room~=1000]/contacts:grid-cols-[180px_288px_minmax(0,1fr)]! group-data-[room~=1000]/contacts:gap-x-6!">
@@ -234,12 +257,12 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
           </InputGroup>
           {(status === "ready" || (status === "reading" && mac.length > 0)) && <Button variant="ghost" size="icon-sm" title="Refresh Mac Contacts" aria-label="Refresh Mac Contacts" disabled={status === "reading"} className="shrink-0 rounded-full text-muted-foreground" onClick={() => contacts.readMac()}><RotateCw /></Button>}
         </div>
-        <Notice data={data} waiting={waiting} />
+        <Notice data={data} waiting={waiting} below={held} expected={connection !== "offline" && settings?.contacts !== false && people.all.some(person => pending?.has(person) && person.id.startsWith("mac:"))} />
         {loading ? <Rows count={8} />
           : rows.length ? <ContactList key={query ? "found" : scope} items={items} chosen={chosen} choose={choose} open={openPage} isPinned={person => pinned.has(person)} photos={photos} scroll={query ? 0 : focusId && !picked ? undefined : place.list} onScroll={top => { if (!query) place.list = top }} />
             : <p role="status" className="px-2.5 pt-3 text-body text-muted-foreground">{query.trim() ? "No matching contacts" : scope === "pinned" ? "No pinned contacts" : "No contacts yet"}</p>}
       </section>
-      {shown ? <ContactPage key={shown.ids[0]} person={own!} label={shown} people={people} data={data} more={more?.(own!)} tools={tools?.(own!)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
+      {shown ? <ContactPage key={shown.ids[0]} person={own!} label={shown} pending={unread} people={people} data={data} more={more?.(own!)} tools={unread ? undefined : tools?.(own!)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
         onScroll={top => place.pages.set(shown.ids[0], top)} openPerson={openPerson} openCompany={organization => go(`org:${fold(organization)}`)} />
         : loading ? <div aria-hidden className="mx-auto w-full max-w-[560px] animate-in space-y-6 px-2.5 pt-1 duration-200 fill-mode-backwards fade-in-0 delay-150"><div className="flex items-center gap-4"><Skeleton className="size-16 rounded-full" /><Skeleton className="h-6 w-44 rounded-full" /></div><Skeleton className="h-40 rounded-[14px]" /></div> : null}</>}
     </div>
