@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ChevronDown, ChevronUp, Copy } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -18,6 +18,8 @@ const FOUND = 1_000
 /** `last`: it was read after the command ended. */
 type Said = { text?: string; error?: string; last?: boolean }
 interface Found { command: number; begin: number; n: number }
+interface Finds { looks: string; shown: Step[]; whole: string; found: Found[]; by: Map<number, Found[]> }
+const NOTHING: Finds = { looks: "", shown: [], whole: "", found: [], by: new Map() }
 const keyOf = ({ id }: Step) => id!.run + ":" + id!.step
 
 /** What the commands of a conversation printed, read from the newest back, and each second what those that go on print. */
@@ -37,7 +39,35 @@ class Log {
   ready = false
   private busy = false
   private gone = false
-  constructor(private source: WorkSource, private thread: string, private tell: () => void) {}
+  /** What was found last, until something changes. */
+  private was?: Finds
+  constructor(private source: WorkSource, private thread: string, private draw: () => void) {}
+
+  private tell() {
+    this.was = undefined
+    this.draw()
+  }
+
+  /** The log as it was when it last changed, and the newest places in it that say `looks`, the oldest of them first. */
+  find(looks: string): Finds {
+    if (this.was?.looks === looks) return this.was
+    const { shown } = this, texts = shown.map((step) => textOf(step, this.said.get(keyOf(step))))
+    const found: Found[] = []
+    if (looks) for (let command = texts.length - 1; command >= 0 && found.length < FOUND; command--) {
+      const text = texts[command], low = text.toLowerCase()
+      // Letters that grow when they are made small would move every mark after them.
+      if (low.length !== text.length) continue
+      for (let begin = low.lastIndexOf(looks); begin >= 0 && found.length < FOUND; begin = begin < looks.length ? -1 : low.lastIndexOf(looks, begin - looks.length)) found.push({ command, begin, n: 0 })
+    }
+    const by = new Map<number, Found[]>()
+    for (const [n, one] of found.reverse().entries()) {
+      one.n = n
+      const there = by.get(one.command)
+      if (there) there.push(one)
+      else by.set(one.command, [one])
+    }
+    return this.was = { looks, shown, whole: texts.join("\n"), found, by }
+  }
 
   end() { this.gone = true }
 
@@ -154,30 +184,9 @@ export function Commands({ thread }: { thread: Thread }) {
 
   const [words, setWords] = useState("")
   const [on, setOn] = useState<string>()
-  const { steps, shown = [], said, more } = log.current ?? {}
-  const texts = shown.map((step) => textOf(step, said?.get(keyOf(step))))
+  const { steps, said, more } = log.current ?? {}
   const looks = words.toLowerCase()
-  const whole = texts.join("\n")
-  const found = useMemo(() => {
-    const at: Found[] = []
-    if (looks) for (let command = texts.length - 1; command >= 0 && at.length < FOUND; command--) {
-      const text = texts[command], low = text.toLowerCase()
-      // Letters that grow when they are made small would move every mark after them.
-      if (low.length !== text.length) continue
-      for (let begin = low.lastIndexOf(looks); begin >= 0 && at.length < FOUND; begin = begin < looks.length ? -1 : low.lastIndexOf(looks, begin - looks.length)) at.push({ command, begin, n: 0 })
-    }
-    return at.reverse().map((one, n) => ({ ...one, n }))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [looks, whole])
-  const by = useMemo(() => {
-    const by = new Map<number, Found[]>()
-    for (const one of found) {
-      const there = by.get(one.command)
-      if (there) there.push(one)
-      else by.set(one.command, [one])
-    }
-    return by
-  }, [found])
+  const { shown, whole, found, by } = log.current?.find(looks) ?? NOTHING
   // It begins at the newest place, and stays at a place when more is printed or older commands come in above.
   const placeOf = ({ command, begin }: Found) => keyOf(shown[command]) + ":" + begin
   const held = on === undefined ? -1 : found.findIndex((one) => placeOf(one) === on)

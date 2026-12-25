@@ -1,5 +1,6 @@
-import type { OrchestrationV2CommandOutputFrame, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { type OrchestrationV2CommandOutputFrame, type OrchestrationV2TurnItem, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { bare, clip, KEPT, plain } from "../../../../../runner/src/output.ts";
+import type { T3Client } from "../t3client.ts";
 import { firstLine } from "../turns.ts";
 
 /** One thing the agent did, by the engine's name for it, which reads it again when he opens it. */
@@ -58,7 +59,7 @@ export const stepOf = (item: OrchestrationV2TurnItem, cwd: string): Step | undef
 };
 
 /** What the engine gives of a command isn't its end, which has to be read by itself. */
-export const lacksEnd = (item: OrchestrationV2TurnItem) => item.type === "command_execution" && (endOf(item) === undefined || item.output?.endsWith(CUT_END) === true);
+const lacksEnd = (item: OrchestrationV2TurnItem) => item.type === "command_execution" && (endOf(item) === undefined || item.output?.endsWith(CUT_END) === true);
 
 const wordsOf = (value: unknown): string => {
   if (value === undefined || value === null) return "";
@@ -69,7 +70,7 @@ const wordsOf = (value: unknown): string => {
 };
 
 /** What there is to see of a step: what a command printed, the lines an edit changed, what was searched for, or what a tool got and gave. */
-export const shownOf = (item: OrchestrationV2TurnItem, end: OrchestrationV2CommandOutputFrame | undefined, hide: (text: string) => string): string => {
+const shownOf = (item: OrchestrationV2TurnItem, end: OrchestrationV2CommandOutputFrame | undefined, hide: (text: string) => string): string => {
   const clean = (text: string) => hide(plain(text));
   switch (item.type) {
     case "command_execution": {
@@ -88,4 +89,12 @@ export const shownOf = (item: OrchestrationV2TurnItem, end: OrchestrationV2Comma
     default:
       return "";
   }
+};
+
+/** Reads one step from the engine, so far if it still goes on. Undefined when the engine doesn't have it. */
+export const readStep = async (client: T3Client, threadId: string, id: string, hide: (text: string) => string): Promise<string | undefined> => {
+  const target = { threadId: ThreadId.make(threadId), itemId: TurnItemId.make(id) };
+  const { item } = await client.call(client.rpc["orchestration.getTurnItem"](target));
+  if (!item) return undefined;
+  return shownOf(item, lacksEnd(item) ? await client.first(client.rpc["orchestration.subscribeCommandOutput"](target)) : undefined, hide);
 };

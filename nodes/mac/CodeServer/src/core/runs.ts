@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder, type FolderSpec, type QuestionPart } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
@@ -6,7 +7,8 @@ import type { Used } from "../t3results.ts";
 import { ProtocolError, type ApprovalKind, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import type { Begun, Changes, Host, Standing } from "./host.ts";
 import { Journal, type Asking, type Came, type Merging, type Pull, type Said, type Saved } from "./journal.ts";
-import type { Step } from "./steps.ts";
+import { readAll, readOne } from "./printed.ts";
+import { stepOf } from "./steps.ts";
 import { Writing } from "./writing.ts";
 import { CLOSED, CUT, HELPED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, WANTS, failedOf, waitsFor } from "./words.ts";
 
@@ -67,10 +69,6 @@ const ANSWER_MS = 20_000;
 const ANSWER_MAX_MS = 320_000;
 /** How soon one hello may follow another. */
 const HELLO_GAP_MS = 1_000;
-/** What one answer about all commands holds, which is one part of the Brain's too, how many are read at once, and for how long. */
-const PRINTED_CHARS = 200_000;
-const PRINTED_AT_ONCE = 8;
-const PRINTED_MS = 8_000;
 const COMMAND_CHARS = 4_000;
 const REPORTS = 200;
 const REPORTS_CHARS = 256 * 1024;
@@ -412,43 +410,17 @@ export class CoreRuns {
     return this.runs.get(runId) ?? unknownRun();
   }
 
-  /** What one step printed or changed, or what every command before event `offset` printed, the newest first. The engine has it, and nothing of it is kept here. */
-  private async opened(run: Run, step: number | undefined, offset: number): Promise<{ text: string; truncated: boolean; next?: number }> {
-    const threadId = this.look(run)?.threadId;
-    const { steps } = run.journal;
-    const read = async (seq: number) => {
-      const found = threadId === undefined ? undefined : await this.host.step(threadId, steps.get(seq)!.id);
-      if (found === undefined) throw new RunnerError("failed", "This computer doesn't have this any more.");
-      return found;
-    };
-    if (step !== undefined) {
-      if (!steps.has(step)) throw new RunnerError("unknown", "This computer didn't keep more about this.");
-      return { text: await read(step), truncated: false };
-    }
-    const until = Date.now() + PRINTED_MS;
-    const left = [...steps].filter(([seq, { command }]) => command && (offset === 0 || seq < offset)).map(([seq]) => seq).reverse();
-    let text = "";
-    let next: number | undefined;
-    for (let at = 0; at < left.length; at += PRINTED_AT_ONCE) {
-      if (next !== undefined && Date.now() > until) return { text, truncated: true, next };
-      const lines = await Promise.all(left.slice(at, at + PRINTED_AT_ONCE).map(async (seq) => [seq, await read(seq).then((shown) => ({ text: shown }), (error: unknown) => ({ error: messageOf(error) }))] as const));
-      for (const [seq, what] of lines) {
-        const line = `${JSON.stringify({ step: `e${seq}`, ...what })}\n`;
-        if (next !== undefined && text.length + line.length > PRINTED_CHARS) return { text, truncated: true, next };
-        text += line;
-        next = seq;
-      }
-    }
-    return { text, truncated: false };
-  }
-
   /** A part of what its task has changed by now. The later parts are cut from the same text as the first one, which `next` names. */
   private async read(run: Run, { what, step, offset = 0 }: { what: string; step?: number; offset?: number }): Promise<{ text: string; truncated: boolean; next?: number }> {
     if (what !== "diff" && what !== "step" && what !== "printed") throw new RunnerError("refused", "This computer can't do that yet.");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new RunnerError("invalid", "Bad offset.");
     this.reading++;
     try {
-      if (what !== "diff") return await this.opened(run, what === "step" ? (step ?? 0) : undefined, offset);
+      if (what !== "diff") {
+        const threadId = this.look(run)?.threadId;
+        const read = async (id: string) => (threadId === undefined ? undefined : this.host.step(threadId, id));
+        return await (what === "step" ? readOne(run.journal.steps, read, step ?? 0) : readAll(run.journal.steps, read, offset));
+      }
       const at = this.look(run);
       if (!at) throw new RunnerError("failed", "This work's folder isn't on this computer any more.");
       const from = offset % READING;
@@ -1067,7 +1039,7 @@ export class CoreRuns {
   /** `cut` tells the Brain that he can go on with it. */
   private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false) {
     run.writing.keep();
-    this.endSteps(run, state === "done");
+    run.journal.endSteps(state === "done");
     this.withdraw(run);
     const { merge } = run.journal.saved;
     if (merge?.state === "asked") run.journal.save({ merge: { ...merge, state: "over" } });
@@ -1269,7 +1241,7 @@ export class CoreRuns {
           // The engine may still be at work on it, and then the task takes that up again.
           if (outcome !== "crashed") {
             run.writing.keep();
-            this.endSteps(run, outcome === "completed");
+            run.journal.endSteps(outcome === "completed");
           }
           if (outcome === "completed") this.told(run, true);
           else if (run.journal.saved.cut && outcome !== "crashed" && !this.closing && !run.ending) run.journal.save({ cut: false });
@@ -1280,9 +1252,11 @@ export class CoreRuns {
   }
 
   /** Something the agent does began, goes on or ended. The Brain hears what it is and how it ended, never what it printed. */
-  did(threadId: string, { id, doing, done, command, files, tool, ended }: Step) {
+  did(threadId: string, item: OrchestrationV2TurnItem, cwd: string) {
     const run = this.at(threadId);
-    if (!run) return;
+    const step = run && stepOf(item, cwd);
+    if (!step) return;
+    const { id, doing, done, command, files, tool, ended } = step;
     const { journal } = run;
     const news = !journal.told.has(id);
     if (!news && !(ended && journal.begun.has(id))) return;
@@ -1294,11 +1268,6 @@ export class CoreRuns {
       if (begun) journal.add("step", { of: begun.seq, title: hide(done), ...ended });
       this.report(run);
     });
-  }
-
-  /** The turn is over, and nothing more is heard of what still went on in it. */
-  private endSteps({ journal }: Run, ok: boolean) {
-    for (const { seq, title } of [...journal.begun.values()]) journal.add("step", { of: seq, title, ok, ...(!ok && { cut: true }) });
   }
 
   /** Asks him, unless he couldn't see all of what a yes would allow. */

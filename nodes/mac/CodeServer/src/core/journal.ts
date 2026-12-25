@@ -209,6 +209,11 @@ export class Journal {
     rmSync(this.folder, { recursive: true, force: true });
   }
 
+  /** The turn is over, and nothing more is heard of what still went on in it. */
+  endSteps(ok: boolean) {
+    for (const { seq, title } of [...this.begun.values()]) this.add("step", { of: seq, title, ok, ...(!ok && { cut: true }) });
+  }
+
   private note({ seq, kind, data }: RunEvent) {
     this.seq = Math.max(this.seq, seq);
     if (data.id !== undefined) this.told.add(data.id);

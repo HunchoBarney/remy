@@ -8,8 +8,12 @@ import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreInbound,
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type PlanDraftPiece, type Printed, type SavedContact, type StepId, type Work, type Workspace } from "./model"
+import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
+import { printedBy } from "./printed"
+import { OFFLINE, Refused, UNSURE } from "./refused"
 import type { WorkSource } from "./store"
+
+export { Refused }
 
 export const CORE = "core.v1"
 const RUNNERS = "runners"
@@ -19,7 +23,6 @@ const CONTACTS = "core.contacts"
 const DELETE = "core.delete"
 const PLAN = "plan.start"
 type Reply = Extract<CoreOutbound, { type: "core" }>
-type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
 type RunnersInbound = { type: "runners.invite"; id: string } | { type: "runners.remove"; id: string; runner: string }
 type Invited = { type: "runners.invite"; id: string } & ({ code: string; command?: string } | { error: string })
@@ -28,12 +31,6 @@ type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
 type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
 interface Waiting { message: Asked; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
-/** `code` is why the brain turned it down, or "unsent" when it was held back here and the brain never heard of it. */
-export class Refused extends Error {
-  constructor(message: string, readonly code?: Failure["code"] | "unsent") { super(message) }
-}
-const OFFLINE = "Remy is offline. Nothing was sent."
-const UNSURE = "Remy didn’t confirm that. Check before you try again."
 const ANSWER_MS = 20_000
 const RETRY_MS = 2_000
 /** How long a Stop may take to be confirmed before he is told it wasn’t. */
@@ -358,26 +355,9 @@ export class CoreSource implements WorkSource {
     return from.commands([...before, ...(this.copy.logs.get(thread)?.events ?? [])], this.copy)
   }
 
-  /** Reads from the computer that has it, and says why when it can't. Nothing was sent that he has to check. */
-  private async reach(what: Omit<Extract<CoreInbound, { type: "core.fetch"; run: string }>, "id">): Promise<Reply> {
-    try { return await this.ask(what) } catch (error) {
-      if (error instanceof Refused && error.code !== "refused" && error.code !== "not_found") throw new Refused(error.message === UNSURE ? "No answer yet. Try again." : "Remy is offline.")
-      throw error
-    }
-  }
-  output = async ({ run, step }: StepId) => {
-    let text = ""
-    for (let offset: number | undefined = 0; offset !== undefined && text.length < MAX_PATCH;) {
-      const part: Reply = await this.reach({ type: "core.fetch", run, step, ...(offset && { offset }) })
-      text += part.text ?? ""
-      offset = part.next
-    }
-    return text
-  }
-  printed = async (run: string, below?: number) => {
-    const { text = "", next } = await this.reach({ type: "core.fetch", run, ...(below && { offset: below }) })
-    return { printed: text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Printed), next }
-  }
+  private printer = printedBy((what) => this.ask(what), MAX_PATCH)
+  output = this.printer.output
+  printed = this.printer.printed
 
   workspace = async (thread: string): Promise<Workspace> => {
     const { copy } = this, t = copy.get("thread", thread)
