@@ -66,13 +66,13 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
             if (e.key === "Escape") { e.stopPropagation(); keep(before.current); setEditing(false) }
           }}
           aria-label="Edit fact"
-          className="h-8 text-[13px]"
+          className="h-8 text-body"
         />
       ) : (
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
-            <p className="text-[13px] leading-[18px] text-pretty wrap-anywhere">{fact.text}</p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">{fact.fromNote ? "From note" : fact.source === "learned" ? "Learned" : "Saved"} · {ago(fact.at)}</p>
+            <p className="text-body text-pretty wrap-anywhere">{fact.text}</p>
+            <p className="mt-0.5 text-small text-muted-foreground">{fact.fromNote ? "From note" : fact.source === "learned" ? "Learned" : "Saved"} · {ago(fact.at)}</p>
           </div>
           {onMakeNote && <Button size="xs" variant="ghost" className="shrink-0 text-muted-foreground" onClick={() => onMakeNote(fact.text)}>Make a note</Button>}
           <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -81,7 +81,7 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
           </div>
         </div>
       )}
-      {!editing && !errors[target] && !writing[target] && typed !== undefined && typed.trim() !== fact.text && <div className="mt-1.5"><p className="mb-1 text-[13px] leading-[18px] text-pretty wrap-anywhere">{typed}</p><Unsaved onSave={() => void save(typed)} onDrop={discard} /></div>}
+      {!editing && !errors[target] && !writing[target] && typed !== undefined && typed.trim() !== fact.text && <div className="mt-1.5"><p className="mb-1 text-body text-pretty wrap-anywhere">{typed}</p><Unsaved onSave={() => void save(typed)} onDrop={discard} /></div>}
       {!editing && errors[target] && <InlineError message={errors[target]} onRetry={attempted ? () => void save(attempted) : undefined} onDismiss={discard} />}
     </div>
   )
@@ -152,8 +152,8 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
 
       <div className="mt-4 flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <label htmlFor="learning" className="text-[13px] font-medium">Learn from conversations</label>
-          <p className="mt-0.5 text-[12px] leading-[17px] text-muted-foreground">
+          <label htmlFor="learning" className="text-body font-medium">Learn from conversations</label>
+          <p className="mt-0.5 text-small leading-[17px] text-muted-foreground">
             {learning ? "Remy can save preferences and names it hears." : "Paused. You can still save facts yourself."}
           </p>
           <InlineError message={errors.learning} onDismiss={() => client.clearError("learning")} />
@@ -163,10 +163,10 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
 
       <div className="relative mt-5">
         <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input type="search" value={selected?.text ?? query} onChange={(e) => { setSelectedId(undefined); setQuery(e.target.value) }} placeholder="Search memory" aria-label="Search memory" className="h-8 pl-8 text-[13px]" disabled={!loaded.memory} />
+        <Input type="search" value={selected?.text ?? query} onChange={(e) => { setSelectedId(undefined); setQuery(e.target.value) }} placeholder="Search memory" aria-label="Search memory" className="h-8 pl-8 text-body" disabled={!loaded.memory} />
       </div>
       {failed && <InlineError message={visible.length ? "Memory search failed. Local matches only." : "Memory search failed."} onRetry={retry} />}
-      {q && offline && visible.length > 0 && <p role="status" className="mt-2 text-xs text-muted-foreground">Offline · Local matches only</p>}
+      {q && offline && visible.length > 0 && <p role="status" className="mt-2 text-small text-muted-foreground">Offline · Local matches only</p>}
 
       <div ref={list} className="mt-6">
         {offline && visible.length === 0 ? (
@@ -184,7 +184,7 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
               if (!items.length) return null
               return (
                 <section key={kind} aria-label={label}>
-                  <h2 className="mb-1 flex items-center gap-1.5 px-2.5 text-[11.5px] font-semibold text-muted-foreground">
+                  <h2 className="mb-1 flex items-center gap-1.5 px-2.5 text-small font-semibold text-muted-foreground">
                     {label} <span className="font-normal text-faint"><NumberFlow value={items.length} /></span>
                   </h2>
                   <div>

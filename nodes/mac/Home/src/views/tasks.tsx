@@ -76,7 +76,7 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
       )}
       <Popover>
         <PopoverTrigger asChild>
-          <button className={cn("shrink-0 rounded-full px-2 py-0.5 text-[11.5px] tabular transition-colors hover:bg-muted", overdue ? "text-coral" : "text-muted-foreground", !task.due && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")} aria-label={task.due ? `Due ${dueLabel(task, now)}. Change` : "Add a due date"}>
+          <button className={cn("shrink-0 rounded-full px-2 py-0.5 text-small tabular transition-colors hover:bg-muted", overdue ? "text-coral" : "text-muted-foreground", !task.due && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")} aria-label={task.due ? `Due ${dueLabel(task, now)}. Change` : "Add a due date"}>
             {task.due ? dueLabel(task, now) : <CalendarDays className="size-3.5" />}
           </button>
         </PopoverTrigger>
@@ -151,9 +151,9 @@ export function Tasks() {
       <div className="rounded-2xl border bg-card p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
         <form className="flex items-center gap-2" onKeyDown={(event) => { if (event.key === "Enter" && event.repeat) event.preventDefault() }} onSubmit={(event) => { event.preventDefault(); add() }}>
           <Plus className="ml-1.5 size-4 shrink-0 text-muted-foreground" />
-          <input value={text} onChange={(e) => updateDraft({ text: e.target.value })} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} readOnly={Boolean(adding)} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
+          <input value={text} onChange={(e) => updateDraft({ text: e.target.value })} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} readOnly={Boolean(adding)} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" />
           {writable.length > 1 && (
-            <select value={target?.id} onChange={(e) => updateDraft({ listId: e.target.value })} disabled={Boolean(adding)} aria-label="List" className="h-7 max-w-[160px] rounded-md bg-muted px-2 text-[12px] text-muted-foreground outline-none">
+            <select value={target?.id} onChange={(e) => updateDraft({ listId: e.target.value })} disabled={Boolean(adding)} aria-label="List" className="h-7 max-w-[160px] rounded-md bg-muted px-2 text-small text-muted-foreground outline-none">
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${appTitle(l.source)} · ${l.name}`}</option>)}
             </select>
           )}
@@ -161,7 +161,7 @@ export function Tasks() {
         </form>
         <AnimatePresence initial={false}>
           {parsed && (
-            <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={appear} className="overflow-hidden pl-8 text-[11.5px] text-muted-foreground">
+            <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={appear} className="overflow-hidden pl-8 text-small text-muted-foreground">
               <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-blue/10 px-2 py-0.5 text-blue"><CalendarDays className="size-3" />{parsed.start.date().toLocaleString("en-US", parsed.start.isCertain("hour") ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { weekday: "short", month: "short", day: "numeric" })}</span>
               {!title && <span role="status" className="ml-2">Task title required</span>}
             </motion.p>

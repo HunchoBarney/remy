@@ -26,7 +26,7 @@ function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
   return (
     <details className="group/steps text-small text-muted-foreground">
       <summary className="flex w-fit cursor-default list-none items-center gap-1 rounded-md py-0.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">{entry.label}<ChevronRight className="size-3.5 transition-transform group-open/steps:rotate-90" /></summary>
-      <ul className="mt-1 mb-1 space-y-1 border-l pl-3 font-mono text-meta">
+      <ul className="mt-1 mb-1 space-y-1 border-l pl-3 font-mono text-small">
         {entry.items.map((s, i) => <li key={i} className={cn("wrap-anywhere", s.failed && "text-destructive")}>{s.text}{s.output && <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap text-faint">{s.output}</pre>}</li>)}
       </ul>
     </details>
@@ -58,8 +58,8 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
 
 export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
-  if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
-  if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
+  if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
+  if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-body leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
   if (entry.kind === "made") return (
     <div className="talk-made ml-8 rounded-card border bg-card px-3 py-2 text-body">
       <div className="flex items-start gap-2">
@@ -103,7 +103,7 @@ export const shown = (entries: Entry[] | undefined, work: Work) => entries?.filt
 
 /** When what follows was said, where the conversation starts or picks up again. */
 export const Moment = memo(function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
-  return before === undefined || apart(before, at) ? <p className="text-center text-meta text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
+  return before === undefined || apart(before, at) ? <p className="text-center text-small text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
 })
 
 /** What it is doing now, in its place in the conversation. */
@@ -112,7 +112,7 @@ export function Working({ thread, lead, helpers }: { thread: Thread; lead: boole
   return (
     <div aria-label={(agent?.name ?? "Remy") + (helpers || thread.state === "queued" ? " is waiting" : " is working")} role="status" className="flex items-center gap-2.5">
       <span className="talk-lead w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
-      <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
+      <TextShimmer as="span" duration={2} className="min-w-0 truncate text-body leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
       {thread.started_at && <Since from={thread.started_at} />}
     </div>
   )
@@ -187,7 +187,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           <header className="mx-auto w-full max-w-[720px] shrink-0 px-6 pb-2">
             {parent && <button onClick={() => route.open(parent)} className="mb-0.5 flex max-w-full items-center gap-1 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><BotFace agent={agentOf(work, parent.agent)} size={14} /><span className="truncate">{parent.title}</span><ChevronRight className="size-3" /></button>}
             <div className="flex items-center gap-1">
-              <h2 className="truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]" title={thread.title}>{thread.title}</h2>
+              <h2 className="truncate text-lead font-semibold" title={thread.title}>{thread.title}</h2>
               <ThreadMenu thread={thread} route={route} />
             </div>
             <div className="mt-0.5 -ml-2 flex flex-wrap items-center gap-0.5">
@@ -197,7 +197,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
               {thread.state === "failed" && <span className={cn(chip, "text-destructive")}><Dot state="failed" /> {stateWords.failed}</span>}
               {issue && <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go(issuePlace(issue))}><IssueGlyph state={issue.state} size={13} /> {issue.key || "To-do"}</button>}
               {project && <span className={chip}><Folder className="size-3.5" /> {project.name}</span>}
-              {thread.branch && <span className={cn(chip, "max-w-56")} title={thread.branch}><GitBranch className="size-3.5 shrink-0" /> <span className="truncate font-mono text-meta">{thread.branch}</span></span>}
+              {thread.branch && <span className={cn(chip, "max-w-56")} title={thread.branch}><GitBranch className="size-3.5 shrink-0" /> <span className="truncate font-mono text-small">{thread.branch}</span></span>}
               {project && !here && <span className="ml-auto flex items-center gap-0.5">
                 <Button size="xs" variant="ghost" aria-pressed={pane === "changes"} aria-label="Changes" title="Changes" className="aria-pressed:bg-muted" onClick={() => toggle("changes")}><FileDiff />{thread.added !== undefined && <span className="tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}</Button>
                 <Button size="icon-xs" variant="ghost" aria-pressed={pane === "terminal"} aria-label="Terminal" title="Terminal" className="aria-pressed:bg-muted" onClick={() => toggle("terminal")}><SquareTerminal /></Button>

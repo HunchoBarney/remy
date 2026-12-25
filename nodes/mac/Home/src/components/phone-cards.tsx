@@ -52,7 +52,7 @@ function Frame({ label, step, status, children }: { label: string; step: string;
 
 function Eyebrow({ dot, children, end, late }: { dot: string; children: ReactNode; end?: ReactNode; late?: boolean }) {
   return (
-    <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+    <div className="flex items-center gap-2 text-small text-muted-foreground">
       <span className={cn("size-1.5 shrink-0 rounded-full", dot)} />
       <span className="min-w-0 truncate">{children}</span>
       {end && <span role="timer" className={cn("ml-auto shrink-0 tabular", late && "text-coral")}>{end}</span>}
@@ -137,7 +137,7 @@ function Question({ call, question, now }: { call: PhoneCall; question: PhoneQue
         : !open ? <p className="mt-1 text-small text-muted-foreground">Not answered in time</p>
         : (
           <form onSubmit={send} className="mt-2 flex gap-2">
-            <Input value={text} onChange={(event) => setText(event.target.value || undefined)} maxLength={300} aria-label={`Answer: ${question.text}`} placeholder="Answer" autoComplete="off" className="h-[26px] bg-background text-[13px]" />
+            <Input value={text} onChange={(event) => setText(event.target.value || undefined)} maxLength={300} aria-label={`Answer: ${question.text}`} placeholder="Answer" autoComplete="off" className="h-[26px] bg-background text-body" />
             <Button variant="primary" type="submit" size="sm" className={pill} disabled={!text.trim() || !ready || busy[target]}>{busy[target] ? "Sending…" : "Send"}</Button>
           </form>
         )}
@@ -227,11 +227,11 @@ export function CallCard({ call, now }: { call: PhoneCall; now: number }) {
       >
         <span className="font-medium text-foreground/90">{call.state === "cancelled" ? "Call not made" : over(call) ? "Call finished" : call.state === "starting" && !(left !== undefined && left <= 0) ? "Phone call" : call.state === "asking" ? "Needs your yes" : status}</span>{call.state === "asking" && " · Phone call"}
       </Eyebrow>
-      <p className="mt-2 text-[14px] leading-[19px] font-semibold wrap-anywhere"><bdi>{who}</bdi></p>
+      <p className="mt-2 text-lead leading-[19px] font-semibold wrap-anywhere"><bdi>{who}</bdi></p>
       {!over(call) && <CallParty call={call} />}
       {over(call) ? (
-        <p className="mt-0.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere">{call.outcome === "declined" ? outcomeText(call) : call.summary || outcomeText(call)}</p>
-      ) : call.purpose && <p className="mt-1.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere"><bdi>{says(call)}</bdi></p>}
+        <p className="mt-0.5 text-body leading-[19px] whitespace-pre-line text-pretty wrap-anywhere">{call.outcome === "declined" ? outcomeText(call) : call.summary || outcomeText(call)}</p>
+      ) : call.purpose && <p className="mt-1.5 text-body leading-[19px] whitespace-pre-line text-pretty wrap-anywhere"><bdi>{says(call)}</bdi></p>}
       {!over(call) && <CallPlan call={call} />}
       {over(call) && call.follow_ups?.length ? <div className="mt-1.5 border-t"><FollowUps call={call} /></div> : null}
       {over(call) ? (
@@ -259,7 +259,7 @@ export function RequestCard({ request, now }: { request: PhoneRequest; now: numb
       <Eyebrow dot="bg-coral" late={request.expires_at - now < 60_000} end={`Expires in ${countdown(request.expires_at, now)}`}>
         <span className="font-medium text-foreground/90">Needs your yes</span> · From a phone call{request.app && ` · ${request.app}`}
       </Eyebrow>
-      <p className="mt-2 text-[13.5px] leading-[19px] whitespace-pre-line wrap-anywhere"><bdi>{request.prompt}</bdi></p>
+      <p className="mt-2 text-body leading-[19px] whitespace-pre-line wrap-anywhere"><bdi>{request.prompt}</bdi></p>
       <div className="mt-2.5 flex gap-2">
         <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} className={pill} disabled={!ready || paused || working} onClick={() => decide(true)}>{working && yes ? "Approving…" : "Approve"}</Button>
         <Button size="sm" variant="ghost" className={pill} disabled={!ready || working} onClick={() => decide(false)}>{working && !yes ? "Declining…" : "Decline"}</Button>
@@ -335,7 +335,7 @@ export function CallNotice() {
     <AnimatePresence initial={false}>
       {calls.length > 0 && (
         <motion.div key="calls" {...reveal}>
-          <section aria-label="Phone calls" className="mx-5 mb-2 max-h-32 divide-y overflow-y-auto rounded-xl bg-muted text-[12.5px]">
+          <section aria-label="Phone calls" className="mx-5 mb-2 max-h-32 divide-y overflow-y-auto rounded-xl bg-muted text-small">
             {calls.map((c) => <CallLine key={c.id} call={c} now={now} />)}
           </section>
         </motion.div>

@@ -187,7 +187,7 @@ export function ContactPage({ person, label, people, data, more, tools, pinned, 
     <section ref={boxed} aria-label="Contact details" tabIndex={-1} onScroll={e => onScroll(e.currentTarget.scrollTop)} className="group/person h-full min-h-0 overflow-y-auto pb-10 outline-none [scrollbar-width:thin]">
       <div className="mx-auto max-w-[560px] group-data-[room~=700]/person:max-w-[900px]">
         <header className="flex items-start gap-4 px-2.5 pt-1">
-          <ContactAvatar person={label} photo={data.photos[photoKey(person) ?? ""]} className="size-16 [&_[data-slot=avatar-fallback]]:text-xl" />
+          <ContactAvatar person={label} photo={data.photos[photoKey(person) ?? ""]} className="size-16" />
           <div className="min-w-0 flex-1 self-center wrap-anywhere">
             <h2 dir="auto" className="text-display font-semibold text-balance">{label.name}</h2>
             {(person.title || (person.organization && !person.company)) && (

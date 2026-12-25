@@ -17,7 +17,7 @@ import { Group, Row } from "./settings"
 import { useWords } from "@/hooks/use-words"
 
 const small = "shrink-0 rounded-full px-2.5"
-const field = "h-7 rounded-md border bg-background px-2 text-[12.5px] tabular outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+const field = "h-7 rounded-md border bg-background px-2 text-small tabular outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
 
 function Failure({ target }: { target: string }) {
   const { line, errors } = usePhone()
@@ -48,7 +48,7 @@ function RemyNumber({ phone }: { phone: Phone }) {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1 text-[24px] leading-[30px] font-semibold tracking-[-0.02em] tabular"><span className="select-text wrap-anywhere">{showNumber(phone.number)}</span><Copied text={phone.number} /></p>
-          {missing && <p className="mt-0.5 text-[12.5px] text-coral">Remy refuses every call until you add {missing}</p>}
+          {missing && <p className="mt-0.5 text-small text-coral">Remy refuses every call until you add {missing}</p>}
         </div>
         <Button size="sm" className="rounded-full px-3.5" disabled={!ready || paused || calling || Boolean(missing)} onClick={() => line.ring()}><PhoneIcon /> {calling ? "Calling you…" : "Call me now"}</Button>
       </div>
@@ -62,7 +62,7 @@ function Locked({ until }: { until: number }) {
   return (
     <div role="status" className="mb-5 rounded-[16px] border border-coral/40 bg-card px-3.5 py-2.5">
       <div className="flex items-center gap-3">
-        <p className="min-w-0 flex-1 text-[12.5px] text-coral"><span className="font-medium">Locked after too many wrong PINs</span> · until {timeOf(until)}</p>
+        <p className="min-w-0 flex-1 text-small text-coral"><span className="font-medium">Locked after too many wrong PINs</span> · until {timeOf(until)}</p>
         <Button size="xs" className={small} disabled={!ready || busy["set-unlock"]} onClick={() => line.save({ unlock: true })}>{busy["set-unlock"] ? "Unlocking…" : "Unlock"}</Button>
       </div>
       <InlineError message={errors["set-unlock"]} onDismiss={() => line.clearError("set-unlock")} />
@@ -133,7 +133,7 @@ function TextRow({ label, name, hint, value, suggested = "", note, read, inputPr
   return (
     <>
       <Row label={label} hint={hint}>
-        {shown && <span className="max-w-[45%] min-w-0 truncate text-[12.5px] text-muted-foreground tabular" title={shown}>{shown}</span>}
+        {shown && <span className="max-w-[45%] min-w-0 truncate text-small text-muted-foreground tabular" title={shown}>{shown}</span>}
         <Button size="xs" variant="pill" className={small} disabled={!ready} aria-label={`${label}: ${value ? "change" : "add"}`} onClick={() => { setChecked(false); setOpen(true) }}>{value ? "Change…" : "Add…"}</Button>
       </Row>
       <Form open={open} close={() => setOpen(false)} title={label} note={note} target={`set-${name}`} valid={Boolean(text.trim())} submit={async () => {
@@ -164,7 +164,7 @@ function PinRow({ set }: { set: boolean }) {
   return (
     <>
       <Row label="PIN">
-        {set && <span className="text-[12.5px] text-muted-foreground">Set</span>}
+        {set && <span className="text-small text-muted-foreground">Set</span>}
         <Button size="xs" variant="pill" className={small} disabled={!ready} aria-label={set ? "Change PIN" : "Set PIN"} onClick={() => { clear(); setProblem(undefined); setOpen(true) }}>{set ? "Change…" : "Set…"}</Button>
       </Row>
       <Form open={open} close={() => { clear(); setOpen(false) }} title={set ? "Change PIN" : "Set PIN"} note="6 to 10 digits" target="set-pin" valid={Boolean(pin && again)} submit={async () => {
@@ -227,7 +227,7 @@ function QuietRow({ quiet }: { quiet: Phone["quiet"] }) {
   return (
     <div>
       <Row label="Quiet hours">
-        <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-muted-foreground">{time("from", "Quiet from")} to {time("to", "Quiet until")}</span>
+        <span className="flex shrink-0 items-center gap-1.5 text-small text-muted-foreground">{time("from", "Quiet from")} to {time("to", "Quiet until")}</span>
       </Row>
       <Failure target="set-quiet" />
     </div>
@@ -256,10 +256,10 @@ function CallRow({ call, now }: { call: PhoneCall; now: number }) {
     <PressRow label={`${callTitle(call)}, ${callWhen(call, now)}. ${outcomeText(call)}`} detail={{ kind: "call", id: call.id }} className="items-center px-3.5 py-2.5">
       <Direction className={cn("size-4 shrink-0", missed ? "text-coral" : "text-muted-foreground")} strokeWidth={1.75} aria-hidden />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px]"><bdi>{callTitle(call)}</bdi></p>
-        <p className="truncate text-[11.5px] leading-[16px] text-muted-foreground">{result}</p>
+        <p className="truncate text-body"><bdi>{callTitle(call)}</bdi></p>
+        <p className="truncate text-small text-muted-foreground">{result}</p>
       </div>
-      <span className="shrink-0 text-[11.5px] text-muted-foreground tabular">{callWhen(call, now)}</span>
+      <span className="shrink-0 text-small text-muted-foreground tabular">{callWhen(call, now)}</span>
     </PressRow>
   )
 }
@@ -307,7 +307,7 @@ export function PhoneSettings() {
         <MinutesRow phone={phone} />
       </Group>
       <Group title="Calls">
-        {phone.calls.length ? phone.calls.map((call) => <div key={call.id}><CallRow call={call} now={now} /></div>) : <p className="px-3.5 py-3 text-[13px] text-muted-foreground">No calls yet</p>}
+        {phone.calls.length ? phone.calls.map((call) => <div key={call.id}><CallRow call={call} now={now} /></div>) : <p className="px-3.5 py-3 text-body text-muted-foreground">No calls yet</p>}
       </Group>
     </>
   )

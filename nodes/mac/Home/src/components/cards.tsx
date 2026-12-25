@@ -248,21 +248,21 @@ export function ActivityRow({ item, onUndo }: { item: ActivityItem; onUndo: (ite
     <div className="group flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted/60">
       <AppIcon app={item.app} />
       <div className="min-w-0 flex-1">
-        <p className={cn("truncate text-[13px] transition-colors", item.undone && "text-muted-foreground line-through decoration-faint")} title={item.text}>{item.text}</p>
+        <p className={cn("truncate text-body transition-colors", item.undone && "text-muted-foreground line-through decoration-faint")} title={item.text}>{item.text}</p>
         {errors[`undo-${item.id}`] ? (
-          <p className="text-[11.5px] text-destructive">{errors[`undo-${item.id}`]}</p>
+          <p className="text-small text-destructive">{errors[`undo-${item.id}`]}</p>
         ) : item.verified !== undefined && !item.undone ? (
-          <p className="flex min-w-0 items-center gap-1 text-[11.5px] text-muted-foreground">
+          <p className="flex min-w-0 items-center gap-1 text-small text-muted-foreground">
             {item.verified ? <BadgeCheck className="size-3 shrink-0 text-lime-600 dark:text-lime-400" /> : <CircleAlert className="size-3 shrink-0 text-coral" />}
             <span className="truncate">{item.verified ? "Checked it landed" : "Couldn't check it landed"}{item.afterYes ? " · after your yes" : ""}</span>
             {item.proof && <><span className="text-faint">·</span><button onClick={() => client.send({ type: "open", target: item.proof!.url })} className="shrink-0 text-foreground/80 underline decoration-faint underline-offset-2 hover:decoration-current">{item.proof.label}</button></>}
           </p>
         ) : null}
       </div>
-      <span className="w-[58px] shrink-0 text-right text-[11.5px] text-muted-foreground tabular">{clock(item.at)}</span>
+      <span className="w-[58px] shrink-0 text-right text-small text-muted-foreground tabular">{clock(item.at)}</span>
       <span className="w-[60px] shrink-0 text-right">
         {item.undone ? (
-          <span className="text-[11.5px] text-muted-foreground">Undone</span>
+          <span className="text-small text-muted-foreground">Undone</span>
         ) : item.undoable ? (
           <Button size="xs" variant="ghost" disabled={writing[`undo-${item.id}`]} onClick={() => onUndo(item)} className="rounded-full text-muted-foreground">
             <Undo2 /> Undo

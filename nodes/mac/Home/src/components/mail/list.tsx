@@ -326,7 +326,7 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
         ) : !list.loadingMore && <Blank list={list} />}
         {list.loadingMore ? <div role="status" aria-label="Loading more" className="grid h-12 place-items-center text-muted-foreground"><Spinner /></div>
           : held && list.more ? <div className="grid h-12 place-items-center"><Button size="xs" variant="ghost" className="rounded-full" onClick={() => { pages.current.count = 0; desk.more() }}>Older</Button></div>
-          : lines.length > 0 && !list.more && !list.loading && <p className="pt-4 text-center text-meta text-muted-foreground tabular">{list.rows.length === 1 ? "1 conversation" : list.rows.length.toLocaleString() + " conversations"}</p>}
+          : lines.length > 0 && !list.more && !list.loading && <p className="pt-4 text-center text-small text-muted-foreground tabular">{list.rows.length === 1 ? "1 conversation" : list.rows.length.toLocaleString() + " conversations"}</p>}
       </div>
     </section>
   )

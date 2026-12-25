@@ -269,7 +269,7 @@ export function DayTimeline() {
         <div className="relative" style={{ height: hoursPx }}>
           {Array.from({ length: last - first }, (_, i) => (
             <div key={i} className="absolute inset-x-0 flex items-start" style={{ top: i * HOUR_PX }}>
-              <span className="-mt-[7px] w-11 shrink-0 pr-2 text-right text-[10px] whitespace-nowrap text-faint tabular">{i === 0 ? "" : new Date(start.getTime() + (first + i) * 3_600_000).toLocaleTimeString("en-US", { hour: "numeric" })}</span>
+              <span className="-mt-[7px] w-11 shrink-0 pr-1.5 text-right text-small whitespace-nowrap text-faint tabular">{i === 0 ? "" : new Date(start.getTime() + (first + i) * 3_600_000).toLocaleTimeString("en-US", { hour: "numeric" })}</span>
               <span className="h-px flex-1 bg-border/70" />
             </div>
           ))}
@@ -288,7 +288,7 @@ export function DayTimeline() {
                       <PressRow key={e.id} label={`${e.title} at ${whenOf(e.start, now)}`} onPress={() => { setMore(null); openDetail({ kind: "event", id: e.id }) }} className="items-center gap-2 px-2 py-1.5">
                         <span className="size-2 shrink-0 rounded-full" style={{ background: colors.get(e.calendar) ?? "#507EEC" }} />
                         <span className="min-w-0 flex-1 truncate text-small" title={e.title}>{e.title}</span>
-                        <span className="shrink-0 text-meta text-muted-foreground tabular">{whenOf(e.start, now)}</span>
+                        <span className="shrink-0 text-small text-muted-foreground tabular">{whenOf(e.start, now)}</span>
                       </PressRow>
                     ))}
                   </PopoverContent>
@@ -312,8 +312,8 @@ export function DayTimeline() {
                 style={{ top, height, ...col(block.column, block.columns), borderRadius: `${began ? "0 0" : "6px 6px"} ${goesOn ? "0 0" : "6px 6px"}`, ...(no ? { background: "var(--background)" } : { background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color }) }}
               >
                 <span className={cn("w-full truncate text-small font-medium", no && "line-through")} title={e.title}>{e.title}</span>
-                {height > TIME_PX && <span className="w-full truncate text-meta text-muted-foreground tabular">{when}{e.place ? ` · ${e.place}` : ""}</span>}
-                {leave && height >= 54 && <span className="w-full truncate text-meta tabular">Leave {timeOf(leave.at)}{leave.travel && ` · ${leave.travel}`}</span>}
+                {height > TIME_PX && <span className="w-full truncate text-small text-muted-foreground tabular">{when}{e.place ? ` · ${e.place}` : ""}</span>}
+                {leave && height >= 54 && <span className="w-full truncate text-small tabular">Leave {timeOf(leave.at)}{leave.travel && ` · ${leave.travel}`}</span>}
               </PressRow>
             )
           })}

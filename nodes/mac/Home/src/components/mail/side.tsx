@@ -29,20 +29,20 @@ function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, l
       <button type="button" onClick={onOpen} aria-current={active ? "page" : undefined} title={title ?? label} aria-label={count ? `${label}, ${count}${total ? "" : " unread"}` : label}
         onDragOver={(e) => { if (able) { e.preventDefault(); setOver(true) } }} onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); setOver(false); if (able) onDrop(carried); dragging.set([]) }}
-        className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
+        className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
           active ? cn("font-medium text-sidebar-foreground", !quiet && "bg-sidebar-accent") : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60",
           broken && "pr-20", carried.length > 0 && !able && "opacity-40", over && "bg-blue/15 shadow-[inset_0_0_0_1.5px_var(--ring)]")}
         style={depth ? { paddingLeft: 12 + depth * 14 } : undefined}>
         {icon}
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {count ? <span className="text-[11px] text-muted-foreground tabular">{count.toLocaleString()}</span> : null}
+        {count ? <span className="text-small text-muted-foreground tabular">{count.toLocaleString()}</span> : null}
       </button>
       {lead}
     </div>
   )
 }
 
-const Heading = ({ children }: { children: ReactNode }) => <h3 className="mt-4 mb-1 flex items-center gap-1.5 truncate px-3 text-meta font-medium text-muted-foreground">{children}</h3>
+const Heading = ({ children }: { children: ReactNode }) => <h3 className="mt-4 mb-1 flex items-center gap-1.5 truncate px-3 text-small font-medium text-muted-foreground">{children}</h3>
 
 type Branch = { name: string; label?: MailLabel; inside: Branch[] }
 function tree(labels: MailLabel[]): Branch[] {
@@ -147,7 +147,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
           {accounts.map((account) => (
             <Place quiet key={account.key} active={mailbox === account.key} label={account.address ?? "Gmail"} broken={account.error !== undefined} count={account.error ? undefined : desk.unread("INBOX", account.key)} onOpen={() => desk.pick(account.key)}
               icon={<Mail aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />}
-              lead={account.error && <button type="button" title={account.error} className="absolute top-[5px] right-1.5 rounded-full px-1.5 text-meta font-medium text-coral outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => client.connectApp("gmail")}>Reconnect</button>} />
+              lead={account.error && <button type="button" title={account.error} className="absolute top-[5px] right-1.5 rounded-full px-1.5 text-small font-medium text-coral outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => client.connectApp("gmail")}>Reconnect</button>} />
           ))}
         </div>
       )}
@@ -155,7 +155,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
       {sorted("reply", sorting.find(({ id }) => id === "reply")?.count)}
       {(["owed", "remy", "outlook"] as const).map(beside)}
       {[sent, draft, all].map(folder)}
-      <button type="button" aria-expanded={open} onClick={flip} className="mt-1 flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
+      <button type="button" aria-expanded={open} onClick={flip} className="mt-1 flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-body text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
         <ChevronRight aria-hidden className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")} strokeWidth={1.75} />More
       </button>
       {open && (

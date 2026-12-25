@@ -117,7 +117,7 @@ export function PlanSheet({ paused, container, open }: { paused: boolean; contai
                   >
                     <div className="flex items-baseline justify-between gap-2">
                       <h3 className="truncate text-body font-semibold">{plan.name}</h3>
-                      {mine && <span className="shrink-0 text-meta font-medium text-muted-foreground">{trial ? "After trial" : "Current"}</span>}
+                      {mine && <span className="shrink-0 text-small font-medium text-muted-foreground">{trial ? "After trial" : "Current"}</span>}
                     </div>
                     <p className="mt-2 text-[24px] leading-[28px] font-semibold tracking-[-0.025em] tabular">${annual ? REMY_ANNUAL_PRICE : plan.price}<span className="ml-0.5 text-small font-normal tracking-normal text-muted-foreground">{annual ? "/yr" : "/mo"}</span></p>
                     {testBilling && <p className="mt-1.5 text-small text-muted-foreground">{plan.liveMinutes.toLocaleString()} Live min/month</p>}

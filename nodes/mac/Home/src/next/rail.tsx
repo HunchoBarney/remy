@@ -38,10 +38,10 @@ const AreaButton = memo(function AreaButton({ info: { area, label, icon: Icon },
       {current && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
       <span className="relative transition-transform group-active/area:scale-90">
         <Icon className="size-[18px]" strokeWidth={current ? 2.1 : 1.75} />
-        {count ? <span data-passing className="absolute -top-1.5 left-3 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-coral px-[3.5px] text-[9.5px] leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
+        {count ? <span data-passing className="absolute -top-1.5 left-3 grid h-4 min-w-4 place-items-center rounded-full bg-coral px-1 text-small leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
           : running && <span data-passing role="img" aria-label="Working" className="work-pulse absolute -top-0.5 -right-1 size-[7px] rounded-full bg-blue shadow-[0_0_0_1.5px_var(--background)]" />}
       </span>
-      <span className={cn("relative text-[10.5px] leading-3 [@media(max-height:600px)]:hidden", current ? "font-semibold" : "font-medium")}>{label}</span>
+      <span className={cn("relative text-small leading-3 [@media(max-height:600px)]:hidden", current ? "font-semibold" : "font-medium")}>{label}</span>
     </button>
   )
   return at ? <Tooltip><TooltipTrigger asChild><span className="contents"><AreaMenu area={area}>{node}</AreaMenu></span></TooltipTrigger><TooltipContent side="right">{label}  ⌘{at}</TooltipContent></Tooltip> : node

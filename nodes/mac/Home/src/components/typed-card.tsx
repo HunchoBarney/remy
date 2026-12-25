@@ -156,7 +156,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
     <PressRow label={label + ": " + card.title} detail={inline ? undefined : { kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       {feedback}
       <div className="flex min-w-0 flex-1 flex-col self-stretch">
-        <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden />{label}<span className="text-faint">·</span><Mail className="size-3 shrink-0" aria-hidden />{appName(app)}</p>
+        <p className="flex items-center gap-1.5 text-small text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden />{label}<span className="text-faint">·</span><Mail className="size-3 shrink-0" aria-hidden />{appName(app)}</p>
         <p className="mt-1.5 pr-14 text-body font-medium wrap-anywhere text-pretty">{card.title}</p>
         {card.subtitle && <p className="mt-0.5 text-small text-muted-foreground wrap-anywhere text-pretty">{card.subtitle}</p>}
         <Facts card={card} suggestion={s.id} />
@@ -172,7 +172,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
                     <StatusIcon className={cn("mt-px size-4 shrink-0", ok ? "text-lime-600 dark:text-lime-400" : "text-coral")} aria-hidden />
                     <span className="min-w-0">
                       <span className="block">{step.label}</span>
-                      <span className="block text-meta text-muted-foreground">{step.error ?? (!step.made.length ? "Not confirmed. Check before adding again." : step.made.every((m) => m.existing) ? "Already there" : step.made.some((m) => m.verified === false) ? "Added, not confirmed" : "Added")}</span>
+                      <span className="block text-small text-muted-foreground">{step.error ?? (!step.made.length ? "Not confirmed. Check before adding again." : step.made.every((m) => m.existing) ? "Already there" : step.made.some((m) => m.verified === false) ? "Added, not confirmed" : "Added")}</span>
                     </span>
                   </li>
                 )
@@ -186,9 +186,9 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
                     <Checkbox className="mt-px" checked={chosen.has(step.id)} onCheckedChange={(on) => toggle(step.id, on === true)} disabled={Boolean(busy)} />
                     <span className="min-w-0">
                       <span className="block">{step.label}</span>
-                      {step.detail && <span className="block line-clamp-2 text-meta text-muted-foreground wrap-anywhere">{step.detail}</span>}
+                      {step.detail && <span className="block line-clamp-2 text-small text-muted-foreground wrap-anywhere">{step.detail}</span>}
                       {chosen.has(step.id) && stepWrites(step, writing).map((entry, i) => (
-                        <span key={i} data-writes="" className="block text-meta text-faint wrap-anywhere">{"“" + entry.title + "”" + (entry.place ? " at " + entry.place : "")}</span>
+                        <span key={i} data-writes="" className="block text-small text-faint wrap-anywhere">{"“" + entry.title + "”" + (entry.place ? " at " + entry.place : "")}</span>
                       ))}
                     </span>
                   </label>
@@ -201,12 +201,12 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
               <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => { setExact({ owner, epoch: account, on: on === true }); saveExact(owner, on === true) }} disabled={Boolean(busy)} />
               <span className="min-w-0">
                 <span className="block">Include amounts and email links</span>
-                <span className="block text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
+                <span className="block text-small text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
               </span>
             </label>
           )}
           {!applied && !hasExact(card, chosen) && places.length > 0 && (
-            <p className="mt-1.5 text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.join(" or ")} will see these entries</p>
+            <p className="mt-1.5 text-small text-muted-foreground wrap-anywhere">Anyone who shares {places.join(" or ")} will see these entries</p>
           )}
           {(applied || card.steps.length > 0) && <div className="mt-2.5 flex flex-wrap items-center gap-2">
             {applied ? (
@@ -219,7 +219,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
                 <Button key={waitingForDestination ? "saved" : "live"} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
                   {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
                 </Button>
-                <span className="min-w-0 text-meta text-faint wrap-anywhere">{dateField && expired() ? "This offer expired" : unavailable && count ? "Waiting for a connected, writable calendar" : [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")}</span>
+                <span className="min-w-0 text-small text-faint wrap-anywhere">{dateField && expired() ? "This offer expired" : unavailable && count ? "Waiting for a connected, writable calendar" : [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")}</span>
               </>
             )}
           </div>}

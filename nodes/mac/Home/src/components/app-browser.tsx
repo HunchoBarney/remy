@@ -24,12 +24,12 @@ function Tile({ app, onConnect, onAdd, disabled }: { app: CatalogApp; onConnect:
     <div className="flex items-start gap-3 rounded-xl border bg-card p-3">
       <AppLogo src={app.logo} name={app.name} className="size-8 rounded-lg" />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] font-medium">{app.name}</p>
-        <p className="line-clamp-2 text-[11.5px] leading-[15px] text-muted-foreground">{app.description}</p>
+        <p className="truncate text-body font-medium">{app.name}</p>
+        <p className="line-clamp-2 text-small text-muted-foreground">{app.description}</p>
       </div>
       {connected ? (
         <div className="flex shrink-0 flex-col items-end gap-1.5">
-          <span className="flex items-center gap-1 pt-0.5 text-[11.5px] text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime-400" /> Connected</span>
+          <span className="flex items-center gap-1 pt-0.5 text-small text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime-400" /> Connected</span>
           {onAdd && <Button size="xs" variant="outline" disabled={disabled} className="rounded-full px-2.5" onClick={onAdd}>Add another account</Button>}
         </div>
       ) : (
@@ -75,7 +75,7 @@ export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; on
           <div className="mt-3 flex items-center gap-3">
             <label className="flex h-9 flex-1 items-center gap-2 rounded-lg border bg-background px-3 focus-within:border-ring/50 focus-within:ring-[3px] focus-within:ring-ring/20">
               <Search className="size-4 text-muted-foreground" />
-              <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${catalog?.total && !query && !category ? catalog.total.toLocaleString() + " " : ""}apps`} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" aria-label="Search apps" />
+              <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${catalog?.total && !query && !category ? catalog.total.toLocaleString() + " " : ""}apps`} className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" aria-label="Search apps" />
             </label>
           </div>
           <ToggleGroup type="single" size="sm" variant="outline" spacing={4} value={category || "all"} onValueChange={(v) => setCategory(v === "all" || !v ? "" : v)} className="mt-3 flex-wrap justify-start" aria-label="Categories">
@@ -102,15 +102,15 @@ export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; on
             {loading && [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-[66px] rounded-xl" />)}
           </div>
           {offline ? (
-            <p className="px-5 pb-8 text-center text-[13px] text-muted-foreground">Offline</p>
+            <p className="px-5 pb-8 text-center text-body text-muted-foreground">Offline</p>
           ) : failed ? (
             <div className="px-5 pb-4"><InlineError message={failed} onRetry={() => client.browse(query, category)} /></div>
           ) : !loading && count === 0 && (
-            <p className="px-5 pb-8 text-center text-[13px] text-muted-foreground">{query.trim() || category ? "No matching apps" : "No apps available"}</p>
+            <p className="px-5 pb-8 text-center text-body text-muted-foreground">{query.trim() || category ? "No matching apps" : "No apps available"}</p>
           )}
           <div ref={more} className="h-px" />
         </ScrollArea>
-        <p className="border-t px-5 py-2.5 text-[11.5px] text-muted-foreground tabular">{current && count ? `Showing ${count} of ${(current.total + Number(!!extra)).toLocaleString()}` : " "}</p>
+        <p className="border-t px-5 py-2.5 text-small text-muted-foreground tabular">{current && count ? `Showing ${count} of ${(current.total + Number(!!extra)).toLocaleString()}` : " "}</p>
       </DialogContent>
     </Dialog>
   )

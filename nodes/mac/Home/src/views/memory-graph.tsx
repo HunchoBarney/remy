@@ -270,7 +270,7 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
         {control("Zoom out", <Minus />, () => zoom(1 / 1.3), !nodes.length || camera.zoom <= 0.4)}
         {control("Fit graph", <Scan />, fit, !nodes.length)}
       </div>
-      <div role="status" className="pointer-events-none absolute bottom-4 left-5 flex gap-3 text-meta text-muted-foreground tabular-nums">
+      <div role="status" className="pointer-events-none absolute bottom-4 left-5 flex gap-3 text-small text-muted-foreground tabular-nums">
         <span>{nodes.length} {nodes.length === 1 ? "node" : "nodes"}</span>
         <span>{scene.links.length} {scene.links.length === 1 ? "link" : "links"}</span>
       </div>

@@ -35,7 +35,7 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
       <label htmlFor={id} className={without ? "sr-only" : "w-9 shrink-0 pt-[3px] text-small text-muted-foreground"}>{label}</label>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
         {value.map((email) => (
-          <span key={email} title={email} className={cn("flex h-6 max-w-full items-center gap-1 rounded-full bg-foreground/[0.07] pr-1 pl-2.5 text-[12px]/[16px]", !isAddress(email) && "text-destructive")}>
+          <span key={email} title={email} className={cn("flex h-6 max-w-full items-center gap-1 rounded-full bg-foreground/[0.07] pr-1 pl-2.5 text-small/[16px]", !isAddress(email) && "text-destructive")}>
             <span className="truncate">{nameOf(email)}</span>
             <button type="button" tabIndex={-1} aria-label={"Remove " + nameOf(email)} onClick={() => onChange(value.filter((one) => one !== email), known)} className="grid size-4 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"><X className="size-2.5" /></button>
           </span>
@@ -62,7 +62,7 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
           {found.map((person, i) => (
             <li key={person.email} id={`${id}-${i}`} role="option" aria-selected={i === at} onMouseDown={(e) => { e.preventDefault(); take(person) }} onMouseMove={() => setAt(i)} className={cn("flex items-center gap-2 rounded-lg px-2 py-1.5", i === at && "bg-accent")}>
               <PersonAvatar person={{ name: person.name || person.email }} size="sm" />
-              <span className="min-w-0"><span className="block truncate leading-4">{person.name || person.email}</span>{person.name && <span className="block truncate text-meta text-muted-foreground">{person.email}</span>}</span>
+              <span className="min-w-0"><span className="block truncate leading-4">{person.name || person.email}</span>{person.name && <span className="block truncate text-small text-muted-foreground">{person.email}</span>}</span>
             </li>
           ))}
         </ul>

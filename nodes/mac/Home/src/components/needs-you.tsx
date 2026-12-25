@@ -296,7 +296,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
       <p className={cn("mt-2 w-full text-body font-medium", item.kind === "invite" ? "wrap-anywhere" : "line-clamp-1")}>{item.title}</p>
       {inviteTime(item) ? <p className="mt-0.5 w-full text-small text-muted-foreground tabular">{inviteTime(item)}{item.clash && <span className="text-coral"> · Overlaps {item.clash}</span>}</p> : item.snippet && <p className="mt-0.5 line-clamp-1 w-full text-small text-muted-foreground">{item.snippet}</p>}
       <div className="mt-auto flex w-full items-center gap-2 pt-2">
-        {file && <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-meta text-muted-foreground"><Paperclip className="size-3 shrink-0" /><span className="truncate">{file.name}</span></span>}
+        {file && <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-small text-muted-foreground"><Paperclip className="size-3 shrink-0" /><span className="truncate">{file.name}</span></span>}
         {invite && <RowActions><InviteAnswer invite={invite} leaves /></RowActions>}
         {(main || asksForAToDo(item)) && (
           <RowActions className="ml-auto">
@@ -480,7 +480,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
         {!newRows && !stream && connection !== "offline" && incomplete.size > 0 && (
           <div role="status" className="space-y-1 pt-1">
             {[...incomplete].map(([id, read]) => (
-              <div key={id} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
+              <div key={id} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-small text-muted-foreground">
                 <CloudOff className="size-3.5 shrink-0" />
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">{read.label}</span> · {read.status === "unchecked" ? "Not checked" : read.status === "partial" ? "Check incomplete" : "Couldn't check"}<br />
                   {read.last ? `Last checked ${new Date(read.last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "No successful check recorded"}
@@ -591,7 +591,7 @@ export function ConnectApps({ compact, onBrowse, email }: { compact?: boolean; o
   }
   return (
     <div className={cn("rounded-[14px] border bg-card", compact ? "p-3" : "p-4")}>
-      <p className="text-[13.5px] font-medium">{compact ? "Connect more apps" : "Connect your apps"}</p>
+      <p className="text-body font-medium">{compact ? "Connect more apps" : "Connect your apps"}</p>
       <div className="mt-3 flex flex-wrap gap-1.5">
         {left.map((slug) => <ConnectButton key={slug} slug={slug} name={names[slug]} />)}
         {onBrowse && <Button size="sm" variant="ghost" className="rounded-full text-muted-foreground" onClick={onBrowse}>Browse all apps</Button>}

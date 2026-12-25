@@ -508,7 +508,7 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
           ))}
         </ol>
       )}
-      <p className="mt-2 text-meta text-faint tabular">{started ? "Remy is on it, and stops before anything you pay for or submit." : `Checked ${day === "Today" ? timeOf(found.checked_at) : day}`}</p>
+      <p className="mt-2 text-small text-faint tabular">{started ? "Remy is on it, and stops before anything you pay for or submit." : `Checked ${day === "Today" ? timeOf(found.checked_at) : day}`}</p>
     </div>
   )
 }

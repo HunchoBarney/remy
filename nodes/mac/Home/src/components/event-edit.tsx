@@ -139,7 +139,7 @@ export function GuestRow({ guests, words, onChange, line, disabled, fixed }: { g
                 <PersonAvatar person={one} size="sm" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate leading-4">{name}{one.organizer && <span className="text-muted-foreground"> · Organizer</span>}</span>
-                  {one.email && one.email !== one.name && !one.you && <span className="block truncate text-meta text-muted-foreground">{one.email}</span>}
+                  {one.email && one.email !== one.name && !one.you && <span className="block truncate text-small text-muted-foreground">{one.email}</span>}
                 </span>
                 <span className="shrink-0 text-small text-muted-foreground">{fresh ? "New" : ANSWERS[one.status ?? "pending"]}</span>
                 {!disabled && one.email && !one.you && !one.organizer && (fresh || !fixed)

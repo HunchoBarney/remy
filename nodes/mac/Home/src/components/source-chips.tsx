@@ -31,7 +31,7 @@ export function SourceChips({ sources, className, checked: showChecked = true }:
           <span className="truncate">{site}</span><ArrowUpRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />
         </a>
       ))}
-      {showChecked && at !== undefined && <span className="text-meta text-faint tabular">Checked {day === "Today" ? clock(at) : day}</span>}
+      {showChecked && at !== undefined && <span className="text-small text-faint tabular">Checked {day === "Today" ? clock(at) : day}</span>}
     </div>
   )
 }

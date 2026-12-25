@@ -59,7 +59,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
         {talking && (
           <div className="flex items-center gap-2 px-3 pt-2.5">
             <RemyCharacter state={voice.state as Exclude<typeof voice.state, "standby">} size={22} className="shrink-0" />
-            <p aria-live="polite" className={cn("line-clamp-2 min-w-0 flex-1 text-[13px] leading-[18px]", !voice.partial && "text-muted-foreground")}>
+            <p aria-live="polite" className={cn("line-clamp-2 min-w-0 flex-1 text-body", !voice.partial && "text-muted-foreground")}>
               {voice.partial || { listening: "Listening", thinking: "Thinking", speaking: "Speaking", standby: "" }[voice.state]}
             </p>
           </div>
@@ -82,7 +82,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
               if (!e.repeat) send()
             }}
             placeholder={paused ? "Resume Remy to ask" : listening ? "Listening…" : "Ask Remy"}
-            className="field-sizing-content block max-h-[120px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
+            className="field-sizing-content block max-h-[120px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint"
           />
           {groups.length > 0 && <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -101,7 +101,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
             >
               {groups.map(({ title, items }) => (
                 <DropdownMenuGroup key={title}>
-                  <DropdownMenuLabel className="text-xs text-muted-foreground">{title}</DropdownMenuLabel>
+                  <DropdownMenuLabel className="text-small text-muted-foreground">{title}</DropdownMenuLabel>
                   {items.map(({ label, Icon }) => (
                     <DropdownMenuItem key={label} disabled={paused || listening || !!text} onSelect={() => {
                       picked.current = true

@@ -40,7 +40,7 @@ function Origin({ s, className }: { s: Suggestion; className?: string }) {
   const yesterday = clock() - 86_400_000
   const at = day(o.at) === day(clock()) ? timeOf(o.at) : day(o.at) === day(yesterday) ? "yesterday" : new Date(o.at).toLocaleDateString("en-US", { weekday: "long" })
   return (
-    <p className={cn("flex min-w-0 items-start gap-1.5 text-meta text-muted-foreground", className)}>
+    <p className={cn("flex min-w-0 items-start gap-1.5 text-small text-muted-foreground", className)}>
       <AppLogo src={logoOf(o.app)} name={appName(o.app)} className="mt-px size-3.5 shrink-0 rounded-[3px]" />
       <span className="min-w-0">
         <span className="line-clamp-2 text-pretty">{o.from.you ? "You" : known(o.from).name.split(" ")[0]}: “{o.text}”</span>
@@ -56,7 +56,7 @@ function People({ s }: { s: Suggestion }) {
   const people = [...new Map((s.source ?? []).filter((m) => !m.from.you).map((m) => known(m.from)).map((from) => [from.name, from])).values()].slice(0, 3)
   const newest = s.source?.at(-1)
   return (
-    <p className="flex min-w-0 items-center gap-2 text-meta text-muted-foreground">
+    <p className="flex min-w-0 items-center gap-2 text-small text-muted-foreground">
       <span className="flex shrink-0 -space-x-1.5">{people.map((p) => <PersonAvatar key={p.name} person={p} size="sm" className="size-5 ring-2 ring-card" />)}</span>
       <span className="truncate">{appName(newest?.app ?? "slack").replace(/^./, (c) => c.toUpperCase())}{newest && <span className="tabular text-faint">, {timeOf(newest.at)}</span>}</span>
     </p>
@@ -141,7 +141,7 @@ function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
     <PressRow label={`${mail ? appName(app) : k.label}: ${s.title}`} detail={{ kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       <Feedback s={s} />
       <div className="flex min-w-0 flex-1 flex-col self-stretch">
-        {mail ? <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><Mail className="size-3.5 shrink-0" aria-hidden />{appName(app)}</p> : s.catchup ? <People s={s} /> : originOf(s) ? <Origin s={s} /> : <p className="flex items-center gap-1.5 text-meta text-muted-foreground">{face ? <PersonAvatar person={known(face.from)} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>}
+        {mail ? <p className="flex items-center gap-1.5 text-small text-muted-foreground"><Mail className="size-3.5 shrink-0" aria-hidden />{appName(app)}</p> : s.catchup ? <People s={s} /> : originOf(s) ? <Origin s={s} /> : <p className="flex items-center gap-1.5 text-small text-muted-foreground">{face ? <PersonAvatar person={known(face.from)} size="sm" className="-my-1 mr-0.5 size-5" /> : <span className={cn("size-1.5 rounded-full", k.dot)} aria-hidden />}{k.label}</p>}
         <p className="mt-1.5 line-clamp-2 text-body font-medium wrap-anywhere text-pretty">{s.title}</p>
         {mail ? (
           <>

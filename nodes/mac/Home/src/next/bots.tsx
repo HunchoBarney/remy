@@ -154,7 +154,7 @@ function Accounts({ agent }: { agent: Agent }) {
       {mine.map((c) => (
         <div key={c.id} className="flex h-10 items-center gap-2.5">
           <AppMark slug={c.slug} className="size-[18px]" />
-          <span className="min-w-0 flex-1 leading-4"><span className="block truncate text-body">{c.app}</span><span className="block truncate text-meta text-muted-foreground">{c.account}</span></span>
+          <span className="min-w-0 flex-1 leading-4"><span className="block truncate text-body">{c.app}</span><span className="block truncate text-small text-muted-foreground">{c.account}</span></span>
           <Pick label="Access" align="end" value={c.allowed[agent.id]} choices={accessChoices} onPick={(v) => void run({ type: "connection.allow", connection: c.id, agent: agent.id, access: (v || undefined) as Access | undefined })}><Button size="xs" variant="ghost" className="text-muted-foreground">{c.allowed[agent.id] === "act" ? "Read and act" : "Read only"}</Button></Pick>
         </div>
       ))}
@@ -422,7 +422,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
   }
   return (
     <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button variant="primary" className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim()} onClick={() => void create()}>Create {bot.name}</Button>}>
-      <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-[14px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
+      <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-lead leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
       {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => write(e)}><span className="truncate">{e}</span></Button>)}</div> : (
         <div className="mt-5 flex gap-5">
           <button aria-label="Another face" title="Another face" onClick={() => change({ face: (bot.face + 1) % 6 })} className="size-[84px] shrink-0 rounded-2xl outline-none transition-transform hover:-translate-y-0.5 active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={bot} size={84} /></button>
