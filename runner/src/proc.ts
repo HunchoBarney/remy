@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn, execFile } from "node:child_process";
-import { createWriteStream, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const WINDOWS = process.platform === "win32";
@@ -14,14 +15,13 @@ export interface RunOptions {
   signal?: AbortSignal;
   /** The user the command runs as, where the runner itself is root in its own container. */
   as?: Identity;
-  /** Everything it printed goes here, cut at 16 MiB. */
-  log?: string;
+  /** Gets everything it prints as it comes. */
+  heard?: (text: string) => void;
   /** Keeps this much from the start of its output. Without it, the last 64 KiB are kept. */
   first?: number;
 }
 export interface Ran { code: number | null; ms: number; out: string; err: string }
 
-const LOG_LIMIT = 16 * 1024 * 1024;
 const KEEP = 64 * 1024;
 
 /**
@@ -37,22 +37,20 @@ export function run(command: string | [string, ...string[]], options: RunOptions
       cwd: options.cwd, env: options.env, shell, detached: !WINDOWS, windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"], ...options.as,
     });
-    const log = options.log ? createWriteStream(options.log, { mode: 0o600 }) : undefined;
-    let written = 0;
     const kept = { out: "", err: "" };
+    const words = { out: new StringDecoder("utf8"), err: new StringDecoder("utf8") };
     const read = (which: "out" | "err") => (chunk: Buffer) => {
+      options.heard?.(words[which].write(chunk));
       if (which === "out" && options.first !== undefined) {
         if (kept.out.length < options.first) kept.out = (kept.out + chunk.toString("utf8")).slice(0, options.first);
       } else kept[which] = (kept[which] + chunk.toString("utf8")).slice(-KEEP);
-      if (log && written < LOG_LIMIT) log.write(chunk.subarray(0, LOG_LIMIT - written));
-      written += chunk.length;
     };
     child.stdout.on("data", read("out"));
     child.stderr.on("data", read("err"));
     let ending: Promise<unknown> | undefined;
     const abort = () => { ending ??= endGroup(child.pid); };
     options.signal?.addEventListener("abort", abort, { once: true });
-    child.once("error", (error) => { log?.end(); reject(error); });
+    child.once("error", reject);
     const closed = new Promise<void>((done) => child.once("close", () => done()));
     child.once("exit", async (code) => {
       options.signal?.removeEventListener("abort", abort);
@@ -60,7 +58,6 @@ export function run(command: string | [string, ...string[]], options: RunOptions
       await Promise.race([closed, sleep(250)]);
       child.stdout.destroy();
       child.stderr.destroy();
-      await new Promise<void>((done) => (log ? log.end(done) : done()));
       await ending;
       if (options.signal?.aborted) reject(options.signal.reason);
       else resolve({ code, ms: Date.now() - started, out: kept.out, err: kept.err });

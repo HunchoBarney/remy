@@ -20,7 +20,7 @@ const reports = z.discriminatedUnion("type", [
   z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional() }),
   z.object({ type: z.literal("waiting"), reason: line.optional() }),
   z.object({ type: z.literal("message"), text: z.string().min(1).max(64_000), from: z.literal("me").optional() }),
-  z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional() }),
+  z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional(), exit: z.number().int().optional(), full: on.optional() }),
   z.object({
     type: z.literal("request"), key, kind: z.enum(["approval", "question"]), title: line, expires_at: count.optional(),
     details: z.array(z.object({ label: line, value: z.string().max(8000) })).max(20).optional(), yes: z.string().trim().min(1).max(24).optional(),
@@ -425,10 +425,9 @@ export class Runners {
     }
   }
 
-  /** One part of a result its runner keeps. */
-  fetch(result: string, offset: number): Promise<{ text?: string; next?: number; error?: string }> {
+  /** One part of what the runner of `run` keeps under `key`. None of it is stored here. */
+  fetch(run: Run | undefined, key: string, offset: number): Promise<{ text?: string; next?: number; error?: string }> {
     const { store, devices } = this.hub;
-    const run = store.get("run", store.need("result", result).run ?? "");
     const runner = run?.runner && store.get("runner", run.runner);
     if (!run || !runner || !runner.online) return Promise.resolve({ error: `${runner ? runner.name : "The device that has this"} is offline. Open it there to see this.` });
     const id = crypto.randomUUID();
@@ -440,7 +439,7 @@ export class Runners {
         resolve(part);
       };
       this.fetches.set(id, { runner: runner.id, done });
-      if (!devices.send(runner.id, { type: "runner.fetch", fetch: id, run: run.id, key: result.slice(run.id.length + 1), offset })) done({ error: `${runner.name} is offline.` });
+      if (!devices.send(runner.id, { type: "runner.fetch", fetch: id, run: run.id, key, offset })) done({ error: `${runner.name} is offline.` });
     });
   }
 }

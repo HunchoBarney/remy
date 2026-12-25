@@ -200,6 +200,11 @@ export class Work {
     const { workspace } = store.need("thread", name);
     const last = workspace && store.all("run", { thread: name }).find((run) => run.sent && run.runner === workspace.runner);
     if (last && store.get("runner", last.runner!)) this.order(last, { op: "close", thread: name, workspace });
+    // It worked somewhere else before. That computer has a place, named by its first run there, with what its commands printed.
+    const sent = store.all("run", { thread: name }).filter((run) => run.sent && run.runner && run.runner !== BRAIN_RUNNER);
+    if (new Set(sent.map((run) => run.runner)).size > 1) for (const run of sent) {
+      if (run.id !== last?.id && store.get("runner", run.runner!)) this.order(run, { op: "close", thread: name, workspace: { runner: run.runner!, id: run.id } });
+    }
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
       if (kind !== "result") store.setBody(id, "");
       store.remove(kind, id);

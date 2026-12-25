@@ -4,7 +4,7 @@ import { chmodSync, chownSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Engine, EngineRun } from "./engine.ts";
+import type { Command, Engine, EngineRun } from "./engine.ts";
 import { endGroup, type Identity } from "./proc.ts";
 
 export interface CodexOptions {
@@ -50,6 +50,8 @@ interface Talk {
   unsaid: string[];
   /** How many of `unsaid`, from the first, the model has now. */
   shown: number;
+  /** The commands under way, by Codex's name for each. */
+  commands: Map<string, Command>;
 }
 
 /** One line-delimited JSON-RPC connection to `codex app-server`, shared by every run. */
@@ -124,6 +126,7 @@ export class Codex implements Engine {
   async run(run: EngineRun): Promise<{ summary: string }> {
     const server = await this.start();
     const commands = await this.commands(run);
+    run.hide(commands.token);
     let threadId: string | undefined;
     // A stop doesn't wait for an answer from Codex.
     const { promise: stopped, reject: stop } = Promise.withResolvers<never>();
@@ -159,7 +162,7 @@ export class Codex implements Engine {
 
   /** Turns until the work is done: another when the model was out of reach for longer than Codex waits, or for a message that came too late for the last. */
   private async converse(server: AppServer, threadId: string, run: EngineRun): Promise<string> {
-    const talk: Talk = { reached: Date.now(), waiting: false, saying: [], unsaid: [], shown: 0 };
+    const talk: Talk = { reached: Date.now(), waiting: false, saying: [], unsaid: [], shown: 0, commands: new Map() };
     const asked = [...(run.context ? [run.context] : []), run.spec.prompt, ...run.said].join("\n\n");
     let text = !run.again ? asked
       : `The computer running this task restarted. Your files are as you left them. Check what is done, then finish the task:\n\n${asked}`;
@@ -209,7 +212,9 @@ export class Codex implements Engine {
           // Codex keeps trying for as long as the network is away. Say so once, not at every try.
           if (!talk.waiting) run.emit("step", { title: "Waiting to reach the model" });
           talk.waiting = true;
-        } else if (method === "item/completed") {
+        } else if (method === "item/started" && params.item.type === "commandExecution") talk.commands.set(params.item.id, run.began(String(params.item.command)));
+        else if (method === "item/commandExecution/outputDelta") talk.commands.get(params.itemId)?.printed(String(params.delta));
+        else if (method === "item/completed") {
           const { item } = params;
           if (item.type === "userMessage") {
             if (item.content.some((part: Json) => part.text === talk.unsaid[talk.shown])) talk.shown++;
@@ -219,7 +224,10 @@ export class Codex implements Engine {
             talk.shown = 0;
           }
           if (item.type === "agentMessage") run.emit("text", { text: String(summary = item.text).slice(0, 16_000) });
-          else if (item.type === "commandExecution") run.emit("step", { title: "Ran a command", command: String(item.command).slice(0, 500), code: item.exitCode, ms: item.durationMs });
+          else if (item.type === "commandExecution") {
+            (talk.commands.get(item.id) ?? run.began(String(item.command))).ended({ code: item.exitCode, ms: item.durationMs, all: item.aggregatedOutput });
+            talk.commands.delete(item.id);
+          }
           else if (item.type === "fileChange") run.emit("step", { title: "Edited files", files: item.changes.slice(0, 50).map((change: Json) => change.path) });
         }
       },

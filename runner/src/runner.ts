@@ -1,12 +1,13 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Engine } from "./engine.ts";
+import type { Command as Began, Engine } from "./engine.ts";
 import { Journal, replace } from "./journal.ts";
 import { CoreWire, type CoreWireOptions } from "./core-wire.ts";
 import { Link, type LinkOptions } from "./link.ts";
+import { Mask, plain, Printed } from "./output.ts";
 import { run, RUN_MARK, sweep } from "./proc.ts";
 import {
-  checkRunId, checkSpec, type Command, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, RunnerError, type RunnerInfo, type RunSpec, type RunState,
+  checkRunId, checkSpec, type Command, type Commands, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, type RunEvent, RunnerError, type RunnerInfo, type RunSpec, type RunState,
 } from "./protocol.ts";
 import { type Author, type Users, Workspaces } from "./workspace.ts";
 
@@ -26,9 +27,15 @@ export interface RunnerOptions {
   users?: Users;
   /** Settings for the git commands that reach `remote`. A run can't see them. */
   remoteEnv?: Record<string, string>;
+  /** The runner's own credentials, to take out of everything a command prints. */
+  secrets?: ReadonlySet<string>;
 }
 
 const ATTEMPTS = 3;
+/** The most kept on disk of what one thread's commands printed. Beyond it the oldest go. */
+const THREAD_KEEPS = 8 * 1024 * 1024;
+/** What one answer to `printed` holds, which is one part of the Brain's too. */
+const PRINTED_PART = 200_000;
 const READ_LIMIT = 512 * 1024;
 const CLOSED_KEPT = 2_000;
 const ANSWERS_KEPT = 1_000;
@@ -53,6 +60,10 @@ interface Live {
   waiting: string[];
   /** What he had said before the runner restarted. */
   said: string[];
+  /** What the commands under way print, by the number of the event each began with. */
+  printing: Map<number, { printed: Printed; end: Began["ended"] }>;
+  /** What the engine said to hide, besides the runner's own. */
+  secrets: Set<string>;
   /** The last runner process left it unfinished, so its processes may have outlived that one. */
   recovered: boolean;
 }
@@ -103,6 +114,8 @@ export class Runner {
       // Nobody can answer what the last process asked. The engine asks again if it still needs to.
       const answered = new Set(journal.events.filter((event) => event.kind === "answered").map((event) => event.data.requestId));
       for (const { kind, data } of [...journal.events]) if (kind === "request" && !answered.has(data.requestId)) this.emit(journal, "answered", { requestId: data.requestId, allow: false });
+      const over = new Set(journal.events.map((event) => event.data.of));
+      for (const { seq, data } of [...journal.events]) if (data.started && !over.has(seq)) this.emit(journal, "step", { title: String(data.title), of: seq, ok: false, cut: true });
       this.state(journal, "queued", { reason: "The runner restarted." });
       this.begin(journal, true);
     }
@@ -253,20 +266,58 @@ export class Runner {
     return { stopped: unconfirmed.length === 0, unconfirmed };
   }
 
-  private async read(journal: Journal, params: { what: "diff" | "log"; name?: string; offset?: number }): Promise<{ text: string; truncated: boolean }> {
+  private async read(journal: Journal, params: Commands["run.read"]["params"]): Promise<{ text: string; truncated: boolean; next?: number }> {
     const { offset = 0 } = params;
     if (!Number.isSafeInteger(offset) || offset < 0) throw new RunnerError("invalid", "Bad offset.");
+    if (params.what === "printed") return this.readPrinted(journal, offset || Infinity);
     const end = offset + READ_LIMIT;
     const cut = (text: string) => ({ text: text.slice(offset, end), truncated: text.length > end });
     if (params.what === "diff") {
       if (!journal.saved.from || !existsSync(this.workspaces.tree(journal.saved.spec))) return cut("");
       return cut(await this.workspaces.diff(journal.saved.spec, journal.saved.from, end + 1, AbortSignal.timeout(60_000)));
     }
+    if (params.what === "step") {
+      const event = journal.events[params.step! - 1];
+      if (event?.data.started) return cut(this.printed(journal, event));
+      if (!Array.isArray(event?.data.files) || !journal.saved.from || !existsSync(this.workspaces.tree(journal.saved.spec))) throw new RunnerError("unknown", "This computer didn't keep more about this.");
+      const diff = await this.workspaces.diff(journal.saved.spec, journal.saved.from, end + 1, AbortSignal.timeout(60_000), event.data.files as string[]);
+      return cut(diff && `What the task has changed in ${event.data.files.length === 1 ? "this file" : "these files"} so far:\n\n${diff}`);
+    }
     const names = ["setup", ...(journal.saved.spec.checks ?? []).map((check) => check.name)];
     if (params.what !== "log" || !names.includes(params.name ?? "")) throw new RunnerError("invalid", "Bad log name.");
-    const file = journal.log(params.name!);
-    if (!existsSync(file)) return cut("");
-    return cut(readFileSync(file, "utf8"));
+    const title = params.name === "setup" ? "Setting up" : `Check: ${params.name}`;
+    const event = journal.events.findLast(({ data }) => data.started && data.title === title);
+    return cut(event ? this.printed(journal, event) : "");
+  }
+
+  /** What a command printed so far, or all of it. */
+  private printed(journal: Journal, { seq }: RunEvent): string {
+    const now = this.live.get(journal.id)?.printing.get(seq);
+    if (now) return this.shown(journal, now.printed.text);
+    if (journal.printed.has(seq)) return this.shown(journal, journal.readPrinted(seq));
+    const cut = journal.events.find(({ data }) => data.of === seq)?.data.cut;
+    throw new RunnerError("unknown", cut ? "The computer restarted while this ran, so what it printed is gone." : `What this printed isn't here any more. This computer keeps the newest ${THREAD_KEEPS / 2 ** 20} MB of each task.`);
+  }
+
+  /** A terminal code can split a secret, so they come out again once the codes are gone. */
+  private shown(journal: Journal, text: string): string {
+    const mask = this.mask(this.live.get(journal.id));
+    return mask.add(plain(text)) + mask.end();
+  }
+
+  /** What every command before event `below` printed, the newest first: a line of JSON for each, as many as fit. */
+  private readPrinted(journal: Journal, below: number): { text: string; truncated: boolean; next?: number } {
+    let text = "";
+    let next: number | undefined;
+    for (const event of journal.events.toReversed()) if (event.seq < below && event.data.started) {
+      const step = `e${event.seq}`;
+      let line: string;
+      try { line = JSON.stringify({ step, text: this.printed(journal, event) }); } catch (error) { line = JSON.stringify({ step, error: (error as Error).message }); }
+      if (text && text.length + line.length >= PRINTED_PART) return { text, truncated: true, next };
+      text += `${line}\n`;
+      next = event.seq;
+    }
+    return { text, truncated: false };
   }
 
   private async pushAgain(journal: Journal): Promise<{ pushed: boolean; reason?: string }> {
@@ -301,9 +352,10 @@ export class Runner {
     return { closed: true };
   }
 
-  /** Forgets a place and every run in it. */
+  /** Forgets a place and every run in it. What was printed there goes even when the work has to stay. */
   private async clear(runId: string): Promise<{ closed: boolean; reason?: string }> {
     const { spec } = this.find(runId).saved;
+    for (const run of this.sharing(spec)) run.forget();
     if (this.busy(spec)) return { closed: false, reason: "Work is still going there." };
     if (await this.unsaved(spec)) return { closed: false, reason: "Some of its work isn't pushed, so this computer kept its copy." };
     for (const run of this.sharing(spec)) await this.discard(run.id, true);
@@ -342,7 +394,7 @@ export class Runner {
     const { promise: finished, resolve: settle } = Promise.withResolvers<void>();
     const { said = [], summary } = journal.saved;
     const live: Live = {
-      journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [], recovered,
+      journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [], recovered, printing: new Map(), secrets: new Set(),
       said: said.map(({ text }) => text), ...(summary !== undefined && { heard: "done" }),
     };
     this.live.set(journal.id, live);
@@ -410,8 +462,9 @@ export class Runner {
       const from = await this.workspaces.prepare(spec, signal);
       if (!journal.saved.from) {
         if (spec.setup) {
-          this.emit(journal, "step", { title: "Setting up" });
-          const setup = await run(spec.setup, { cwd, env, signal, as, log: journal.log("setup") });
+          const step = this.began(live, "Setting up", spec.setup);
+          const setup = await run(spec.setup, { cwd, env, signal, as, heard: step.printed });
+          step.ended(setup);
           if (setup.code !== 0) throw new Error(`Setup failed (exit ${setup.code}).`);
         }
         journal.update({ from });
@@ -426,6 +479,8 @@ export class Runner {
         saveSession: (session) => journal.update({ session }),
         gaveContext: () => { if (spec.context !== undefined) journal.update({ gave: spec.context }); },
         emit: (kind, data) => this.emit(journal, kind, data),
+        began: (command) => this.began(live, "Running a command", command, "Ran a command"),
+        hide: (secret) => live.secrets.add(secret),
         ask: (question) => this.ask(live, question),
         onSay: (heard) => {
           live.heard = heard ?? "done";
@@ -439,8 +494,10 @@ export class Runner {
       const checks = await Promise.all((spec.checks ?? []).map(async (check) => {
         const before = journal.events.find(({ kind, data }) => kind === "check" && data.name === check.name);
         if (before) return { name: check.name, ok: before.data.ok === true };
-        const ran = await run(check.command, { cwd, env, signal, as, log: journal.log(check.name) });
-        this.emit(journal, "check", { name: check.name, ok: ran.code === 0, code: ran.code, ms: ran.ms });
+        const step = this.began(live, `Check: ${check.name}`, check.command);
+        const ran = await run(check.command, { cwd, env, signal, as, heard: step.printed });
+        this.keepPrinted(live, step.seq);
+        this.emit(journal, "check", { name: check.name, of: step.seq, ok: ran.code === 0, code: ran.code, ms: ran.ms });
         return { name: check.name, ok: ran.code === 0 };
       }));
       if (spec.access === "write") await this.deliver(live, journal.saved.from!, summary);
@@ -452,8 +509,49 @@ export class Runner {
       throw signal.aborted ? signal.reason : error;
     } finally {
       clearTimeout(limit);
+      for (const { end } of [...live.printing.values()]) end();
     }
   }
+
+  /** Says that a command began, and keeps what it prints here until it ends. */
+  private began(live: Live, title: string, command: string, after = title): Began & { seq: number } {
+    const { journal } = live;
+    const mask = this.mask(live);
+    const { seq } = this.emit(journal, "step", { title, command: (mask.add(command) + mask.end()).slice(0, 4_000), started: true });
+    const ended: Began["ended"] = (how) => {
+      const { code, ms, all } = how ?? {};
+      const now = live.printing.get(seq);
+      if (!now) return;
+      if (all && all.length > now.printed.length) {
+        now.printed = new Printed(this.secrets(live));
+        now.printed.add(all);
+      }
+      this.keepPrinted(live, seq);
+      this.emit(journal, "step", { title: after, of: seq, ...(!how && { ok: false }), ...(typeof code === "number" && { code }), ...(typeof ms === "number" && { ms }) });
+    };
+    live.printing.set(seq, { printed: new Printed(this.secrets(live)), end: ended });
+    return { seq, printed: (text) => live.printing.get(seq)?.printed.add(text), ended };
+  }
+
+  /** What an ended command printed goes to disk, and the oldest of its thread's makes room. */
+  private keepPrinted(live: Live, seq: number): void {
+    const { journal } = live;
+    const now = live.printing.get(seq);
+    live.printing.delete(seq);
+    if (!now) return;
+    // A full disk loses what it printed, never the run.
+    try { journal.print(seq, now.printed.end().text); } catch { return; }
+    const runs = this.sharing(journal.saved.spec);
+    let over = runs.reduce((total, run) => [...run.printed.values()].reduce((sum, bytes) => sum + bytes, total), -THREAD_KEEPS);
+    for (const run of runs) for (const [old, bytes] of [...run.printed].sort(([a], [b]) => a - b)) {
+      if (over <= 0) return;
+      run.dropPrinted(old);
+      over -= bytes;
+    }
+  }
+
+  private secrets(live?: Live): string[] { return [...(this.options.secrets ?? []), ...(live?.secrets ?? [])]; }
+  private mask(live?: Live): Mask { return new Mask(this.secrets(live)); }
 
   /** The conversation a run goes on in, its own or the last one in its workspace, and the context that was given there last. A run that ended early may not have given its own. */
   private conversation(run: Journal): { session?: string; gave?: string } {
@@ -508,8 +606,9 @@ export class Runner {
     journal.update({ state });
   }
 
-  private emit(journal: Journal, kind: EventKind, data: Record<string, unknown>): void {
+  private emit(journal: Journal, kind: EventKind, data: Record<string, unknown>): RunEvent {
     const event = journal.append(kind, data);
     if (this.welcomed) this.link.send({ type: "event", event });
+    return event;
   }
 }

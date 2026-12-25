@@ -7,6 +7,10 @@ import { run } from "../src/proc.ts";
 export type Step =
   | { write: string; text: string; times?: number }
   | { sh: string }
+  /** A command that prints this without a real one. An unfinished one goes on until the run ends. */
+  | { print: string[]; times?: number; unfinished?: true }
+  /** A value the engine knows is secret. */
+  | { hide: string }
   | { wait: number }
   | { text: string }
   | { ask: string }
@@ -20,7 +24,7 @@ export type Step =
 
 /** Stands in for a model: the prompt is the list of steps to take. */
 export const scripted: Engine = {
-  async run({ spec, cwd, env, signal, session, again, said, saveSession, emit, ask, onSay }) {
+  async run({ spec, cwd, env, signal, session, again, said, saveSession, emit, began, hide, ask, onSay }) {
     for (const step of JSON.parse(spec.prompt) as Step[]) {
       signal.throwIfAborted();
       if ("write" in step) {
@@ -28,10 +32,18 @@ export const scripted: Engine = {
         writeFileSync(join(cwd, step.write), step.text.repeat(step.times ?? 1));
         emit("step", { title: `Edited ${step.write}` });
       } else if ("sh" in step) {
-        emit("step", { title: "Running a command" });
-        const { code } = await run(step.sh, { cwd, env, signal });
+        const command = began(step.sh);
+        const { code, ms } = await run(step.sh, { cwd, env, signal, heard: command.printed });
+        command.ended({ code, ms });
         if (code !== 0) throw new Error(`A command failed (exit ${code}).`);
-      } else if ("wait" in step) await sleep(step.wait, undefined, { signal });
+      } else if ("print" in step) {
+        for (let i = 0; i < (step.times ?? 1); i++) {
+          const command = began(`print ${i}`);
+          for (const text of step.print) command.printed(text);
+          if (!step.unfinished) command.ended({ code: 0, ms: 1 });
+        }
+      } else if ("hide" in step) hide(step.hide);
+      else if ("wait" in step) await sleep(step.wait, undefined, { signal });
       else if ("text" in step) emit("text", { text: step.text });
       else if ("ask" in step) emit("text", { text: (await ask({ title: step.ask })) ? "Allowed" : "Refused" });
       else if ("hear" in step) {
