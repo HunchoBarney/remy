@@ -199,10 +199,10 @@ function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row
         <Subject>{thread.subject}</Subject>
         {(labels.length > 0 || accounts.length > 1) && (
           <p className="mt-0.5 flex flex-wrap items-center text-small text-muted-foreground">
-            {accounts.length > 1 && <span className="mr-1">{account?.address}</span>}
+            {accounts.length > 1 && <span>{account?.address}</span>}
             {labels.map((label, i) => (
-              <span key={label.id} title={label.name} className="group/label flex items-center">{(i > 0 || accounts.length > 1) && <span aria-hidden className="mr-1">·</span>}{leaf(label.name)}
-                {row && <button type="button" aria-label={"Remove " + label.name} onClick={() => change(desk, { label: label.id, on: false }, [row])} className="grid size-4 place-items-center rounded-full opacity-0 outline-none group-hover/label:opacity-100 hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/60"><X className="size-3" /></button>}
+              <span key={label.id} title={label.name} className="group/label relative flex items-center">{(i > 0 || accounts.length > 1) && <span aria-hidden className="mx-1">·</span>}{leaf(label.name)}
+                {row && <button type="button" aria-label={"Remove " + label.name} onClick={() => change(desk, { label: label.id, on: false }, [row])} className="absolute -right-2 grid size-4 place-items-center rounded-full bg-secondary opacity-0 outline-none group-hover/label:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/60"><X className="size-3" /></button>}
               </span>
             ))}
           </p>

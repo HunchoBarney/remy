@@ -7,6 +7,7 @@ import type { Detail } from "@/lib/detail"
 import { useKnown } from "@/lib/known"
 import type { MailRow } from "@/lib/mail"
 import { conversationOf, mailInbox } from "@/lib/mail-inbox"
+import { mailKey } from "@/lib/mail-rows"
 import { when } from "@/lib/mail-words"
 import { useRemyState } from "@/state"
 import { useDesk, useMail } from "./use-mail"
@@ -41,9 +42,9 @@ export function useAsides(): Record<Aside, Entry[]> {
   }
 }
 
-const Entries = ({ desk, entries }: { desk: MailDesk; entries: Entry[] }) => entries.map(({ id, name, title, about, at, detail, row }) => (
+const Entries = ({ desk, entries, open }: { desk: MailDesk; entries: Entry[]; open?: string }) => entries.map(({ id, name, title, about, at, detail, row }) => (
   <Row key={id} lead={<PersonAvatar person={{ name }} />} title={title} about={<span className="block truncate">{about.join(" · ")}</span>} end={at !== undefined && when(at, clock())}
-    {...(row ? { onPress: () => desk.go(row) } : { detail })} />
+    {...(row ? { onPress: () => desk.go(row) } : { detail })} className={row && open === mailKey(row) ? "bg-foreground/[0.08] dark:bg-foreground/[0.1]" : undefined} />
 ))
 
 /** One of them with its first few, and the way to the rest. */
@@ -56,11 +57,12 @@ export function AsidePart({ aside, entries, action }: { aside: Aside; entries: E
 export function AsideList({ aside }: { aside: Aside }) {
   const desk = useDesk()
   const entries = useAsides()[aside]
+  const open = useMail((state) => state.open && mailKey(state.open))
   const none = entries.length === 0
   useEffect(() => { document.querySelector<HTMLElement>("[data-mail-aside]")?.scrollTo?.(0, 0) }, [aside])
   return (
     <div data-mail-aside className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-4">
-      {none ? <p role="status" className="pt-[18vh] text-center text-muted-foreground">Nothing here</p> : <Rows><Entries desk={desk} entries={entries} /></Rows>}
+      {none ? <p role="status" className="pt-[18vh] text-center text-muted-foreground">Nothing here</p> : <Rows><Entries desk={desk} entries={entries} open={open} /></Rows>}
     </div>
   )
 }

@@ -24,9 +24,9 @@ vi.mock("@/views/home", () => ({ Home: ({ go }: { go: (view: "inbox") => void })
 vi.mock("@/views/inbox", () => ({ Inbox: () => <p>Today’s Inbox</p> }))
 
 const cleanup: (() => void)[] = []
-afterEach(() => { cleanup.splice(0).forEach((fn) => fn()); takeMailIntent({ kind: "show" }); document.body.innerHTML = "" })
+afterEach(() => { Reflect.deleteProperty(HTMLElement.prototype, "clientWidth"); cleanup.splice(0).forEach((fn) => fn()); takeMailIntent({ kind: "show" }); document.body.innerHTML = "" })
 
-async function open(offered = true) {
+async function open(offered = true, work = new MockWork("live")) {
   const mock = new MockBrain()
   mock.setMode("live", "", "")
   const bridge = withMailDesk(mock, "busy", true)
@@ -34,7 +34,7 @@ async function open(offered = true) {
   const client = new RemyClient({ send: (message) => bridge.send(message), subscribe: (listener) => { say = listener; return bridge.subscribe((message) => listener(!offered && message.type === "features" ? { ...message, types: message.types.filter((type) => type !== "mail.v1") } : message)) } })
   client.start()
   const route = new Route(), el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
-  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(new MockWork("live"))}><NextShell native={false} mail={mailSlot} route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(work)}><NextShell native={false} mail={mailSlot} route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
   cleanup.push(() => { act(() => root.unmount()); client.dispose() })
   const until = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check() }, 3_000)
   const button = (name: string | RegExp) => [...document.querySelectorAll("button")].find((b) => { const said = b.getAttribute("aria-label") ?? b.textContent ?? ""; return typeof name === "string" ? said === name : name.test(said) })
@@ -62,7 +62,7 @@ it("counts one less waiting as soon as he answers", async () => {
   await until(() => expect(count()).toBeGreaterThan(1))
   const before = count(), desk = client.mail.desk!
   await press("Mail")
-  const reply = () => Number(document.querySelector('[title="Needs reply"]')?.getAttribute("aria-label")?.match(/\d+/)?.[0])
+  const reply = () => Number(document.querySelector('[title="Needs you"]')?.getAttribute("aria-label")?.match(/\d+/)?.[0])
   await until(() => expect(reply()).toBe(before))
   const row = desk.waiting().find((one) => unansweredAt(one, Date.now(), desk.fallback()))!
   const thread = (await act(() => desk.thread(row.account, row.id)))!
@@ -117,3 +117,35 @@ it("shows today's Inbox there until the brain offers Mail", async () => {
   expect(el.textContent).toContain("Today’s Inbox")
   expect(folders()).toBeNull()
 })
+
+it("makes an issue of an email in the project he picks, or gives it to a bot, who hears nothing until he writes", async () => {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 })
+  const work = new MockWork("live"), run = vi.spyOn(work, "run")
+  const { el, route, press, until, button } = await open(true, work)
+  await press("Mail")
+  await until(() => expect(el.querySelector("[data-mail-reader] article")).not.toBeNull())
+  const subject = el.querySelector("[data-mail-reader] h2")!.textContent!
+  const key = (node: Element, name: string) => act(async () => { (node as HTMLElement).focus(); node.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })) })
+  const item = (name: string) => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent!.trim().startsWith(name))!
+  const pick = async (menu: string, name: string) => {
+    await key(button("More for this conversation")!, "Enter")
+    await until(() => expect(item(menu)).toBeDefined())
+    await key(item(menu), "ArrowRight")
+    await until(() => expect(item(name)).toBeDefined())
+    await key(item(name), "Enter")
+    await until(() => expect(document.querySelector("[role=menu]")).toBeNull())
+  }
+  const { agents, projects } = work.read(), bot = agents.find(({ id }) => id !== "remy")!
+  await pick("Give to", bot.name)
+  await until(() => expect(el.querySelector(`aside[aria-label="${bot.name}"] textarea`)).toBe(document.activeElement))
+  const sent = () => run.mock.calls.map(([command]) => command)
+  expect(sent().filter(({ type }) => type.startsWith("thread"))).toEqual([])
+  const box = document.activeElement as HTMLTextAreaElement
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "File this"); box.dispatchEvent(new Event("input", { bubbles: true })) })
+  await key(box, "Enter")
+  await until(() => expect(sent()).toContainEqual(expect.objectContaining({ type: "thread.start", text: "File this", agent: bot.id, about: expect.objectContaining({ kind: "mail", label: subject }) })))
+
+  await pick("Make issue", projects[0].name)
+  await until(() => expect(route.read()).toMatchObject({ area: "code", page: "issues", id: expect.any(String) }))
+  expect(sent()).toContainEqual(expect.objectContaining({ type: "issue.create", title: subject, patch: expect.objectContaining({ project: projects[0].id }) }))
+}, 15_000)

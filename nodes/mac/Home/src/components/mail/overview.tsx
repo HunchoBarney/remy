@@ -41,7 +41,7 @@ export function Overview() {
   const every = (count: number, shown: number, onClick: () => void): ReactNode => count > shown && <All onClick={onClick}>All {count}</All>
   const part = (aside: Aside, entries = asides[aside]) => shut !== aside && <AsidePart aside={aside} entries={entries.slice(0, FEW)} action={every(entries.length, FEW, () => desk.beside(aside))} />
 
-  if (!all.length && !drafts.rows.length && !Object.values(asides).some((entries) => entries.length)) return list.loading || list.error || list.errors.length ? null : <p className="pt-[22vh] text-center text-muted-foreground">Nothing needs you</p>
+  if (!all.length && !drafts.rows.length && !Object.values(asides).some((entries) => entries.length)) return list.loading || list.sorted === "reply" || list.error || list.errors.length ? null : <p className="pt-[22vh] text-center text-muted-foreground">Nothing needs you</p>
   return (
     <div className="mx-auto w-full max-w-[620px] space-y-5 px-3 pt-1 pb-8">
       {said && <p className="px-3.5 text-lead font-medium text-pretty">{said}</p>}

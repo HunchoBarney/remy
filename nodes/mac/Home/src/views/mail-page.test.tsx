@@ -73,7 +73,7 @@ test("a sorted folder with nothing in its first pages still lets him go further 
   await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())
   act(() => client.mail.desk!.open({ label: "INBOX" }, undefined, "reply"))
   await see(() => expect(named("Older")).toBeTruthy())
-  expect(page.textContent).toContain("Nothing to answer")
+  expect(page.textContent!.match(/Nothing needs you/g)).toHaveLength(1)
   const before = of("mail.list").length
   await act(async () => named("Older")!.click())
   await see(() => expect(of("mail.list").length).toBeGreaterThan(before))
@@ -116,6 +116,7 @@ test("someone he renamed goes by that name in the list, beside it and in the con
   const [{ name, email }] = row.people
   await see(() => expect(page.textContent).toContain(name))
   const first = name.split(" ")[0]
+  act(() => desk().go(undefined))
   expect(page.textContent).toContain("You haven’t answered")
   act(() => client.contacts.keep([{ id: "con", name: "Zelda Quill", emails: [{ value: email.toUpperCase() }], phones: [] }]))
   const listed = [...page.querySelectorAll('[role="listitem"] button[aria-label]')].map((button) => button.getAttribute("aria-label")!)
@@ -130,4 +131,45 @@ test("someone he renamed goes by that name in the list, beside it and in the con
   act(() => desk().go(row))
   await see(() => expect(page.querySelector("article")?.getAttribute("aria-label")).toMatch(/^Zelda Quill,/))
   expect(page.querySelector("article header")!.textContent).toContain(email)
+}, 20_000)
+
+test("the first email opens by itself without being read, and stays shut once he closes it", async () => {
+  const { client, of } = await open()
+  const desk = () => client.mail.desk!
+  await see(() => expect(page.querySelector("[data-mail-reader] article")).toBeTruthy())
+  const { open: opened, list } = desk().snapshot()
+  expect(opened).toMatchObject({ id: list.rows[0].id, auto: true })
+  desk().go(list.rows.find((row) => row.unread)!, undefined, true)
+  await see(() => expect(page.querySelector("[data-mail-reader] article")).toBeTruthy())
+  await act(async () => { await new Promise((done) => setTimeout(done, 1_500)) })
+  expect(of("mail.change")).toEqual([])
+  await act(async () => { page.querySelector("[data-mail-reader]")!.dispatchEvent(new Event("pointerdown", { bubbles: true })) })
+  await see(() => expect(of("mail.change").map(({ change }) => change)).toEqual(["read"]))
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })
+  await see(() => expect(page.querySelector('section[aria-label="Drafts"]')).toBeTruthy())
+  act(() => desk().refresh())
+  await act(async () => { await new Promise((done) => setTimeout(done, 300)) })
+  expect(desk().snapshot().open).toBeUndefined()
+}, 20_000)
+
+test("with room for one pane, nothing opens over the list by itself", async () => {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 600 })
+  const { client } = await open()
+  await see(() => expect(page.querySelectorAll("[data-mail-list] [data-key]").length).toBeGreaterThan(5))
+  await act(async () => { await new Promise((done) => setTimeout(done, 300)) })
+  expect(client.mail.desk!.snapshot().open).toBeUndefined()
+  expect(page.querySelector("[data-mail-reader]")).toBeNull()
+}, 20_000)
+
+test("who hasn't answered him has a place of its own, and Escape is the way back to the list", async () => {
+  const { client } = await open()
+  await see(() => expect(page.querySelector('button[title="No reply yet"]')).toBeTruthy())
+  await act(async () => page.querySelector<HTMLElement>('button[title="No reply yet"]')!.click())
+  const listed = () => page.querySelector("[data-mail-aside]")
+  await see(() => expect(listed()!.querySelectorAll("button").length).toBeGreaterThan(0))
+  expect(page.querySelector<HTMLElement>("[data-mail-list]")!.hidden).toBe(true)
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true })) })
+  expect(client.mail.desk!.snapshot().cursor).toBeUndefined()
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })
+  await see(() => expect(page.querySelector<HTMLElement>("[data-mail-list]")!.hidden).toBe(false))
 }, 20_000)
