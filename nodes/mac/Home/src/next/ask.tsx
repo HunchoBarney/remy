@@ -264,7 +264,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
           {!team && !bar && buttons}
         </div>
         {bar && <div className="flex min-w-0 items-center gap-1 pr-1.5 pb-1.5 pl-2">
-          {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? here.looking : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
+          {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? Boolean(here.looking) : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
           <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-xs text-muted-foreground">{bar}</div>
           <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
         </div>}

@@ -5,6 +5,7 @@ import { RunContext } from "@openai/agents";
 import type { CoreCommand, CoreKind, CoreObjects, CoreOutbound, RunnerOutbound, RunnerReport } from "../src/core-contract.ts";
 import type { Body } from "../src/core/agents.ts";
 import { Core } from "../src/core/core.ts";
+import { said, takes } from "../src/core/said.ts";
 import type { Sql } from "../src/memory.ts";
 import { workTools } from "../src/tools/work.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
@@ -317,6 +318,43 @@ test("a Stop on a thread ends what he queued for its helpers, and leaves work of
   assert.deepEqual(it.runs(helper).map((run) => run.state), ["stopped", "stopped"]);
   assert.equal(it.mac.started.length, handed, "nothing starts after he stopped it");
   assert.equal(it.object("thread", finished).state, "running");
+});
+
+test("saying Stop, and Remy stopping work, end what he queued for the helpers too", async () => {
+  for (const how of ["said", "tool"] as const) {
+    const it = online(new RunnerStandIn("Studio Mac", 9));
+    const { thread, run } = start(it, "Lead");
+    const helper = `thr_${crypto.randomUUID()}`;
+    it.mac.begin(`run_${crypto.randomUUID()}`, helper, { parent: run });
+    it.run();
+    it.change({ op: "thread.send", thread: helper, text: "Then write the notes", queue: true });
+    it.run();
+    if (how === "said") {
+      takes(it.core, "mac", "s1", "Stop", thread, () => false);
+      const heard = said(it.core, { id: "s1", text: "Stop", node: "mac", shows: () => {}, aloud: new Set(), stop: new AbortController().signal, gone: () => false }, 1000);
+      it.run();
+      assert.equal((await heard)!.text, "Stopped “Lead”.");
+    } else {
+      const stop = workTools(it.core, { agent: it.object("agent", "remy") }, () => { throw new Error("nothing to ask"); }).find((tool) => tool.name === "stop_work") as { invoke(context: RunContext, input: string): Promise<unknown> };
+      await stop.invoke(new RunContext(), JSON.stringify({ thread }));
+      it.run();
+    }
+    assert.deepEqual(it.runs(helper).map((run) => run.state), ["stopped", "stopped"], how);
+    assert.equal(it.mac.started.length, 1, how);
+  }
+});
+
+test("work he stops on its own computer takes what he queued behind it along", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { thread, run } = start(it, "Lead"), other = start(it, "Other");
+  it.change({ op: "thread.send", thread, text: "Then write the notes", queue: true });
+  it.change({ op: "thread.send", thread: other.thread, text: "Then test it", queue: true });
+  it.run();
+  it.mac.report(run, { type: "state", state: "stopped" });
+  it.mac.report(other.run, { type: "state", state: "done" });
+  it.run();
+  assert.deepEqual(it.runs(thread).map((run) => run.state), ["stopped", "stopped"]);
+  assert.equal(it.mac.started.length, 3, "only the words behind finished work start");
 });
 
 test("words he queued may change things when he allows that by the time they start, and not when he doesn't", () => {

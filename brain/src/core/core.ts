@@ -186,9 +186,10 @@ export class Core {
         const reminding = store.all("issue", { remind: true, state: OPEN_ISSUE }).filter((issue) => !listed.has(issue.id));
         const runs = store.all("run", { state: ACTIVE });
         const shown = new Set(threads.objects.map((thread) => thread.id));
-        const plans = [...store.all("plan", { state: ["drafting", "ready", "failed", "started"] }), ...store.list("plan", { state: ["done"], limit: RECENT_PLANS }).objects];
-        const planned = plans.flatMap(({ state, pieces }) => (state === "started" ? pieces.flatMap(({ thread }) => thread ?? []) : []));
         const pinned = store.all("thread", { pinned: true, archived: false }).map((thread) => thread.id);
+        const done = [...store.list("plan", { state: ["done"], limit: RECENT_PLANS }).objects, ...pinned.flatMap((thread) => store.all("plan", { state: ["done"], thread }))];
+        const plans = [...store.all("plan", { state: ["drafting", "ready", "failed", "started"] }), ...new Map(done.map((plan) => [plan.id, plan])).values()];
+        const planned = plans.flatMap(({ state, pieces }) => (state === "started" ? pieces.flatMap(({ thread }) => thread ?? []) : []));
         const kept = [...new Set([...runs.map((run) => run.thread), ...planned, ...pinned])].filter((id) => !shown.has(id)).map((id) => store.need("thread", id));
         return {
           changes: [
