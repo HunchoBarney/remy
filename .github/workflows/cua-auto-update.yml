@@ -132,20 +132,24 @@ jobs:
             push --force origin "HEAD:refs/heads/${BRANCH}"
 
           TITLE="chore(cua): update cua-driver pin to ${NEW_VERSION}"
-          BODY="$(cat <<EOF
-          Automated update of the pinned `cua-driver-rs` release from **${PREV_VERSION}** to **${NEW_VERSION}**.
-
-          ### Verification
-          - **Tag:** [`${TAG_NAME}`](https://github.com/trycua/cua/releases/tag/${TAG_NAME})
-          - **Upstream commit:** `${UPSTREAM_COMMIT}`
-          - **Tarball SHA-256:** `${TARBALL_SHA256}` (verified against `checksums.txt`: ${CHECKSUMS_VERIFIED})
-          - **Archive member:** `${MEMBER}`
-          - **Extracted binary SHA-256:** `${BINARY_SHA256}`
-          - **`CUA_PRE_DISPATCH_REFUSALS`:** verified against upstream Rust source at `${UPSTREAM_COMMIT}`
-          - **Checks:** `update-pin.test.mjs`, `test-vendor-trust.py`, and `check-test-isolation.py` passed
-          - **Peer-check pin:** `peer_check.sha256` remains `null` until rebuilt and approved on macOS
-          EOF
-          )"
+          BODY="$(node -e '
+            const e = process.env;
+            const bt = String.fromCharCode(96);
+            const q = (s) => bt + s + bt;
+            console.log([
+              "Automated update of the pinned " + q("cua-driver-rs") + " release from **" + e.PREV_VERSION + "** to **" + e.NEW_VERSION + "**.",
+              "",
+              "### Verification",
+              "- **Tag:** [" + q(e.TAG_NAME) + "](https://github.com/trycua/cua/releases/tag/" + e.TAG_NAME + ")",
+              "- **Upstream commit:** " + q(e.UPSTREAM_COMMIT),
+              "- **Tarball SHA-256:** " + q(e.TARBALL_SHA256) + " (verified against " + q("checksums.txt") + ": " + e.CHECKSUMS_VERIFIED + ")",
+              "- **Archive member:** " + q(e.MEMBER),
+              "- **Extracted binary SHA-256:** " + q(e.BINARY_SHA256),
+              "- **" + q("CUA_PRE_DISPATCH_REFUSALS") + ":** verified against upstream Rust source at " + q(e.UPSTREAM_COMMIT),
+              "- **Checks:** " + q("update-pin.test.mjs") + ", " + q("test-vendor-trust.py") + ", and " + q("check-test-isolation.py") + " passed",
+              "- **Peer-check pin:** " + q("peer_check.sha256") + " remains " + q("null") + " until rebuilt and approved on macOS",
+            ].join(String.fromCharCode(10)));
+          ')"
 
           EXISTING_PR="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
           if [ -n "$EXISTING_PR" ]; then
