@@ -14,6 +14,6 @@ export function useEventChanges(byId: Map<string, CalEvent>) {
   const client = useClient()
   return (event: DetailedCalendarEvent) => {
     const row = byId.get(event.id)
-    if (row) client.edits.save(editEvent(event, row), (now, over, saved) => takenBack(saved && `“${now.title}” is now ${saysWhen(now)}`, over))
+    if (row) client.edits.save(editEvent(event, row), (saved, over) => takenBack(saved.then((now) => `“${now.title}” is now ${saysWhen(now)}`), over))
   }
 }

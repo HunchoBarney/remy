@@ -50,15 +50,15 @@ const said = () => message().count()
 /** Notes every place the event is drawn in from now on, frame by frame, and every message that says it is somewhere else. */
 const watch = () => me.page.evaluate(() => {
   const seen = window.seen = [], lies = window.lies = []
-  let wrong = 0
+  let wrong = 0, since = performance.now()
   const look = () => {
     if (window.seen !== seen) return
     const now = [...document.querySelectorAll("[data-remy-calendar] > :not(aside) [aria-label^='Morning swim,']")].map((one) => one.getAttribute("aria-label")).join(" + ") || "nowhere"
     if (seen.at(-1) !== now) seen.push(now)
     const [, from, to] = /is now (.+) – (.+ .M)/.exec([...document.querySelectorAll("[data-sonner-toast]:not([data-removed=true])")].map((one) => one.textContent).join()) ?? []
     // Closing a message takes a few frames, however long the page takes to draw one: six are 100 ms on a quick page
-    if (!from || now.includes(`${from} to ${to}`)) wrong = 0
-    else if (++wrong > 6) lies.push(`${from} – ${to} while at ${now}`)
+    if (!from || now.includes(`${from} to ${to}`)) [wrong, since] = [0, performance.now()]
+    else if (++wrong > 6 || performance.now() - since > 1_000) lies.push(`${from} – ${to} while at ${now}`)
     requestAnimationFrame(look)
   }
   look()
@@ -202,6 +202,7 @@ test("⌘Z takes back each move at once while Google is still saving", async () 
   }
   assert.equal(stored(), was + 2 * HOUR, "Google hasn't answered yet")
   await until("Google has it where it was", () => stored() === was)
+  assert.deepEqual(await lies(), [])
   await drag(was + HOUR)
   await page.keyboard.press("Meta+z")
   await until("it is back before its save is answered", () => drawn(0))
@@ -209,7 +210,7 @@ test("⌘Z takes back each move at once while Google is still saving", async () 
   await until("Google has the move", () => stored() === was + HOUR)
   await until("Google has it back", () => stored() === was)
   await page.waitForTimeout(1_500)
-  assert.deepEqual([await drawn(0), await said()], [true, 0])
+  assert.deepEqual([await drawn(0), await said(), await lies()], [true, 0, []])
 })
 
 test("a move Google refuses goes back, and Remy says so", async () => {

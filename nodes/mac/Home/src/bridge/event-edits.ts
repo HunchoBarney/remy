@@ -8,8 +8,8 @@ const ANSWER_MS = 15_000
 type Days = { from: number; to: number; calendars: CalendarSource[] }
 /** Changes a list of events. With `days`, the list is every event on them. */
 export type Said = <E extends CalEvent>(events: E[], days?: Days) => E[]
-/** Offers his last move back: once it is `saved`, by saying where the event is now, and until then to ⌘Z alone. Resolves true when he takes it back; `over` ends it. */
-export type Offer = (now: CalEvent, over: AbortSignal, saved: boolean) => Promise<boolean>
+/** Offers his last move back, to ⌘Z alone until it is `saved`, and then by saying where the event is now. Resolves true when he takes it back; `over` ends it. */
+export type Offer = (saved: Promise<CalEvent>, over: AbortSignal) => Promise<boolean>
 
 type Times = Pick<CalEvent, "start" | "end" | "all_day">
 const sameTimes = (a: Times, b: Times) => a.start === b.start && Boolean(a.all_day) === Boolean(b.all_day) &&
@@ -27,8 +27,8 @@ interface Change {
   /** The moves he can take back, the latest last. */
   moves: Move[]
   offer?: Offer
-  /** Ends what is offered now, which has a message once it is `said`. */
-  up?: { over: AbortController; said: boolean }
+  /** What is offered now. `say` gives it its message, once. */
+  up?: { over: AbortController; say: (now: CalEvent) => void; said?: true }
 }
 
 const now = ({ kept, left }: Change): CalEvent => left.reduce((event, { sent }) => ({ ...event, ...sent }), kept)
@@ -84,8 +84,8 @@ function saidIn(state: RemyState, key: (typeof PLACES)[number], said: Said) {
 export class EventEdits {
   private changes: Change[] = []
   private asked = new Map<string, Change>()
-  /** Given up on, though they may still land. */
-  private late = new Set<string>()
+  /** Given up on, though they may still land, with what to do then for one he has taken back. */
+  private late = new Map<string, (() => void) | undefined>()
   private last?: { from: RemyState; shown: RemyState }
 
   /** `keep` changes the events kept outside the state. `ask` sends a change and returns its id, or nothing if it was held back. */
@@ -146,7 +146,7 @@ export class EventEdits {
     if (here && change.left.length > 1) waiting!.sent = { ...waiting!.sent, ...sent }
     else change.left.push({ sent, move })
     this.draw()
-    if (!here) void this.offer(change, false)
+    if (!here) void this.offer(change)
     if (change.left.length === 1) this.next(change)
   }
 
@@ -156,7 +156,8 @@ export class EventEdits {
     this.asked.set(id, change)
     setTimeout(() => {
       if (!this.asked.has(id)) return
-      this.late.add(id)
+      const { kept, left: [{ sent }, ...others] } = change
+      this.late.set(id, others.length && !sameTimes(sent, kept) && sameTimes(now(change), kept) ? () => this.putBack(change, kept, sent) : undefined)
       this.answer(id, undefined, this.client.state.errors["calendar-edit"])
     }, ANSWER_MS)
   }
@@ -165,9 +166,19 @@ export class EventEdits {
     if (!("id" in message) || !message.id) return
     if (message.type === "calendar" || message.type === "ok") {
       this.answer(message.id, true)
-      if (this.late.delete(message.id)) this.client.refreshCalendar()
+      const back = this.late.get(message.id)
+      if (this.late.delete(message.id)) back ? back() : this.client.refreshCalendar()
     }
     if (message.type === "error") this.answer(message.id, false, message.error)
+  }
+
+  /** Sends a move back that he took back before it landed, unless he has changed the event again since. */
+  private putBack({ id, calendar }: Change, { start, end, all_day }: CalEvent, landed: CalEvent) {
+    let change = this.changes.find((one) => is(one, { id, calendar }))
+    if (change?.left.length) return this.client.refreshCalendar()
+    if (!change) this.changes.push(change = { id, calendar, kept: landed, left: [], moves: [] })
+    change.kept = { ...change.kept, ...landed, id: change.id }
+    this.add(change, { ...landed, start, end, all_day }, true)
   }
 
   private answer(id: string, saved: boolean | undefined, wrong?: string) {
@@ -181,8 +192,10 @@ export class EventEdits {
     if (saved) this.land(change, sent)
     // One that may still land would undo what is sent after it
     const answered = change.left.splice(0, saved === undefined ? Infinity : 1)
-    if (!saved) change.moves = change.moves.filter((one) => !answered.some(({ move }) => move === one))
-    this.follow(change)
+    if (!saved) {
+      change.moves = change.moves.filter((one) => !answered.some(({ move }) => move === one))
+      this.follow(change)
+    }
     this.draw()
     const { state } = this.client
     if (!saved && state.connection === "online") this.client.refreshCalendar()
@@ -201,6 +214,9 @@ export class EventEdits {
       if (move) Object.assign(move, { was, now: at })
     }
     change.moves = change.moves.filter(({ was, now }) => !sameTimes(was, now))
+    // What comes after a refused move can carry its times, and then moves the event itself
+    const last = change.left.at(-1), was = change.moves.at(-1)?.now ?? change.kept
+    if (last && !sameTimes(was, at)) change.moves.push(last.move = { was, now: at })
   }
 
   /** Writes what was saved over what was read before. */
@@ -215,20 +231,26 @@ export class EventEdits {
   /** Once nothing is on its way, says where the event is and offers his last move back. */
   private rest(change: Change) {
     if (change.up?.said) return
-    this.end(change)
-    if (!this.latest(change) || !change.offer || this.astray(change)) return this.drop(change)
-    void this.offer(change, true)
+    if (!this.latest(change) || !change.offer || this.astray(change)) {
+      this.end(change)
+      return this.drop(change)
+    }
+    if (!change.up) void this.offer(change)
+    change.up!.said = true
+    change.up!.say(now(change))
   }
 
   /** Offers his last move back, if that is what put the event where it is. */
-  private async offer(change: Change, said: boolean) {
+  private async offer(change: Change) {
     if (!this.latest(change) || !change.offer) return
-    const up = change.up = { over: new AbortController(), said }, unwatch = this.client.subscribe(() => this.look(change))
-    const undone = await change.offer(now(change), up.over.signal, said)
+    let say = (_now: CalEvent) => {}
+    const saved = new Promise<CalEvent>((resolve) => { say = resolve })
+    const up: Change["up"] = change.up = { over: new AbortController(), say }, unwatch = this.client.subscribe(() => this.look(change))
+    const undone = await change.offer(saved, up.over.signal)
     unwatch()
     if (change.up !== up) return
     change.up = undefined
-    const move = undone && this.latest(change)
+    const move = undone && !this.leaving(change) && this.latest(change)
     if (!move) return this.drop(change)
     change.moves.pop()
     const { start, end, all_day } = move.was, { title, place, link, notes } = this.found(change) ?? now(change)
@@ -243,7 +265,8 @@ export class EventEdits {
 
   /** Ends the offer for an event that was moved some other way, or has gone. */
   private look(change: Change) {
-    if (!change.up || !this.astray(change)) return
+    // While he can still take its deletion back, his move waits under that
+    if (!change.up || !this.astray(change) || !change.up.said && this.leaving(change)) return
     this.end(change)
     this.drop(change)
   }
@@ -251,8 +274,13 @@ export class EventEdits {
   /** Whether it isn't where he left it: moved some other way, gone, or on its way out. */
   private astray(change: Change) {
     const { calendarGrid: grid, calendar } = this.client.shown, days = grid ?? calendar, row = this.found(change), at = now(change)
-    if (this.client.deletes.has({ id: row?.id ?? change.id, calendar: change.calendar }) || this.client.deletes.has({ id: named(change.id, at), calendar: change.calendar })) return true
+    if (this.leaving(change)) return true
     return row ? !sameTimes(row, at) : Boolean(days && !grid?.loading && at.start < days.to && at.end > days.from)
+  }
+
+  private leaving(change: Change) {
+    const { calendar } = change
+    return [this.found(change)?.id ?? change.id, named(change.id, now(change))].some((id) => this.client.deletes.has({ id, calendar }))
   }
 
   forget() {

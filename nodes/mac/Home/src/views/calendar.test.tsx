@@ -898,6 +898,58 @@ describe("an event he moves or stretches", () => {
     expect([starts(), updates(view).length, said()]).toEqual([[at(16)], 1, []])
   })
 
+  it("sends a move back that lands late, once he has taken it back", async () => {
+    vi.useFakeTimers({ now: vi.getMockedSystemTime() ?? undefined })
+    const view = grid()
+    drop(16)
+    await undo()
+    await act(async () => vi.advanceTimersByTimeAsync(15_000))
+    expect([starts(), updates(view).length]).toEqual([[review.start], 1])
+    await act(async () => view.push({ type: "ok", id: updates(view)[0].id } as Inbound))
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), review.start])
+    expect(starts()).toEqual([review.start])
+    await saved(view)
+    expect([starts(), said()]).toEqual([[review.start], []])
+  })
+
+  it("keeps the Undo of a move when he deletes the event meanwhile and takes that back", async () => {
+    const view = grid()
+    drop(16)
+    let decide = (_undone: boolean) => {}
+    act(() => { void view.client.deletes.remove({ ...review, start: at(16), end: at(17) }, true, new Promise((resolve) => { decide = resolve })) })
+    await act(async () => decide(true))
+    await saved(view)
+    expect(said()).toEqual(["“Review” is now 4:00 PM – 5:00 PM"])
+    await undo()
+    expect(starts()).toEqual([review.start])
+  })
+
+  it("still offers his first time back when the first move is refused and ⌘Z on the second goes there", async () => {
+    const view = grid()
+    drop(16)
+    drop(18)
+    await undo()
+    await act(async () => view.push({ type: "error", id: updates(view)[0].id, error: "Try again" }))
+    await saved(view)
+    await saved(view)
+    expect([starts(), said()]).toEqual([[at(16)], ["“Review” is now 4:00 PM – 5:00 PM"]])
+    await undo()
+    expect(starts()).toEqual([review.start])
+  })
+
+  it("takes back what he moved last on ⌘Z, whichever save is answered first", async () => {
+    const other = { ...review, id: "other", title: "Other", start: at(9), end: at(10) }
+    const view = grid([review, other])
+    drop(16)
+    drop(18, "other")
+    await act(async () => view.push({ type: "ok", id: updates(view)[0].id } as Inbound))
+    expect(said()).toEqual(["“Review” is now 4:00 PM – 5:00 PM"])
+    await undo()
+    expect(starts().sort()).toEqual([at(9), at(16)].sort())
+    await undo()
+    expect(starts().sort()).toEqual([at(9), review.start].sort())
+  })
+
   it("keeps the Undo of a Mac's all-day event, which the Mac ends a second before midnight", async () => {
     const id = `mac:abc@${at(0)}`, trip = { ...review, id, title: "Trip", all_day: true, start: at(0), end: at(24) - 1000 }
     const view = grid([trip])
