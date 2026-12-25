@@ -383,6 +383,14 @@
   --calendar-sidebar-muted-foreground: color-mix(in oklab, var(--sidebar-foreground) 50%, transparent);
 }
 
+/* Small grey text sits on the dither, so while it is on the grey is strong enough to read there: 4.5 to 1 at its brightest. */
+:root[data-dither="on"] {
+  --muted-foreground: #58585f;
+}
+:root.dark[data-dither="on"] {
+  --muted-foreground: #b4b4bc;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -514,14 +522,6 @@ select {
 /* ---------- The website's look in Home (owner, 2026-11-25) ---------- */
 /* Values from the Remy website (site/src/styles/home.css), scaled to the app's sizes. */
 @layer components {
-  /* Small grey text sits on the band, so with it on the grey is strong enough to read there: 4.5 to 1 at its brightest. */
-  :root[data-dither="on"] {
-    --muted-foreground: #58585f;
-  }
-  :root.dark[data-dither="on"] {
-    --muted-foreground: #b4b4bc;
-  }
-
   /* The dither band across the top of Home, behind the sidebar and the content alike. */
   .home-dither {
     position: absolute;
