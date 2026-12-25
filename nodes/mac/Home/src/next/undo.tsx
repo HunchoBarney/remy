@@ -15,7 +15,8 @@ export const takenBack = (words: string, over?: AbortSignal) => new Promise<bool
     toast.dismiss(notice)
     resolve(undone)
   }
-  let typed = Boolean(document.activeElement?.closest("input, textarea, [contenteditable]"))
+  // One that can end early comes once a save is answered, when he may be typing already
+  let typed = Boolean(over && document.activeElement?.closest("input, textarea, [contenteditable]"))
   const type = () => { typed = true }
   const key = (e: KeyboardEvent) => {
     if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented || waiting.at(-1) !== end) return

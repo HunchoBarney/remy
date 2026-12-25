@@ -74,12 +74,15 @@ export function useInlineEdit({
   const enterPressedRef = React.useRef(false);
   /** Whether he has typed since the field gained focus */
   const typedRef = React.useRef(false);
+  /** What the event changed to while he typed, shown once he leaves the field */
+  const changedRef = React.useRef<string | null>(null);
   /** Text when the field gained focus, restored on Escape or a rejected commit */
   const valueOnFocusRef = React.useRef(value);
 
   // Follow the event while the field isn't being typed into
   React.useEffect(() => {
-    if (!typedRef.current) setText(value);
+    if (typedRef.current) changedRef.current = value;
+    else setText(value);
   }, [value]);
 
   const handleChange = React.useCallback(
@@ -97,6 +100,8 @@ export function useInlineEdit({
 
   const handleBlur = React.useCallback(() => {
     typedRef.current = false;
+    const changed = changedRef.current;
+    changedRef.current = null;
     if (escapePressedRef.current) {
       escapePressedRef.current = false;
       return;
@@ -108,7 +113,7 @@ export function useInlineEdit({
       isEnter,
     });
     if (committed !== null) {
-      setText(committed);
+      setText(changed ?? committed);
       return;
     }
     setText(valueOnFocusRef.current);

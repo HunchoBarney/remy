@@ -20,14 +20,26 @@ it("keeps what he typed when the event's own words change under it, and follows 
   const show = (value: string) => act(() => root.render(<Field value={value} />))
   show("Review")
   const input = host.querySelector("input")!
-  act(() => input.focus())
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "")
-    input.dispatchEvent(new Event("input", { bubbles: true }))
-  })
+  const type = (text: string) => {
+    act(() => input.focus())
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+  }
+  type("")
   show("New event")
   expect(input.value).toBe("")
   act(() => input.blur())
+  expect(input.value).toBe("New event")
+  show("Review")
+  type("Retro")
+  show("Retro")
+  // The save is refused while he is still in the field
+  show("Review")
+  expect(input.value).toBe("Retro")
+  act(() => input.blur())
+  expect(input.value).toBe("Review")
   show("Retro")
   expect(input.value).toBe("Retro")
 })
