@@ -109,6 +109,8 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
   const runs = all.filter((r) => !r.merge)
   const latest = (rows: Run[]) => rows.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
   const last = latest(all), work = newest(runs.filter(active)) ?? latest(runs)
+  /** What it is on for others or for him. Words he has wait behind it say nothing about that yet. */
+  const whose = newest(runs.filter((r) => active(r) && (r.sent || r.state !== "queued"))) ?? runs.filter((r) => active(r)).sort((a, b) => a.created_at - b.created_at)[0] ?? latest(runs)
   const waits = t.state === "queued" ? all.find((r) => r.state === "queued" && !r.stopping && asked?.has(r.id)) : undefined
   const run = waits ?? newest(all.filter((r) => active(r) && r.state !== "queued")) ?? newest(all.filter(active)) ?? (last?.state === "failed" ? last : work)
   const going = run && active(run)
@@ -123,11 +125,11 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: waits ? "needs_you" : t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going && !waits ? run.started_at ?? run.created_at : undefined,
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
-    detached: !!t.parent && !!work && (!work.parent || (from.get("run", work.parent)?.thread ?? t.parent) !== t.parent),
+    detached: !!t.parent && !!whose && (!whose.parent || (from.get("run", whose.parent)?.thread ?? t.parent) !== t.parent),
     ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: run.id }), ...(run?.lost && { lost: true }), spent: whole ? spent(runs) : undefined,
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
-    ...(t.effort && { effort: t.effort }), ...(t.read_only && { looks: true as const }), ...(t.pinned && { pinned: true }), ...(held.length && { held: held.map((r) => ({ run: r.id, text: r.title })) }),
+    ...(t.effort && { effort: t.effort }), ...(t.read_only && { looks: true as const }), ...(takes && { looking: takes.access === "read" }), ...(t.pinned && { pinned: true }), ...(held.length && { held: held.map((r) => ({ run: r.id, text: r.title })) }),
   }
 }
 
@@ -206,6 +208,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
   /** His words for each run they started that nobody has begun yet. */
   const asked = new Map<string, Extract<Entry, { kind: "you" }>>()
   let loose: Extract<Entry, { kind: "you" }> | undefined, begun = false
+  /** His words for a run that was stopped only just now. The brain may queue the same work again in the same moment. */
+  let back: { words: Extract<Entry, { kind: "you" }>; run: string; at: number } | undefined
   for (const { log, seq, at, run, body } of events) {
     const id = log + ":" + seq
     const by = from.get("run", run)?.agent ?? agentName
@@ -252,10 +256,16 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
       }
       case "run": {
         const words = run ? asked.get(run) : undefined
-        if (run && said && body.state === "queued") { said.run = run; if (begun) asked.set(run, said) }
+        const again = back && back.at === at && !from.get("run", back.run)?.cut ? back.words : undefined
+        const own = said ?? again
+        if (run && own && body.state === "queued") {
+          own.run = run
+          if (own === again) { delete own.unsent; back = undefined }
+          if (begun) asked.set(run, own)
+        }
         begun = true
         if (run && body.state !== "queued") asked.delete(run)
-        if (words && body.state === "stopped") { words.unsent = true; break }
+        if (run && words && body.state === "stopped") { words.unsent = true; back = { words, run, at }; break }
         if (body.state === "failed" || body.state === "stopped") out.push({ id, at, kind: "notice", text: body.reason ?? (body.state === "failed" ? "It couldn’t finish" : "Stopped") })
         break
       }

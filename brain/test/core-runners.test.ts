@@ -298,6 +298,39 @@ test("what he says goes to the run at work, not to one he queued behind it", () 
   assert.equal(it.mac.started.at(-1)!.text, "Then the docs");
 });
 
+test("a Stop on a thread ends what he queued for its helpers, and leaves work of their own", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { thread, run } = start(it, "Lead");
+  const [helper, finished] = [`thr_${crypto.randomUUID()}`, `thr_${crypto.randomUUID()}`];
+  const [work, over] = [`run_${crypto.randomUUID()}`, `run_${crypto.randomUUID()}`];
+  it.mac.begin(work, helper, { parent: run });
+  it.mac.begin(over, finished, { parent: run });
+  it.run();
+  it.mac.report(over, { type: "state", state: "done" });
+  it.change({ op: "thread.send", thread: helper, text: "Then write the notes", queue: true });
+  it.run();
+  it.change({ op: "thread.send", thread: finished, text: "Go on with this for me" });
+  it.run();
+  const handed = it.mac.started.length;
+  assert.equal(it.change({ op: "run.stop", thread }).unconfirmed!.length, 2);
+  it.run();
+  assert.deepEqual(it.runs(helper).map((run) => run.state), ["stopped", "stopped"]);
+  assert.equal(it.mac.started.length, handed, "nothing starts after he stopped it");
+  assert.equal(it.object("thread", finished).state, "running");
+});
+
+test("words he queued may change things when he allows that by the time they start, and not when he doesn't", () => {
+  for (const [first, then] of [[true, null], [undefined, true]] as const) {
+    const it = online();
+    const { thread, run } = start(it, "Look", { read_only: first });
+    it.change({ op: "thread.send", thread, text: "Now fix it", queue: true });
+    it.change({ op: "thread.update", thread, set: { read_only: then } });
+    it.mac.report(run, { type: "state", state: "done" });
+    it.run();
+    assert.deepEqual(it.mac.started.map((command) => command.access), first ? ["read", "write"] : ["write", "read"]);
+  }
+});
+
 /** A project on the Mac with work going in each of `titles`. */
 const swarm = (it: Pair, titles: string[]) => {
   const project = it.change({ op: "project.create", project: { name: "Remy", folders: [{ runner: MAC, folder: "f1", name: "remy" }] } }).made!;

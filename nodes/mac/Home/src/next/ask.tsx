@@ -91,14 +91,15 @@ export const taker = (work: Work, project?: string): Agent | undefined =>
   (project && work.agents.find((a) => a.kind === "code" && a.project === project && !a.paused)) || work.agents.find((a) => a.id === "remy")
 
 const EFFORTS: { value: Effort; label: string; hint: string }[] = [{ value: "low", label: "Low", hint: "Quickest" }, { value: "medium", label: "Medium", hint: "" }, { value: "high", label: "High", hint: "Thinks longest" }]
-/** How hard it thinks, which without a choice of his is up to the bot, and whether it may change anything. */
-function How({ effort, looks, later, onEffort, onLooks }: { effort?: Effort; looks?: boolean; /** It is at work, so this is for what comes after. */ later?: boolean; onEffort: (effort?: Effort) => void; onLooks: (looks: boolean) => void }) {
-  const at = EFFORTS.find((e) => e.value === effort)
+/** How hard it thinks, which without a choice of his is up to the bot, and whether it may change anything. `now`: whether the work going on may change nothing, which what he picks here leaves as it is. */
+function How({ effort, looks, now, onEffort, onLooks }: { effort?: Effort; looks?: boolean; now?: boolean; onEffort: (effort?: Effort) => void; onLooks: (looks: boolean) => void }) {
+  const at = EFFORTS.find((e) => e.value === effort), later = now !== undefined
+  const only = later && now !== Boolean(looks) ? (looks ? "Only looks next" : "Only looks for now") : looks && "Only looks"
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button variant="ghost" size="xs" title="How it works" className={cn("shrink-0 rounded-full font-normal", !at && !looks && "text-muted-foreground")}><Gauge /> {[at && at.label + " effort", looks && "Only looks"].filter(Boolean).join(" · ") || "Effort"}</Button></DropdownMenuTrigger>
-      <DropdownMenuContent align="start" aria-label="How it works" className="w-52">
-        <DropdownMenuLabel className="text-meta text-muted-foreground">{later ? "Effort, from the next work on" : "Effort"}</DropdownMenuLabel>
+      <DropdownMenuTrigger asChild><Button variant="ghost" size="xs" title="How it works" className={cn("shrink-0 rounded-full font-normal", !at && !only && "text-muted-foreground")}><Gauge /> {[at && at.label + " effort", only].filter(Boolean).join(" · ") || "Effort"}</Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="start" aria-label="How it works" className="w-60">
+        <DropdownMenuLabel className="text-meta text-muted-foreground">{later ? "From the next work on" : "Effort"}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={effort ?? ""} onValueChange={(id) => onEffort(EFFORTS.find((e) => e.value === id)?.value)}>
           {[{ value: "", label: "Usual", hint: "" }, ...EFFORTS].map((e) => <DropdownMenuRadioItem key={e.value} value={e.value}>{e.label}{e.hint && <span className="ml-auto text-meta text-muted-foreground">{e.hint}</span>}</DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
@@ -215,8 +216,9 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     {!silent && <TalkButton />}
     {bar && running && text.trim() && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title="Send once this work is done (⌥↩)" disabled={sending || work.offline} onClick={() => void send(true)}>When done</Button>}
     {bar && running && text.trim() && onStop && <Button size="icon-sm" variant="ghost" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>}
+    {/* It takes the place of Send as his words leave, so the second click of a double one doesn't stop what he just wrote to. */}
     {running && !text.trim() && onStop
-      ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
+      ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
       : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
   </>
 
@@ -262,7 +264,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
           {!team && !bar && buttons}
         </div>
         {bar && <div className="flex min-w-0 items-center gap-1 pr-1.5 pb-1.5 pl-2">
-          {here?.runner_id && <How effort={here.effort} looks={here.looks} later={running} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
+          {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? here.looking : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
           <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-xs text-muted-foreground">{bar}</div>
           <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
         </div>}

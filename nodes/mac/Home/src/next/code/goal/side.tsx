@@ -67,7 +67,7 @@ function Archived({ words }: { words: string }) {
         {top.map((t) => (
           <li key={t.id} title={t.title} className="flex h-[30px] items-center gap-2 pr-1 pl-2.5 text-body text-sidebar-foreground/60">
             <span className="min-w-0 flex-1 truncate">{t.title}</span>
-            <button disabled={work.offline} onClick={() => void run({ type: "thread.archive", threads: whole(t), away: false })} className="shrink-0 rounded-md px-1.5 text-small text-sidebar-foreground/70 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50">Bring back</button>
+            <button disabled={work.offline || state === "loading"} onClick={() => void run({ type: "thread.archive", threads: whole(t), away: false })} className="shrink-0 rounded-md px-1.5 text-small text-sidebar-foreground/70 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50">Bring back</button>
           </li>
         ))}
       </ul>
@@ -111,7 +111,7 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
         <div className="min-w-0 flex-1">{page(undefined, "New goal", Plus)}</div>
         {goals.length > 0 && <button aria-label="Find a goal" title="Find a goal" aria-expanded={typed !== undefined} onClick={() => setTyped(typed === undefined ? "" : undefined)} className="grid size-[30px] shrink-0 place-items-center rounded-lg text-sidebar-foreground/70 outline-none transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{typed === undefined ? <Search className="size-4" strokeWidth={1.75} /> : <X className="size-4" strokeWidth={1.75} />}</button>}
       </div>
-      {typed !== undefined && <Input autoFocus aria-label="Find a goal" placeholder="Find a goal" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setTyped(undefined) } else if (e.key === "Enter" && words && found[0]) route.go(goalPlace(found[0])) }} className="mt-1 h-[30px]" />}
+      {typed !== undefined && <Input autoFocus aria-label="Find a goal" placeholder="Find a goal" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === "Escape") { e.stopPropagation(); setTyped(undefined) } else if (e.key === "Enter" && words && found[0]) route.go(goalPlace(found[0])) }} className="mt-1 h-[30px]" />}
       {pinned.length > 0 && <SideGroup title="Pinned">{pinned.map(row)}</SideGroup>}
       {work.projects.map((p) => {
         const own = found.filter((g) => g.project === p.id && !g.pinned)

@@ -89,6 +89,8 @@ export interface Thread {
   effort?: Effort
   /** It only reads and answers, and changes nothing. */
   looks?: true
+  /** Whether the work going on now may change nothing, whatever he chose for the next. Left out while nothing is going on. */
+  looking?: boolean
   pinned?: boolean
   /** What he sent for once the work before it is done, oldest first. `text` is only how it begins. */
   held?: { run: string; text: string }[]

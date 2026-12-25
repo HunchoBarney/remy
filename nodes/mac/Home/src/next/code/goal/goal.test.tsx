@@ -8,7 +8,7 @@ import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
 import { MockWork } from "@/work/mock"
 import type { Command, Entry, Plan, Request, Thread, Told, Work } from "@/work/model"
-import { WorkProvider, WorkStore } from "@/work/store"
+import { WorkProvider, WorkStore, type WorkSource } from "@/work/store"
 import { projectChoice } from "../../nav"
 import { Route, type Place } from "../../route"
 import { agentRows, conversation, goalsOf, sideOpen } from "./goals"
@@ -158,6 +158,16 @@ it("gives an agent with nothing to show the whole page, and doesn’t move it wh
   expect(el.querySelector("aside")).not.toBeNull()
   await press("All agents")
   await act(async () => route.go({ area: "code", page: "chat", id: "b" }))
+  expect(el.querySelector("aside")).not.toBeNull()
+})
+
+it("opens what an agent made beside it when that is known only once its conversation is here", async () => {
+  const entries = vi.spyOn(source as WorkSource, "entries").mockReturnValue(undefined)
+  const { el, route, now } = await open(team())
+  await act(async () => route.go({ area: "code", page: "chat", id: "b" }))
+  expect(el.querySelector("aside")).toBeNull()
+  entries.mockReturnValue([])
+  await now({ threads: source.read().threads.map((t) => (t.id === "b" ? { ...t, added: 12, removed: 4 } : t)) })
   expect(el.querySelector("aside")).not.toBeNull()
 })
 

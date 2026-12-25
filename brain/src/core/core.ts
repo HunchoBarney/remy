@@ -188,11 +188,12 @@ export class Core {
         const shown = new Set(threads.objects.map((thread) => thread.id));
         const plans = [...store.all("plan", { state: ["drafting", "ready", "failed", "started"] }), ...store.list("plan", { state: ["done"], limit: RECENT_PLANS }).objects];
         const planned = plans.flatMap(({ state, pieces }) => (state === "started" ? pieces.flatMap(({ thread }) => thread ?? []) : []));
-        const working = [...new Set([...runs.map((run) => run.thread), ...planned])].filter((id) => !shown.has(id)).map((id) => store.need("thread", id));
+        const pinned = store.all("thread", { pinned: true, archived: false }).map((thread) => thread.id);
+        const kept = [...new Set([...runs.map((run) => run.thread), ...planned, ...pinned])].filter((id) => !shown.has(id)).map((id) => store.need("thread", id));
         return {
           changes: [
             ...as("agent", store.all("agent")), ...as("project", store.all("project")), ...as("runner", store.all("runner")),
-            ...as("request", store.all("request", { state: ["open"] })), ...as("run", runs), ...as("thread", [...threads.objects, ...working]), ...as("issue", [...issues.objects, ...reminding]),
+            ...as("request", store.all("request", { state: ["open"] })), ...as("run", runs), ...as("thread", [...threads.objects, ...kept]), ...as("issue", [...issues.objects, ...reminding]),
             ...as("instruction", store.list("instruction", { limit: RECENT_TOLD }).objects),
             ...as("plan", plans),
           ],

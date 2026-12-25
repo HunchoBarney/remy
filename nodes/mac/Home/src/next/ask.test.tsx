@@ -282,7 +282,34 @@ it("keeps Stop in reach while he writes", async () => {
   expect(props.onStop).toHaveBeenCalledOnce()
 })
 
-it("sets how hard a task thinks, before it starts and in its conversation, and only where that does something", async () => {
+it("never stops the work with the second click of a double one on Send", async () => {
+  const [props, work] = talk()
+  const { el, run, button, type } = await open(props, work)
+  await type("Use the old name")
+  const click = (detail: number) => act(async () => { (button("Send") ?? button("Stop"))!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })) })
+  await click(1)
+  expect(run.mock.lastCall![0]).toMatchObject({ type: "thread.say", text: "Use the old name" })
+  expect(el.querySelector("textarea")!.value).toBe("")
+  await click(2)
+  expect(props.onStop).not.toHaveBeenCalled()
+  await click(1)
+  expect(props.onStop).toHaveBeenCalledOnce()
+})
+
+it("says that only looking begins with the next work when what is going on may still change things", async () => {
+  const names = async (more: object) => {
+    const { el } = await open(...talk(more)), name = el.querySelector("[title='How it works']")!.textContent!.trim()
+    act(() => root!.unmount())
+    document.body.innerHTML = ""
+    return name
+  }
+  expect(await names({ looks: true, looking: false })).toBe("Only looks next")
+  expect(await names({ looks: true, looking: true })).toBe("Only looks")
+  expect(await names({ looking: true })).toBe("Only looks for now")
+  expect(await names({ looking: false })).toBe("Effort")
+})
+
+it("sets how hard a task thinks in its conversation, and only where that does something", async () => {
   const { run, button } = await open(...talk())
   await act(async () => { button("Effort")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
   await act(async () => [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find((i) => i.textContent!.startsWith("High"))!.click())

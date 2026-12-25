@@ -383,7 +383,8 @@ export class Work {
     const no = issue && this.noCoder(issue.id, run.agent);
     if (no) return void this.moveRun(run.id, "failed", { reason: no });
     const repos = asked ? [asked, ...project!.repos.filter((one) => one !== asked)] : project?.repos;
-    const access = this.mayWrite(thread, agent) ? run.access : "read";
+    // What he asked for himself follows what he allows by now. What an agent asked for never gets more than that agent had.
+    const access = this.mayWrite(thread, agent) && (run.access === "write" || !run.parent) ? "write" : "read";
     const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
     this.order(store.set("run", run, { sent: true, reason: undefined, access }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
@@ -593,6 +594,13 @@ export class Work {
       }
     }
     return waiting;
+  }
+
+  /** The runs that a Stop on `thread` begins from: its own, and what he queued for a helper to do after the work it has from here. */
+  stopsWith(thread: string): string[] {
+    const own = this.store.all("run", { thread }).map((run) => run.id);
+    const helpers = new Set(own.flatMap((run) => this.under(run)).filter(isActive).map((run) => run.thread));
+    return [...[...helpers].flatMap((helper) => this.activeRuns(helper).filter((run) => run.state === "queued" && !run.sent).map((run) => run.id)), ...own];
   }
 
   /** Every run that `name` led to. */

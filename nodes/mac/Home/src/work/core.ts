@@ -234,7 +234,10 @@ export class CoreSource implements WorkSource {
   }
 
   find = (text: string) => this.list({ op: "list", kind: "thread", text: text.slice(0, 200), limit: 50 }).then(() => void this.count())
-  away = () => this.list({ op: "list", kind: "thread", archived: true, limit: 200 }).then(() => undefined)
+  helpers = (thread: string) => this.copy.helpers(thread, this.get).then(() => this.changed())
+  away = async () => {
+    for (let cursor: string | undefined, more = true; more; more = Boolean(cursor)) cursor = await this.list({ op: "list", kind: "thread", archived: true, limit: 200, cursor })
+  }
   older = () => {
     const { past } = this
     return past && this.loaded ? async () => {

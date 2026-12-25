@@ -175,7 +175,7 @@ it("deletes nothing when what is going can't be stopped", async () => {
 it("offers Delete only where the brain can, and nothing while offline", async () => {
   const old = await open("folders", { deletes: false })
   await old.menu("Goal options")
-  expect(old.items()).toEqual(["Pin", "Rename", "Archive"])
+  expect(old.items()).toEqual(["Rename", "Pin", "Archive"])
   act(() => root!.unmount())
   document.body.innerHTML = ""
   const away = await open("folders", { offline: true })
@@ -334,6 +334,20 @@ it("lists every project with its menu, and goes back to the goal when one agent'
   await press("Undo")
   await pass()
   expect(route.read()).toEqual({ area: "code", page: "chat", id: "reconnect-logs" })
+})
+
+it("puts away the old helpers of a goal with it, and leaves it where it is when they can't be looked up", async () => {
+  const { source, route, menu, thread } = await open("retry")
+  const helpers = vi.fn().mockRejectedValueOnce(new Error("gone"))
+  Object.assign(source, { helpers })
+  await menu("Goal options", "Archive")
+  expect(thread("retry")).toBeDefined()
+  expect(route.read()).toMatchObject({ id: "retry" })
+  expect(document.body.textContent).toContain("wasn’t archived. Try again.")
+  helpers.mockResolvedValueOnce(undefined)
+  await menu("Goal options", "Archive")
+  expect(helpers).toHaveBeenLastCalledWith("retry")
+  expect(thread("retry")).toBeUndefined()
 })
 
 it("pins a goal above the others, and puts one away until he brings it back", async () => {

@@ -25,8 +25,8 @@ function Menu({ noun, working, asks, pinned, onPin, onRename, onArchive, onDelet
       <DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" aria-label={noun + " options"} title={noun + " options"} className="shrink-0 text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
       {/* What he picks opens once the menu has handed focus back, or that would take the first letters he types. */}
       <DropdownMenuContent align="start" className="w-44" onCloseAutoFocus={() => { picked.current?.(); picked.current = undefined }}>
-        {onPin && <DropdownMenuItem disabled={offline} onSelect={onPin}>{pinned ? "Unpin" : "Pin"}</DropdownMenuItem>}
         <DropdownMenuItem disabled={offline} onSelect={() => { picked.current = onRename }}>Rename</DropdownMenuItem>
+        {onPin && <DropdownMenuItem disabled={offline} onSelect={onPin}>{pinned ? "Unpin" : "Pin"}</DropdownMenuItem>}
         {onArchive && <DropdownMenuItem disabled={offline || working} onSelect={() => { picked.current = onArchive }}>Archive</DropdownMenuItem>}
         {onDelete && <DropdownMenuItem variant="destructive" disabled={offline} onSelect={() => { picked.current = onDelete }}>{working ? "Stop and delete…" : asks ? "Delete…" : "Delete"}</DropdownMenuItem>}
       </DropdownMenuContent>
@@ -124,6 +124,8 @@ function Kept({ noun, name, its, also, loses, up, open: opened, route, rename, r
   const run = useRun()
   const pin = lead && (() => void run({ type: "thread.set", thread: lead.id, pinned: !lead.pinned }))
   const archive = async () => {
+    // Old helpers may not be here yet, and would be left behind as goals of their own.
+    try { await store.source.helpers?.(lead!.id) } catch { return void toast.error(`“${name}” wasn’t archived. Try again.`) }
     const at = route.read(), here = opened(at), threads = withOwn(store.read().threads, lead!.id)
     if (here) route.go(up(at))
     if (!await run({ type: "thread.archive", threads, away: true })) { if (here) route.go(at); return }

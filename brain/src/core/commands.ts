@@ -220,7 +220,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "pull.merge": return { made: work.merge(command.thread, command.url).id };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */
-      const runs = "run" in command ? [command.run] : ("thread" in command ? work.store.all("run", { thread: command.thread }) : work.activeRuns()).map((run) => run.id);
+      const runs = "run" in command ? [command.run] : "thread" in command ? work.stopsWith(command.thread) : work.activeRuns().map((run) => run.id);
       return { unconfirmed: work.stopRuns(runs).map((run) => run.id) };
     }
     case "issue.create": return { made: work.createIssue(command.issue, undefined, from).id };

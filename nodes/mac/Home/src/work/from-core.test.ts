@@ -13,6 +13,15 @@ it("keeps a separately resumed helper outside the original stop group even after
   expect(project(original, followUp)).toMatchObject({ detached: true, spent: { tokens: 190, runs: 1, reported: 1 } })
 })
 
+it("keeps a helper with its lead while words of his wait for the work it does there", () => {
+  const going: Run = { ...original, state: "running", sent: true }, waits: Run = { ...followUp, state: "queued", updated_at: 9 }
+  expect(project(going, waits)).toMatchObject({ detached: false, run: "first", looking: true, held: [{ run: "second" }] })
+  expect(project({ ...going, access: "write" }, waits).looking).toBe(false)
+  expect(project({ ...original, state: "queued" }, waits).detached).toBe(false)
+  expect(project(original, waits)).toMatchObject({ detached: true })
+  expect(project(original, waits)).not.toHaveProperty("looking")
+})
+
 const used = (id: string, input: number, output: number, session?: string): Run => ({ ...original, id, started_at: 1, usage: { input, output, cached: input / 2, session } })
 
 it("adds up a task's runs, and only the highest total of those that went on in one conversation", () => {

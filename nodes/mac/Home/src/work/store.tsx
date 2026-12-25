@@ -25,6 +25,8 @@ export interface WorkSource {
   invite?(another?: boolean): Promise<void>
   /** Brings conversations whose title has these words into `read`. */
   find?(text: string): Promise<void>
+  /** Brings every chat that this one's agents started into `read`, however old, with whose work each is on. */
+  helpers?(thread: string): Promise<void>
   /** Brings what he put away into `read`. */
   away?(): Promise<void>
   /** Tries to load `read` again now. */

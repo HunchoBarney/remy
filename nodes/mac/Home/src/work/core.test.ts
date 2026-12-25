@@ -24,7 +24,9 @@ vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResp
 /** The parts of the brain's core this test drives. It is loaded by path, so Home's types never have to cover the brain's. */
 interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
-  createThread(draft: { issue?: string; title?: string; parent?: string }): { id: string }
+  createThread(draft: { issue?: string; title?: string; parent?: string; project?: string; runner?: string }): { id: string }
+  startRun(thread: string, draft: { text: string; parent?: string }): Run
+  again(run: Run): void
   createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
   dispatch(run: Run): void
   told(run: Run, instruction: string): void
@@ -813,6 +815,83 @@ it("pins a chat, and puts one away with its helpers until he brings it back", as
   expect(h.read().threads.map((t) => t.title).sort()).toEqual(["Helper", "Launch"])
   expect(h.read().archived).toEqual([])
 })
+
+/** A goal at work on his Mac with one helper that works for it. */
+const goal = async () => {
+  const h = await open()
+  await h.connect()
+  h.core.change(() => h.core.store.add("runner", { id: "dev_mac", name: "Mac", kind: "mac", engines: ["codex"], parallel: 4, online: true }))
+  const project = h.core.change((work) => work.createProject({ name: "remy", repos: [{ repo: "HunchoBarney/remy" }] })).value.id
+  const at = (title: string, parent?: { thread: string; run: string }) => h.core.change((work) => {
+    const thread = work.createThread({ title, project, runner: "dev_mac", ...(parent && { parent: parent.thread }) }).id
+    const run = work.startRun(thread, { text: title, parent: parent?.run }).id
+    h.core.store.set("run", h.core.store.need("run", run), { sent: true })
+    work.moveRun(run, "running")
+    return { thread, run }
+  }).value
+  const lead = at("Launch"), helper = at("Notes", lead)
+  await settle()
+  return { ...h, project, lead, helper, shown: (id: string) => h.read().threads.find((t) => t.id === id) }
+}
+
+it("keeps a helper in its goal while a message waits there, and a Stop on the goal ends that message too", async () => {
+  const h = await goal()
+  await h.store.run({ type: "thread.say", thread: h.helper.thread, text: "Then tell Ana", held: true })
+  await settle()
+  expect(h.shown(h.helper.thread)).toMatchObject({ detached: false, held: [{ text: "Then tell Ana" }] })
+  const stopped = h.store.run({ type: "stop", thread: h.lead.thread })
+  await settle()
+  h.core.change((work) => { work.moveRun(h.helper.run, "stopped"); work.moveRun(h.lead.run, "stopped") })
+  await stopped
+  await settle()
+  expect(h.core.store.all("run", { thread: h.helper.thread }).map((run) => run.state)).toEqual(["stopped", "stopped"])
+  expect(h.shown(h.helper.thread)?.held).toBeUndefined()
+})
+
+it("says what the work going on may do, whatever he chose for the next", async () => {
+  const h = await goal()
+  await h.store.run({ type: "thread.set", thread: h.lead.thread, looks: true })
+  await settle()
+  expect(h.shown(h.lead.thread)).toMatchObject({ looks: true, looking: false })
+})
+
+it("never says words weren't sent when the brain only starts the same work over", async () => {
+  const h = await goal(), { thread, run } = h.lead
+  h.source.open(thread)
+  h.core.change((work) => work.moveRun(run, "done"))
+  await h.store.run({ type: "thread.say", thread, text: "Also the tests" })
+  const waits = h.core.store.all("run", { thread, state: ["queued"] })[0]
+  h.core.change((work) => work.dispatch(h.core.store.need("run", waits.id)))
+  h.core.change((work) => work.again(h.core.store.need("run", waits.id)))
+  h.core.change((work) => work.moveRun(waits.id, "stopped"))
+  await settle()
+  const next = h.core.store.all("run", { thread, state: ["queued"] })[0].id
+  const words = h.source.entries(thread)!.find((e) => "text" in e && e.text === "Also the tests")
+  expect(words).toMatchObject({ run: next })
+  expect(words).not.toHaveProperty("unsent")
+})
+
+it("opens with what he pinned, finds a goal's old helpers, and lists all he put away, however long ago", async () => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "remy" })).value.id
+  const make = (title: string, parent?: string) => h.core.change((work) => work.createThread({ title, parent, project })).value.id
+  const away = (thread: string) => h.elsewhere({ op: "thread.update", thread, set: { archived: true } })
+  const lead = make("Old goal"), helper = make("Old helper", lead), under = make("Its helper", helper), own = make("His own", lead)
+  h.core.change((work) => { const from = work.startRun(lead, { text: "Go" }); work.startRun(helper, { text: "Help", parent: from.id }); work.startRun(own, { text: "For me" }); for (const run of h.core.store.all("run")) work.moveRun(run.id, "stopped") })
+  h.elsewhere({ op: "thread.update", thread: lead, set: { pinned: true } })
+  away(make("Put away first"))
+  await new Promise((done) => setTimeout(done, 5))
+  for (let i = 0; i < 200; i++) (i < 61 ? make("New " + i) : undefined, away(make("Away " + i)))
+  await settle()
+  await h.connect()
+  await settle()
+  const has = (id: string) => h.read().threads.find((t) => t.id === id)
+  expect([lead, helper, under, own].map((id) => Boolean(has(id)))).toEqual([true, false, false, false])
+  await h.source.helpers(lead)
+  expect([helper, under, own].map((id) => has(id)?.detached)).toEqual([false, false, true])
+  await h.source.away()
+  expect(h.read().archived!.map((t) => t.title)).toContain("Put away first")
+}, 20_000)
 
 it("starts an issue on the same computer a message would, and not at all while none can code", async () => {
   const h = await open()

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { FolderGit2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -6,7 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useWords } from "@/hooks/use-words"
 import { cn } from "@/lib/utils"
 import type { Project, Thread } from "@/work/model"
-import { useWork } from "@/work/store"
+import { useStore, useWork } from "@/work/store"
 import { Ask, useBoxWords } from "../../ask"
 import { projectChoice, useProject } from "../../nav"
 import { addDevice, useAreaPlace, type Route } from "../../route"
@@ -52,8 +52,12 @@ function Open({ goal, agent, tab = "live", route }: { goal: Goal; agent?: Thread
   const here = useHere(single)
   // One with nothing to show yet has the whole page. What it makes later doesn't move what he reads.
   const [bare, setBare] = useState<{ id?: string; empty: boolean }>({ empty: false })
-  const empty = bare.id === single?.id ? bare.empty : Boolean(single && !here && !made(single))
-  if (bare.id !== single?.id) setBare({ id: single?.id, empty })
+  const store = useStore(), id = single?.id
+  /** Until its conversation is here, what it made may not be either. */
+  const read = useSyncExternalStore(store.subscribe, () => !id || store.source.entries(id) !== undefined)
+  const settled = bare.id === id, nothing = Boolean(single && !here && !made(single))
+  const empty = settled ? bare.empty : nothing
+  if (!settled && (read || !nothing)) setBare({ id, empty })
   // What an address or a plan shows beside it opens the pane, also when he keeps it closed.
   const shown = (kept && !empty) || tab !== "live" || drafted(goal)
   const toggle = () => {
