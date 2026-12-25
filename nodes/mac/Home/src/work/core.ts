@@ -553,7 +553,6 @@ export class CoreSource implements WorkSource {
     }
   }
 
-  /** Writes only over what he started from, so a change made on another device to the same thing is never lost. */
   /** What he changes about a chat besides what is said in it. */
   private async arrange(command: Extract<Command, { type: "thread.unsay" | "thread.set" | "thread.archive" }>): Promise<Answer> {
     if (command.type === "thread.unsay") {
@@ -569,6 +568,7 @@ export class CoreSource implements WorkSource {
     }
     return {}
   }
+  /** Writes only over what he started from, so a change made on another device to the same thing is never lost. */
   private async updateAgent({ agent: id, patch, was }: Extract<Command, { type: "agent.update" }>) {
     const now = () => {
       const agent = this.copy.get("agent", id)
