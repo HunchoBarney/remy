@@ -52,6 +52,28 @@ function mount(items: FeedItem[], suggestions: Suggestion[] = [], full = false) 
   return { client, el, button, go, sent, push, receive }
 }
 
+it("writes every reply in Review drafts when he opens it again with the first ones still coming", async () => {
+  const mail = (id: string, draft?: string): FeedItem => ({ ...pending, id, title: id, reply_expected: true, ...(draft ? { draft } : {}) })
+  const { button, sent, push } = mount([mail("gmail:a"), mail("gmail:b")], [], true)
+  const inCard = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((one) => one.textContent === text)!
+  const asks = () => sent.flatMap((m) => m.type === "feed.draft" && m.explicit ? [m] : [])
+  act(() => button("Draft 2 replies")!.click())
+  await act(() => import("./drafts"))
+  act(() => inCard("Cancel").click())
+  push({ type: "feed", items: ["a", "b", "c", "d"].map((id) => mail("gmail:" + id)) })
+  act(() => button("Draft 4 replies")!.click())
+  expect(asks().map((m) => m.items)).toEqual([["gmail:a", "gmail:b"]])
+  const first = [mail("gmail:a", "Yes"), mail("gmail:b", "Sure"), mail("gmail:c"), mail("gmail:d")]
+  push({ type: "feed", id: asks()[0].id, items: first })
+  // That answer is older than the list he has now, so none of it counts yet. The brain never writes one twice.
+  expect(asks().map((m) => m.items)).toEqual([["gmail:a", "gmail:b"], ["gmail:a", "gmail:b", "gmail:c", "gmail:d"]])
+  expect(inCard("Send 4 replies").disabled).toBe(true)
+  push({ type: "feed", id: asks()[1].id, items: [...first.slice(0, 2), mail("gmail:c", "Done"), mail("gmail:d")] })
+  expect(asks()).toHaveLength(2)
+  push({ type: "feed", items: [...first.slice(0, 2), mail("gmail:c", "Done"), mail("gmail:d", "Noted")] })
+  expect(inCard("Send 4 replies").disabled).toBe(false)
+})
+
 it.each([true, false])("unknown mail opens Review, never a reply batch (full: %s)", (full) => {
   const { el, button, sent } = mount([pending, { ...pending, id: "gmail:other" }, { ...pending, id: "outlook:other", app: "outlook" }], [], full)
   expect(el.textContent).not.toMatch(/Waiting on your reply|Reply|Draft \d+ replies/)
