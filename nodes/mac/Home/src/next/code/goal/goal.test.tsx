@@ -11,7 +11,8 @@ import type { Command, Entry, Plan, Request, Thread, Told, Work } from "@/work/m
 import { WorkProvider, WorkStore } from "@/work/store"
 import { projectChoice } from "../../nav"
 import { Route, type Place } from "../../route"
-import { conversation, goalsOf } from "./goals"
+import { agentRows, conversation, goalsOf, sideOpen } from "./goals"
+import { GoalSide } from "./side"
 import { Create } from "./page"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -21,7 +22,7 @@ Element.prototype.scrollIntoView = () => {}
 let root: Root | undefined
 let source: MockWork
 beforeEach(() => { source = new MockWork("live") })
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); delete window.remyHomeKey; projectChoice.set(""); source.dispose() })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); delete window.remyHomeKey; projectChoice.set(""); sideOpen.set(true); source.dispose() })
 
 const bots = ["patch", "scout", "juno", "atlas", "pixel"]
 const task = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: "Task " + id, agent: "patch", at: 1, state: "running", project: "remy", run: "run-" + id, ...more })
@@ -609,4 +610,37 @@ it("leaves a plan as soon as he closes it", async () => {
   await press("Close plan")
   await press("Close")
   expect(route.read().id).toBeUndefined()
+})
+
+it("puts helpers under who started them, where the one that needs him belongs", () => {
+  const work: Work = { ...source.read(), plans: [], requests: [question("deep")], threads: [
+    task("lead", { agent: "remy" }), task("a", { parent: "lead" }), task("b", { parent: "lead", state: "done" }), task("deep", { parent: "b", state: "needs_you" }),
+  ] }
+  const rows = agentRows(work, goalsOf(work).find((g) => g.id === "lead")!)
+  expect(rows.map((r) => [r.id, r.depth, r.group, r.look])).toEqual([["b", 0, "asks", "works"], ["deep", 1, "asks", "asks"], ["a", 0, "works", "works"]])
+})
+
+it("keeps the side pane closed until he opens it or goes to what it shows", async () => {
+  const { el, press, route } = await open(team())
+  await press("Hide details")
+  expect(el.querySelector("aside")).toBeNull()
+  await act(async () => route.go({ area: "code", page: "changes", id: "b" }))
+  expect(el.querySelector("aside")!.getAttribute("aria-label")).toBe("Scout")
+  await act(async () => route.go({ area: "code", page: "goal", id: "pln" }))
+  expect(el.querySelector("aside")).toBeNull()
+  await press("Show details")
+  expect(el.querySelector("aside")!.getAttribute("aria-label")).toBe("Team")
+})
+
+it("lists the team in the sidebar only where it isn't beside the conversation", async () => {
+  const { route } = await open(team())
+  const side = document.body.appendChild(document.createElement("div")), other = createRoot(side)
+  await act(async () => other.render(<TooltipProvider><RemyProvider client={new RemyClient({ send: vi.fn(), subscribe: () => () => {} })}><WorkProvider store={new WorkStore(source)}><GoalSide route={route} native={false} /></WorkProvider></RemyProvider></TooltipProvider>))
+  const list = () => [...side.querySelectorAll<HTMLButtonElement>("ul[aria-label=Team] button")]
+  expect(list()).toHaveLength(0)
+  await act(async () => route.go({ area: "code", page: "chat", id: "b" }))
+  expect(list().map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["Patch", null], ["Scout", "page"], ["Juno", null]])
+  await act(async () => list()[2].click())
+  expect(route.read()).toEqual({ area: "code", page: "chat", id: "c" })
+  act(() => other.unmount())
 })

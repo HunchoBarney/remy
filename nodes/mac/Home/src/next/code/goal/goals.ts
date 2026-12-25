@@ -153,7 +153,7 @@ export function agentRows(work: Work, goal: Goal): AgentRow[] {
   const waits = (plan?.pieces ?? []).filter((p) => p.state === "waiting" && !team.some((t) => t.agent === p.agent))
   const first = (bot: string) => { const his = waits.filter((p) => p.agent === bot); return his.find((p) => !his.some((q) => p.after.includes(q.id))) }
   const next = (plan?.pieces ?? []).filter((p) => (p.state === "blocked" && !team.some((t) => t.id === p.thread)) || (p.state === "waiting" && p === first(p.agent)))
-  return [...rows, ...next.map((p): AgentRow => ({ id: byBot ? p.agent : p.id, name: byBot ? bot(p.agent) : p.title, says: p.state === "blocked" ? "Can’t start: " + (p.reason ?? p.title) : byBot ? "Next: " + p.title : "Waiting to start", group: "rests", depth: 0, look: p.state === "blocked" ? "failed" : "rests" }))]
+  return [...rows, ...next.map((p): AgentRow => ({ id: byBot ? p.agent : p.id, name: byBot ? bot(p.agent) : p.title, ...(!byBot && { bot: agentOf(work, p.agent) }), says: p.state === "blocked" ? "Can’t start: " + (p.reason ?? p.title) : byBot ? "Next: " + p.title : "Waiting to start", group: "rests", depth: 0, look: p.state === "blocked" ? "failed" : "rests" }))]
 }
 
 export type Said = { at: number; id: string } & ({ kind: "entry"; entry: Entry } | { kind: "told"; told: Told } | { kind: "event"; what: "Started" | "Finished" | "Couldn’t finish" | "Stopped"; threads: Thread[] })

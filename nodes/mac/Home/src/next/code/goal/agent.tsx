@@ -44,15 +44,15 @@ export function AgentTalk({ goal, thread, tab, route }: { goal: Goal; thread: Th
         <ThreadMenu thread={thread} up={goalPlace(goal)} route={route} />
         <PaneButton close={() => { if (tab !== "live") route.go(agentPlace(goal, thread)) }} />
       </header>
-      <div className="mx-auto max-h-1/2 w-full max-w-[760px] shrink-0 overflow-y-auto px-5 empty:hidden"><LiveCalls view="thread" /></div>
+      <div className="mx-auto max-h-1/2 w-full max-w-[760px] shrink-0 overflow-y-auto px-4 empty:hidden"><LiveCalls view="thread" /></div>
       <Follow label="Conversation" stamp={(entries?.length ?? 0) + (entries?.at(-1)?.id ?? "") + (now ?? "") + JSON.stringify(entries?.at(-1) ?? "").length} earlier={source.earlier?.(thread.id)}>
-        <div className="mx-auto w-full max-w-[760px] space-y-2.5 px-5 py-3">
+        <div className="mx-auto w-full max-w-[760px] space-y-2.5 px-4 py-3">
           {!said ? <><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></> : said.map((e, i) => <Fragment key={e.id}>{i > 0 && <Moment before={said[i - 1].at} at={e.at} today={today} />}<Words entry={e} open /></Fragment>)}
           {now ? <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
           {said && <GoOn thread={thread} />}
         </div>
       </Follow>
-      <div className="mx-auto flex max-h-[70%] w-full max-w-[760px] shrink-0 flex-col px-5 pb-4">
+      <div className="mx-auto flex max-h-[70%] w-full max-w-[760px] shrink-0 flex-col px-4 pb-4">
         <Asks goal={mine.length === goal.asks.length ? goal : { ...goal, asks: mine }} agent={thread} route={route} />
         {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={tab === "live" ? undefined : names[tab]} show={(next) => route.go(agentPlace(goal, thread, tab === paneOf[next] ? "live" : paneOf[next]))} />}
         <div className="shrink-0"><Ask key={thread.id} place={"thread:" + thread.id} thread={thread.id} placeholder={(on ? "Message " : "Reply to ") + name} /></div>
