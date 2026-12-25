@@ -1738,12 +1738,62 @@ it("shows every command a task ran on another computer, also those from before t
   await vi.waitFor(() => expect(h.source.entries(id)?.length).toBeTruthy())
   expect(h.source.earlier(id)).toBeDefined()
   const reads = () => h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "events" && m.query.limit === 200).length
-  const both = await Promise.all([h.source.workspace(id, "terminal"), h.source.workspace(id, "terminal")])
-  expect(both).toEqual([1, 2].map(() => ({ terminal: "$ git status\n$ npm test\nFailed" })))
+  const shown = async () => (await h.source.commands(id)).map(({ output, failed }) => output + (failed ? " failed" : ""))
+  expect(await Promise.all([shown(), shown()])).toEqual([1, 2].map(() => ["git status", "npm test failed"]))
   expect(reads()).toBe(1)
   ran("c", "npm run build", "done")
   await settle()
-  expect((await h.source.workspace(id, "terminal")).terminal).toBe("$ git status\n$ npm test\nFailed\n$ npm run build")
+  expect(await shown()).toEqual(["git status", "npm test failed", "npm run build"])
+})
+
+it("reads what a command printed from its computer, all of it, and says in plain words when it can't", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the sum")
+  const run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const step = (state: "started" | "done", more: object) => h.core.change(() => h.core.store.append(id, { type: "step", step: "e4", title: state === "done" ? "Ran npm test" : "Running npm test", state, full: true, ...more }, run.id))
+  const last = async () => { await settle(); const e = h.source.entries(id)?.at(-1); return e?.kind === "steps" ? e.items.at(-1) : undefined }
+  h.source.open(id)
+  step("started", { tool: "command", detail: "npm test" })
+  expect(await last()).toMatchObject({ text: "Running npm test", output: "npm test", command: true, more: true, id: { run: run.id, step: "e4" }, going: expect.any(Number) })
+  // The end leaves out what the beginning said.
+  step("done", { exit: 1, ms: 2_300 })
+  const ended = await last()
+  expect(ended).toMatchObject({ text: "Ran npm test", output: "npm test", command: true, more: true, exit: 1, ms: 2_300 })
+  expect(ended).not.toHaveProperty("going")
+  expect(await h.source.commands(id)).toEqual([ended])
+
+  let answer: (message: { step?: string; offset?: number }) => object = () => ({})
+  h.before((message) => {
+    h.mac.deaf = message.type === "core.fetch"
+    if (message.type === "core.fetch") queueMicrotask(() => h.push({ id: message.id, ...answer(message as object) }))
+  })
+  answer = ({ offset }) => ({ type: "core", revision: 1, text: offset ? "2 failed\n" : "1 passed\n", ...(!offset && { next: 9 }) })
+  expect(await h.source.output({ run: run.id, step: "e4" })).toBe("1 passed\n2 failed\n")
+  answer = () => ({ type: "core", revision: 1, text: '{"step":"e4","text":"1 passed"}\n{"step":"e2","error":"Gone","gone":true}\n', next: 2 })
+  expect(await h.source.printed(run.id)).toEqual({ printed: [{ step: "e4", text: "1 passed" }, { step: "e2", error: "Gone", gone: true }], next: 2 })
+  answer = () => ({ type: "error", error: "STUDIO-PC is offline. Open it there to see this.", code: "refused" })
+  await expect(h.source.output({ run: run.id, step: "e4" })).rejects.toMatchObject({ message: "STUDIO-PC is offline. Open it there to see this.", code: "refused" })
+  answer = () => ({ type: "error", error: "That step is gone.", code: "not_found" })
+  await expect(h.source.output({ run: run.id, step: "e4" })).rejects.toMatchObject({ message: "That step is gone.", code: "not_found" })
+  h.drop()
+  await expect(h.source.output({ run: run.id, step: "e4" })).rejects.toThrow("Remy is offline.")
+})
+
+it("shows a command as going on only while its run does", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the sum")
+  const run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.core.change(() => h.core.store.append(id, { type: "step", step: "e4", title: "Running npm test", state: "started", tool: "command", detail: "npm test", full: true }, run.id))
+  h.source.open(id)
+  await settle()
+  expect((await h.source.commands(id))[0].going).toBeDefined()
+  h.core.change((work) => work.moveRun(run.id, "stopped"))
+  await settle()
+  expect((await h.source.commands(id))[0].going).toBeUndefined()
 })
 
 it("shows and fetches no changes from where a task worked before, and those from where it works now once its runs are here", async () => {
@@ -1772,22 +1822,22 @@ it("shows and fetches no changes from where a task worked before, and those from
   await settle()
 
   const diff = (id: string) => h.read().threads.find((t) => t.id === id)?.diff?.title
-  const fetched = () => h.mac.sent.flatMap((m) => (m.type === "core.fetch" ? [m.result] : []))
+  const fetched = () => h.mac.sent.flatMap((m) => (m.type === "core.fetch" && "result" in m ? [m.result] : []))
   h.before((message) => { if (message.type === "core.get" && message.query.op === "list" && message.query.kind === "run") h.mac.deaf = true })
   await h.connect()
   h.mac.deaf = false
   expect([diff(moved), diff(stayed)]).toEqual([undefined, undefined])
-  expect(await h.source.workspace(moved, "patch")).toEqual({})
-  expect(await h.source.workspace(stayed, "patch")).toEqual({})
+  expect(await h.source.workspace(moved)).toEqual({})
+  expect(await h.source.workspace(stayed)).toEqual({})
   expect(fetched()).toEqual([])
 
   h.before(() => {})
   h.drop()
   await h.connect()
   await vi.waitFor(() => expect(diff(stayed)).toBe("dev_a"))
-  await h.source.workspace(stayed, "patch").catch(() => undefined)
+  await h.source.workspace(stayed).catch(() => undefined)
   expect(diff(moved)).toBeUndefined()
-  expect(await h.source.workspace(moved, "patch")).toEqual({})
+  expect(await h.source.workspace(moved)).toEqual({})
   expect(fetched()).toEqual(["res_" + last])
 })
 

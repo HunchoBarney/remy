@@ -23,15 +23,30 @@ export interface EngineRun {
   /** The conversation has the context now, so the next run in it needn't bring it again. */
   gaveContext(): void;
   emit(kind: Extract<EventKind, "text" | "step" | "usage">, data: Record<string, unknown>): void;
+  /**
+   * It started a command. What the command prints stays on this computer, for him to open while it runs and later. One the
+   * engine never ends is ended with the run.
+   */
+  began(command: string): Command;
+  /** A value to take out of everything a command prints. */
+  hide(secret: string): void;
   /** Puts one question to the person and waits. A stop rejects it. */
   ask(question: { title: string; detail?: string }): Promise<boolean>;
   /** Calls `heard` with each message the person adds while the run works. Undefined takes no more, and says so to whoever sends one. */
   onSay(heard: ((text: string) => void) | undefined): void;
 }
 
+export interface Command {
+  printed(text: string): void;
+  /** Without `how`, it was cut short. `all` is everything it printed, from an engine that may have passed on less. */
+  ended(how?: { code?: number | null; ms?: number; all?: string | null }): void;
+}
+
 export interface Engine {
   /** Resolves with a short summary. A rejection fails the run with its message, which the person reads. */
   run(run: EngineRun): Promise<{ summary: string }>;
+  /** Deletes a conversation, which has its own copy of what the commands in it printed. One that is gone already is fine. */
+  forget?(session: string): Promise<void>;
   /** Ends anything the engine keeps between runs. */
   close?(): Promise<void>;
 }

@@ -38,16 +38,17 @@ it("keeps what it shows until newer changes are here, but not once the task work
 
 it("reads Terminal again when the task does something more", async () => {
   const source = new MockWork("live"), store = new WorkStore(source), task = source.read().threads[0]
-  let lines = source.entries(task.id), ran = "$ git status", tell = () => {}
+  let lines = source.entries(task.id), ran = ["git status"], tell = () => {}
   source.entries = () => lines
-  source.workspace = async () => ({ terminal: ran })
+  source.commands = async () => ran.map((output) => ({ text: "Ran " + output, output, command: true, id: { run: "r", step: output } }))
   const subscribe = source.subscribe
   source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
   const el = document.body.appendChild(document.createElement("div"))
   const root = createRoot(el)
   await act(async () => root.render(<WorkProvider store={store}><WorkPane thread={task} pane="terminal" show={() => {}} close={() => {}} /></WorkProvider>))
-  expect(el.textContent).toContain("$ git status")
-  await act(async () => { ran += "\n$ npm test"; lines = [...lines]; tell() })
+  // The pane's code comes when it is first looked at.
+  await vi.waitFor(async () => { await act(async () => {}); expect(el.textContent).toContain("$ git status") })
+  await act(async () => { ran = [...ran, "npm test"]; lines = [...lines]; tell() })
   expect(el.textContent).toContain("$ npm test")
   await act(async () => root.unmount())
 })

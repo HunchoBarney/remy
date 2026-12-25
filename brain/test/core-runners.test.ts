@@ -6,6 +6,7 @@ import type { CoreCommand, CoreKind, CoreObjects, CoreOutbound, RunnerOutbound, 
 import type { Body } from "../src/core/agents.ts";
 import { Core } from "../src/core/core.ts";
 import { said, takes } from "../src/core/said.ts";
+import { BRAIN_RUNNER } from "../src/core/work.ts";
 import type { Sql } from "../src/memory.ts";
 import { workTools } from "../src/tools/work.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
@@ -820,6 +821,70 @@ test("a large result is read from the Mac in parts, and says so when the Mac is 
   it.drop();
   assert.match((await waiting as { error: string }).error, /offline/);
   assert.match((await it.core.fetch({ type: "core.fetch", id: "f", result: `${run}:diff` }) as { error: string }).error, /Studio Mac is offline/);
+});
+
+test("what a step printed is read from the computer that ran it, while it runs and after, and never stored here", async () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.mac.report(run, { type: "step", key: "e4", title: "Running a command", state: "started", tool: "command", detail: "npm test", full: true });
+  it.run();
+  const hear = it.mac.hear.bind(it.mac);
+  it.mac.hear = (message) => message.type === "runner.fetch" ? it.mac.link!({ type: "runner.part", fetch: message.fetch, text: `PRINTED ${message.run === run} ${message.key}@${message.offset}` }) : hear(message);
+  const fetch = async (more: object) => { const reply = it.core.fetch({ type: "core.fetch", id: "f", ...more } as never); it.run(); return reply as Promise<{ text?: string; error?: string }>; };
+  assert.equal((await fetch({ run, step: "e4", offset: 3 })).text, "PRINTED true e4@3");
+  it.mac.report(run, { type: "step", key: "e4", title: "Ran a command", state: "done", ms: 1200, exit: 1 }, { type: "state", state: "done" });
+  it.run();
+  assert.deepEqual(it.log(thread).filter((body) => body.type === "step"), [
+    { type: "step", step: "e4", title: "Running a command", state: "started", tool: "command", detail: "npm test", full: true },
+    { type: "step", step: "e4", title: "Ran a command", state: "done", ms: 1200, exit: 1 },
+  ]);
+  assert.equal((await fetch({ run })).text, "PRINTED true printed@0");
+  for (const wrong of [{ run: "run_other" }, { run, step: "../e4" }, { run, step: "changes" }, { run, step: 4 }, { run: 5 }, { run, offset: 0.5 }]) assert.match((await fetch(wrong)).error!, /gone/, JSON.stringify(wrong));
+  const kept = JSON.stringify(["core_objects", "core_events"].map((table) => it.core.store.sql.exec(`SELECT * FROM ${table}`).toArray()));
+  assert.ok(kept.includes("npm test") && !kept.includes("PRINTED"));
+  for (const [gone, code] of [[true, "not_found"], [undefined, "refused"]] as const) {
+    it.mac.hear = (message) => message.type === "runner.fetch" ? it.mac.link!({ type: "runner.part", fetch: message.fetch, error: "No.", ...(gone && { gone }) }) : hear(message);
+    assert.deepEqual(await fetch({ run, step: "e4" }), { type: "error", id: "f", code, error: "No." });
+  }
+  it.drop();
+  assert.match((await it.core.fetch({ type: "core.fetch", id: "f", run, step: "e4" }) as { error: string }).error, /Studio Mac is offline/);
+});
+
+test("deleting a thread that moved tells every computer it worked on, one that is away when it is back", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.mac.report(run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  it.drop();
+  const PC = "dev_pc", pc = (message: object) => it.core.runners.handle(PC, "pc", message);
+  pc({ type: "runner.hello", name: "PC", engines: ["codex"], parallel: 2, folders: [], runs: [] });
+  it.change({ op: "thread.update", thread, set: { runner: PC } });
+  it.change({ op: "thread.send", thread, text: "Go on there" });
+  const second = it.runs(thread)[0].id;
+  pc({ type: "runner.accept", command: it.core.store.orders(PC)[0].command.command });
+  pc({ type: "runner.report", run: second, seq: 1, reports: [{ type: "workspace", id: second }, { type: "state", state: "running" }, { type: "state", state: "done" }] });
+  it.change({ op: "thread.delete", thread });
+  const orders = (runner: string) => it.core.store.orders(runner).map(({ command }) => ({ ...command, command: "" }));
+  assert.deepEqual(orders(PC), [{ command: "", run: second, op: "close", thread, workspace: { runner: PC, id: second } }]);
+  assert.deepEqual(orders(MAC), [{ command: "", run, op: "close", thread, workspace: { runner: MAC, id: run } }]);
+  it.connect();
+  it.run();
+  assert.equal(it.mac.told.at(-1)!.op, "close");
+  assert.equal(it.core.store.orders(MAC).length, 0);
+});
+
+test("deleting a thread that the Brain worked in too leaves no order for the Brain, which nobody would take", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.mac.report(run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  const { store } = it.core;
+  store.need("runner", BRAIN_RUNNER);
+  it.core.change(() => store.add("run", { ...it.object("run", run), id: "run_brain", runner: BRAIN_RUNNER }));
+  it.drop();
+  it.change({ op: "thread.delete", thread });
+  assert.equal(store.orders(BRAIN_RUNNER).length, 0);
+  assert.deepEqual(store.orders(MAC).map(({ command }) => command.op), ["close"]);
 });
 
 test("however the link drops and either side restarts, every run ends once with its whole log", () => {

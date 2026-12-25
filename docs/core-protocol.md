@@ -24,7 +24,7 @@ A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it h
 | `contact` | Someone he saved in Remy: name, job title, company, emails, phones, birthday, address and notes. People from Mac Contacts, mail and meetings are never copied here by themselves |
 | `plan` | One goal of a project, split into pieces for several agents: `drafting`, `ready`, `failed`, `started` or `done`. Each piece has its agent, its runner and the pieces it waits for |
 
-A thread or an issue also has a **log** of events, named by its id. Files, full diffs and terminal output stay on the runner.
+A thread or an issue also has a **log** of events, named by its id. Files, full diffs and what commands print stay on the runner.
 
 ## Messages
 
@@ -34,6 +34,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 | `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?, imported_threads?}` |
 | `core.watch {id, logs, talk?, aim?}` | `core {id, revision, heads}` |
 | `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
+| `core.fetch {id, run, step?, offset?}` | `core {id, revision, text, next?}`: what a `full` step printed or changed. Without `step`, what all commands of the run printed |
 
 Any of them can answer `error {id, error, code, current?}`. `error` is a sentence to show. `code` is `invalid`, `not_found`, `conflict`, `limit` or `refused`, and a conflict carries the newer copy.
 
@@ -41,6 +42,13 @@ The brain also sends, with no `id`:
 
 - `core.changed {revision, changes, events}` to every client after any change. Objects always arrive. Events arrive only for the logs a window watches. Changes within 50 ms of each other travel in one frame, with the newest copy of each object.
 - `core.live {log, run, step?, text?, from?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. `from` is where in that message they begin: whatever a window had from there on goes, and a part that begins after what it has is passed over. Without `from` they go at the end. After `core.watch` a window gets all there is of each message being written in those logs, so one that opens halfway misses nothing. His own `message` ends none. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`. A run whose thread a window watches goes first, as Chat does.
+
+**What a step printed.** A `step` event has `full: true` when `core.fetch` can open it, also while it runs, and comes again under the same `step` when it ends, with `exit` for a command that ended by itself. The second one leaves out what the first said.
+
+- The brain asks the computer that ran it each time and stores nothing of the answer. When that computer is offline, the error names it.
+- What is gone for good says `gone: true` in a line of JSON, and `not_found` as the `code` of an error. A client offers to try again only for the rest.
+- A client reads an open step again about once a second while it runs and once after it ended, and only while he looks at it.
+- For all commands of a run, `text` has one line of JSON for each, newest first: `{step, text}`, or `{step, error, gone?}` when its computer can't show that one. `next` goes on with older ones.
 
 **Notifications.** A device that also lists `core.alerts.v1` gets `core.alerts {open: [{id, thread?, agent?, text, at}]}` when it connects and each time a request is made, answered, withdrawn or expires. It is always everything that waits for him, and may be empty.
 
@@ -116,7 +124,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 | `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run. `waiting {reason?}` says what a queued run waits for there. A `stopped` with `cut: true` was cut off because the device closed: it stays stopped until he goes on with it |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
 | `runner.live {run, step?, text?, from?}` | The current step, or words of the message being written and where in it they begin. The brain holds them in memory, and stores them only when the device goes offline, in case it never comes back. So the device sends all of that message again after `runner.ready`, but no words at all to a brain whose `runner.ready` lacks `live`: that one doesn't know `from`. Only what the agent says to him: never a file, a diff or what a command printed |
-| `runner.part {fetch, text?, next?, error?}` | The answer to `runner.fetch` |
+| `runner.part {fetch, text?, next?, error?, gone?}` | The answer to `runner.fetch`. `gone: true`: it never has that again |
 
 | Brain sends | Meaning |
 |---|---|
@@ -124,7 +132,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 | `runner.command {command}` | `start`, `merge`, `message`, `answer`, `stop` or `close` |
 | `runner.ack {run, seq}` | Reports up to `seq` are stored. 0 answers `runner.begin` |
 | `runner.ask` | Send `runner.hello` again |
-| `runner.fetch {fetch, run, key, offset}` | Someone is looking at a result now |
+| `runner.fetch {fetch, run, key, offset}` | Someone is looking at a result now, or at the step reported under `key`. The key `printed` is what all commands of the run printed |
 
 What a runner must do:
 
@@ -137,7 +145,7 @@ What a runner must do:
 7. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
 
 8. **Merge only what he agreed to.** `merge` is a run that asks first. His yes is for the commit in `details`: when the pull request has another one by then, or is worse than he was told, report `failed` with the reason, and don't ask again. Send a merge once: if its answer gets lost, only look whether it is merged, and say so when that can't be known. `merge` comes again only while the Brain has no report of that run; a runner that lost one it had reported on doesn't get it back, and the run fails.
-9. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed.
+9. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed. A runner that keeps what commands printed deletes that either way, also from its engine's conversation. His Mac keeps none of its own: the output is in the engine's conversation there, which stays and goes with the copy.
 
 What the brain does:
 

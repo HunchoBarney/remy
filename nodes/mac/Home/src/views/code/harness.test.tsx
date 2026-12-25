@@ -189,6 +189,21 @@ it("opens a second shell pressed for while the first is still opening", async ()
   expect(screens.at(-1)!.written).toEqual(["second % "])
 })
 
+it("shows what the agent ran first, and opens his own shell only when he asks", async () => {
+  v = mountCode(client => <TaskTerminal client={client} threadId="cart" commands={<p>What it ran</p>} />)
+  v.on("terminalOpen", async () => { v.change({ terminals: [{ id: "s1", running: true }] }) })
+  await settle()
+  expect(v.text()).toContain("What it ran")
+  expect(v.asked()).toEqual([])
+  await v.click("New shell")
+  await settle()
+  expect(v.asked()).toHaveLength(1)
+  expect(v.text()).not.toContain("What it ran")
+  await v.click("Commands")
+  expect(v.text()).toContain("What it ran")
+  expect(v.button("Shell 1").getAttribute("aria-pressed")).toBe("false")
+})
+
 it("says when a shell couldn't open", async () => {
   v = mountCode(client => <TaskTerminal client={client} threadId="cart" />)
   v.on("terminalOpen", () => { throw new Error("This task’s folder is gone.") })

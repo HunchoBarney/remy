@@ -126,6 +126,10 @@ export class Journal {
   readonly open = new Set<number>();
   /** What the engine calls the things it reported, which it can tell again after a crash. */
   readonly told = new Set<unknown>();
+  /** What he can open, by its event's number: the engine's name for it, and whether it is a command. */
+  readonly steps = new Map<number, { readonly id: string; readonly command: boolean }>();
+  /** Those that nothing has ended, by that name. */
+  readonly begun = new Map<string, { readonly seq: number; readonly title: string }>();
   /** The last thing the agent said. */
   words = "";
   private readonly folder: string;
@@ -205,9 +209,20 @@ export class Journal {
     rmSync(this.folder, { recursive: true, force: true });
   }
 
+  /** The turn is over, and nothing more is heard of what still went on in it. */
+  endSteps(ok: boolean) {
+    for (const { seq, title } of [...this.begun.values()]) this.add("step", { of: seq, title, ok, ...(!ok && { cut: true }) });
+  }
+
   private note({ seq, kind, data }: RunEvent) {
     this.seq = Math.max(this.seq, seq);
     if (data.id !== undefined) this.told.add(data.id);
+    if (kind === "step" && data.started === true) {
+      const id = String(data.id);
+      this.steps.set(seq, { id, command: data.command !== undefined });
+      this.begun.set(id, { seq, title: String(data.title) });
+    }
+    if (kind === "step" && data.of !== undefined) this.begun.delete(this.steps.get(Number(data.of))?.id ?? "");
     if (kind === "text" && data.from !== "me") this.words = String(data.text);
     if (kind === "request") this.open.add(seq);
     if (kind === "answered") this.open.delete(Number(String(data.requestId).split(".").at(-1)));

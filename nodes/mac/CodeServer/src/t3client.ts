@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { RpcClient, RpcSerialization } from "effect/rpc";
@@ -46,6 +47,11 @@ export class T3Client {
 
   call<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
     return Effect.runPromise(effect);
+  }
+
+  /** The first of a subscription's items, and no more of it. */
+  first<A, E>(stream: Stream.Stream<A, E>): Promise<A | undefined> {
+    return Effect.runPromise(Stream.runHead(stream)).then(Option.getOrUndefined);
   }
 
   /** Runs `onItem` for each item until the returned cancel function is called or the stream ends. */

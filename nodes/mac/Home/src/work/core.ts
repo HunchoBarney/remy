@@ -9,7 +9,11 @@ import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
 import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
+import { printedBy } from "./printed"
+import { OFFLINE, Refused, UNSURE } from "./refused"
 import type { WorkSource } from "./store"
+
+export { Refused }
 
 export const CORE = "core.v1"
 const RUNNERS = "runners"
@@ -19,7 +23,6 @@ const CONTACTS = "core.contacts"
 const DELETE = "core.delete"
 const PLAN = "plan.start"
 type Reply = Extract<CoreOutbound, { type: "core" }>
-type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
 type RunnersInbound = { type: "runners.invite"; id: string } | { type: "runners.remove"; id: string; runner: string }
 type Invited = { type: "runners.invite"; id: string } & ({ code: string; command?: string } | { error: string })
@@ -28,12 +31,6 @@ type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
 type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
 interface Waiting { message: Asked; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
-/** `code` is why the brain turned it down, or "unsent" when it was held back here and the brain never heard of it. */
-export class Refused extends Error {
-  constructor(message: string, readonly code?: Failure["code"] | "unsent") { super(message) }
-}
-const OFFLINE = "Remy is offline. Nothing was sent."
-const UNSURE = "Remy didn’t confirm that. Check before you try again."
 const ANSWER_MS = 20_000
 const RETRY_MS = 2_000
 /** How long a Stop may take to be confirmed before he is told it wasn’t. */
@@ -353,8 +350,16 @@ export class CoreSource implements WorkSource {
     return events
   }
 
-  workspace = async (thread: string, what: keyof Workspace): Promise<Workspace> => {
-    if (what === "terminal") return { terminal: from.commands([...await this.stepsBefore(thread), ...(this.copy.logs.get(thread)?.events ?? [])]) }
+  commands = async (thread: string) => {
+    const before = await this.stepsBefore(thread)
+    return from.commands([...before, ...(this.copy.logs.get(thread)?.events ?? [])], this.copy)
+  }
+
+  private printer = printedBy((what) => this.ask(what), MAX_PATCH)
+  output = this.printer.output
+  printed = this.printer.printed
+
+  workspace = async (thread: string): Promise<Workspace> => {
     const { copy } = this, t = copy.get("thread", thread)
     const diff = t && from.changesOf(t, copy.all("result").filter((r) => r.thread === thread), copy)
     if (!diff?.full) return {}

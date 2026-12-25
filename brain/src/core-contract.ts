@@ -361,7 +361,8 @@ export interface CoreEvent { log: string; seq: number; at: number; run?: string;
 export type EventBody =
   /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. `instruction`: he told several runs at once, and this one got it. */
   | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; typed?: true; instruction?: string; text: string }
-  | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
+  /** One step comes again under its name when it ends. `exit` is a command's exit code. `full`: `core.fetch` reads what it printed, also while it runs, or what it changed. */
+  | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number; exit?: number; full?: true }
   | { type: "run"; state: RunState; reason?: string }
   | { type: "child"; child: string; thread: string; title: string }
   | { type: "request"; request: string; state: RequestState }
@@ -487,7 +488,15 @@ export type CoreInbound =
       /** Names the time he moved there. Said again with the same name, it changes nothing: he may be in a conversation he began there since. */
       aim?: string }
   /** All of a `full` result, read from its runner now, one part at a time: `next` in the answer is the next `offset`. */
-  | { type: "core.fetch"; id: string; result: string; offset?: number };
+  | { type: "core.fetch"; id: string; result: string; offset?: number }
+  /**
+   * What a `full` step of `run` printed or changed, from the computer that has it: the brain keeps none of it. Without `step`,
+   * what all of its commands printed, newest first: a line of JSON (`PrintedLine`) for each. `not_found` when it is gone for
+   * good; anything else may work later.
+   */
+  | { type: "core.fetch"; id: string; run: string; step?: string; offset?: number };
+/** `error` says why its computer can't show that one, and `gone` that it never will again. */
+export type PrintedLine = { step: string } & ({ text: string } | { error: string; gone?: true });
 
 export type CoreErrorCode = "invalid" | "not_found" | "conflict" | "limit" | "refused";
 
@@ -570,7 +579,7 @@ export type RunnerReport =
   | { type: "waiting"; reason?: string }
   /** With `from`, what he typed on the device itself to a run that is going. */
   | { type: "message"; text: string; from?: "me" }
-  | { type: "step"; key: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
+  | { type: "step"; key: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number; exit?: number; full?: true }
   | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; yes?: string; questions?: Question[]; expires_at?: number }
   /** Nobody can answer that any more: the runner restarted, or the step went away. A new try asks under a new key. */
   | { type: "request.closed"; key: string }
@@ -595,7 +604,7 @@ export type RunnerInbound =
   /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
   | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
   | { type: "runner.live"; run: string; step?: string; text?: string; from?: number }
-  | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string };
+  | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string; gone?: true };
 
 /** Brain → runner. */
 export type RunnerOutbound =
@@ -605,5 +614,5 @@ export type RunnerOutbound =
   | { type: "runner.ack"; run: string; seq: number }
   /** Say `runner.hello` again: the brain isn't sure what is still going. */
   | { type: "runner.ask" }
-  /** Read part of the result it called `key`, from `offset`, for someone looking at it now. */
+  /** Read part of the result or the `full` step it called `key`, from `offset`, for someone looking at it now. `printed` is what all the commands of the run printed. */
   | { type: "runner.fetch"; fetch: string; run: string; key: string; offset: number };

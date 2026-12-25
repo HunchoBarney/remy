@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ENDED, type EventKind, type RunEvent, type RunSpec, type RunState } from "./protocol.ts";
 
@@ -21,6 +21,8 @@ interface Saved {
   from?: string;
   commit?: string;
   pushed?: string;
+  /** Its thread is gone, so nothing its commands print is kept any more, though its work still is. */
+  forgotten?: true;
 }
 
 /** One run on disk: `run.json` for where it stands and `events.jsonl`, which is written before an event is sent. */
@@ -28,6 +30,8 @@ export class Journal {
   readonly dir: string;
   readonly saved: Saved;
   readonly events: RunEvent[] = [];
+  /** How many bytes are kept of what each command printed, by the number of the event it began with. */
+  readonly printed = new Map<number, number>();
 
   private constructor(dir: string, saved: Saved) {
     this.dir = dir;
@@ -36,7 +40,7 @@ export class Journal {
 
   static create(root: string, spec: RunSpec): Journal {
     const journal = new Journal(join(root, spec.runId), { spec, state: "queued", seen: 0, attempts: 0 });
-    mkdirSync(join(journal.dir, "logs"), { recursive: true, mode: 0o700 });
+    mkdirSync(journal.dir, { recursive: true, mode: 0o700 });
     journal.save();
     return journal;
   }
@@ -52,6 +56,9 @@ export class Journal {
         for (const line of existsSync(file) ? readFileSync(file, "utf8").split("\n") : []) {
           if (!line) continue;
           try { journal.events.push(JSON.parse(line)); } catch { torn = true; break; }
+        }
+        for (const name of existsSync(join(journal.dir, "printed")) ? readdirSync(join(journal.dir, "printed")) : []) {
+          if (name.endsWith(".txt")) journal.printed.set(parseInt(name), statSync(join(journal.dir, "printed", name)).size);
         }
         // The log is written first, so it knows better than run.json where a crash left the run.
         const state = journal.events.findLast((event) => event.kind === "state")?.data.state;
@@ -79,7 +86,26 @@ export class Journal {
     this.save();
   }
 
-  log(name: string): string { return join(this.dir, "logs", `${name.replaceAll(" ", "_")}.log`); }
+  /** Keeps what a command printed: only for the user the runner runs as, and outside the clone, where the agent's Git can't add it. */
+  print(seq: number, text: string): void {
+    if (this.saved.forgotten) return;
+    mkdirSync(join(this.dir, "printed"), { recursive: true, mode: 0o700 });
+    replace(this.printedFile(seq), text);
+    this.printed.set(seq, Buffer.byteLength(text));
+  }
+  readPrinted(seq: number): string { return readFileSync(this.printedFile(seq), "utf8"); }
+  dropPrinted(seq: number): void {
+    rmSync(this.printedFile(seq), { force: true });
+    this.printed.delete(seq);
+  }
+  /** Deletes what its commands and checks printed, and keeps nothing more of it. */
+  forget(): void {
+    this.update({ forgotten: true });
+    // An older runner kept some of it in logs.
+    for (const name of ["printed", "logs"]) rmSync(join(this.dir, name), { recursive: true, force: true, maxRetries: 5 });
+    this.printed.clear();
+  }
+  private printedFile(seq: number): string { return join(this.dir, "printed", `${seq}.txt`); }
 
   delete(): void { rmSync(this.dir, { recursive: true, force: true, maxRetries: 5 }); }
 

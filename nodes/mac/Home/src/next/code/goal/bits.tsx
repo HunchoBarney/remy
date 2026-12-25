@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { useReducedMotionConfig } from "motion/react"
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, GitBranch, Monitor, Square, PanelRight } from "lucide-react"
+import { ArrowDown, ArrowUp, Check, CircleAlert, GitBranch, Monitor, Square, PanelRight } from "lucide-react"
 import { Prose, WebLink } from "@/components/prose"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { quick } from "@/lib/motion"
@@ -10,13 +10,12 @@ import type { Entry, IssueState, Thread } from "@/work/model"
 import { useBox, useBoxWords } from "../../ask"
 import { outOfView } from "@/lib/out-of-view"
 import { Since } from "../../bits"
+import { Steps, Works } from "../../steps"
 import { PullIcon, pullState } from "../../pane"
 import { ShortlistCard } from "../../shortlist"
 import { NOTE, short, spentOn, type Look } from "./goals"
 import "./flat.css"
 
-/** A thin ring going round while something works. */
-export const Works = () => <svg ref={outOfView} viewBox="0 0 12 12" className="goal-works size-3 text-blue" role="img" aria-label="Working" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="6" cy="6" r="4.4" opacity="0.28" /><path d="M6 1.6 A4.4 4.4 0 0 1 10.4 6" /></svg>
 export function Mark({ state }: { state: Look }) {
   return (
     <span className="grid size-3 shrink-0 place-items-center">
@@ -98,31 +97,6 @@ export const Words = memo(function Words({ entry, open }: { entry: Entry; /** It
   )
   return null
 })
-type Steps = Extract<Entry, { kind: "steps" }>
-/** Counts of lines added and removed keep their colours. */
-const tinted = (text: string) => text.split(" ").map((word, n) => <span key={n} className={/^\+\d+$/.test(word) ? "text-event-green" : /^[−-]\d+$/.test(word) ? "text-event-red" : undefined}>{n > 0 && " "}{word}</span>)
-function Step({ text, output, failed }: Steps["items"][number]) {
-  const short = output !== undefined && output.length < 32 && !output.includes("\n")
-  const line = <><span className={cn("min-w-0 truncate", failed && "text-destructive")} title={text}>{text}</span>{short && <span className={cn("ml-auto shrink-0 font-sans text-small", failed && "text-destructive")}>{tinted(output)}</span>}</>
-  if (!output || short) return <p className="flex min-w-0 gap-3 font-mono text-small leading-[19px] text-foreground/60">{line}</p>
-  return (
-    <details className="group/step font-mono text-small leading-[19px] text-foreground/60">
-      <summary className="flex min-w-0 cursor-default list-none gap-3 rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{line}<ChevronRight className="ml-auto size-3 shrink-0 self-center transition-transform group-open/step:rotate-90" /></summary>
-      <pre className="my-1 max-h-56 overflow-auto rounded-lg bg-foreground/[0.045] px-2.5 py-1.5 text-small whitespace-pre-wrap wrap-anywhere">{output}</pre>
-    </details>
-  )
-}
-function Steps({ entry, open }: { entry: Steps; open?: boolean }) {
-  const steps = <div className="space-y-0.5">{entry.items.map((step, i) => <Step key={i} {...step} />)}</div>
-  if (open || entry.items.length === 1) return steps
-  return (
-    <details className="group/steps text-small text-muted-foreground">
-      <summary className="flex w-fit cursor-default list-none items-center gap-1 rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{entry.label}<ChevronRight className="size-3.5 transition-transform group-open/steps:rotate-90" /></summary>
-      <div className="mt-1 border-l pl-3">{steps}</div>
-    </details>
-  )
-}
-
 /** A list that stays at its newest line until he scrolls away, and loads older ones without moving what he reads. */
 export function Follow({ stamp, earlier, className, label, children }: { stamp: unknown; earlier?: () => Promise<unknown>; className?: string; label: string; children: ReactNode }) {
   const list = useRef<HTMLDivElement>(null)

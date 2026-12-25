@@ -78,6 +78,10 @@ export interface Host {
   stop(threadId: string): Promise<boolean>;
   changes(threadId: string): Promise<Changes | undefined>;
   diff(threadId: string): Promise<string>;
+  /** What there is to see of one thing its agent did, so far if that still goes on. Undefined when the engine doesn't have it. */
+  step(threadId: string, id: string): Promise<string | undefined>;
+  /** The same text without the secrets this computer knows. */
+  hide(text: string): string;
   /** What its whole conversation used, unless some of that wasn't counted. */
   usage(threadId: string): Promise<Used | undefined>;
   /** Commits what a task changed, here only, and says what publishing that would do. The pull request when it has all of it already. */

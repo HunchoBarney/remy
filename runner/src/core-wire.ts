@@ -76,14 +76,16 @@ export class CoreWire {
     else if (message.type === "runner.ask") down.push({ type: "again" });
     else if (message.type === "runner.fetch") {
       const { fetch, run, offset } = message;
-      if (message.key !== "changes") up.push({ type: "runner.part", fetch, error: "This runner doesn't have that." });
+      const step = /^e(\d+)$/.exec(message.key)?.[1];
+      const read = step ? { what: "step" as const, step: Number(step) } : message.key === "printed" ? { what: "printed" as const } : message.key === "changes" ? { what: "diff" as const } : undefined;
+      if (!read) up.push({ type: "runner.part", fetch, error: "This runner doesn't have that." });
       else {
         this.replies.set(fetch, (reply) => {
-          if ("error" in reply) return [{ type: "runner.part", fetch, error: reply.error.message.slice(0, 500) }];
+          if ("error" in reply) return [{ type: "runner.part", fetch, error: reply.error.message.slice(0, 500), ...(reply.error.code === "unknown" && { gone: true }) }];
           const { text, truncated, next = offset + PART } = reply.result as { text: string; truncated: boolean; next?: number };
           return [{ type: "runner.part", fetch, text: text.slice(0, PART), ...((truncated || text.length > PART) && { next }) }];
         });
-        down.push({ type: "command", key: fetch, method: "run.read", params: { runId: run, what: "diff", offset } });
+        down.push({ type: "command", key: fetch, method: "run.read", params: { runId: run, ...read, offset } });
       }
     }
     return { down, up };
@@ -177,7 +179,11 @@ export class CoreWire {
   }
 
   private report({ runId, seq, kind, data }: RunEvent): Json {
-    const step = (title: string, ok = true, more: Json = {}) => ({ type: "step", key: `e${seq}`, title: line(title) || "Working", state: ok ? "done" : "failed", ...more });
+    // What ends a step has the key it began with.
+    const step = (title: string, ok = true, more: Json = {}) => ({
+      type: "step", key: `e${data.of ?? seq}`, title: line(title) || "Working", state: data.started ? "started" : ok ? "done" : "failed",
+      ...(typeof data.ms === "number" && { ms: data.ms }), ...(typeof data.code === "number" && { exit: data.code }), ...(Boolean(data.started || data.files) && { full: true }), ...more,
+    });
     switch (kind) {
       case "state": {
         const { state, reason, summary } = data;
@@ -194,8 +200,8 @@ export class CoreWire {
       case "text": return String(data.text).trim() ? { type: "message", text: String(data.text).slice(0, WORDS), ...(data.from === "me" && { from: "me" }) } : step("Thinking");
       case "step": return step(String(data.title), data.ok !== false, {
         ...(data.command !== undefined && { tool: "command", detail: String(data.command).slice(0, 4_000) }),
-        ...(Array.isArray(data.files) && { detail: data.files.join("\n").slice(0, 4_000) }),
-        ...(typeof data.ms === "number" && { ms: data.ms }),
+        ...(typeof data.tool === "string" && { tool: data.tool }),
+        ...(Array.isArray(data.files) && { tool: "edit", detail: data.files.join("\n").slice(0, 4_000) }),
       });
       case "request": {
         const parts = data.questions as QuestionPart[] | undefined;
@@ -213,7 +219,7 @@ export class CoreWire {
         };
       }
       case "answered": return { type: "request.closed", key: `q${String(data.requestId).split(".").at(-1)}` };
-      case "check": return step(`Check: ${data.name}`, data.ok === true, { ms: data.ms });
+      case "check": return step(`Check: ${data.name}`, data.ok === true);
       case "commit": {
         const { files, added, removed, tests } = data as Record<"files" | "added" | "removed", number> & { tests?: string };
         return { type: "result", key: "changes", result: { kind: "diff", title: `${files} ${files === 1 ? "file" : "files"} changed${tests ? ` · ${tests}` : ""}`, stats: { files, added, removed }, full: true } };

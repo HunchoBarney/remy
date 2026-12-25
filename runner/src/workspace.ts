@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { replace } from "./journal.ts";
 import { run, type Identity, pipe, type Ran, type RunOptions } from "./proc.ts";
@@ -142,11 +142,14 @@ export class Workspaces {
     await this.inside(spec, ["update-ref", left(spec), tree], signal);
   }
 
-  /** The start of the diff, up to `limit` characters. */
-  async diff(spec: RunSpec, from: string, limit: number, signal: AbortSignal): Promise<string> {
+  /** The start of the diff, up to `limit` characters, of everything or only of `files`. */
+  async diff(spec: RunSpec, from: string, limit: number, signal: AbortSignal, files?: string[]): Promise<string> {
     const kept = await this.inside(spec, ["rev-parse", "--verify", "--quiet", left(spec)], signal, {}, true);
     const [to, how] = kept.code === 0 ? [[commit(kept.out)], {}] : [["--cached"], await this.staged(spec, signal)];
-    return (await this.inside(spec, ["diff", "--no-ext-diff", "--no-textconv", from, ...to], signal, { ...how, first: limit })).out;
+    const tree = this.tree(spec);
+    const only = files?.map((file) => relative(tree, resolve(tree, file)).replaceAll("\\", "/")).filter((file) => file && !file.startsWith("../"));
+    if (only && !only.length) return "";
+    return (await this.inside(spec, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", from, ...to, ...(only ? ["--", ...only] : [])], signal, { ...how, first: limit })).out;
   }
 
   /** Work not committed yet and files git doesn't know, staged without touching the agent's own index. */

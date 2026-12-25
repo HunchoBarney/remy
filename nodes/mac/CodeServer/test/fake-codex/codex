@@ -114,6 +114,8 @@ const play = async (thread, requestId) => {
     }
     // Recordings keep no times; a real answer takes a while to write.
     if (DELTA_MS > 0 && frame.method === "item/agentMessage/delta") await new Promise((done) => setTimeout(done, DELTA_MS));
+    // A command prints each line a while after the one before, when its prompt says so.
+    if (thread.slow && frame.method === "item/commandExecution/outputDelta") await new Promise((done) => setTimeout(done, 800));
     send(frame);
   }
 };
@@ -143,6 +145,9 @@ const startTurn = (message) => {
     [recordedTurnId, thread.turnId],
     ...[...itemIds(transcript.entries)].map((id) => [id, `${id}-${thread.turnId}`]),
   ]);
+  thread.slow = prompt.includes("[slow]");
+  // Or have the command print more than T3 sends at once.
+  if (prompt.includes("[huge]")) for (const { frame } of thread.entries) if (frame.method === "item/completed" && frame.params.item.type === "commandExecution") frame.params.item.aggregatedOutput = `the first line\n${"and more of it\n".repeat(30_000)}the last line\n`;
   // A prompt can have its command run in another folder, or have an app ask for a form instead.
   thread.entries = thread.entries.map((entry) => {
     const { method, params } = entry.frame;

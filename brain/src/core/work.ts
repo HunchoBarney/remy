@@ -3,6 +3,7 @@ import type {
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
+import { placesOf } from "./places.ts";
 import { Plans } from "./plans.ts";
 
 export const REMY_AGENT = "remy";
@@ -197,9 +198,7 @@ export class Work {
 
   private dropThread(name: string): void {
     const { store } = this;
-    const { workspace } = store.need("thread", name);
-    const last = workspace && store.all("run", { thread: name }).find((run) => run.sent && run.runner === workspace.runner);
-    if (last && store.get("runner", last.runner!)) this.order(last, { op: "close", thread: name, workspace });
+    for (const { run, place } of placesOf(store, name, BRAIN_RUNNER)) this.order(run, { op: "close", thread: name, workspace: place });
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
       if (kind !== "result") store.setBody(id, "");
       store.remove(kind, id);

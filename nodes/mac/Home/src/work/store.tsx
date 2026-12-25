@@ -3,7 +3,7 @@ import { Words } from "@/bridge/words"
 import { sendDraft, type Draft } from "@/lib/draft"
 import { useFields } from "@/lib/fields"
 import { lineAt } from "@/lib/line"
-import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Agent, type Answer, type Command, type Entry, type Issue, type Request, type Thread, type Work, type Workspace } from "./model"
+import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Agent, type Answer, type Command, type Entry, type Issue, type Printed, type Request, type Step, type StepId, type Thread, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -18,7 +18,13 @@ export interface WorkSource {
   talk?(to: string | About | null): void
   /** Loads what came before the first entry; undefined when there is nothing before it. */
   earlier?(thread: string): (() => Promise<void>) | undefined
-  workspace(thread: string, what: keyof Workspace): Promise<Workspace>
+  workspace(thread: string): Promise<Workspace>
+  /** What one step printed so far or changed, from the computer that did it. Rejects with why it isn't there, in words a person can read. */
+  output?(step: StepId): Promise<string>
+  /** Every command of a conversation, the oldest first. */
+  commands?(thread: string): Promise<Step[]>
+  /** What the commands of one run printed, the newest first, as much as one answer holds. More is there below `next`. */
+  printed?(run: string, below?: number): Promise<{ printed: Printed[]; next?: number }>
   /** The picture of someone he saved, as a data URL. */
   photo?(contact: string): Promise<string>
   /** Brings what adds a computer into `read`, a new one if the last is used or nearly over, or he wants another. Rejects with a message a person can read. */

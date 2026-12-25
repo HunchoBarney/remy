@@ -13,6 +13,13 @@
 [data-out] .face-work, .work-pulse[data-out] { animation: none; }
 @media (prefers-reduced-motion: reduce) { .face-work { animation: none; } }
 
+@keyframes step-works { to { transform: rotate(1turn); } }
+.step-works { animation: step-works 1.4s linear infinite; }
+:root[data-asleep] .step-works { animation-play-state: paused; }
+/* Out of view (out-of-view.ts) they stop. */
+.step-works[data-out] { animation: none; }
+@media (prefers-reduced-motion: reduce) { .step-works { animation: none; } }
+
 /* A conversation or its workspace. */
 .talk { container: talk / inline-size; }
 .talk-grid { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }

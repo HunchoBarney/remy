@@ -20,7 +20,7 @@ const reports = z.discriminatedUnion("type", [
   z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional() }),
   z.object({ type: z.literal("waiting"), reason: line.optional() }),
   z.object({ type: z.literal("message"), text: z.string().min(1).max(64_000), from: z.literal("me").optional() }),
-  z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional() }),
+  z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional(), exit: z.number().int().optional(), full: on.optional() }),
   z.object({
     type: z.literal("request"), key, kind: z.enum(["approval", "question"]), title: line, expires_at: count.optional(),
     details: z.array(z.object({ label: line, value: z.string().max(8000) })).max(20).optional(), yes: z.string().trim().min(1).max(24).optional(),
@@ -55,8 +55,10 @@ const inbound = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("runner.report"), run: name, seq: z.number().int().positive(), reports: z.array(z.unknown()).min(1).max(MAX_REPORTS) }),
   z.object({ type: z.literal("runner.live"), run: name, step: line.optional(), text: z.string().max(16_000).optional(), from: z.number().int().nonnegative().optional() }),
-  z.object({ type: z.literal("runner.part"), fetch: name, text: z.string().optional(), next: count.optional(), error: line.optional() }),
+  z.object({ type: z.literal("runner.part"), fetch: name, text: z.string().optional(), next: count.optional(), error: line.optional(), gone: on.optional() }),
 ]);
+/** An answer to `runner.fetch`. `gone`: its runner never has that again. */
+type Part = { text?: string; next?: number; error?: string; gone?: true };
 /** What a runner may send, with each report still unread: one bad report must not hold up the rest. */
 type Sent = Exclude<RunnerInbound, { type: "runner.report" }> | { type: "runner.report"; run: string; seq: number; reports: unknown[] };
 
@@ -89,7 +91,7 @@ export class Runners {
   private readonly sent = new Map<string, number>();
   /** Runs each device began while it was away and hasn't told us about yet, with their threads: nothing else starts there. */
   private readonly began = new Map<string, Map<string, string>>();
-  private readonly fetches = new Map<string, { runner: string; done(part: { text?: string; next?: number; error?: string }): void }>();
+  private readonly fetches = new Map<string, { runner: string; done(part: Part): void }>();
 
   constructor(private readonly hub: Hub) {}
 
@@ -119,7 +121,7 @@ export class Runners {
       }
       case "runner.part": {
         const fetch = this.fetches.get(message.fetch);
-        if (fetch?.runner === runner) fetch.done({ text: message.text, next: message.next, error: message.error });
+        if (fetch?.runner === runner) fetch.done({ text: message.text, next: message.next, error: message.error, gone: message.gone });
         return;
       }
     }
@@ -425,22 +427,21 @@ export class Runners {
     }
   }
 
-  /** One part of a result its runner keeps. */
-  fetch(result: string, offset: number): Promise<{ text?: string; next?: number; error?: string }> {
+  /** One part of what the runner of `run` keeps under `key`. None of it is stored here. */
+  fetch(run: Run | undefined, key: string, offset: number): Promise<Part> {
     const { store, devices } = this.hub;
-    const run = store.get("run", store.need("result", result).run ?? "");
     const runner = run?.runner && store.get("runner", run.runner);
     if (!run || !runner || !runner.online) return Promise.resolve({ error: `${runner ? runner.name : "The device that has this"} is offline. Open it there to see this.` });
     const id = crypto.randomUUID();
     return new Promise((resolve) => {
       const timer = setTimeout(() => done({ error: `${runner.name} didn't answer. Try again.` }), FETCH_MS);
-      const done = (part: { text?: string; next?: number; error?: string }) => {
+      const done = (part: Part) => {
         clearTimeout(timer);
         this.fetches.delete(id);
         resolve(part);
       };
       this.fetches.set(id, { runner: runner.id, done });
-      if (!devices.send(runner.id, { type: "runner.fetch", fetch: id, run: run.id, key: result.slice(run.id.length + 1), offset })) done({ error: `${runner.name} is offline.` });
+      if (!devices.send(runner.id, { type: "runner.fetch", fetch: id, run: run.id, key, offset })) done({ error: `${runner.name} is offline.` });
     });
   }
 }

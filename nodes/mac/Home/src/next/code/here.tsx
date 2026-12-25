@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useSyncExternalStore } from "react"
+import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react"
 import { codeClient, type CodeClient } from "@/bridge/code"
 import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -22,5 +22,5 @@ export function useHere(thread?: Thread): Here | undefined {
   return task ? { client, task } : undefined
 }
 
-export const HerePane = later<{ here: Here; pane: "changes" | "tests" | "terminal" | "pull" }>(() => import("./here-pane").then((m) => m.HerePane), () => <Skeleton className="h-24" />)
+export const HerePane = later<{ here: Here; pane: "changes" | "tests" | "terminal" | "pull"; commands: ReactNode }>(() => import("./here-pane").then((m) => m.HerePane), () => <Skeleton className="h-24" />)
 export const NextStep = later<Parameters<typeof import("@/views/code/next-step").NextStepBar>[0]>(() => import("@/views/code/next-step").then((m) => m.NextStepBar))

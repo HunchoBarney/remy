@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder, type FolderSpec, type QuestionPart } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
@@ -6,6 +7,8 @@ import type { Used } from "../t3results.ts";
 import { ProtocolError, type ApprovalKind, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import type { Begun, Changes, Host, Standing } from "./host.ts";
 import { Journal, type Asking, type Came, type Merging, type Pull, type Said, type Saved } from "./journal.ts";
+import { readAll, readOne } from "./printed.ts";
+import { stepOf } from "./steps.ts";
 import { Writing } from "./writing.ts";
 import { CLOSED, CUT, HELPED, MERGE_CUT, MERGE_UNSURE, MOVED_ON, NO_MERGES, NOT_ALLOWED, UNREAD, UNSURE, WANTS, failedOf, waitsFor } from "./words.ts";
 
@@ -66,6 +69,7 @@ const ANSWER_MS = 20_000;
 const ANSWER_MAX_MS = 320_000;
 /** How soon one hello may follow another. */
 const HELLO_GAP_MS = 1_000;
+const COMMAND_CHARS = 4_000;
 const REPORTS = 200;
 const REPORTS_CHARS = 256 * 1024;
 /** How often a run goes on by itself after it was cut off. */
@@ -407,11 +411,16 @@ export class CoreRuns {
   }
 
   /** A part of what its task has changed by now. The later parts are cut from the same text as the first one, which `next` names. */
-  private async read(run: Run, { what, offset = 0 }: { what: string; offset?: number }): Promise<{ text: string; truncated: boolean; next?: number }> {
-    if (what !== "diff") throw new RunnerError("refused", "This computer can't do that yet.");
+  private async read(run: Run, { what, step, offset = 0 }: { what: string; step?: number; offset?: number }): Promise<{ text: string; truncated: boolean; next?: number }> {
+    if (what !== "diff" && what !== "step" && what !== "printed") throw new RunnerError("refused", "This computer can't do that yet.");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new RunnerError("invalid", "Bad offset.");
     this.reading++;
     try {
+      if (what !== "diff") {
+        const threadId = this.look(run)?.threadId;
+        const read = async (id: string) => (threadId === undefined ? undefined : this.host.step(threadId, id));
+        return await (what === "step" ? readOne(run.journal.steps, read, step ?? 0) : readAll(run.journal.steps, read, offset));
+      }
       const at = this.look(run);
       if (!at) throw new RunnerError("failed", "This work's folder isn't on this computer any more.");
       const from = offset % READING;
@@ -1030,6 +1039,7 @@ export class CoreRuns {
   /** `cut` tells the Brain that he can go on with it. */
   private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false) {
     run.writing.keep();
+    run.journal.endSteps(state === "done");
     this.withdraw(run);
     const { merge } = run.journal.saved;
     if (merge?.state === "asked") run.journal.save({ merge: { ...merge, state: "over" } });
@@ -1229,12 +1239,33 @@ export class CoreRuns {
         case "turn.finished": {
           const { outcome } = params;
           // The engine may still be at work on it, and then the task takes that up again.
-          if (outcome !== "crashed") run.writing.keep();
+          if (outcome !== "crashed") {
+            run.writing.keep();
+            run.journal.endSteps(outcome === "completed");
+          }
           if (outcome === "completed") this.told(run, true);
           else if (run.journal.saved.cut && outcome !== "crashed" && !this.closing && !run.ending) run.journal.save({ cut: false });
           return this.close(run);
         }
       }
+    });
+  }
+
+  /** Something the agent does began, goes on or ended. The Brain hears what it is and how it ended, never what it printed. */
+  did(threadId: string, item: OrchestrationV2TurnItem, cwd: string) {
+    const run = this.at(threadId);
+    const step = run && stepOf(item, cwd, (text) => this.host.hide(text));
+    if (!step) return;
+    const { id, doing, done, command, files, tool, ended } = step;
+    const { journal } = run;
+    const news = !journal.told.has(id);
+    if (!news && !(ended && journal.begun.has(id))) return;
+    this.guard(() => {
+      this.told(run);
+      if (news) journal.add("step", { id, title: doing, started: true, ...(command !== undefined && { command: command.slice(0, COMMAND_CHARS) }), ...(files && { files }), ...(tool && { tool }) });
+      const begun = ended && journal.begun.get(id);
+      if (begun) journal.add("step", { of: begun.seq, title: done, ...ended });
+      this.report(run);
     });
   }
 

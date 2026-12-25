@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -87,6 +87,28 @@ test("a run that goes on in a conversation counts from the conversation's start,
   assert.deepEqual([b.at(-1)!.input, b.at(-1)!.output], [30, 15], "the first run's tokens are in it");
   assert.ok(a[0]!.session);
   assert.ok([...a, ...b].every(({ session }) => session === a[0]!.session));
+});
+
+test("deleting a thread deletes Codex's own copy of what its commands printed, and nothing of another's", { skip }, async (t) => {
+  const { root, brain, start } = await withCodex(t, { one: [{ cmd: "echo printed-$((40 + 2))" }, "Done"], two: [{ cmd: "echo printed-$((40 + 3))" }, "Done"] });
+  const first = start();
+  for (const [id, script] of [["a", "one"], ["b", "two"]] as const) {
+    await brain.command("run.start", codexSpec(id, script));
+    assert.equal((await brain.ended(id)).state, "done");
+  }
+  const home = join(root, "codex-home");
+  const has = (text: string) => readdirSync(join(home, "sessions"), { recursive: true, withFileTypes: true }).some((entry) => entry.isFile() && readFileSync(join(entry.parentPath, entry.name), "utf8").includes(text));
+  const gone = async (text: string) => { for (const until = Date.now() + 20_000; has(text); await sleep(50)) assert.ok(Date.now() < until, `${text} is still there`); };
+  assert.deepEqual([has("printed-42"), has("printed-43")], [true, true]);
+  assert.deepEqual(await brain.command("run.close", { runId: "a", place: true }), { closed: true });
+  await gone("printed-42");
+  assert.equal(has("printed-43"), true);
+  // Codex isn't running when he deletes the second.
+  await first.close();
+  start();
+  assert.deepEqual(await brain.command("run.close", { runId: "b", place: true }), { closed: true });
+  await gone("printed-43");
+  assert.ok(existsSync(join(home, "auth.json")), "the sign-in stays");
 });
 
 test("a model that is away is waited for, and one that refuses fails the run in its own words", { skip }, async (t) => {

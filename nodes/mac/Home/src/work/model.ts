@@ -95,12 +95,33 @@ export interface Thread {
   /** What he sent for once the work before it is done, oldest first. `text` is only how it begins. */
   held?: { run: string; text: string }[]
 }
+/** Names a step for the computer that did it. */
+export interface StepId { run: string; step: string }
+/** One thing it did. */
+export interface Step {
+  text: string
+  /** The few words there are of it here: the command itself, the files, or what came back. */
+  output?: string
+  failed?: boolean
+  /** It can be opened, or it ran a command. */
+  id?: StepId
+  command?: true
+  /** Its computer has what it printed or changed. */
+  more?: true
+  /** When it began, while it goes on. */
+  going?: number
+  /** A command's exit code. */
+  exit?: number
+  ms?: number
+}
+/** A command with what it printed, or why that isn't there. */
+export type Printed = { step: string } & ({ text: string } | { error: string; gone?: true })
 type Base = { id: string; at: number }
 export type Entry = Base & (
   /** `run` is the work these words started. `unsent` when that was stopped before anyone read them. */
   | { kind: "you"; text: string; run?: string; unsent?: true }
   | { kind: "say"; agent: string; text: string }
-  | { kind: "steps"; agent: string; label: string; items: { text: string; output?: string; failed?: boolean }[] }
+  | { kind: "steps"; agent: string; label: string; items: Step[] }
   | { kind: "team"; text: string; threads: string[] }
   | { kind: "request"; request: string }
   | { kind: "notice"; text: string }
@@ -373,7 +394,7 @@ export type Command =
 /** What a command came back with. `unconfirmed` names what it couldn't confirm. `unreached`: Remy's servers gave a Stop no answer. `undo` takes back what it did. */
 export interface Answer { id?: string; unconfirmed?: string[]; unreached?: true; undo?: Command }
 /** What stays where the work runs and is fetched only when looked at. */
-export interface Workspace { patch?: string; terminal?: string }
+export interface Workspace { patch?: string }
 
 /** Whether this project has code to change, which only an agent that can code is ever started on. */
 export const cantCode = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && Boolean(agent?.no_code)

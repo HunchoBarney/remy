@@ -1,6 +1,6 @@
 import { clock } from "@/lib/clock"
 import type { MockWork } from "@/work/mock"
-import { chosenFor, live, type Agent, type Answer, type Command, type Entry, type Plan, type PlanPiece, type Pull, type Request, type Thread, type Work } from "@/work/model"
+import { chosenFor, live, type Agent, type Answer, type Command, type Entry, type Plan, type PlanPiece, type Pull, type Request, type Step as Did, type StepId, type Thread, type Work } from "@/work/model"
 import type { WorkSource } from "@/work/store"
 
 /** Slow enough to read each line, quick enough that one changes every few seconds. */
@@ -23,6 +23,15 @@ const jobs: Record<string, Omit<Job, "at" | "next">> = {
   moss: { every: 4, ends: "Two small faults, both fixed", tells: "Moss read every change and found two small faults. Both are fixed.", steps: [["Reading #515", "Read", "#515", "3 files"], ["Reading #514", "Read", "#514", "2 files"], ["Trying to break the retry timer", "Ran", "closing while it retries", "1 fault"], ["Asking for a fix on #514", "Wrote", "a note on #514"], ["Reading the fix", "Read", "#514", "Fixed"], ["Running every test once more", "Ran", "all tests", "5,165 passed"]] },
   wren: { every: 3.3, ends: "Three sentences, ready to read", tells: "Everything is done. The release note is in Changes, ready for you to read.", pull: pull(518, "Release note: reconnecting"), opens: 2, steps: [["Reading what changed", "Read", "6 pull requests"], ["Writing the release note", "Wrote", "release-note.md", "3 sentences"], ["Checking the numbers against Otto’s", "Read", "timings.json", "Match"]] },
   site: { every: 4.6, ends: "Loads in 0.9 s, down from 2.8 s", pull: pull(88, "Faster pricing page"), opens: 6, steps: [["Measuring the page on a slow phone", "Measured", "/pricing", "2.8 s"], ["Finding what loads first", "Read", "network.har", "31 files"], ["Shrinking the pictures", "Edited", "6 pictures", "−1.4 MB"], ["Loading the video only when it’s needed", "Edited", "pricing.tsx", "+8 −3"], ["Measuring again", "Measured", "/pricing", "0.9 s"], ["Opening a pull request", "Pushed", "site-34/pricing"], ["Waiting for checks on #88", "Checks", "#88", "Passed"]] },
+}
+/** The command behind a step, if it ran one. */
+const commandOf = (verb: string, on: string) => (verb === "Built" ? "xcodebuild -quiet -scheme '" + on + "'" : verb !== "Ran" ? undefined : /\.test\.tsx?$/.test(on) ? "npx vitest run " + on : /^\w+Tests$/.test(on) ? "swift test --filter " + on : undefined)
+/** What a command printed `ms` after it began. */
+function printsOf(on: string, out = "", ms = Infinity): string {
+  const [, passed, all] = /^(\d+) of (\d+)$/.exec(out) ?? []
+  const lines = all ? Array.from({ length: Number(all) }, (_, i) => (i < Number(passed) ? " ✓ " : " ✗ ") + on + " > case " + (i + 1)) : ["Compiling 214 files", "Linking " + on]
+  const shown = lines.slice(0, Math.floor(ms / 400))
+  return [...shown, ...(shown.length === lines.length ? ["", all ? passed + " passed" + (passed === all ? "" : ", " + (Number(all) - Number(passed)) + " failed") : "Build succeeded"] : [])].join("\n")
 }
 const tongues = "Spanish,French,German,Portuguese,Italian,Dutch,Polish,Turkish,Swedish,Danish,Norwegian,Finnish,Czech,Slovak,Hungarian,Romanian,Bulgarian,Greek,Ukrainian,Croatian,Serbian,Slovenian,Lithuanian,Latvian,Estonian,Japanese,Korean,Simplified Chinese,Traditional Chinese,Hindi,Punjabi,Bengali,Tamil,Urdu,Arabic,Hebrew,Thai,Vietnamese,Indonesian,Filipino".split(",")
 const words = (n: number): Step[] => [["Reading 214 lines of text", "Read", "strings.json", "214 lines"], ["Translating the welcome screens", "Wrote", "welcome", "38 lines"], ["Translating settings", "Wrote", "settings", "91 lines"], ["Translating the messages", "Wrote", "messages", "85 lines"], ["Checking that every line fits", "Ran", "fit test", n % 3 ? "214 of 214" : "209 of 214"], ...(n % 3 ? [] : [["Shortening 5 lines", "Edited", "5 lines"] as Step]), ["Reading it all once more", "Read", "all 214 lines"]]
@@ -83,7 +92,7 @@ export class LiveGoals implements WorkSource {
     const e = (m: number, entry: object) => ({ id: "l" + ++this.n, at: ago(m), ...entry }) as Entry
     const say = (m: number, text: string, agent = "remy") => e(m, { kind: "say", agent, text })
     const you = (m: number, text: string) => e(m, { kind: "you", text })
-    const did = (m: number, [, label, text, output]: Step) => e(m, { kind: "steps", agent: "", label, items: [{ text: label + " " + text, output }] })
+    const did = (m: number, [, label, text, output]: Step) => e(m, { kind: "steps", agent: "", label, items: [this.did(["", label, text, output])] })
     this.log.set("lead", [you(26, "Remy says Offline whenever my Wi-Fi blips. Get reconnecting solid before Friday."), say(25.5, "I split it into 12 tasks. Four can start now, and the rest follow as those finish."), say(10.9, "Patch cut the first retry to half a second. That frees up the Wi-Fi fix, the timing and the iPhone.")])
     this.log.set("words", [you(12, "Translate the app into 40 languages. Keep every line short enough to fit."), say(11.8, "One agent for each language. Each one also checks that its lines fit.")])
     this.log.set("site1", [you(4, "The pricing page is slow on my phone. Make it load faster.")])
@@ -121,12 +130,18 @@ export class LiveGoals implements WorkSource {
     return t.added ? this.base.workspace("reconnect") : {}
   }
   invite = (another?: boolean) => this.base.invite(another)
+  commands = async (thread: string) => (this.log.has(thread) ? this.log.get(thread)!.flatMap((e) => (e.kind === "steps" ? e.items.filter((step) => step.command) : [])) : this.base.commands(thread))
+  output = async (id: StepId) => {
+    const one = this.ran.get(id.step)
+    return one ? printsOf(one.on, one.out, one.step.going === undefined ? undefined : clock() - one.step.going) : this.base.output(id)
+  }
+  printed = async (run: string) => (run === "live" ? { printed: await Promise.all([...this.ran.keys()].reverse().map(async (step) => ({ step, text: await this.output({ run, step }) }))) } : this.base.printed(run))
 
   run = async (command: Command): Promise<Answer> => {
     if (command.type === "stop") {
       const ids = new Set(command.thread ? [command.thread, ...this.threads.filter((t) => t.parent === command.thread || (command.thread === "lead" && this.plan.pieces.some((p) => p.thread === t.id))).map((t) => t.id)] : this.threads.map((t) => t.id))
       this.change((t) => (ids.has(t.id) && live(t.state) ? { state: "stopped", step: "You stopped it", at: clock(), run: undefined } : undefined))
-      ids.forEach((id) => { this.jobs.delete(id); this.piece(id, { state: "stopped" }) })
+      ids.forEach((id) => { this.jobs.delete(id); this.went(id, (step) => ({ ...step, going: undefined, failed: true })); this.piece(id, { state: "stopped" }) })
       this.requests = this.requests.filter((r) => !ids.has(r.thread!))
       this.tell()
       return command.thread ? { unconfirmed: [] } : this.base.run(command)
@@ -178,6 +193,27 @@ export class LiveGoals implements WorkSource {
   }
 
   private archived: Thread[] = []
+  /** The commands that ran or run, by the name of their step. */
+  private ran = new Map<string, { step: Did; on: string; out?: string }>()
+  /** A step as the log shows it, `since` when it goes on. */
+  private did([, verb, on, out]: Step, since?: number): Did {
+    const command = commandOf(verb, on)
+    if (!command) return { text: verb + " " + on, output: out }
+    const [, passed, all] = /^(\d+) of (\d+)$/.exec(out ?? "") ?? [], name = "s" + ++this.n
+    const step: Did = { text: (since ? "Running " : "Ran ") + command, output: command, id: { run: "live", step: name }, command: true, more: true, ...(since ? { going: since } : { ms: 4_000 + (this.n * 733) % 9_000, exit: passed === all ? 0 : 1 }) }
+    this.ran.set(name, { step, on, out })
+    return step
+  }
+  /** Changes the step that goes on in a log. Says whether there was one. */
+  private went(thread: string, to: (step: Did) => Did) {
+    const log = this.log.get(thread) ?? [], at = log.findIndex((e) => e.kind === "steps" && e.items[0].going !== undefined), e = log[at]
+    if (e?.kind !== "steps") return false
+    const step = to(e.items[0]), one = this.ran.get(step.id!.step)!
+    this.ran.set(step.id!.step, { ...one, step })
+    this.log.set(thread, log.map((was) => (was === e ? { ...e, items: [step] } : was)))
+    return true
+  }
+  private goes(id: string, step?: Step) { if (step && commandOf(step[1], step[2])) this.add(id, { kind: "steps", agent: "", label: step[1], items: [this.did(step, clock())] }) }
   private tell() { this.shown = undefined; this.listeners.forEach((l) => l()) }
   private add(thread: string, entry: object) { this.log.set(thread, [...(this.log.get(thread) ?? []), { id: "l" + ++this.n, at: clock(), ...entry } as Entry]) }
   private change(to: (t: Thread) => Partial<Thread> | undefined) { this.threads = this.threads.map((t) => { const patch = to(t); return patch ? { ...t, ...patch } : t }) }
@@ -188,7 +224,8 @@ export class LiveGoals implements WorkSource {
   }
   /** Puts an agent on its steps, some of them behind it already. */
   private begin(id: string, job: Omit<Job, "at" | "next">, wait: number, skip = 0) {
-    for (const [, label, text, output] of job.steps.slice(0, skip)) this.log.set(id, [...(this.log.get(id) ?? []), { id: "l" + ++this.n, at: clock() - MIN, kind: "steps", agent: "", label, items: [{ text: label + " " + text, output }] }])
+    for (const step of job.steps.slice(0, skip)) this.log.set(id, [...(this.log.get(id) ?? []), { id: "l" + ++this.n, at: clock() - MIN, kind: "steps", agent: "", label: step[1], items: [this.did(step)] }])
+    this.goes(id, job.steps[skip])
     this.jobs.set(id, { ...job, at: skip, next: clock() + (wait + job.every) * PACE })
     this.change((t) => (t.id === id ? { step: job.steps[skip][0] } : undefined))
   }
@@ -198,9 +235,9 @@ export class LiveGoals implements WorkSource {
     for (const [id, job] of [...this.jobs]) {
       if (now < job.next) continue
       moved = true
-      const [, label, text, output] = job.steps[job.at]
-      this.add(id, { kind: "steps", agent: "", label, items: [{ text: label + " " + text, output }] })
-      job.at++
+      const step = job.steps[job.at], output = step[3], done = this.did(step)
+      if (!this.went(id, ({ going, ...was }) => ({ ...was, text: done.text, exit: done.exit, ms: now - going! }))) this.add(id, { kind: "steps", agent: "", label: step[1], items: [done] })
+      this.goes(id, job.steps[++job.at])
       job.next = now + job.every * PACE * (0.7 + ((job.at * 37) % 10) / 14)
       const last = job.at >= job.steps.length
       this.change((t) => {

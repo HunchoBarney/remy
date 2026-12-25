@@ -80,6 +80,9 @@ export type EventKind = "state" | "waiting" | "text" | "step" | "request" | "ans
  * One entry of a run's append-only log. `seq` counts from 1 with no gaps. Events are summaries: diffs, file
  * contents and command output stay on the runner until `run.read` asks for them, and nothing here is a credential.
  *
+ * A `step` with `started` still goes on, and what it prints can be read. The one that ends it, or the `check`, names it in
+ * `of` and has its exit `code`. One with `cut` ended because the runner did.
+ *
  * A `request` with `questions` (`QuestionPart[]`) asks those instead of for a yes. One for a yes can have `details`, each with
  * a `label` and a `value`, and `yes`, the word on its button. A `text` with `from: "me"` is what he typed on the device
  * itself. A `waiting` says in `reason` what a queued run waits for on its device, and without one that it waits no more. A
@@ -95,7 +98,12 @@ export interface Commands {
   "run.say": { params: { runId: string; text: string }; result: { accepted: boolean } };
   /** `answers` has what he chose or wrote for each part of a question, in the order asked. `allow: false` declines one. */
   "run.answer": { params: { runId: string; requestId: string } & ({ allow: boolean } | { answers: string[][] }); result: { accepted: boolean } };
-  "run.read": { params: { runId: string; what: "diff" | "log"; name?: string; offset?: number }; result: { text: string; truncated: boolean } };
+  /**
+   * A `step` is the number of the event it began with: what a command printed, so far if it still runs, or what an edit
+   * changed. `printed` is what all of a run's commands printed, newest first, a line of JSON for each with its `step` and
+   * its `text` or the `error` that says why it isn't here, with `gone` when it never will be again. `next` is the `offset` to go on from.
+   */
+  "run.read": { params: { runId: string; what: "diff" | "log" | "step" | "printed"; name?: string; step?: number; offset?: number }; result: { text: string; truncated: boolean; next?: number } };
   /**
    * A run that only merges the pull request at `url`, which is of the work in `workspace`: it looks it up, asks for a yes to
    * exactly that commit, and merges nothing else. Only a computer that says `merges` in its hello gets one.
@@ -104,7 +112,7 @@ export interface Commands {
   /** Pushes a finished run's branch again, for one whose push failed. */
   "run.push": { params: { runId: string }; result: { pushed: boolean; reason?: string } };
   /**
-   * Deletes the clone, logs and journal. Refused while events are unread or work is unpushed, unless `discard`. With
+   * Deletes the clone, what was printed and the journal. Refused while events are unread or work is unpushed, unless `discard`. With
    * `place`, every run that shares the clone goes too, once none is at work and nothing in it is only there.
    */
   "run.close": { params: { runId: string; discard?: boolean; place?: boolean }; result: { closed: boolean; reason?: string } };
@@ -154,6 +162,9 @@ export class RunnerError extends Error {
     this.code = code;
   }
 }
+
+/** Why what was kept can't be shown. `gone`: it won't come back, so there is no use in asking again. */
+export const whyNot = (error: unknown): { error: string; gone?: true } => ({ error: error instanceof Error ? error.message : String(error), ...(error instanceof RunnerError && error.code === "unknown" && { gone: true as const }) });
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;

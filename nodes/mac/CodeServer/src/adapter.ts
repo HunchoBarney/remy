@@ -14,6 +14,7 @@ import type { Options } from "./args.ts";
 import type { Pull } from "./core/journal.ts";
 import type { Host } from "./core/host.ts";
 import { CoreRuns, taskName } from "./core/runs.ts";
+import { readStep } from "./core/reading.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";
@@ -495,6 +496,8 @@ export class Adapter {
       },
       changes: (threadId) => harness.changes(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),
+      step: (threadId, id) => this.call((client) => readStep(client, threadId, id, (text) => this.diagnostics.hide(text)), "Remy couldn't read that on this computer."),
+      hide: (text) => this.diagnostics.hide(text),
       usage: async (threadId) => (harness.state.children(threadId).length > 0 ? undefined : usedBy(await this.countedTurns(threadId))),
       propose: async (threadId, input, signal) => {
         const found = await harness.propose(threadId, input, signal);
@@ -915,6 +918,7 @@ export class Adapter {
         this.core?.heard(threadId, event, event === "turn.approval" ? { ...params, command: turn.asks(String(params.approvalId)) ?? params.command } : params);
       },
       whole: (id, text) => this.core?.spoke(threadId, id, text),
+      acted: (item) => this.core?.did(threadId, item, cwd),
       nextApprovalId: () => `approval-${++this.approvalCounter}`,
       readOnly: mode === "readOnly",
       harness: this.harness?.task(threadId) !== undefined,

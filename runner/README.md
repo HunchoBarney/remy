@@ -12,6 +12,7 @@ It has no runtime dependencies and needs Node 24. An `Engine` (`src/engine.ts`) 
 | Run | One `RunSpec`, with the shared states `queued`, `running`, `needs_you`, `done`, `failed`, `stopped` and an append-only event log |
 | Request | A `request` event, answered once with `run.answer` |
 | Result | `commit`, `push`, `pull` and `check` events. Diffs and output stay on the runner until `run.read` |
+| Step | A `step` event with `started`, and one that names it in `of` when it ends, with its exit `code` and `ms` |
 
 ### Speaking to the Brain's core
 
@@ -30,7 +31,7 @@ With `RunnerOptions.core` set, the runner speaks `runner.v1`, the protocol in do
 
 For a computer of his own, `hello` also has `folders`, the projects he chose there. A start then is a `FolderSpec`: it names one of those folders, may bring his uncommitted changes and lets the device choose the branch. One for another folder or repository is refused. A run that began on the device goes out as `begin`, until `seen` or a `run.stop` answers it. This runner has no folders and does none of that yet.
 
-A project's `setup` and `checks` come with each run. When he deletes a thread, `close` clears its clone, unless something in it was never pushed.
+A project's `setup` and `checks` come with each run. When he deletes a thread, `close` deletes what its commands printed and clears its clone, but keeps a clone with something in it that was never pushed.
 
 A run with a `workspace` goes on in that clone, as that user, and that Codex conversation, including edits nobody committed.
 
@@ -56,6 +57,17 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 - **Lost connection.** The run carries on. Its events are on disk before they are sent.
 - **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same clone with the engine's saved session and what he added meanwhile. If the engine was done, only what is left of the checks and the push happens. After three attempts the run fails and says why.
 - **Stop.** Stops the run and its children on this runner. `stopped` is true only when their processes are gone.
+
+## What commands print
+
+He can open every command, also while it runs. The Brain asks for the output when he does and stores none of it.
+
+- **Where.** `runs/<run>/printed/<number>.txt` in the runner's own folder, outside every clone, so an agent's Git can't pick it up. Only the runner's user can read it. While a command runs, its output is in memory only.
+- **How much.** The first and last 32,000 characters of each command, with a line between them that says how many are missing, and the newest 8 MB of each thread. Older output is deleted first, and he is told so when he opens it. Setup and checks count too.
+- **Secrets.** The sign-in, the gateway key and the run's own token are replaced with `[hidden]` before anything is written or sent. The runner can't know a secret that only the project has.
+- **How long.** Until he deletes the thread, even when its clone stays because of unpushed work. A runner that was offline then deletes it when it connects again.
+- **Codex's own copy.** Codex keeps each conversation in its home, with what the commands printed, whole and without `[hidden]`. The runner has Codex delete that conversation with the thread, and tries again at the next deletion or start if it couldn't. Codex's database may hold the freed bytes until it uses the space again. Runs can't read that folder.
+- **Edits** keep nothing of their own. Opening one shows what the task has changed in those files by now.
 
 ## Codex
 

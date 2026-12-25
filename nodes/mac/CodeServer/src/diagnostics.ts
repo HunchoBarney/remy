@@ -1,3 +1,5 @@
+import { Mask } from "../../../../runner/src/output.ts";
+
 const LINE_BYTES = 2048;
 const BUDGET_BYTES = 256 * 1024;
 
@@ -18,6 +20,12 @@ export class Diagnostics {
 
   redact(secret: string) {
     if (secret.length >= 8) this.secrets.add(secret);
+  }
+
+  /** Text without the known secrets, for what a command printed. */
+  hide(text: string): string {
+    const mask = new Mask(this.secrets);
+    return mask.add(text) + mask.end();
   }
 
   log(message: string) {

@@ -145,10 +145,25 @@ export class Core {
   }
 
   /** Answers `core.fetch` once the runner has. */
-  async fetch({ id, result, offset = 0 }: Extract<CoreInbound, { type: "core.fetch" }>): Promise<CoreOutbound> {
-    if (typeof result !== "string" || !Number.isSafeInteger(offset) || !this.store.get("result", result)) return { type: "error", id, code: "not_found", error: "That result is gone." };
-    const { error, ...part } = await this.runners.fetch(result, offset);
-    return error === undefined ? { type: "core", id, revision: this.store.revision, ...part } : { type: "error", id, code: "refused", error };
+  async fetch(message: Extract<CoreInbound, { type: "core.fetch" }>): Promise<CoreOutbound> {
+    const { store } = this;
+    const { id, offset = 0 } = message;
+    const gone: CoreOutbound = { type: "error", id, code: "not_found", error: "result" in message ? "That result is gone." : "That step is gone." };
+    if (!Number.isSafeInteger(offset)) return gone;
+    let run: Run | undefined, key: string;
+    if ("result" in message) {
+      const result = typeof message.result === "string" ? store.get("result", message.result) : undefined;
+      if (!result) return gone;
+      run = store.get("run", result.run ?? "");
+      key = result.id.slice((result.run?.length ?? 0) + 1);
+    } else {
+      const { step = "printed" } = message;
+      run = typeof message.run === "string" ? store.get("run", message.run) : undefined;
+      if (!run || !/^(?:e\d{1,15}|printed)$/.test(step)) return gone;
+      key = step;
+    }
+    const { error, gone: lost, ...part } = await this.runners.fetch(run, key, offset);
+    return error === undefined ? { type: "core", id, revision: this.store.revision, ...part } : { type: "error", id, code: lost ? "not_found" : "refused", error };
   }
 
   private answer(message: Exclude<CoreInbound, { type: "core.fetch" }>, from: string): CoreAnswer {
