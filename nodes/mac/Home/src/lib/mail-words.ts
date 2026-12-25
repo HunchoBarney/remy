@@ -66,7 +66,7 @@ export function evidence(row: MailRow, now: number): { text: string; soon: boole
 }
 
 export const FOLDERS = [["INBOX", "Inbox"], ["STARRED", "Starred"], ["SENT", "Sent"], ["DRAFT", "Drafts"], ["", "All mail"], ["SPAM", "Spam"], ["TRASH", "Trash"]] as const
-export const SORTED = { reply: "Needs reply", matters: "Important", people: "People", plans: "Plans", bills: "Bills", updates: "Updates", promotions: "Promotions" } as const
+export const SORTED = { reply: "Needs you", matters: "Important", people: "People", plans: "Plans", bills: "Bills", updates: "Updates", promotions: "Promotions" } as const
 
 /** Mailboxes are told apart by a colour that follows them from the sidebar to every row. Blue is left out: it means unread. */
 const colors = ["#B284FF", "#F4B242", "#60DAAE", "#F784AA", "#4CCCE0"]
