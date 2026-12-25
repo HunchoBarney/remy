@@ -9,11 +9,11 @@ import type { DetailedCalendarEvent } from "@/components/calendar-types"
 
 const saysWhen = ({ start, end, all_day }: CalEvent) => all_day ? daysLabel(start, end, clock()) : whenRange(start, end)
 
-/** Saves what he changes on the grid, and once a new time is saved offers the old one back. */
+/** Saves what he changes on the grid. ⌘Z takes a new time back from the start, and a message offers that too once it is saved. */
 export function useEventChanges(byId: Map<string, CalEvent>) {
   const client = useClient()
   return (event: DetailedCalendarEvent) => {
     const row = byId.get(event.id)
-    if (row) client.edits.save(editEvent(event, row), (now, over) => takenBack(`“${now.title}” is now ${saysWhen(now)}`, over))
+    if (row) client.edits.save(editEvent(event, row), (saved, over) => takenBack(saved.then((now) => `“${now.title}” is now ${saysWhen(now)}`), over))
   }
 }
