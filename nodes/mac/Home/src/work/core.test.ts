@@ -603,6 +603,24 @@ it("says why a run waits, and goes on with one that was cut off once, however of
   expect(h.read().threads[0].cut).toBeUndefined()
 })
 
+it("goes on again with work that was cut off when he stopped that before it began", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the cart")
+  const run = h.runOf(id), runs = () => h.core.store.all("run", { thread: id })
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.core.change((work) => work.moveRun(run.id, "stopped", { reason: "Remy closed while this was running.", cut: true }))
+  const cut = () => h.read().threads[0].cut
+  const press = () => h.store.run({ type: "thread.say", thread: id, text: "Go on.", key: "go-on:" + cut() })
+  await vi.waitFor(() => expect(cut()).toBeTruthy())
+  await press()
+  await vi.waitFor(() => expect(cut()).toBeUndefined())
+  h.elsewhere({ op: "run.stop", run: runs()[0].id })
+  await vi.waitFor(() => expect(cut()).toBeTruthy())
+  await press()
+  expect(runs().map((r) => r.state)).toEqual(["queued", "stopped", "stopped"])
+})
+
 it("names the task a row of the record is about, as it is called now, and nothing for one that is gone", async () => {
   const h = await open()
   await h.connect([CORE, "did.get"])

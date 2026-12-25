@@ -32,9 +32,10 @@
 /* Home keeps the full band. Areas that are read closely get a shorter, quieter one in their own colours. */
 [data-shell="next"]:not([data-area="home"]) .home-dither-band { height: 220px; opacity: 0.7; mask-image: linear-gradient(#000 50px, transparent 214px); -webkit-mask-image: linear-gradient(#000 50px, transparent 214px); }
 
-/* Notices sit in the middle of the window, or beside what they would cover there (notice-place.ts). */
+/* Notices sit in the middle of the window, or beside or above what they would cover there (notice-place.ts). */
 @media (min-width: 601px) {
   :root:has([data-shell="next"]) [data-sonner-toaster][data-x-position="center"] { left: var(--notice-middle, 50%); }
+  :root:has([data-shell="next"]) [data-sonner-toaster][data-y-position="bottom"] { bottom: var(--notice-edge, var(--offset-bottom)); }
 }
 /* With no room beside it, a dialog keeps to what is left above them. */
 :root[style*="--notice-room"]:has([data-shell="next"]) :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) { margin-top: calc(var(--notice-room) / -2); max-height: calc(100dvh - var(--notice-room) - 32px); overflow-y: auto; }

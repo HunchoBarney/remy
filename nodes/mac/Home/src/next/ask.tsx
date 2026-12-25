@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
-import { ArrowUp, CircleDot, Cloud, Folder, Gauge, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
+import { ArrowUp, CircleDot, Clock, Cloud, Folder, Gauge, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { useGrow } from "@/hooks/use-grow"
@@ -17,13 +17,13 @@ import { TalkButton } from "./talk"
 
 type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.create" }>
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
-type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** The words of a press on its way. */ going?: Kept }
+type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true; /** Words he had wait and took back to change, so they wait again unless he says now. */ waits?: true; /** The words of a press on its way. */ going?: Kept }
 /** Not a project: the choice that makes one. */
 const NEW = "new"
 const EMPTY: Kept = { text: "" }
 const written = ({ text, files }: Kept) => Boolean(text || files?.length)
 /** Both of them in one box, `a` first. */
-const both = (a: Kept, b: Kept) => ({ text: [a.text, b.text].filter(Boolean).join("\n"), ...((a.files || b.files) && { files: [...a.files ?? [], ...b.files ?? []] }) })
+const both = (a: Kept, b: Kept) => ({ text: [a.text, b.text].filter(Boolean).join("\n"), ...((a.files || b.files) && { files: [...a.files ?? [], ...b.files ?? []] }), ...((a.waits || b.waits) && { waits: true as const }) })
 const said = (kept: Kept) => Boolean(written(kept) || kept.agent || kept.project !== undefined || kept.issue || kept.runner || kept.effort || kept.looks)
 /** What the box opens with next time: words still on their way are back in it, ahead of any he has typed since, and none are sent until he presses. */
 function reopened({ pressed: _, going, ...now }: Kept): Kept | undefined {
@@ -46,7 +46,7 @@ export function carry(client: RemyClient, from: string, to: string) {
   const all = drafts(client), here = all.get(from), there = all.get(to)
   if (!written(here) || here.sent || there.sent) return
   all.set(to, { ...there, ...both(there, here), sent: undefined, pressed: undefined })
-  all.set(from, { ...here, text: "", files: undefined, pressed: undefined })
+  all.set(from, { ...here, text: "", files: undefined, waits: undefined, pressed: undefined })
 }
 
 /** The words kept for the box at `place`, for one with a send of its own. */
@@ -54,18 +54,26 @@ export function useBoxWords(place: string) {
   const kept = drafts(useClient())
   const text = useSyncExternalStore(kept.subscribe, () => kept.get(place).text, () => kept.get(place).text)
   const write = (next: string | ((now: string) => string)) => {
-    const now = kept.get(place)
-    kept.set(place, { ...now, text: typeof next === "function" ? next(now.text) : next, sent: undefined, pressed: undefined })
+    const now = kept.get(place), text = typeof next === "function" ? next(now.text) : next
+    kept.set(place, { ...now, text, waits: text ? now.waits : undefined, sent: undefined, pressed: undefined })
   }
   return [text, write] as const
 }
 const noFiles: FileInfo[] = []
-/** The files kept there, and a way to put more with them. */
+/** The files kept there. */
 export function useBoxFiles(place: string) {
   const kept = drafts(useClient())
   const get = () => kept.get(place).files ?? noFiles
-  const add = (files: FileInfo[]) => { if (files.length) kept.set(place, { ...kept.get(place), files: [...files, ...get()], sent: undefined, pressed: undefined }) }
-  return [useSyncExternalStore(kept.subscribe, get, get), add] as const
+  return useSyncExternalStore(kept.subscribe, get, get)
+}
+/** Puts a message that waited its turn in the box at `place` to change, ahead of what is there. */
+export function useBoxBack(place: string) {
+  const kept = drafts(useClient())
+  return (text: string, files: FileInfo[]) => {
+    const now = kept.get(place)
+    kept.set(place, { ...now, ...both({ text, files: files.length ? files : undefined, waits: true }, now), sent: undefined, pressed: undefined })
+    focusAsk(place)
+  }
 }
 
 /** The boxes on screen, by place. */
@@ -212,14 +220,16 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     area.current?.focus()
   }
 
-  const send = async (held?: true) => {
+  /** Whether Send has his words wait for what is going. A press that got no answer goes the way it went. */
+  const waits = Boolean(bar && running && (draft.sent?.type === "thread.say" ? draft.sent.held : draft.waits))
+  const send = async (held = waits) => {
     const words = text.trim()
     if (!ready || sending || attach.adding || no) return
     // The app is still opening: this goes once it is ready, unless he changes it first.
     if (work.loading) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID(), sends = files.length ? { files } : {}
-    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, ...sends, ...(held && { held }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
+    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, ...sends, ...(held && { held: true as const }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
     setSending(true)
     setDraft({ text: "", going: { ...draft, pressed: undefined, going: undefined, sent: command } })
     const answer = await run(command)
@@ -249,11 +259,12 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const buttons = <>
     {thread && extra?.()}
     {!silent && <TalkButton />}
-    {bar && running && ready && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title="Send once this work is done (⌥↩)" disabled={sending || attach.adding || Boolean(no) || work.offline} onClick={() => void send(true)}>When done</Button>}
+    {bar && running && ready && !draft.sent && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title={(waits ? "Send to the work that is going" : "Send once this work is done") + " (⌥↩)"} disabled={sending || attach.adding || Boolean(no) || work.offline} onClick={() => void send(!waits)}>{waits ? "Send now" : "When done"}</Button>}
     {bar && running && ready && onStop && <Button size="icon-sm" variant="ghost" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>}
     {/* It takes the place of Send as his words leave, so the second click of a double one doesn't stop what he just wrote to. */}
     {running && !ready && onStop
       ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
+      : waits && ready ? <Button variant="primary" size="sm" title="Send once this work is done (↩)" disabled={sending || attach.adding || Boolean(no) || work.offline} onClick={() => void send()} className="rounded-full text-small"><Clock /> When done</Button>
       : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!ready || sending || attach.adding || work.offline || Boolean(codes && !coder || cannot || no)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
   </>
 
@@ -261,7 +272,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     <div className="relative">
       {matches.length > 0 && <Matches all={matches} at={at} below={quiet} setAt={setAt} choose={choose} />}
       {sending && draft.going?.files && <Going files={draft.going.files} />}
-      <div {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
+      <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         {attach.list}
         {no && <p role="status" className="px-4 pt-2 text-small text-coral">{no}</p>}
         <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
@@ -277,6 +288,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               setMention(found ? { query: found[1], from: upTo.length - found[1].length - 1 } : null)
               setAt(0)
             }}
+            onBlur={() => { if (!ready && draft.waits) edit({ waits: undefined }) }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (matches.length) {
@@ -287,7 +299,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               if (e.key === "Tab" && guess && !e.shiftKey) { e.preventDefault(); return edit({ project: guess.id }) }
               if (e.key !== "Enter" || e.shiftKey) return
               e.preventDefault()
-              if (!e.repeat) void send(e.altKey && bar && running ? true : undefined)
+              if (!e.repeat) void send(e.altKey && bar && running ? !waits : waits)
             }}
             className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint", team && "min-h-[72px]")}
           />

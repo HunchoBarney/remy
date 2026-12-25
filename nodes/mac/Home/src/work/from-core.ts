@@ -104,7 +104,9 @@ function mergeOf(t: CoreThread, pull: Result | undefined, all: Run[], last: Run 
 export const asking = (requests: CoreRequest[]) => new Set(requests.flatMap((r) => (r.state === "open" && r.run && r.id.startsWith(r.run + ":start") ? [r.run] : [])))
 
 /** `whole`: `all` are all it has. `asked`: the runs that wait for his yes to start, which the core still calls queued. */
-export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean, whole: boolean, asked?: ReadonlySet<string>): Thread {
+export function thread(t: CoreThread, every: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean, whole: boolean, asked?: ReadonlySet<string>): Thread {
+  // Words he took back before they were read say nothing about the work, unless there was no other.
+  const began = every.filter((r) => r.merge || r.state !== "stopped" || r.started_at), all = began.some((r) => !r.merge) ? began : every
   // One that merges is no part of the work, but while it goes on or once it failed, that is what is to say.
   const runs = all.filter((r) => !r.merge)
   const latest = (rows: Run[]) => rows.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
@@ -126,7 +128,7 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
     detached: !!t.parent && !!whose && (!whose.parent || (from.get("run", whose.parent)?.thread ?? t.parent) !== t.parent),
-    ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: run.id }), ...(run?.lost && { lost: true }), spent: whole ? spent(runs) : undefined,
+    ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: latest(every.filter((r) => !r.merge))!.id }), ...(run?.lost && { lost: true }), spent: whole ? spent(every.filter((r) => !r.merge)) : undefined,
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
     ...(t.effort && { effort: t.effort }), ...(t.read_only && { looks: true as const }), ...(takes && { looking: takes.access === "read" }), ...(t.pinned && { pinned: true }), ...(held.length && { held: held.map((r) => ({ run: r.id, text: r.title })) }),
