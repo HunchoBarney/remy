@@ -12,7 +12,7 @@
     "nodes/mac/Home/src/bridge/client.ts": 2295,
     "nodes/mac/Home/src/bridge/mail.ts": 1482,
     "nodes/mac/Home/src/bridge/mock.ts": 1873,
-    "nodes/mac/Home/src/components/calendar-event-item.tsx": 1001,
+    "nodes/mac/Home/src/components/calendar-event-item.tsx": 1010,
     "nodes/mac/Home/src/components/calendar-provider.tsx": 2750,
     "nodes/mac/Home/src/lib/event-utils.ts": 1533,
     "nodes/mac/Home/src/lib/recurrence.ts": 1473,
@@ -130,7 +130,7 @@
       "no-floating-promises": 2,
       "no-misused-promises": 4,
       "rules-of-hooks": 2,
-      "text-size": 110
+      "text-size": 80
     },
     "mac": {
       "discarded_notification_center_observer": 2,

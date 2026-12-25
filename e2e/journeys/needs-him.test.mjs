@@ -79,7 +79,7 @@ test("an email he puts off on Home leaves Needs you and the Mail badge", async (
   await eventually(needsReply, ["Marcus Bell", "Mom"])
 })
 
-test("an email Remy answers after his yes leaves Needs you, the Mail badge and Needs you", async () => {
+test("an email Remy answers after his yes leaves Home, the Mail badge and Needs you", async () => {
   await me.go("Chat")
   await me.ask("Reply to Marcus saying Thursday works.")
   await approve(/^Send$/)
