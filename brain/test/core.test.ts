@@ -483,7 +483,8 @@ test("a store from before messages named their run learns whose each one is", ()
   const [first, second] = ["First", "Second"].map((text) => old.core.store.all("run", { thread }).find(({ id }) => old.core.store.body(id).startsWith(text))!.id);
   assert.deepEqual(before, [["First", first], ["And this", first], ["Second", second], ["Only said", undefined]]);
   for (const column of ["taker", "command"]) data.sql.exec(`ALTER TABLE core_events DROP COLUMN ${column}`);
-  data.sql.exec("UPDATE core_meta SET value = value - 1 WHERE key = 'schema'");
+  for (const table of ["core_files", "core_file_parts", "core_file_readers"]) data.sql.exec(`DROP TABLE ${table}`);
+  data.sql.exec("UPDATE core_meta SET value = value - 2 WHERE key = 'schema'");
   assert.deepEqual(whose(new CoreStore(data.sql, data.transaction)), before);
 });
 

@@ -45,6 +45,7 @@ const inbound = z.discriminatedUnion("type", [
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
     merges: on.optional(),
+    files: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
   }),
   z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional() }),
@@ -56,6 +57,7 @@ const inbound = z.discriminatedUnion("type", [
   z.object({ type: z.literal("runner.report"), run: name, seq: z.number().int().positive(), reports: z.array(z.unknown()).min(1).max(MAX_REPORTS) }),
   z.object({ type: z.literal("runner.live"), run: name, step: line.optional(), text: z.string().max(16_000).optional(), from: z.number().int().nonnegative().optional() }),
   z.object({ type: z.literal("runner.part"), fetch: name, text: z.string().optional(), next: count.optional(), error: line.optional() }),
+  z.object({ type: z.literal("runner.read"), read: name, run: name, file: name, offset: z.number().int().nonnegative() }),
 ]);
 /** What a runner may send, with each report still unread: one bad report must not hold up the rest. */
 type Sent = Exclude<RunnerInbound, { type: "runner.report" }> | { type: "runner.report"; run: string; seq: number; reports: unknown[] };
@@ -122,15 +124,26 @@ export class Runners {
         if (fetch?.runner === runner) fetch.done({ text: message.text, next: message.next, error: message.error });
         return;
       }
+      case "runner.read": return this.read(runner, message);
     }
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, merges, runs }: Extract<Sent, { type: "runner.hello" }>): void {
+  private read(runner: string, { read, run, file, offset }: Extract<Sent, { type: "runner.read" }>): void {
+    const { store, work, devices } = this.hub;
+    try {
+      devices.send(runner, { type: "runner.file", read, ...store.change(() => work.files.readFor(runner, run, file, offset)).value });
+    } catch (error) {
+      if (!(error instanceof CoreError)) throw error;
+      devices.send(runner, { type: "runner.file", read, error: error.message });
+    }
+  }
+
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, merges, files, runs }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
-      const about = { kind, name, engines, parallel, folders, merges: kind === "mac" ? merges : undefined, online: true, seen_at: store.now };
+      const about = { kind, name, engines, parallel, folders, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now };
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });

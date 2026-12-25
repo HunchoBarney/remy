@@ -1258,7 +1258,8 @@ function upgradeHistory(it: Pair, thread: string) {
   const { sql } = it.core.store;
   const before = it.core.store.events(thread, { limit: 200 });
   for (const column of ["taker", "command"]) sql.exec(`ALTER TABLE core_events DROP COLUMN ${column}`);
-  sql.exec("UPDATE core_meta SET value = value - 1 WHERE key = 'schema'");
+  for (const table of ["core_files", "core_file_parts", "core_file_readers"]) sql.exec(`DROP TABLE ${table}`);
+  sql.exec("UPDATE core_meta SET value = value - 2 WHERE key = 'schema'");
   it.restart();
   assert.deepEqual(it.core.store.events(thread, { limit: 200 }), before);
 }

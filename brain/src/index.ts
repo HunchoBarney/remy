@@ -29,6 +29,7 @@ import { Accounts } from "./accounts.ts";
 import { sum } from "./core/agents.ts";
 import { body as agentBody, type Home as AgentHome, usageOf } from "./core/body.ts";
 import { Core, CORE, CORE_ALERTS, CORE_CONTACTS, CORE_DELETE, CORE_REMINDERS, type Window as CoreWindow } from "./core/core.ts";
+import { CORE_FILES } from "./core/files.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { type Aim, drops, type Heard, said, stands, stopsLate, stopsOnce, takes, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
@@ -4087,7 +4088,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
         if (this.whoopMac(ws)) controls.push("whoop");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, CORE_CONTACTS, CORE_DELETE, "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY, ONE_DRAFT] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, CORE_CONTACTS, CORE_DELETE, CORE_FILES, "run.tell", "plan.start", "calendar.find", CORE_REMINDERS, "event.answer", "event.edit"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY, ONE_DRAFT] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -4457,7 +4458,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "runner.begin":
       case "runner.report":
       case "runner.live":
-      case "runner.part": {
+      case "runner.part":
+      case "runner.read": {
         const { runner, kind } = attached(ws);
         if (!runner || this.wiped || !this.coreOn || !this.mayApprove(ws) || !(await this.allow("runner")) || ws.readyState >= 2) break;
         this.core().runners.handle(runner, kind === "windows" ? "pc" : "mac", message);
@@ -4693,7 +4695,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       model: this.env.MODEL,
       timeZone: () => this.seat?.timeZone ?? "America/Los_Angeles",
       note: ({ run }) => (this.aloud.has(run.id) ? VOICE_NOTE : ""),
-      planning: (plan) => planGuide(this.core().store, plan),
+      planning: (plan) => planGuide(this.core(), plan),
       client,
       memory: async ({ text }) => {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);

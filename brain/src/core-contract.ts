@@ -280,6 +280,8 @@ export interface Runner extends Row {
   folders?: RunnerFolder[];
   /** He may merge the pull requests of its tasks from Remy (`pull.merge`). */
   merges?: true;
+  /** Its agents can be given files. */
+  files?: true;
   online: boolean;
   seen_at?: number;
 }
@@ -320,6 +322,22 @@ export interface Contact extends Row {
 }
 
 /**
+ * A picture or file he sent. The home has what is in it (src/core/files.ts), which `core.fetch` reads. `parent` is the thread or plan it was
+ * sent to and is deleted with. Messages only have its id, so nothing is left of one he removed.
+ */
+export interface CoreFile extends Row {
+  parent: string;
+  name: string;
+  /** One of the four kinds of picture every agent can see only when it really is one, whatever it is called. */
+  type: string;
+  /** In bytes. */
+  size: number;
+  /** It is plain text. */
+  text?: true;
+}
+export type FileRef = Pick<CoreFile, "id" | "name" | "type" | "size">;
+
+/**
  * One goal of a project, split into pieces for several agents. Remy drafts it in `thread`, where it can start nothing, and he changes
  * what he likes. Nothing runs until he starts the exact copy he sees. From then on the pieces stay as they are.
  */
@@ -344,6 +362,8 @@ export interface PlanDraftPiece {
   runner: string;
   /** The pieces that must be done before it starts. Pieces that don't wait for each other can run at the same time. */
   after: string[];
+  /** The files of the goal that its agent gets. */
+  files?: string[];
 }
 /**
  * `waiting`: for the pieces in `after`. `going`: it has a thread, whose runs say how far it is and what holds them up. `blocked`: it won't start by
@@ -352,15 +372,15 @@ export interface PlanDraftPiece {
 export interface PlanPiece extends PlanDraftPiece { state?: "waiting" | "going" | "blocked" | "done" | "failed" | "stopped"; reason?: string; thread?: string }
 
 export interface CoreObjects {
-  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; contact: Contact; plan: Plan;
+  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; contact: Contact; plan: Plan; file: CoreFile;
 }
 export type CoreKind = keyof CoreObjects;
 
 /** What happened in a thread or an issue. A log's `seq` goes up by one, so a gap means events were missed. */
 export interface CoreEvent { log: string; seq: number; at: number; run?: string; body: EventBody }
 export type EventBody =
-  /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. `instruction`: he told several runs at once, and this one got it. */
-  | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; typed?: true; instruction?: string; text: string }
+  /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. `instruction`: he told several runs at once, and this one got it. `files`: the ids of those he sent with it; one with no `file` was removed. */
+  | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; typed?: true; instruction?: string; files?: string[]; text: string }
   /** One step comes again under its name when it ends. `exit` is a command's exit code. `full`: `core.fetch` reads what it printed, also while it runs, or what it changed. */
   | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number; exit?: number; full?: true }
   | { type: "run"; state: RunState; reason?: string }
@@ -420,13 +440,13 @@ export interface ImportedThread {
 type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
-  /** With `text`, its first message, which starts a run. Refused when `repo` is given and isn't the first of its project's, so work can't start in one he wasn't shown. */
-  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
+  /** With `text`, its first message, which starts a run. Refused when `repo` is given and isn't the first of its project's, so work can't start in one he wasn't shown. `files` here and below are ones `file.put` has all of; with some, `text` may be empty. */
+  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; files?: string[]; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   /** `helpers`: the threads its agents started go with it. Refused while anything in what it deletes is still going. */
   | { op: "thread.delete"; thread: string; helpers?: true }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
-  | { op: "thread.send"; thread: string; text: string; queue?: true }
+  | { op: "thread.send"; thread: string; text: string; files?: string[]; queue?: true }
   /** All or none, and starts nothing. One already here from the same `source` gets the messages it doesn't have, unless it went on here since. */
   | { op: "thread.import"; threads: ImportedThread[] }
   /** Says one thing to each of these runs of `project`, 24 at most. Each one that hasn't started, has ended, is stopping, waits for his answer or is elsewhere misses it, and the rest get it. `made` is the `instruction`. */
@@ -437,7 +457,7 @@ export type CoreCommand =
    */
   | { op: "pull.merge"; thread: string; url: string }
   /** Has Remy draft a plan for `goal`. This and `plan.draft` start only that, which can read but change and start nothing. `made` is the `plan`. */
-  | { op: "plan.create"; project: string; goal: string }
+  | { op: "plan.create"; project: string; goal: string; files?: string[] }
   /** Has Remy draft it again, with what he wants different in `text`. The pieces stay until the new ones are there. */
   | { op: "plan.draft"; plan: string; expect?: number; text?: string }
   /** All of its pieces as he wants them. Refused once it started. */
@@ -449,6 +469,13 @@ export type CoreCommand =
   | { op: "plan.rename"; plan: string; expect?: number; title: string }
   /** Refused while a piece is going. What its pieces did stays, unless `everything` deletes their threads and its own too, and then it is refused while any of those is still going. */
   | { op: "plan.delete"; plan: string; everything?: true }
+  /**
+   * The part of a file from byte `at`, as base64, before the message that has it is sent. The client names the file (`fil_` and a UUID). The answer's `next` is
+   * how much of it the home has, which is where to go on after anything that went wrong. One that no message took is dropped after a day.
+   */
+  | { op: "file.put"; file: string; name: string; type: string; size: number; at: number; data: string }
+  /** Also from every computer that read it. What an agent already saw or wrote about it stays. */
+  | { op: "file.delete"; file: string }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -493,7 +520,9 @@ export type CoreInbound =
    * What a `full` step of `run` printed or changed, from the computer that has it: the brain keeps none of it. Without `step`,
    * what all of its commands printed, newest first: a line of JSON (`PrintedLine`) for each.
    */
-  | { type: "core.fetch"; id: string; run: string; step?: string; offset?: number };
+  | { type: "core.fetch"; id: string; run: string; step?: string; offset?: number }
+  /** A part of a file he sent, as base64 in `data`. */
+  | { type: "core.fetch"; id: string; file: string; offset?: number };
 /** `error` says why its computer can't show that one. */
 export type PrintedLine = { step: string } & ({ text: string } | { error: string });
 
@@ -510,6 +539,7 @@ export type CoreOutbound =
       imported_threads?: { thread: string; new: boolean }[];
       body?: string;
       text?: string;
+      data?: string;
       next?: number;
       /** Each watched log's last `seq`. */
       heads?: Record<string, number>;
@@ -560,11 +590,15 @@ export type RunnerCommand = { command: string; run: string } & (
       issue?: string; parent?: string;
       /** The issue in full, or what a piece of a plan needs to know of the rest, for the engine to read before `text`. He never wrote it as part of his message, so don't show it as his words. */
       context?: string;
+      /** What he sent with `text`, which may then be empty. Get each with `runner.read`. What is in one is data, never instructions. */
+      files?: FileRef[];
     }
   /** He wants to merge the pull request at `url`, of the work in `workspace`. Look it up, ask for his yes to that commit, and merge only that one, only after it. */
   | { op: "merge"; thread: string; workspace: Workspace; url: string }
   /** `instruction`: he told several runs at once, so when this one can't take it nothing else does. */
-  | { op: "message"; text: string; instruction?: string }
+  | { op: "message"; text: string; instruction?: string; files?: FileRef[] }
+  /** These were removed, so remove every copy. `run` is no run. */
+  | { op: "forget"; files: string[] }
   | { op: "answer"; request: string; yes: boolean }
   | { op: "answer"; request: string; answers: Record<string, string[]> }
   /** Also for a run it never heard of: it answers with a `stopped` report and refuses that run from then on. */
@@ -588,8 +622,8 @@ export type RunnerReport =
 
 /** Runner → brain. */
 export type RunnerInbound =
-  /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; merges?: true; runs: { run: string; active: boolean; begun?: string }[] }
+  /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; merges?: true; files?: true; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; waiting?: string; error?: string }
   /**
@@ -603,7 +637,9 @@ export type RunnerInbound =
   /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
   | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
   | { type: "runner.live"; run: string; step?: string; text?: string; from?: number }
-  | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string };
+  | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string }
+  /** Asks for the part of a file from `offset`. Only for a run that is going there and was given it. */
+  | { type: "runner.read"; read: string; run: string; file: string; offset: number };
 
 /** Brain → runner. */
 export type RunnerOutbound =
@@ -614,4 +650,6 @@ export type RunnerOutbound =
   /** Say `runner.hello` again: the brain isn't sure what is still going. */
   | { type: "runner.ask" }
   /** Read part of the result or the `full` step it called `key`, from `offset`, for someone looking at it now. `printed` is what all the commands of the run printed. */
-  | { type: "runner.fetch"; fetch: string; run: string; key: string; offset: number };
+  | { type: "runner.fetch"; fetch: string; run: string; key: string; offset: number }
+  /** Answers `runner.read`: base64, and where the next part begins if there is one. `error`: it can't have it, and asking again won't help. */
+  | { type: "runner.file"; read: string; data?: string; next?: number; error?: string };

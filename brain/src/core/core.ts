@@ -150,6 +150,14 @@ export class Core {
     const { id, offset = 0 } = message;
     const gone: CoreOutbound = { type: "error", id, code: "not_found", error: "result" in message ? "That result is gone." : "That step is gone." };
     if (!Number.isSafeInteger(offset)) return gone;
+    if ("file" in message) {
+      try {
+        return { type: "core", id, revision: store.revision, ...this.work.files.read(String(message.file), offset) };
+      } catch (error) {
+        if (!(error instanceof CoreError)) throw error;
+        return { type: "error", id, code: error.code, error: error.message };
+      }
+    }
     let run: Run | undefined, key: string;
     if ("result" in message) {
       const result = typeof message.result === "string" ? store.get("result", message.result) : undefined;
@@ -173,6 +181,12 @@ export class Core {
       case "core.watch": return { revision: store.revision, heads: Object.fromEntries(message.logs.map((log) => [log, store.head(log)])) };
       case "core.change": {
         const { command } = message;
+        // It says itself how far it got, so it can come again without a record of each part.
+        if (command.op === "file.put") {
+          const { value } = this.store.change(() => apply(this.work, command));
+          if (command.at === 0) this.agents?.tick();
+          return { revision: store.revision, ...value };
+        }
         const key = `${from}:${message.key}`;
         const before = store.answered(key);
         if (before) {
@@ -212,6 +226,7 @@ export class Core {
             ...as("request", store.all("request", { state: ["open"] })), ...as("run", runs), ...as("thread", [...threads.objects, ...kept]), ...as("issue", [...issues.objects, ...reminding]),
             ...as("instruction", store.list("instruction", { limit: RECENT_TOLD }).objects),
             ...as("plan", plans),
+            ...as("file", plans.flatMap(({ id }) => this.work.files.sentTo(id))),
           ],
           more: Boolean(threads.cursor || issues.cursor),
         };
@@ -231,7 +246,8 @@ export class Core {
         const found = as(query.kind, [object]);
         if (query.kind === "thread") {
           found.push(...as("run", store.list("run", { thread: query.id }).objects), ...as("request", store.all("request", { state: ["open"], thread: query.id })),
-            ...as("result", store.list("result", { thread: query.id }).objects));
+            ...as("result", store.list("result", { thread: query.id }).objects),
+            ...as("file", [query.id, (object as CoreObjects["thread"]).plan ?? []].flat().flatMap((parent) => this.work.files.sentTo(parent))));
         } else if (query.kind === "issue") {
           const { blocked_by, links } = object as CoreObjects["issue"];
           found.push(...as("thread", links.flatMap((link) => (link.kind === "thread" ? store.get("thread", link.id) ?? [] : []))));

@@ -1,9 +1,10 @@
 import type {
-  Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreFile, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
 import { placesOf } from "./places.ts";
+import { Files } from "./files.ts";
 import { Plans } from "./plans.ts";
 
 export const REMY_AGENT = "remy";
@@ -114,7 +115,9 @@ type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "comman
 export class Work {
   readonly plans: Plans;
 
-  constructor(readonly store: CoreStore) { this.plans = new Plans(this); }
+  readonly files: Files;
+
+  constructor(readonly store: CoreStore) { this.plans = new Plans(this); this.files = new Files(this); }
 
   /** Remy and the Brain itself, which every home has. */
   seed(): void {
@@ -212,14 +215,15 @@ export class Work {
       else this.dropInstruction(told.id);
     }
     this.plans.forget(name);
+    this.files.dropAll(name);
     store.dropLog(name);
     store.remove("thread", name);
   }
 
-  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string, typed = false, instruction?: string): number {
+  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string, typed = false, instruction?: string, files: readonly CoreFile[] = []): number {
     const { store } = this;
-    const { seq } = store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), ...(typed ? { typed } : {}), ...(instruction ? { instruction } : {}), text }, run?.id);
-    store.set("thread", store.need("thread", name), { preview: firstLine(text, 160), last_at: store.now });
+    const { seq } = store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), ...(typed ? { typed } : {}), ...(instruction ? { instruction } : {}), ...(files.length ? { files: files.map(({ id }) => id) } : {}), text }, run?.id);
+    store.set("thread", store.need("thread", name), { preview: firstLine(text || (files.length === 1 ? files[0].name : `${files.length} files`), 160), last_at: store.now });
     return seq;
   }
 
@@ -387,12 +391,13 @@ export class Work {
     const repos = asked ? [asked, ...project!.repos.filter((one) => one !== asked)] : project?.repos;
     // What he asked for himself follows what he allows by now. What an agent asked for never gets more than that agent had.
     const access = this.mayWrite(thread, agent) && (run.access === "write" || !run.parent) ? "write" : "read";
+    const files = this.files.of(run);
     const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
     this.order(store.set("run", run, { sent: true, reason: undefined, access }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
-      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(context ? { context } : {}), parent: run.parent,
+      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
     });
   }
 
@@ -440,13 +445,14 @@ export class Work {
   }
 
   /** What he adds to a run that is going, as the message `said` in its thread, and the command that takes it there. One nothing has started takes it with the rest of its text. */
-  steer(run: Run, text: string, said: number): string | undefined {
+  steer(run: Run, text: string, said: number, sent: readonly CoreFile[] = []): string | undefined {
+    const files = sent.length ? { files: this.files.refs(sent.map(({ id }) => id)) } : {};
     if (run.issue) this.expectCoder(run.issue, run.agent);
     let command: string | undefined;
     if (run.state === "queued" && !run.sent) this.add(run, text);
     // A phone call takes no messages, so Remy goes on with it when the call ends.
-    else if (!run.sent && run.runner) this.store.order(run.runner, { command: (command = crypto.randomUUID()), run: run.id, op: "message", text });
-    else command = this.order(run, { op: "message", text });
+    else if (!run.sent && run.runner) this.store.order(run.runner, { command: (command = crypto.randomUUID()), run: run.id, op: "message", text, ...files });
+    else command = this.order(run, { op: "message", text, ...files });
     this.store.takes(run.thread, said, run.id, command);
     return command;
   }
@@ -562,7 +568,7 @@ export class Work {
       store.dropOrders(name);
       for (const command of asked) if (run.runner === BRAIN_RUNNER) this.missed(moved, command.instruction, ""); else store.order(run.runner!, command);
       if (next) this.queueAgain(run, next, yes);
-      else if (late.length && (state !== "stopped" || cut)) this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
+      else if (late.length && (state !== "stopped" || cut)) this.startRun(run.thread, { agent: run.agent, text: late.flatMap(({ text }) => text || []).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);
