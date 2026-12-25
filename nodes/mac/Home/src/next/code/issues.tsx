@@ -195,7 +195,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
         <form className="mx-4 mb-2 flex h-10 shrink-0 items-center gap-2.5 rounded-card border bg-card px-3 focus-within:ring-2 focus-within:ring-ring/40" onSubmit={(e) => { e.preventDefault(); void create() }}>
           <IssueGlyph state="todo" />
           <input ref={box} autoFocus aria-label={todos ? "New to-do" : "New issue"} placeholder={todos ? "New to-do" : "New issue in " + (project ?? work.projects[0])?.name} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setTitle(""); setAdding(false) } }} onBlur={(e) => { if (!title.trim()) afterPress(e.currentTarget, () => setAdding(false)) }} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
-          <Button size="xs" disabled={!title.trim()} className="rounded-full px-3">Add</Button>
+          <Button variant="primary" size="xs" disabled={!title.trim()} className="rounded-full px-3">Add</Button>
         </form>
       )}
       <div className="flex min-h-0 flex-1">

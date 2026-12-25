@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react"
+import { type ComponentType, useSyncExternalStore } from "react"
 
 export { MAIL_CAPABILITY, MAIL_PAGE_SIZE, ONE_DRAFT, OVER_ERROR, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "../../../../../brain/src/mail-contract"
 export type {
@@ -15,9 +15,10 @@ export type MailFileIn =
   | { type: "mail.attach.sent"; id: string; sent: number }
   | { type: "mail.attached"; id: string; key: string }
 
-/** A conversation handed to another part of Remy, such as a new issue or a bot. */
-export interface MailWork { account: string; thread: string; title: string }
-export interface MailHandOff { onIssue?: (mail: MailWork) => void; onGive?: (mail: MailWork) => void }
+/** A conversation handed to another part of Remy, such as a new issue or a bot. `from` is who wrote the last of it, and when. */
+export interface MailWork { account: string; thread: string; title: string; from: string }
+/** `Hand` is where else in Remy a conversation can go, as items of its menu. What one does waits for `onPick`, or the closing menu takes the first letters he types. */
+export interface MailHandOff { Hand?: ComponentType<{ mail: MailWork; onPick: (run: () => void) => void }> }
 export interface ComposeRequest { to?: string | string[]; subject?: string; text?: string; account?: string }
 export type MailIntent = { kind: "show" } | { kind: "open"; account: string; thread: string } | ({ kind: "compose" } & ComposeRequest)
 

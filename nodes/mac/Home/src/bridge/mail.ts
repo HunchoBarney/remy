@@ -5,10 +5,12 @@ import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
 import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
-import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf } from "@/lib/mail-rows"
-import { clock } from "@/lib/clock"
+import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits, subscribeMailFallback } from "@/lib/mail-fallback"
-import { important, unansweredAt, verdicts } from "@/lib/mail-needs"
+import { verdicts } from "@/lib/mail-needs"
+import { base64 } from "@/lib/base64"
+import { kinds, needsOf, onTop, type Part, partsOf } from "@/lib/mail-order"
+import { doing, said } from "@/lib/mail-words"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
 import type { FeedItem, Inbound, MailRow as HomeRow } from "./types"
@@ -34,6 +36,8 @@ export interface MailList {
   account?: string
   sorted?: Sorted
   rows: MailRow[]
+  /** How many of the first rows are there because they need him, out of `all` that do so far; `more` when older mail may add to them. Only the inbox puts them first. */
+  needs?: { shown: number; all: number; more?: true }
   /** Nothing has arrived yet. */
   loading: boolean
   /** Mailboxes still being read while the others show. */
@@ -45,6 +49,12 @@ export interface MailList {
   loadingMore: boolean
 }
 
+/** What isn't a list in his Gmail: what Remy offers to do, who owes him an answer, and mail from an app Mail doesn't read. */
+export type Aside = "remy" | "owed" | "outlook"
+
+/** `auto`: it opened by itself, and he hasn't touched it yet. */
+export type Opened = Place & { auto?: true }
+
 export interface OpenThread { thread?: MailThread; loading: boolean; error?: string }
 
 export interface MailState {
@@ -55,8 +65,10 @@ export interface MailState {
   /** The mailbox he picked; none means all of them. */
   mailbox?: string
   list: MailList
+  /** Shown in the list's place. */
+  aside?: Aside
   search: string
-  open?: Place
+  open?: Opened
   cursor?: string
   selected: ReadonlySet<string>
   outbox: MailOut[]
@@ -93,28 +105,7 @@ const idle: OpenThread = { loading: false }
 const none: MailList = { view: INBOX, rows: [], loading: false, waiting: [], errors: [], more: false, loadingMore: false }
 const initial: MailState = { on: false, online: false, accounts: null, list: none, search: "", selected: new Set(), outbox: [], composers: {}, revision: 0 }
 
-const kinds: Record<Sorted, (row: MailRow) => boolean> = {
-  reply: unansweredAt,
-  matters: important,
-  people: (row) => row.sort?.kind === "person",
-  plans: (row) => ["travel", "event", "appointment", "invite"].includes(row.sort?.kind ?? ""),
-  bills: (row) => ["bill", "renewal"].includes(row.sort?.kind ?? ""),
-  updates: (row) => ["delivery", "account", "notification"].includes(row.sort?.kind ?? ""),
-  promotions: (row) => ["promotion", "newsletter", "outreach"].includes(row.sort?.kind ?? ""),
-}
-
-const said = (change: MailChange, name?: string) => typeof change === "object" ? (change.on ? "Labelled " : "Removed ") + (name ?? "label")
-  : ({ archive: "Archived", inbox: "Moved to Inbox", trash: "Moved to Trash", untrash: "Moved to Inbox", spam: "Marked as spam", not_spam: "Moved to Inbox", read: "Marked read", unread: "Marked unread", star: "Starred", unstar: "Star removed" })[change]
-const doing = (change: MailChange) => typeof change === "object" ? "change the label"
-  : ({ archive: "archive", inbox: "move to Inbox", trash: "move to Trash", untrash: "take it out of Trash", spam: "mark as spam", not_spam: "take it out of Spam", read: "mark read", unread: "mark unread", star: "star", unstar: "remove the star" })[change]
 const quietly = new Set<MailChange>(["read", "unread", "star", "unstar"])
-
-const base64 = (file: File) => new Promise<string>((resolve, reject) => {
-  const reader = new FileReader()
-  reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "")
-  reader.onerror = () => reject(reader.error)
-  reader.readAsDataURL(file)
-})
 
 /**
  * All of Mail while Home is open, in memory only: nothing here is written to the saved Home or to storage but the messages
@@ -149,7 +140,7 @@ export class MailDesk {
   private sends = new Set<string>()
   private local = new Map<string, MailOut>()
   /** The last count, the same list until a count in it changes. */
-  private sorted?: { revision: number; parts: { id: Sorted; count: number }[] }
+  private sorted?: { revision: number; parts: Part[] }
   /** Where he had scrolled each list to, by its key. */
   readonly scroll = new Map<string, number>()
   /** Senders whose pictures he asked for, until Home closes. */
@@ -543,10 +534,16 @@ export class MailDesk {
     const same = key === this.current && sorted === this.state.list.sorted
     clearTimeout(this.searching)
     if (!view.query) this.before = undefined
+    this.shut = undefined
     this.current = key
     this.state = { ...this.state, list: { ...none, view, account, sorted } }
     if (this.state.on && this.state.online) this.ensure(view, account)
-    this.show(same ? {} : { selected: new Set(), search: view.query ?? "", cursor: undefined, open: undefined })
+    this.show({ aside: undefined, ...(!same && { selected: new Set(), search: view.query ?? "", cursor: undefined, open: undefined }) })
+  }
+
+  /** One of the lists that aren't Gmail's own. */
+  beside(aside: Aside) {
+    this.set({ aside, open: undefined, cursor: undefined, selected: new Set() })
   }
 
   /** All mailboxes, or one: the folder he's in stays, a label of one mailbox doesn't. */
@@ -702,7 +699,7 @@ export class MailDesk {
     return [...this.known.values()].filter((row) => (!account || row.account === account) && !inLabel(row, "TRASH") && !inLabel(row, "SPAM") && match(row))
   }
 
-  private rowsOf(list: Cached, sorted?: Sorted) {
+  private rowsOf(list: Cached, sorted?: Sorted): MailRow[] {
     const cut = this.cut(list)
     const rows = new Map<string, MailRow>()
     for (const box of list.boxes.values()) for (const row of box.rows) {
@@ -716,7 +713,22 @@ export class MailDesk {
       else if (enters(list.view, change, before) && (!list.account || list.account === before.account) && before.at >= cut) rows.set(key, this.project(this.known.get(key) ?? before))
     }
     const all = [...rows.values()].map((row) => this.asHomeSees(row))
-    return (sorted ? all.filter((row) => sorted === "reply" ? this.isReply(row) && !this.wrote(row) : kinds[sorted](row)) : all).sort(newestFirst)
+    const needs = sorted === "reply" && new Set(this.needs(all))
+    return (sorted ? all.filter((row) => needs ? needs.has(row) : kinds[sorted](row)) : all).sort(newestFirst)
+  }
+
+  /** What needs him in the inbox. The one count of it, wherever it's shown. */
+  needs(rows: MailRow[] = this.inbox()): MailRow[] {
+    return needsOf(rows.filter((row) => !this.wrote(row)), this.fallback())
+  }
+
+  /** Whether the inbox goes on past what has been read of it, so a count of it is a least. */
+  private older() { return [...this.lists.get(listKey(INBOX, this.state.mailbox))?.boxes.values() ?? []].some((box) => box.next !== undefined) }
+  private first: string[] = []
+  private needsFirst(rows: MailRow[]): Pick<MailList, "rows" | "needs"> {
+    const { first, needs, ...list } = onTop(rows, this.needs(rows), this.first, this.state.open && mailKey(this.state.open))
+    this.first = first
+    return { ...list, needs: needs && { ...needs, ...(this.older() && { more: true }) } }
   }
 
   private asHomeSees(row: MailRow): MailRow {
@@ -776,15 +788,12 @@ export class MailDesk {
     return !rows.length || rows.some((row) => row.reply_expected === undefined)
   }
 
-  private isReply(row: MailRow) { return unansweredAt(row, clock(), this.fallback()) }
-
   /** How much of the inbox each part of Remy's sorting holds. */
   sorting() {
     const { revision } = this.state
     if (this.sorted?.revision !== revision) {
-      const rows = this.inbox(), waiting = this.waiting()
-      const parts = (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? waiting.filter((row) => this.isReply(row)) : rows.filter(kinds[id])).length })).filter((entry) => entry.count)
-      const was = this.sorted?.parts
+      const rows = this.inbox(), was = this.sorted?.parts
+      const parts = partsOf(rows, this.needs(rows), this.older())
       this.sorted = { revision, parts: was && JSON.stringify(was) === JSON.stringify(parts) ? was : parts }
     }
     return this.sorted.parts
@@ -814,7 +823,7 @@ export class MailDesk {
     const { view, account, sorted } = this.state.list
     const boxes = list ? [...list.boxes] : []
     const next: MailList = list ? {
-      view, account, sorted, rows: this.rowsOf(list, sorted),
+      view, account, sorted, ...(view.label === "INBOX" && !view.query && !sorted ? this.needsFirst(this.rowsOf(list)) : { rows: this.rowsOf(list, sorted) }),
       loading: !boxes.length && list.loading !== undefined,
       waiting: list.loading && boxes.length ? (list.loading.accounts ?? this.expected()).filter((key) => !list.boxes.has(key)) : [],
       errors: boxes.flatMap(([key, box]) => box.error ? [{ account: key, error: box.error }] : []),
@@ -850,7 +859,7 @@ export class MailDesk {
     const scope = this.state.mailbox
     const key = listKey(next, scope)
     this.current = key
-    this.state = { ...this.state, list: { ...none, view: next, account: scope }, search: query, selected: new Set(), ...(view.query !== text && { cursor: undefined, open: undefined }) }
+    this.state = { ...this.state, list: { ...none, view: next, account: scope }, search: query, aside: undefined, selected: new Set(), ...(view.query !== text && { cursor: undefined, open: undefined }) }
     const run = () => {
       if (this.current !== key) return
       this.lists.delete(key)
@@ -984,9 +993,29 @@ export class MailDesk {
   // Where he is
 
   /** Opens a conversation, from a list or from anywhere that knows its mailbox and id. */
-  go(place?: Place, draft?: true) {
-    this.set({ open: place && { account: place.account, id: place.id, ...(draft && { draft }) }, ...(place && { cursor: mailKey(place) }) })
+  go(place?: Place, draft?: true, auto?: true) {
+    if (!place) this.shut = this.listId
+    this.set({ open: place && { account: place.account, id: place.id, ...(draft && { draft }), ...(auto && { auto }) }, ...(place && { cursor: mailKey(place) }) })
     if (place) void this.thread(place.account, place.id)
+  }
+
+  /** The list he closed a conversation in, so none opens there by itself again until he comes back to it. */
+  private shut?: string
+
+  /** Whether the first email of the inbox opens by itself beside the list: `row` once the list has settled on one. A draft, junk or something he searched for never does. */
+  opens(): { row?: MailRow } | undefined {
+    const { on, open, aside, list, selected, search } = this.state
+    if (!on || open || aside || search || selected.size || list.view.query || list.view.label !== "INBOX" || this.shut === this.listId) return
+    if (list.loading || list.waiting.length) return {}
+    return list.rows[0] && { row: list.rows[0] }
+  }
+
+  /** He turned to the conversation that had opened by itself, so now he is reading it. */
+  touch() {
+    const { open } = this.state
+    if (!open?.auto) return
+    const { auto: _, ...place } = open
+    this.set({ open: place })
   }
 
   point(cursor?: string) { this.set({ cursor }) }
@@ -1054,19 +1083,19 @@ export class MailDesk {
     return [...groups.values()]
   }
 
-  /** Where he lands when the conversation he's on leaves the list: the next one down, or the one above at the end. */
+  /** Where he lands when the conversation he's on leaves the list: the next one down, or the one above at the end. Beside a list that isn't Gmail's own there is no next one. */
   private follower(rows: MailRow[], changes: MailChange[]): Partial<MailState> {
-    const { list, open, cursor, selected } = this.state
+    const { list, open, cursor, selected, aside } = this.state
     if (!changes.some((change) => leaves(list.view, change))) return {}
     const going = new Set(rows.map(mailKey))
     const at = list.rows.findIndex((row) => mailKey(row) === (open ? mailKey(open) : cursor))
-    const next = at < 0 || !going.has(mailKey(list.rows[at])) ? undefined
+    const next = aside || at < 0 || !going.has(mailKey(list.rows[at])) ? undefined
       : list.rows.slice(at + 1).find((row) => !going.has(mailKey(row))) ?? list.rows.slice(0, at).filter((row) => !going.has(mailKey(row))).at(-1)
     const moved = open && going.has(mailKey(open))
     if (moved && next) void this.thread(next.account, next.id)
     return {
       selected: new Set([...selected].filter((key) => !going.has(key))),
-      ...(moved && { open: next && { account: next.account, id: next.id } }),
+      ...(moved && { open: next && { account: next.account, id: next.id, ...(open.auto && { auto: true as const }) } }),
       ...(cursor && going.has(cursor) && { cursor: next && mailKey(next) }),
     }
   }
@@ -1076,7 +1105,7 @@ export class MailDesk {
     const earlier = this.ops.filter((op) => [...op.rows.keys()].some((key) => keys.has(key))).map((op) => op.done)
     let finish = () => {}
     const op: Op = { rows: new Map(group.map((row) => [mailKey(row), row])), changes, done: new Promise<void>((resolve) => { finish = resolve }) }
-    const shift = { seq: Infinity, op, at: this.counts(group, changes) }
+    const shift = { seq: Infinity, op, at: unreadShifts(group, changes) }
     this.ops.push(op)
     this.shifts.push(shift)
     const session = this.session
@@ -1086,7 +1115,7 @@ export class MailDesk {
       failures.push(...lost.map((key) => ({ key, error })))
       if (made) this.settle(lost, changes.slice(0, made))
       const back = new Set(lost)
-      shift.at = this.counts(group.filter((row) => !failures.some((failure) => failure.key === mailKey(row))), changes)
+      shift.at = unreadShifts(group.filter((row) => !failures.some((failure) => failure.key === mailKey(row))), changes)
       for (const key of back) op.rows.delete(key)
     }
     await Promise.all(earlier)
@@ -1117,17 +1146,6 @@ export class MailDesk {
     }
     finish()
     return failures
-  }
-
-  private counts(rows: MailRow[], changes: MailChange[]): [string, string, number][] {
-    return rows.flatMap((row) => {
-      const after = changes.reduce(changeRow, row)
-      const labels = new Set([...row.labels, ...after.labels].filter((label) => label !== "UNREAD"))
-      return [...labels].flatMap((label): [string, string, number][] => {
-        const by = Number(after.unread && after.labels.includes(label)) - Number(row.unread && row.labels.includes(label))
-        return by ? [[row.account, label, by]] : []
-      })
-    })
   }
 
   /** Gmail made these changes: they become what every list and conversation here says. */
@@ -1363,9 +1381,8 @@ export class MailDesk {
     if (!out) return
     const compose = this.wordsOf(out)
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
-    const { thread, shown, account } = compose
-    const { open } = this.state
-    const away = thread && shown && out.state === "failed" && !(open && mailKey(open) === mailKey({ account, id: thread }))
+    const { thread, shown, account } = compose, { open } = this.state
+    const away = thread && shown && out.state === "failed" && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
     if (!away) return this.sendStuck(key, compose)
     // Someone may have written since. He sees that first, and this message waits there for his next press.
     void this.thread(account, thread).then((read) => {
@@ -1655,7 +1672,7 @@ export class MailDesk {
   private withShown(compose: MailCompose, before = compose.shown): MailCompose {
     if (!compose.thread) return compose
     const { open } = this.state
-    const shown = (open && mailKey(open) === mailKey({ account: compose.account, id: compose.thread }) ? this.threadOf(open).thread?.seen : undefined) ?? before
+    const shown = (open && !open.auto && mailKey(open) === mailKey({ account: compose.account, id: compose.thread }) ? this.threadOf(open).thread?.seen : undefined) ?? before
     return shown ? { ...compose, shown } : compose
   }
 

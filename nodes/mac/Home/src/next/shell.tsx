@@ -11,6 +11,7 @@ import { FeedbackDialog } from "@/components/feedback"
 import { HomeDither } from "@/components/home-dither"
 import { loadAfterHome } from "@/components/later"
 import { PlanEvents } from "@/components/plan-sheet"
+import { NewRows } from "@/components/row"
 import { StaleNote } from "@/components/stale"
 import { Button } from "@/components/ui/button"
 import { InPlace } from "@/components/in-place"
@@ -20,7 +21,7 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { toPage } from "@/lib/cursor"
 import { useDither } from "@/lib/dither"
 import { askNew } from "@/lib/ask-new"
-import { MAIL_EVENT, openCompose } from "@/lib/mail"
+import { MAIL_EVENT, openCompose, type MailHandOff } from "@/lib/mail"
 import { viewRoom } from "@/lib/room"
 import { spring } from "@/lib/motion"
 import { cn } from "@/lib/utils"
@@ -29,7 +30,7 @@ import type { RemyClient } from "@/bridge/client"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
-import type { About, Work } from "@/work/model"
+import type { Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { Alerts } from "./alerts"
 import { Bots, BotsSide, newBot } from "./bots"
@@ -40,9 +41,10 @@ import { GoalSide } from "./code/goal/side"
 import { IssueCard } from "./code/issue-card"
 import { Origin } from "./code/origin"
 import { carry, focusAsk } from "./ask"
-import { Dock, latestChat, onScreen } from "./dock"
+import { Dock, latestChat, onScreen, type OpenMail, useAsked } from "./dock"
 import { codeClient } from "@/bridge/code"
 import { newContact } from "./contact-edit"
+import { useGiving } from "./hand"
 import { useKeptFrame } from "./frame"
 import { HomeArea, HomeSide, placeFor, useDueToDos } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
@@ -63,7 +65,7 @@ const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m
 const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
 
 /** What the mail area brings: its sidebar, its view, what it has open, and how many wait for him. Until it is on, the area is today's Inbox. */
-export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean }>; useOn: () => boolean; useOpen: () => Omit<About, "kind"> | undefined; useWaiting: () => number }
+export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean } & MailHandOff>; useOn: () => boolean; useOpen: () => OpenMail | undefined; useWaiting: () => number }
 
 /** Home, Needs you and every conversation show a call's own card, so the line under the bar is for the rest. */
 const showsCalls = ({ area, page, id }: Place) => page === "chat" || (area === "code" && Boolean(id) && page !== "issues") || (area === "home" && (!page || page === "needs" || page === "earlier"))
@@ -169,9 +171,10 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const reduce = Boolean(useReducedMotionConfig())
   const dither = useDither()
   const mail = slot?.useOn() ? slot : undefined
-  const openMail = slot?.useOpen()
+  const openMail = useAsked(slot?.useOpen(), dock)
   const waiting = slot?.useWaiting() ?? 0
   const about = onScreen(place, work, openMail)
+  const { Hand, to } = useGiving(route, about, dock, setDock)
   // On a page with its own box the panel stays away, and is back when he leaves.
   const panel = dock && !ownBox(work, place)
   /** Goes to the page's own box, and from Today to his latest chat with what he had typed there. False where there is none. */
@@ -190,7 +193,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const beside = useRef<HTMLElement>(null)
   useStoppedHere(codeClient)
   useNativeViews(native, route, place, Boolean(mail))
-  const { link, confirms } = useRemyState()
+  const { link } = useRemyState()
   const [feedback, setFeedback] = useState(false)
   useEffect(() => {
     const find = (event: Event) => {
@@ -292,7 +295,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         case "home": return <HomeArea route={route} preview={dayPreview} inbox={mail && inbox} container={root} />
         case "code": return <Code route={route} container={root} native={native} />
         case "bots": return <Bots route={route} container={root} />
-        case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={folders} /> : inbox
+        case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={folders} Hand={Hand} /> : inbox
         case "calendar": return <CalendarArea route={route} container={root} />
         case "contacts": return <People route={route} container={root} />
         case "notes": return <NotesArea route={route} />
@@ -301,10 +304,9 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       }
     }
     return onceEach((area) => <Timely of={() => view(area)} />)
-  }, [route, mail, dayPreview, root, native, folders])
+  }, [route, mail, dayPreview, root, native, folders, Hand])
   return (
-    <FaceOnce value>
-    <NewKeys value>
+    <FaceOnce value><NewRows value={root}><NewKeys value>
     <Alerts route={route} />
     <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
       {dither && <HomeDither palette={areaInfo(place.area).palette} />}
@@ -319,7 +321,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <ConnectionProgress />
       {!showsCalls(place) && <LiveCalls view={place.page ?? place.area} />}
       <div className="flex min-h-0 flex-1">
-        <Rail route={route} unread={{ mail: waiting, home: confirms.length + work.requests.filter((r) => !r.closed && !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => !r.closed && work.threads.find((t) => t.id === r.thread)?.project).length }} />
+        <Rail route={route} unread={{ mail: waiting }} />
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}
         <div className={cn("shrink-0", narrow ? "absolute top-[52px] bottom-0 left-[72px] z-20" : "relative")} style={{ width: sideOpen && !narrow ? SIDE : 0 }}>
           <div className="pointer-events-none absolute inset-y-0 left-0 [clip-path:inset(0_-40px_0_0)]" style={{ width: SIDE }}>
@@ -339,15 +341,14 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           ))}
           </motion.div>
         </main>
-        {panel && <Dock ref={beside} route={route} about={about} close={() => setDock(false)} />}
+        {panel && <Dock ref={beside} route={route} about={about} to={to} close={() => setDock(false)} />}
       </div>
       <DetailHost container={root} go={go} uber prep />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
       <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} />
     </div>
-    </NewKeys>
-    </FaceOnce>
+    </NewKeys></NewRows></FaceOnce>
   )
 }
 export { areas }

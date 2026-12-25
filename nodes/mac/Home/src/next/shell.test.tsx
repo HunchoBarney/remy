@@ -50,6 +50,13 @@ async function leaves(card: () => Element | null, pass: (ms: number) => Promise<
   await pass(600)
   expect(card()).toBeNull()
 }
+const mike = 'article[aria-label="Send to Mike Alvarez"]'
+/** Everything about a request is in the card its row opens. */
+async function openCard(el: HTMLElement, pass: (ms: number) => Promise<void>) {
+  await act(async () => el.querySelector<HTMLElement>(`main ${mike} [data-press-row]`)!.click())
+  await pass(600)
+  return () => document.querySelector("[role=dialog] " + mike)
+}
 async function type(box: HTMLTextAreaElement, text: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text)
@@ -388,7 +395,10 @@ it("asks once when he presses again while the search box is on its way out", asy
 
 it("shows who an email goes to and what it answers, and sends the words on the card once", async () => {
   const { el, source, pass, button } = await open()
-  const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')
+  const row = () => el.querySelector("main " + mike)
+  expect(row()!.textContent).toContain("Kitchen quote, final numbers? · to mike@alvarezkitchens.example")
+  expect(row()!.textContent).toMatch(/Thanks Mike\. \$4,180 works .* January 5\?/)
+  const card = await openCard(el, pass)
   const box = () => card()!.querySelector<HTMLTextAreaElement>("textarea")!
   expect(card()!.textContent).toContain("Mike Alvarez mike@alvarezkitchens.example")
   const left: string[] = []
@@ -407,15 +417,17 @@ it("shows who an email goes to and what it answers, and sends the words on the c
   expect(run).not.toHaveBeenCalled()
   await act(async () => send.click())
   await act(async () => send.click())
-  await leaves(card, pass)
+  await leaves(row, pass)
+  expect(card()).toBeNull()
   expect(run.mock.calls).toEqual([[{ type: "request.answer", request: "r-mike", yes: true, text: "Yes, January 5.\n" }]])
 })
 
 it("keeps the words he changed when the email was answered elsewhere, with no way to send them there", async () => {
   const { el, source, pass, button } = await open()
-  const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')
+  const row = () => el.querySelector("main " + mike)
+  const card = await openCard(el, pass)
   await type(card()!.querySelector("textarea")!, "Yes, January 5.")
-  const count = () => Number(/^(\d+) to answer$/.exec(button(/ to answer$/).getAttribute("aria-label")!)![1])
+  const count = () => Number(el.querySelector('nav[aria-label=Areas] button[aria-label="Home"]')!.textContent!.match(/\d+/)![0])
   const before = count()
   void source.run({ type: "request.answer", request: "r-mike", yes: false })
   await pass(300)
@@ -423,8 +435,10 @@ it("keeps the words he changed when the email was answered elsewhere, with no wa
   expect(card()!.querySelector("textarea")).toBeNull()
   expect(count()).toBe(before - 1)
   expect(() => button("Send", card()!)).toThrow()
+  expect(row()!.textContent).toContain("Yes, January 5.")
   await act(async () => button("Dismiss", card()!).click())
-  await leaves(card, pass)
+  await leaves(row, pass)
+  expect(card()).toBeNull()
 })
 
 it("answers a request from Home and stops everything with one key", async () => {
@@ -488,7 +502,7 @@ it("keeps the bar and areas for the next opening with nothing that counts, names
     expect(saved()).toMatchObject({ key: "home-a", app: app.src })
     const frame = document.createElement("div")
     frame.innerHTML = saved().html
-    expect(el.querySelector("header")!.textContent).toMatch(/working|to answer/)
+    expect(el.querySelector("header")!.textContent).toMatch(/working/)
     expect([...frame.querySelectorAll("nav button")].map((b) => b.getAttribute("aria-label"))).toEqual([...el.querySelectorAll("nav[aria-label=Areas] button")].map((b) => b.getAttribute("aria-label")))
     expect(frame.querySelector("header")!.textContent).toBe(" Search ⌘K Ask Remy")
     expect(frame.querySelector("nav")!.textContent).not.toMatch(/\d/)

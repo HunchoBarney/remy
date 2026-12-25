@@ -15,7 +15,7 @@ export function Part({ title, children, max = Infinity }: { title: string; child
   const more = all ? 0 : Math.max(children.length - max, 0)
   return (
     <section aria-label={title} className="mt-5">
-      <h3 className="mb-1 text-meta font-medium text-muted-foreground">{title}</h3>
+      <h3 className="mb-1 text-small font-medium text-muted-foreground">{title}</h3>
       <div ref={lines} className="-mx-2">
         {more ? children.slice(0, max) : children}
         {more > 0 && <Button size="xs" variant="ghost" className="ml-[30px] text-muted-foreground" onClick={(e) => { flushSync(() => setAll(true)); if (!e.detail) (lines.current?.children[max] as HTMLElement | undefined)?.focus() }}><span className="tabular">{more}</span> more</Button>}

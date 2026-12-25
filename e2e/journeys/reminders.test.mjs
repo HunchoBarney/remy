@@ -14,7 +14,7 @@ const change = (command) => rig.mac.ask({ type: "core.change", key: randomUUID()
 const issue = async (title) => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "issue" } })).changes.map(({ object }) => object).find((one) => one.title === title)
 const online = () => until("the Mac never came online", () => rig.mac.features?.includes("core.reminders.v1"))
 const told = (title) => rig.mac.notices.filter(({ text }) => text === title).length
-const due = (title) => me.page.getByRole("list", { name: "Reminders" }).getByText(title, { exact: true })
+const due = (title) => me.page.getByRole("main").getByRole("button", { name: title + ", reminder" })
 /** He is told of `title` in two seconds, set on another device. */
 const soon = async (title) => { const { id } = await issue(title); await change({ op: "issue.remind", issue: id, at: Date.now() + 2_000 }); return id }
 

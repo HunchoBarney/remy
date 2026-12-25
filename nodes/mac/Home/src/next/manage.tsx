@@ -54,7 +54,7 @@ function Rename({ noun, name, max, close, save }: { noun: string; name: string; 
           {elsewhere && <p id={changed} role="status" className="text-small text-muted-foreground wrap-anywhere">Changed on another device: <span className="text-foreground">{name}</span></p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" className="rounded-full px-3.5" disabled={saving} onClick={close}>Cancel</Button>
-            <Button type="submit" className="rounded-full px-3.5" disabled={saving || !words}>{elsewhere ? "Replace it" : "Save"}</Button>
+            <Button variant="primary" type="submit" className="rounded-full px-3.5" disabled={saving || !words}>{elsewhere ? "Replace it" : "Save"}</Button>
           </div>
         </form>
       </DialogContent>

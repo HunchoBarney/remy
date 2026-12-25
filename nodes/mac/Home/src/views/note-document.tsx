@@ -39,7 +39,7 @@ function Revisions({ book, note, restore }: { book: Notebook; note: Note; restor
         <h3 className="mb-2 text-lg font-semibold wrap-anywhere">{noteTitle(version)}</h3>
         <p className="whitespace-pre-wrap wrap-anywhere">{noteText(version.body)}</p>
       </div>
-      <DialogFooter><Button onClick={() => restore(version)}>Restore version {version.version}</Button></DialogFooter>
+      <DialogFooter><Button variant="primary" onClick={() => restore(version)}>Restore version {version.version}</Button></DialogFooter>
     </>}
   </>
 }
@@ -205,7 +205,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
             {errors.remember && <p role="alert">{errors.remember}</p>}
             <DialogFooter>
               <Button variant="ghost" disabled={writing.remember} onClick={() => { keepFact(undefined); setDialog(null) }}>Cancel</Button>
-              <Button disabled={!available || !normalized || normalized.length > 500 || writing.remember} onClick={remember}>Save fact</Button>
+              <Button variant="primary" disabled={!available || !normalized || normalized.length > 500 || writing.remember} onClick={remember}>Save fact</Button>
             </DialogFooter>
           </>}
           {dialog === "trash" && <>

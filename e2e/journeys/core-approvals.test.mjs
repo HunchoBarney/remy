@@ -27,7 +27,7 @@ test("two emails asked for at once wait on a card each, and a yes to one sends o
 
   await page.getByRole("button", { name: /^Needs you/ }).first().click()
   await card("dana").waitFor()
-  await card("priya").getByRole("button", { name: "Send" }).click()
+  await card("priya").getByRole("button", { name: "Send", exact: true }).click()
   await card("priya").waitFor({ state: "detached" })
   await card("dana").getByText("I can't make Friday.").waitFor()
   for (let tries = 0; !rig.services.outbox.length && tries < 100; tries++) await page.waitForTimeout(50)

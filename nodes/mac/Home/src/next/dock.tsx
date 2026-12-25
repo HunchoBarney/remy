@@ -32,6 +32,18 @@ export function onScreen(place: Place, work: Work, mail?: Omit<About, "kind">): 
   return undefined
 }
 
+/** `auto`: it opened by itself. */
+export type OpenMail = Omit<About, "kind"> & { auto?: boolean }
+
+/** The email Remy is asked about. One that opens by itself while the panel is there doesn't take his words or his chat away, until he turns to it. */
+export function useAsked(mail: OpenMail | undefined, panel: boolean): Omit<About, "kind"> | undefined {
+  const [asked, setAsked] = useState(mail?.id)
+  if (!panel && asked !== mail?.id) setAsked(mail?.id)
+  if (!mail || (panel && mail.auto && asked !== mail.id)) return
+  const { auto: _, ...about } = mail
+  return about
+}
+
 /** His latest chat with Remy, the one "Ask Remy" goes on with. A bot's chats stay under Bots, and a helper's are its own. */
 export const latestChat = (work: Work) => work.threads.reduce<Thread | undefined>((last, t) => (t.agent === "remy" && !t.project && !t.parent && (!last || t.at > last.at) ? t : last), undefined)
 
@@ -50,16 +62,16 @@ function Talk({ thread, route }: { thread: string; route: Route }) {
   )
 }
 
-/** Remy, beside whatever he is looking at, able to act on it. */
-export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; route: Route; about?: About; close: () => void }) {
+/** Remy, beside whatever he is looking at, able to act on it. `to` is a bot he picked for it instead, who starts nothing until he has written. */
+export function Dock({ ref, route, about, to, close }: { ref?: Ref<HTMLElement>; route: Route; about?: About; to?: string; close: () => void }) {
   const work = useWork()
   const run = useRun()
   const client = useClient()
   const stop = useStopThread()
   const place = usePlace(route)
-  const key = about ? about.kind + ":" + about.id : "area"
+  const key = (about ? about.kind + ":" + about.id : "area") + (to ? "@" + to : "")
   // Beside something open it is the chat about that, so "this" keeps its meaning; anywhere else, his latest.
-  const latest = about ? work.threads.find((t) => t.about?.kind === about.kind && t.about.id === about.id)?.id : latestChat(work)?.id
+  const latest = about ? work.threads.find((t) => t.about?.kind === about.kind && t.about.id === about.id && (!to || t.agent === to))?.id : latestChat(work)?.id
   // The chat it opened on stays, so another one getting a message doesn't swap it under him. Null is a new one, and words he hasn't sent in one bring it back.
   const [held, setHeld] = useState<Record<string, string | null | undefined>>({})
   const chat = held[key] !== undefined ? held[key] : typed(client, "dock:" + key) ? null : latest
@@ -69,14 +81,16 @@ export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; rou
   const shown = work.threads.find((t) => t.id === thread)
   // One of his latest that is handed to a bot is no longer his to go on with here.
   if (!about && shown && shown.agent !== "remy") take(undefined)
+  const agent = to ?? "remy"
+  const name = agentOf(work, shown?.agent ?? agent)?.name ?? "Remy"
   const Icon = about ? icons[about.kind] : areaInfo(place.area).icon
   useBeside(thread, about, take)
   const box = thread ? "thread:" + thread : "dock:" + key
   const [asking] = useBoxWords(box)
   return (
-    <aside ref={ref} aria-label="Remy" className="mr-3 mb-[calc(var(--notice-room,0px)+12px)] flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
+    <aside ref={ref} aria-label={name} className="mr-3 mb-[calc(var(--notice-room,0px)+12px)] flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
       <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">
-        <span className="flex-1 text-body font-semibold">Remy</span>
+        <span className="min-w-0 flex-1 truncate text-body font-semibold">{name}</span>
         {shown && <Button size="icon-xs" variant="ghost" aria-label="Open the conversation" title="Open the conversation" onClick={() => route.go(threadPlace(shown))}><ArrowUpRight /></Button>}
         {thread && <Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat" onClick={() => take(null)}><SquarePen /></Button>}
         <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={close}><X /></Button>
@@ -86,10 +100,10 @@ export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; rou
       </p>
       {thread ? <Talk key={thread} thread={thread} route={route} /> : (
         <div className="flex min-h-0 flex-1 flex-col items-start justify-end gap-1 overflow-y-auto px-3 pb-2">
-          {!asking.trim() && offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
+          {!to && !asking.trim() && offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
         </div>
       )}
-      <div className="shrink-0 p-2.5 pt-1"><Ask key={box} place={box} thread={thread} agent="remy" running={shown?.state === "running" || shown?.state === "queued"} onStop={() => { if (thread) void stop(thread) }} about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
+      <div className="shrink-0 p-2.5 pt-1"><Ask key={box} place={box} thread={thread} agent={agent} silent={Boolean(to && !thread)} running={shown?.state === "running" || shown?.state === "queued"} onStop={() => { if (thread) void stop(thread) }} about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={to && !thread ? "What should " + name + " do with this?" : about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
     </aside>
   )
 }

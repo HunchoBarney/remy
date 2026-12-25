@@ -6,7 +6,7 @@ import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
 import { InlineError } from "@/components/inline-error"
 import { HeldAsks, HeldWorking, useHeld } from "@/components/held"
-import { inboxItems } from "@/lib/inbox"
+import { Row } from "@/components/row"
 import { useMailFallback } from "@/lib/mail-fallback"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
@@ -21,11 +21,11 @@ import { isTask } from "@/work/from-core"
 import { hasTime } from "@/lib/format"
 import { Ask } from "./ask"
 import { Issues, matching } from "./code/issues"
-import { agentOf, Dot, Face, Since, statusOf, useMinute } from "./bits"
-import { useNeeds } from "./calls"
+import { agentOf, Dot, Face, Since, statusOf, useClockAt, useMinute } from "./bits"
+import { useNeeds, useNeedsCount } from "./calls"
 import { DidView, Done } from "./did"
-import { Reminders, useClockAt } from "./reminders"
-import { useRequestCards } from "./request"
+import { Reminders } from "./reminders"
+import { useRequestRows } from "./request-row"
 import { addDevice, issuePlace, newChat, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
@@ -35,11 +35,9 @@ const PhoneCards = later(() => import("@/components/phone-cards").then((m) => m.
 export function HomeSide({ route }: { route: Route }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
-  const state = useRemyState()
+  const { turns } = useRemyState()
   useMailFallback()
-  const { confirms, turns } = state
-  const { requests, waiting } = useNeeds()
-  const decided = requests.length + waiting
+  const needs = useNeedsCount()
   const [query, setQuery] = useState("")
   const [finding, setFinding] = useState(false)
   const q = query.trim().toLowerCase()
@@ -55,7 +53,7 @@ export function HomeSide({ route }: { route: Route }) {
     <Side label="Home">
       <NewButton label="New chat" className="mb-2" onClick={() => route.go(newChat)} />
       <SideItem icon={Sun} label="Today" current={!place.page} onClick={() => route.go({ area: "home" })} />
-      <SideItem icon={BellDot} label="Needs you" count={decided + inboxItems(state, true).needs} strong={decided + confirms.length > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
+      <SideItem icon={BellDot} label="Needs you" count={needs} strong={needs > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
       <SideItem icon={ListTodo} label="To-dos" count={matching(work.issues, "mine", undefined, true).length} current={place.page === "todos"} onClick={() => route.go({ area: "home", page: "todos" })} />
       <SideItem icon={History} label="What Remy did" count={today} current={place.page === "did"} onClick={() => route.go({ area: "home", page: "did" })} />
       <SideGroup title="Chats" action={<Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button>}>
@@ -89,7 +87,8 @@ function NewChat({ route }: { route: Route }) {
 function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
   const { requests, calls, waiting } = useNeeds()
-  const cards = useRequestCards(requests, route)
+  const cards = useRequestRows(requests, route)
+  const due = useDueReminders(route)
   const [phone, setPhone] = useState(calls)
   if (calls && !phone) setPhone(true)
   const { paused } = useRemyState()
@@ -104,7 +103,7 @@ function NeedsPage({ route }: { route: Route }) {
   }, [reading, late])
   return (
     <div className="h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={phone || cards || reading ? <>{phone && <PhoneCards onGone={() => setPhone(false)} />}{(cards || reading) && <div className="px-3">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="mb-2 h-[62px] rounded-row" />)}{cards}</div>}</> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.filter((r) => !r.closed).length + waiting + due.length} decisions={phone || cards || reading || due.length ? <><Reminders due={due} />{phone && <PhoneCards onGone={() => setPhone(false)} />}{reading && <div className="shared-row p-3.5">{late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-9 rounded-row" />}</div>}{cards}</> : undefined} />
     </div>
   )
 }
@@ -130,27 +129,33 @@ export function useDueToDos(route: Route): OwnToDo[] {
   }))
 }
 
+/** What he asked to be reminded of by now. */
+function useDueReminders(route: Route) {
+  const own = useDueToDos(route)
+  const now = useClockAt(own.map((t) => t.remind_at))
+  return own.filter((t) => !t.done && t.remind_at !== undefined && t.remind_at <= now)
+}
+
 function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const work = useWork()
   const own = useDueToDos(route)
   const now = useClockAt(own.map((t) => t.remind_at))
-  const rings = (t: OwnToDo) => !t.done && t.remind_at !== undefined && t.remind_at <= now
-  const { requests, waiting } = useNeeds()
-  const cards = useRequestCards(requests, route)
+  const due = own.filter((t) => !t.done && t.remind_at !== undefined && t.remind_at <= now)
+  const { requests, calls, waiting } = useNeeds()
+  const cards = useRequestRows(requests, route)
   const running = work.threads.filter((t) => (t.lost && t.state === "running") || atWork(work, t))
-  const todos = own.filter((t) => !rings(t))
+  const todos = own.filter((t) => !due.includes(t))
   const { paused } = useRemyState()
   const held = useHeld({ loading: work.loading, offline: work.offline, paused }, { asks: requests.map((r) => r.id), working: running.length, todos: todos.flatMap((t): [string, number][] => t.done || t.due === undefined ? [] : [[t.id, t.due]]) })
   return (
-    <Home dayRight held={held} todos={todos} reminders={<Reminders due={own.filter(rings)} />} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
-      decided={requests.length + waiting}
-      decisions={held && (held.state !== "reading" || held.room?.asks.length) ? <HeldAsks held={held} /> : cards}
+    <Home dayRight held={held} todos={todos} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+      decided={requests.filter((r) => !r.closed).length + waiting + due.length} clear={!due.length && !requests.length && !calls && !held}
+      decisions={<><Reminders due={due} />{held && (held.state !== "reading" || held.room?.asks.length) ? <HeldAsks held={held} /> : cards}</>}
       working={held?.room?.working ? <HeldWorking held={held} /> : running.length ? running.map((t) => (
-        <button key={t.id} ref={outOfView} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
-          <Face agent={agentOf(work, t.agent)} size={26} className={t.lost ? undefined : "face-work"} />
-          <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span>{t.lost ? <span className="block truncate text-small text-muted-foreground">{statusOf(t)}</span> : <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(t) ?? "Working"}</TextShimmer>}</span>
-          {t.started_at && !t.lost && <Since from={t.started_at} step={t.step} />}
-        </button>
+        <div key={t.id} ref={outOfView}>
+          <Row title={t.title} onPress={() => route.go(threadPlace(t))} lead={<Face agent={agentOf(work, t.agent)} size={26} className={t.lost ? undefined : "face-work"} />}
+            about={<span className="block truncate">{t.lost ? statusOf(t) : <TextShimmer as="span" duration={2}>{statusOf(t) ?? "Working"}</TextShimmer>}</span>} end={t.started_at && !t.lost && <Since from={t.started_at} step={t.step} />} />
+        </div>
       )) : null} />
   )
 }

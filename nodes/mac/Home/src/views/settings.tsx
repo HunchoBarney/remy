@@ -41,8 +41,8 @@ export function Row({ label, hint, morph, children }: { label: string; hint?: Re
   return (
     <div data-morph={morph} className="flex min-h-12 items-center gap-4 px-3.5 py-2.5">
       <div className="min-w-0 flex-1">
-        <p className="text-[13px] break-words">{label}</p>
-        {hint && <p className="mt-0.5 text-[11.5px] leading-[16px] break-words text-muted-foreground">{hint}</p>}
+        <p className="text-body break-words">{label}</p>
+        {hint && <p className="mt-0.5 text-small break-words text-muted-foreground">{hint}</p>}
       </div>
       {children}
     </div>
@@ -88,7 +88,7 @@ export function Confirm({ label, title, text, action, onConfirm, destructive = t
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction variant={destructive ? "destructive" : "default"} onClick={onConfirm}>{action}</AlertDialogAction>
+          <AlertDialogAction variant={destructive ? "destructive" : "primary"} onClick={onConfirm}>{action}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -114,7 +114,7 @@ function Account() {
       <div className="mb-6 flex items-center gap-4 rounded-[16px] border bg-card px-4 py-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
         <span aria-hidden className="grid size-12 shrink-0 place-items-center rounded-full bg-gradient-to-b from-zinc-400 to-zinc-500 text-[17px] font-semibold text-white">{initials(a.name)}</span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[15px] font-semibold tracking-[-0.01em]">{a.name}</p>
+          <p className="truncate text-lead font-semibold tracking-[-0.01em]">{a.name}</p>
         </div>
       </div>
       <Group title="Home">
@@ -146,9 +146,9 @@ function Plan() {
   ) : (
     <Group title="Plan">
       <Row label="Remy Beta" hint="Free while Remy is in beta. Your beta limits still apply.">
-        <span className="shrink-0 rounded-full bg-blue/12 px-2 py-0.5 text-[11px] font-medium text-blue">Beta</span>
+        <span className="shrink-0 rounded-full bg-blue/12 px-2 py-0.5 text-small font-medium text-blue">Beta</span>
       </Row>
-      <Row label="Usage this month" hint={connection === "offline" ? "Shows again when Remy reconnects." : "Shows here once your home is on a plan."}><span className="shrink-0 text-[12px] text-faint">Not tracked</span></Row>
+      <Row label="Usage this month" hint={connection === "offline" ? "Shows again when Remy reconnects." : "Shows here once your home is on a plan."}><span className="shrink-0 text-small text-faint">Not tracked</span></Row>
     </Group>
   )
   const percent = planPercent(usage)
@@ -166,11 +166,11 @@ function Plan() {
         <div data-morph={morphId({ kind: "plan", id: "change" })} className="px-3.5 pt-3 pb-3.5">
           <div className="flex items-center gap-4">
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[13px] font-medium">{planName(usage.plan)}</p>
-              <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground tabular">{status}</p>
+              <p className="truncate text-body font-medium">{planName(usage.plan)}</p>
+              <p className="mt-0.5 text-small text-muted-foreground tabular">{status}</p>
             </div>
-            <NumberFlow value={percent} suffix="%" className="text-[15px] font-semibold tracking-[-0.01em] tabular" aria-label={percent + "% used"} />
-            <Button size="xs" variant={upgrade ? "default" : "pill"} className="rounded-full px-2.5" onClick={open}>{testBilling ? "Manage plan" : upgrade ? "Upgrade" : "Change plan"}</Button>
+            <NumberFlow value={percent} suffix="%" className="text-lead font-semibold tracking-[-0.01em] tabular" aria-label={percent + "% used"} />
+            <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={open}>{testBilling ? "Manage plan" : upgrade ? "Upgrade" : "Change plan"}</Button>
           </div>
           <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
             <motion.div
@@ -183,10 +183,10 @@ function Plan() {
         </div>
       </Group>
       <Group title="This month">
-        <Row label="Tasks Remy did"><span className="shrink-0 text-[13px] tabular text-muted-foreground">{usage.tasks.toLocaleString()}</span></Row>
+        <Row label="Tasks Remy did"><span className="shrink-0 text-body tabular text-muted-foreground">{usage.tasks.toLocaleString()}</span></Row>
         {!appOnly && usage.live && (
           <Row label="Live voice" hint={trial ? "In this trial" : undefined}>
-            <span className="shrink-0 text-[13px] tabular text-muted-foreground">{Math.round(usage.live.seconds / 60).toLocaleString()} of {Math.floor(usage.live.limit / 60).toLocaleString()} min</span>
+            <span className="shrink-0 text-body tabular text-muted-foreground">{Math.round(usage.live.seconds / 60).toLocaleString()} of {Math.floor(usage.live.limit / 60).toLocaleString()} min</span>
           </Row>
         )}
       </Group>
@@ -202,7 +202,7 @@ function Voice() {
     <>
       {paused && (
         <div className="mb-5 flex items-center gap-3 rounded-[12px] bg-muted px-3.5 py-2.5">
-          <p className="min-w-0 flex-1 text-[12.5px]">Remy is paused. It won't listen or act until you resume.</p>
+          <p className="min-w-0 flex-1 text-small">Remy is paused. It won't listen or act until you resume.</p>
           <Button size="xs" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "pause", on: false }, "pause")}>Resume</Button>
         </div>
       )}
@@ -210,7 +210,7 @@ function Voice() {
         <Row label="Listen for “Hey Remy”">
           <Switch checked={settings.wake?.on ?? true} onCheckedChange={(on) => client.send({ type: "wake.settings", on }, "settings")} aria-label="Listen for “Hey Remy”" />
         </Row>
-        <Row label="Microphone" hint="Remy uses the input chosen in System Settings → Sound."><span className="shrink-0 text-[12px] text-muted-foreground">Mac default</span></Row>
+        <Row label="Microphone" hint="Remy uses the input chosen in System Settings → Sound."><span className="shrink-0 text-small text-muted-foreground">Mac default</span></Row>
       </Group>
       {!appOnly && <Group title="Keyboard">
         <Row label="Open Remy" hint="Opens this window from any app.">
@@ -249,7 +249,7 @@ function Permissions() {
   const missing = list.filter((p) => !p.granted).length
   return (
     <>
-      {!appOnly && <p className={cn("mb-5 flex items-center gap-2 text-[12.5px]", missing ? "text-muted-foreground" : "text-foreground")}>
+      {!appOnly && <p className={cn("mb-5 flex items-center gap-2 text-small", missing ? "text-muted-foreground" : "text-foreground")}>
         {missing ? (list.length - missing) + " of " + list.length + " allowed. Remy can't do some things until you allow the rest." : <><Check className="size-4 text-lime-600 dark:text-lime" /> Everything Remy needs is allowed.</>}
       </p>}
       <Group title="On this Mac">
@@ -261,9 +261,9 @@ function Permissions() {
             <Row key={p.app} label={p.app} hint={meta?.why}>
               <span className="-order-1 grid size-7 shrink-0 place-items-center rounded-[8px] bg-muted text-muted-foreground"><Icon className="size-4" strokeWidth={1.75} /></span>
               {p.granted ? (
-                <span className="flex shrink-0 items-center gap-1 text-[12px] text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime" /> Allowed</span>
+                <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime" /> Allowed</span>
               ) : waiting ? (
-                <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-muted-foreground"><Spinner className="size-3" /> Waiting for macOS</span>
+                <span className="flex shrink-0 items-center gap-1.5 text-small text-muted-foreground"><Spinner className="size-3" /> Waiting for macOS</span>
               ) : (
                 <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => { setAsked((a) => [...a, p.app]); client.send({ type: "permission.request", app: p.app }, "settings") }}>Allow…</Button>
               )}
@@ -271,7 +271,7 @@ function Permissions() {
           )
         })}
       </Group>
-      <p className="px-1 text-[11.5px] leading-[16px] text-muted-foreground">Turning one off in System Settings stops the parts of Remy that need it.</p>
+      <p className="px-1 text-small text-muted-foreground">Turning one off in System Settings stops the parts of Remy that need it.</p>
     </>
   )
 }
@@ -439,7 +439,7 @@ function General() {
           {looks.map(([value, label]) => (
             <button key={value} role="radio" aria-checked={theme === value} onClick={() => setTheme(value)} className="group flex flex-col items-center gap-1.5 outline-none">
               <span className={cn("rounded-[10px] p-0.5 ring-2 transition-[box-shadow,transform] group-active:scale-[0.97] group-focus-visible:ring-blue/50", theme === value ? "ring-blue" : "ring-transparent")}><Look kind={value} /></span>
-              <span className={cn("text-[12px]", theme === value ? "font-medium" : "text-muted-foreground")}>{label}</span>
+              <span className={cn("text-small", theme === value ? "font-medium" : "text-muted-foreground")}>{label}</span>
             </button>
           ))}
         </div>
@@ -483,7 +483,7 @@ function General() {
               ))}
               {proactive.kinds.brief && (
                 <Row label="Brief time">
-                  <input type="time" value={proactive.brief_at} onChange={(e) => client.send({ type: "suggestions.settings", brief_at: e.target.value }, "settings")} className="rounded-md border bg-background px-2 py-1 text-[12.5px] tabular" aria-label="Morning brief time" />
+                  <input type="time" value={proactive.brief_at} onChange={(e) => client.send({ type: "suggestions.settings", brief_at: e.target.value }, "settings")} className="rounded-md border bg-background px-2 py-1 text-small tabular" aria-label="Morning brief time" />
                 </Row>
               )}
               {proactive.muted.map((m) => (
@@ -532,14 +532,14 @@ function About() {
       <div className="mb-6 flex flex-col items-center rounded-[16px] border bg-card px-4 pt-6 pb-5 text-center shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
         <RemyMark size={56} />
         <p className="mt-3 text-[17px] font-semibold tracking-[-0.01em]">Remy</p>
-        {v && <p className="mt-0.5 text-[12px] text-muted-foreground tabular">Version {v.version} ({v.build})</p>}
+        {v && <p className="mt-0.5 text-small text-muted-foreground tabular">Version {v.version} ({v.build})</p>}
         <div className="mt-4 grid h-7 place-items-center">
           <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => client.send({ type: "update.check" }, "settings")}>Check for Updates</Button>
         </div>
       </div>
       {whatsNew.length > 0 && (
         <Group title={"What's new in " + v!.version}>
-          <ul className="space-y-1.5 px-3.5 py-3 text-[12.5px] leading-[18px]">
+          <ul className="space-y-1.5 px-3.5 py-3 text-small leading-[18px]">
             {whatsNew.map((n) => <li key={n} className="flex gap-2"><span aria-hidden className="mt-[7px] size-1 shrink-0 rounded-full bg-faint" />{n}</li>)}
           </ul>
         </Group>
@@ -594,7 +594,7 @@ export function SettingsView({ go, section, uses, glance }: { go?: (view: View) 
                 <button
                   onClick={() => pick(s.id)}
                   aria-current={current === s.id ? "page" : undefined}
-                  className={cn("flex h-7 w-full items-center rounded-lg px-2.5 text-left text-[13px] whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", current === s.id ? "bg-foreground/[0.06] font-medium text-foreground dark:bg-white/[0.08]" : "text-muted-foreground hover:text-foreground")}
+                  className={cn("flex h-7 w-full items-center rounded-lg px-2.5 text-left text-body whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", current === s.id ? "bg-foreground/[0.06] font-medium text-foreground dark:bg-white/[0.08]" : "text-muted-foreground hover:text-foreground")}
                 >
                   {s.label}
                 </button>

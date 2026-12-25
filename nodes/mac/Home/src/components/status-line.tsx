@@ -93,8 +93,8 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
       <div className="flex items-center gap-2">
         <RemyCharacter state={state} level={voice.level} size={24} className={cn("shrink-0 transition-opacity", paused && "opacity-50")} label={label} />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[12px] font-medium" aria-live="polite">{label}</p>
-          <p className="truncate text-[11px] text-muted-foreground">MacBook Pro</p>
+          <p className="truncate text-small font-medium" aria-live="polite">{label}</p>
+          <p className="truncate text-small text-muted-foreground">MacBook Pro</p>
         </div>
         <CloseMicrophone />
         <PauseButton />
@@ -102,20 +102,20 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
       {connected.length > 0 && (
         <Popover>
           <PopoverTrigger asChild>
-            <button className="mt-1.5 flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-[11px] text-muted-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
+            <button className="mt-1.5 flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-small text-muted-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
               <StatusDot color={healthy ? "green" : "yellow"} />
               <span className="min-w-0 flex-1 truncate">{broken ? `${broken.label} · ${broken.account.status === "connected" ? "Not checked" : "Signed out"}` : healthy ? `${count} healthy` : count}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent side="top" align="start" className="w-60 p-1.5">
-            <p className="px-2 pt-1 pb-1.5 text-[11.5px] font-semibold text-muted-foreground">Connected apps</p>
+            <p className="px-2 pt-1 pb-1.5 text-small font-semibold text-muted-foreground">Connected apps</p>
             <ul className="max-h-[50vh] overflow-auto">
               {connected.map(({ app, account, label, healthy, check }) => (
                 <li key={account.key ?? app.slug} className="flex items-center gap-2 rounded-md px-2 py-1.5">
                   <AppLogo src={app.logo} name={app.name} className="size-4 rounded" />
-                  <span className="min-w-0 flex-1 text-[12.5px] [overflow-wrap:anywhere]">{label}</span>
+                  <span className="min-w-0 flex-1 text-small [overflow-wrap:anywhere]">{label}</span>
                   <StatusDot color={healthy ? "green" : "yellow"} />
-                  <span className="text-[11px] text-muted-foreground">{account.status !== "connected" ? "Signed out" : healthy ? "Checked" : check?.status === "partial" ? "Incomplete" : check?.status === "failed" ? "Failed" : "Not checked"}</span>
+                  <span className="text-small text-muted-foreground">{account.status !== "connected" ? "Signed out" : healthy ? "Checked" : check?.status === "partial" ? "Incomplete" : check?.status === "failed" ? "Failed" : "Not checked"}</span>
                 </li>
               ))}
             </ul>

@@ -67,7 +67,7 @@ function Item({ e, active, onSelect }: { e: Entry; active: boolean; onSelect: ()
     <button onClick={onSelect} aria-current={active ? "true" : undefined} className={cn("flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/50", active ? "bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--border)]" : "hover:bg-muted/70")}>
       <span className="grid w-11 shrink-0 place-items-center"><DeviceShape kind={e.kind} width={e.kind === "ios" ? 16 : e.kind === "tv" ? 42 : 36} dim={e.dim}><Screen e={e} state={deviceStates[e.id]} /></DeviceShape></span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13.5px] font-medium">{e.name}</span>
+        <span className="block truncate text-body font-medium">{e.name}</span>
         <span className={cn("block truncate text-small", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.status}</span>
       </span>
       <Cursors runs={e.runs} />
@@ -105,7 +105,7 @@ function Volume({ id, state, name }: { id: string; state: DeviceState; name: str
             <Slider.Track className="relative h-[5px] grow overflow-hidden rounded-full bg-foreground/10"><Slider.Range className="absolute h-full rounded-full bg-foreground/70" /></Slider.Track>
             <Slider.Thumb className="block size-4 rounded-full bg-white shadow-[0_0_0_0.5px_rgb(0_0_0/0.12),0_1px_3px_rgb(0_0_0/0.2)] outline-none transition-transform focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-110" />
           </Slider.Root>
-          <span className="w-8 text-right text-meta text-muted-foreground tabular">{muted ? "Muted" : level}</span>
+          <span className="w-8 text-right text-small text-muted-foreground tabular">{muted ? "Muted" : level}</span>
         </>
       ) : (
         <div className="flex flex-1 items-center gap-1.5">
@@ -134,7 +134,7 @@ function Playing({ e }: { e: Entry }) {
         <div className="flex items-center gap-3 px-3.5 py-3">
           <AppLogo src={logo(p.app)} name={p.app} className="size-9 rounded-[9px]" />
           <div className="min-w-0 flex-1">
-            <p className="line-clamp-2 text-[13.5px] font-medium">{p.title}</p>
+            <p className="line-clamp-2 text-body font-medium">{p.title}</p>
             <p className="text-small text-muted-foreground">{p.app}{p.paused ? " · Paused" : ""}</p>
           </div>
           {on && state.can?.skip && <Button size="icon-sm" variant="ghost" aria-label="Previous" onClick={() => send("previous")} className="rounded-full"><SkipBack className="fill-current" /></Button>}
@@ -158,7 +158,7 @@ export function RunLine({ run }: { run: Run }) {
     <div className="px-3.5 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <CuaCursor color={color} size={14} className="-mt-1 shrink-0" />
-        <span className="min-w-0 shrink truncate text-[13px] font-medium" title={run.title}>{run.title}</span>
+        <span className="min-w-0 shrink truncate text-body font-medium" title={run.title}>{run.title}</span>
         <span className="min-w-0 flex-1 truncate text-small text-muted-foreground" title={reason ? undefined : run.step}>{!reason && run.step ? <ShimmerText>{run.step}</ShimmerText> : null}</span>
         {!run.stuck && <Button size="xs" variant="ghost" disabled={writing[target]} onClick={() => client.stopRun(run.id)} className="shrink-0 rounded-full text-muted-foreground"><Square className="size-2.5 fill-current" /> Stop</Button>}
       </div>
@@ -178,8 +178,8 @@ function Recent({ e }: { e: Entry }) {
       {list.map((a) => (
         <div key={a.key} className="flex items-center gap-3 px-3.5 py-2.5">
           <AppLogo src={a.app ? logo(a.app) : undefined} name={a.app ?? "Remy"} className="size-5 rounded-[5px]" />
-          <span className="min-w-0 flex-1 truncate text-[13px]">{a.summary}</span>
-          <span className="shrink-0 text-meta text-muted-foreground tabular">{ago(a.at)}</span>
+          <span className="min-w-0 flex-1 truncate text-body">{a.summary}</span>
+          <span className="shrink-0 text-small text-muted-foreground tabular">{ago(a.at)}</span>
         </div>
       ))}
     </Group>
@@ -244,7 +244,7 @@ function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether 
         <DeviceShape kind={e.kind} width={width} dim={e.dim || unset} className="max-w-full"><Screen e={e} state={state} big /></DeviceShape>
         <div className="w-full min-w-0 flex-1 pb-1">
           <h2 className="line-clamp-2 text-[22px] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words">{e.name}</h2>
-          <p className={cn("mt-1 line-clamp-2 text-[13.5px]", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.kind === "tv" && !e.dim && state?.playing ? (state.playing.paused ? "Paused" : "Playing") : e.status}</p>
+          <p className={cn("mt-1 line-clamp-2 text-body", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.kind === "tv" && !e.dim && state?.playing ? (state.playing.paused ? "Paused" : "Playing") : e.status}</p>
           {tv && <TvActions tv={tv} />}
         </div>
       </header>
@@ -291,7 +291,7 @@ function AddPanel({ onDone, pc }: { onDone: () => void; pc?: ReactNode }) {
 function Way({ title, text, onPick }: { title: string; text: string; onPick: () => void }) {
   return (
     <button onClick={onPick} className="flex w-full items-center gap-3 px-3.5 py-3 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted first:rounded-t-[16px] last:rounded-b-[16px]">
-      <span className="min-w-0 flex-1"><span className="block text-[13px] font-medium">{title}</span><span className="block text-small text-muted-foreground">{text}</span></span>
+      <span className="min-w-0 flex-1"><span className="block text-body font-medium">{title}</span><span className="block text-small text-muted-foreground">{text}</span></span>
       <ChevronRight className="size-3.5 shrink-0 text-faint" />
     </button>
   )
@@ -317,12 +317,12 @@ function LinkCode() {
           <>
             <div className="shrink-0 rounded-lg bg-white p-1.5"><QRCodeSVG value={deviceCode.url} size={112} level="M" aria-label="Code for your iPhone" /></div>
             <div className="min-w-0 flex-1">
-              <p className="text-[12.5px] leading-[17px] text-muted-foreground">On an iPhone, point the camera at the code. On a PC or another Mac, open Remy and type this where it asks for a code.</p>
+              <p className="text-small leading-[17px] text-muted-foreground">On an iPhone, point the camera at the code. On a PC or another Mac, open Remy and type this where it asks for a code.</p>
               <p className="mt-2 font-mono text-[20px] font-semibold tracking-[0.12em] select-all">{deviceCode.code.slice(0, 3)}-{deviceCode.code.slice(3)}</p>
-              <p className="text-[11px] text-muted-foreground">Good for 10 minutes.</p>
+              <p className="text-small text-muted-foreground">Good for 10 minutes.</p>
             </div>
           </>
-        ) : <div className="flex-1 py-1 text-[12.5px] text-muted-foreground" role="status">{!failed ? <Skeleton className="h-4 w-40" /> : <span className="flex min-h-6 items-center gap-2">{failed}{retry && <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.linkDevice()}>Try again</Button>}</span>}</div>}
+        ) : <div className="flex-1 py-1 text-small text-muted-foreground" role="status">{!failed ? <Skeleton className="h-4 w-40" /> : <span className="flex min-h-6 items-center gap-2">{failed}{retry && <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.linkDevice()}>Try again</Button>}</span>}</div>}
       </div>
     </Group>
   )

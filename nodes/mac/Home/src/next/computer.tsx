@@ -107,13 +107,13 @@ function AddPc({ show }: { show: (id: string) => void }) {
   return (
     <Group title="A PC that only codes">
       {error && !code ? <Row label={error}><Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5" onClick={() => void renew()}><RotateCw /> Try again</Button></Row> : <>
-        <Step n={1}><p className="text-[13px]">On the PC, open Start, type <b className="font-semibold">PowerShell</b> and press Enter</p></Step>
+        <Step n={1}><p className="text-body">On the PC, open Start, type <b className="font-semibold">PowerShell</b> and press Enter</p></Step>
         <Step n={2}>
-          <p className="text-[13px]">Type this and press Enter</p>
+          <p className="text-body">Type this and press Enter</p>
           {code ? <Command text={code.command} /> : <Skeleton className="mt-2 h-9 w-full rounded-[10px]" />}
         </Step>
         <Step n={3}>
-          <p className="text-[13px]">Type this code when it asks</p>
+          <p className="text-body">Type this code when it asks</p>
           <div className="mt-1.5 flex min-h-8 flex-wrap items-baseline gap-x-3">
             {code ? <>
               <span className="font-mono text-[20px] font-semibold tracking-[0.08em] whitespace-nowrap select-all">{code.code}</span>
@@ -129,7 +129,7 @@ function AddPc({ show }: { show: (id: string) => void }) {
 }
 
 function Step({ n, children }: { n: number; children: ReactNode }) {
-  return <div className="flex gap-3 px-3.5 py-3"><span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-foreground/8 text-meta font-medium tabular">{n}</span><div className="min-w-0 flex-1">{children}</div></div>
+  return <div className="flex gap-3 px-3.5 py-3"><span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-full bg-foreground/8 text-small font-medium tabular">{n}</span><div className="min-w-0 flex-1">{children}</div></div>
 }
 
 function Command({ text }: { text: string }) {
@@ -141,7 +141,7 @@ function Command({ text }: { text: string }) {
   }, [copied])
   return (
     <div className="mt-2 flex items-center gap-2 rounded-[10px] bg-foreground/5 py-1.5 pr-1.5 pl-3">
-      <code className="min-w-0 flex-1 font-mono text-[13px] break-all select-all">{text}</code>
+      <code className="min-w-0 flex-1 font-mono text-body break-all select-all">{text}</code>
       <Button size="icon-xs" variant="ghost" aria-label={copied ? "Copied" : "Copy"} onClick={() => void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => {})} className="shrink-0 rounded-full text-muted-foreground">{copied ? <Check /> : <Copy />}</Button>
     </div>
   )

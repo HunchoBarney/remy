@@ -35,7 +35,7 @@ function mount(node: ReactNode, features = ["did.get"]) {
   const asked = () => outbound.filter((m) => m.type === "did.get")
   const answer = (items: Did[], more = false) => say({ type: "did", id: asked().at(-1)!.id, items, more })
   const press = (name: string) => act(() => [...el.querySelectorAll("button")].find((b) => b.textContent?.includes(name))!.click())
-  const lines = () => [...el.querySelectorAll("[title]")].filter((n) => n.classList.contains("text-[13px]")).map((n) => n.textContent)
+  const lines = () => [...el.querySelectorAll("[title]")].filter((n) => n.classList.contains("text-body")).map((n) => n.textContent)
   return { el, client, outbound, say, asked, answer, press, lines }
 }
 

@@ -4,8 +4,8 @@ import { inLabel, mailKey } from "@/lib/mail-rows"
 
 /** What a key or a button acts on: the ones he picked, else the open conversation, else the one he's on. */
 export function targets(desk: MailDesk): MailRow[] {
-  const { selected, open, cursor } = desk.snapshot()
-  const keys = selected.size ? [...selected] : open ? [mailKey(open)] : cursor ? [cursor] : []
+  const { selected, open, cursor, aside } = desk.snapshot()
+  const keys = selected.size ? [...selected] : open ? [mailKey(open)] : cursor && !aside ? [cursor] : []
   return keys.flatMap((key) => desk.row(key) ?? [])
 }
 
@@ -43,6 +43,11 @@ export function moveTo(desk: MailDesk, label: string, rows: MailRow[]) {
   if (rows.length) void desk.change(rows, rows.some((row) => inLabel(row, "INBOX")) ? [{ label, on: true }, "archive"] : { label, on: true }, { text: "Moved to " + (name?.split("/").at(-1) ?? "label") })
 }
 
+/** Back to the list where the open conversation has its place, as in a narrow window. */
+export function toList(desk: MailDesk) {
+  if (desk.snapshot().open && !document.querySelector("[data-mail-list]")) desk.go(undefined)
+}
+
 export function step(desk: MailDesk, by: number) {
   const row = desk.step(by)
   if (!row) return
@@ -54,7 +59,8 @@ export function step(desk: MailDesk, by: number) {
 export function undo(desk: MailDesk) {
   const [row] = desk.undo() ?? []
   if (!row) return
-  if (desk.snapshot().open) desk.go(row)
+  const { open } = desk.snapshot()
+  if (open) desk.go(row, undefined, open.auto)
   else desk.point(mailKey(row))
 }
 

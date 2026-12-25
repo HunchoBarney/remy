@@ -176,8 +176,8 @@ function Connection({ tile, close }: { tile?: boolean; close?: () => void }) {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <AppLogo name="WHOOP" className={tile ? "size-8 rounded-lg" : "size-6"} />
         <div className="min-w-0 flex-[1_1_150px] wrap-anywhere">
-          <p className={cn("text-[13px]", tile && "font-medium")}>WHOOP</p>
-          <p role="status" className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{tile && state === "connected" && <Check aria-hidden className="mr-1 inline size-3.5 text-lime-600 dark:text-lime-400" />}{whoopWords(whoop)}</p>
+          <p className={cn("text-body", tile && "font-medium")}>WHOOP</p>
+          <p role="status" className="mt-0.5 text-small text-muted-foreground">{tile && state === "connected" && <Check aria-hidden className="mr-1 inline size-3.5 text-lime-600 dark:text-lime-400" />}{whoopWords(whoop)}</p>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-1">
           {waiting ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => link.cancel()}>Cancel</Button>

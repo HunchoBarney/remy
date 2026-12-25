@@ -70,10 +70,10 @@ export function WeatherChip({ agenda, now, departure, small }: { agenda: AgendaI
         <div className="mt-3 grid grid-cols-6 border-t px-2 py-3">
           {hours.map((h) => (
             <div key={h.at} data-departure={h === forecast || undefined} className="flex flex-col items-center gap-0.5 rounded-lg py-1 data-[departure]:bg-muted">
-              <span className="text-meta text-muted-foreground">{new Date(h.at).toLocaleTimeString("en-US", { hour: "numeric" }).replace(" ", "").toLowerCase()}</span>
+              <span className="text-small text-muted-foreground">{new Date(h.at).toLocaleTimeString("en-US", { hour: "numeric" }).replace(" ", "").toLowerCase()}</span>
               <Icon code={h.code} day={isDay(w, h.at)} size={24} />
               <span className="text-small font-medium tabular">{h.temp}°</span>
-              <span className={wet(w, h) ? "text-meta text-blue tabular" : "text-meta text-transparent"}>{h.rain_chance !== undefined ? `${h.rain_chance}%` : `${h.rain}${w.units === "f" ? "″" : " mm"}`}</span>
+              <span className={wet(w, h) ? "text-small text-blue tabular" : "text-small text-transparent"}>{h.rain_chance !== undefined ? `${h.rain_chance}%` : `${h.rain}${w.units === "f" ? "″" : " mm"}`}</span>
             </div>
           ))}
         </div>
@@ -89,7 +89,7 @@ export function WeatherChip({ agenda, now, departure, small }: { agenda: AgendaI
           ) : (
             <>
               <PlacePicker><button className="flex min-w-0 flex-1 items-center gap-1 rounded-full px-1 text-small text-muted-foreground hover:text-foreground"><MapPin className="size-3.5 shrink-0" /><span className="truncate">{w.place.city}</span></button></PlacePicker>
-              <button onClick={() => client.send({ type: "open", target: w.credit.url })} className="text-meta text-faint hover:text-muted-foreground">{w.credit.name}</button>
+              <button onClick={() => client.send({ type: "open", target: w.credit.url })} className="text-small text-faint hover:text-muted-foreground">{w.credit.name}</button>
             </>
           )}
         </div>

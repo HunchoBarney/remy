@@ -191,10 +191,13 @@ describe("what Home has heard since a list was read", () => {
     await flush()
     await vi.advanceTimersByTimeAsync(MAIL_FALLBACK_MS)
     expect(count()).toBe(1)
+    const least = () => [t.desk.sorting().find((part) => part.id === "reply")?.more, t.desk.snapshot().list.needs?.more]
+    expect(least()).toEqual([true, true])
     t.desk.more()
     t.page(t.last("mail.list").id, "work", [row("b", 100, { sort: unread }), row("c", 300, { sort: unread })], 0)
     await flush()
     expect(count()).toBe(2)
+    expect(least()).toEqual([undefined, undefined])
     await vi.advanceTimersByTimeAsync(MAIL_FALLBACK_MS)
     expect(count()).toBe(2)
   })
@@ -652,6 +655,28 @@ describe("writing", () => {
       expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
       expect(t.count("mail.send")).toBe(2)
     }
+  })
+
+  it("doesn't take a conversation that opened by itself for one he has read, sending again or for the first time", async () => {
+    vi.mocked(openMail).mockClear()
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
+    t.desk.submit(t.key)
+    const { compose } = t.last("mail.send")
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "failed", { thread: "a", compose })] })
+    await flush()
+    const read = thread("a")
+    t.desk.go({ account: "work", id: "a" }, undefined, true)
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...read, messages: [...read.messages, { ...read.messages[0], id: "a-2", text: "Wait" }], seen: ["a-1", "a-2"] } })
+    await flush()
+    t.desk.sendAgain(t.key)
+    await flush()
+    expect(t.count("mail.send")).toBe(1)
+    expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
+    const key = t.desk.answer(t.desk.threadOf({ account: "work", id: "a" }).thread!, "reply")!
+    t.desk.composer(key, { text: "Another", shown: ["a-1"] })
+    t.desk.submit(key)
+    expect(t.last("mail.send").compose).toMatchObject({ shown: ["a-1"] })
   })
 
   it("says nothing of what was on screen for a forward, a new message or an older brain", async () => {

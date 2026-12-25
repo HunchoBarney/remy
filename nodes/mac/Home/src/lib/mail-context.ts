@@ -14,15 +14,15 @@ function useStore<T extends string | number>(read: (desk: MailDesk) => T | undef
 
 function openIn(desk: MailDesk) {
   const { open } = desk.snapshot()
-  return open && JSON.stringify([open.account, open.id, desk.threadOf(open).thread?.subject ?? desk.row(open.account + ":" + open.id)?.subject ?? ""])
+  return open && JSON.stringify([open.account, open.id, desk.threadOf(open).thread?.subject ?? desk.row(open.account + ":" + open.id)?.subject ?? "", open.auto ?? false])
 }
 
-/** The conversation he has open in Mail, for whatever Remy is asked while it's on screen. */
-export function useMailContext(): { account: string; id: string; subject: string } | undefined {
+/** The conversation he has open in Mail, for whatever Remy is asked while it's on screen. `auto`: it opened by itself. */
+export function useMailContext(): { account: string; id: string; subject: string; auto: boolean } | undefined {
   const text = useStore(openIn)
   if (!text) return
-  const [account, id, subject] = JSON.parse(text) as string[]
-  return { account, id, subject }
+  const [account, id, subject, auto] = JSON.parse(text) as [string, string, string, boolean]
+  return { account, id, subject, auto }
 }
 
 const waitingIn = (desk: MailDesk) => desk.sorting().find(({ id }) => id === "reply")?.count ?? 0

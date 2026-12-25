@@ -164,7 +164,7 @@ function DueDate({ place, due, now, remind, from, onSave }: { place: string; due
       <Input type="time" aria-label={words.time} className={cn(!edit.time && "[&::-webkit-datetime-edit]:opacity-45")} required={remind} readOnly={saving} value={edit.time} onChange={(e) => setEdit({ ...edit, time: e.target.value })} />
       {past && <p role="status" className="text-small text-muted-foreground">That time has passed.</p>}
       <span className="flex flex-wrap gap-1.5">
-        <Button type="submit" size="xs" disabled={saving || past} className="rounded-full px-3">Save</Button>
+        <Button type="submit" size="xs" variant="primary" disabled={saving || past} className="rounded-full px-3">Save</Button>
         {due !== undefined && <Button type="button" size="xs" variant="ghost" disabled={saving} className="rounded-full px-3" onClick={() => void save(undefined)}>{words.remove}</Button>}
         <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
       </span>
@@ -215,7 +215,7 @@ export function Words({ place, label, value, long, disabled, onSave }: { place: 
       {long ? <textarea {...props} rows={5} /> : <input {...props} />}
       {changed && <p role="status" className="text-muted-foreground wrap-anywhere">Changed somewhere else. It now says: “{value}”</p>}
       <span className="flex gap-1.5">
-        <Button type="submit" size="xs" disabled={saving || disabled} className="rounded-full px-3">{changed ? "Replace it" : "Save"}</Button>
+        <Button type="submit" size="xs" variant="primary" disabled={saving || disabled} className="rounded-full px-3">{changed ? "Replace it" : "Save"}</Button>
         <Button type="button" size="xs" variant="ghost" disabled={saving} className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
       </span>
     </form>

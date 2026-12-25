@@ -192,8 +192,8 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     {thread && extra?.()}
     {!silent && <TalkButton />}
     {running && !text.trim() && onStop
-      ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-      : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
+      ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
+      : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
   </>
 
   return (
@@ -233,7 +233,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               e.preventDefault()
               if (!e.repeat) void send()
             }}
-            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint", team && "min-h-[72px]")}
+            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint", team && "min-h-[72px]")}
           />
           {!team && buttons}
         </div>
@@ -256,16 +256,16 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
               </Pick>
             )}
             {cannot && !work.loading && (
-              <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
+              <span className="flex items-center gap-1 px-1 text-small text-muted-foreground">
                 {cannot}
                 {cannot === NO_CODER && onAddDevice && features.includes("devices.link") && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
               </span>
             )}
-            {project && codes && coder && !cannot && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
+            {project && codes && coder && !cannot && <span className="flex items-center gap-1 px-1 text-small text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
             {issue && <Button variant="ghost" size="xs" className="max-w-52 rounded-full font-normal" onClick={() => edit({ issue: undefined })} aria-label={"Remove " + issue.title}><CircleDot /> <span className="truncate">{issue.key || issue.title}</span> <X /></Button>}
             {guess && !project && (
               <Button variant="ghost" size="xs" onClick={() => { edit({ project: guess.id }); area.current?.focus() }} className="rounded-full border border-dashed border-foreground/25 font-normal text-muted-foreground">
-                Work in {guess.name} <kbd className="font-sans text-meta text-faint">Tab</kbd>
+                Work in {guess.name} <kbd className="font-sans text-small text-faint">Tab</kbd>
               </Button>
             )}
             {team && <span className="-mr-0.5 ml-auto flex items-center gap-1.5">{buttons}</span>}

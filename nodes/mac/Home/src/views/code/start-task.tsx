@@ -306,7 +306,7 @@ export function StartTask({ client, folderId, pick, started }: {
           {usable && <Permissions folder={{ ...folder, mode }} modes={modes} disabled={offline} change={next => setOptions({ ...options, mode: next })} />}
           <EngineControl client={client} />
           <span className="ml-auto">{codex === "signedOut" ? <SignIn client={client} /> :
-            <Button aria-label="Start" title="Start" size="icon-lg" className="rounded-full" disabled={!ready || !text.trim()} onClick={() => void start()}><ArrowUp /></Button>}</span>
+            <Button variant="primary" aria-label="Start" title="Start" size="icon-lg" className="rounded-full" disabled={!ready || !text.trim()} onClick={() => void start()}><ArrowUp /></Button>}</span>
         </div>
       </div>
       {folder && <ProjectSetup client={client} folderId={folder.id} open={setup} onOpenChange={setSetup} />}

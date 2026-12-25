@@ -168,9 +168,9 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {project && !project.repo && pieces.some((p) => misplaced(work, p, project.id) && work.coders.some((c) => c.id === p.runner)) && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
           <div className="min-w-40 flex-1 text-small text-muted-foreground">{(waits ? [SEND_FIRST] : outlook(work, pieces)).map((line) => <p key={line}>{line}</p>)}</div>
-          {unsaved ? <Button key="save" size="sm" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
-            : adding ? <Button key="add" size="sm" className="rounded-full" disabled={still} onClick={() => void sendMore(add)}>Add this task</Button>
-            : <Button key="start" size="sm" className="rounded-full" disabled={still || wrong || waits} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
+          {unsaved ? <Button key="save" size="sm" variant="primary" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
+            : adding ? <Button key="add" size="sm" variant="primary" className="rounded-full" disabled={still} onClick={() => void sendMore(add)}>Add this task</Button>
+            : <Button key="start" size="sm" variant="primary" className="rounded-full" disabled={still || wrong || waits} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
         </div>
       </>}
     </>
@@ -182,7 +182,7 @@ function Line({ icon, label, value, write, send, disabled }: { icon: ReactNode; 
     <form className="flex items-center gap-2 border-t px-4 py-1 text-muted-foreground [&>svg]:size-3.5" onSubmit={(e) => { e.preventDefault(); if (!disabled) send() }}>
       {icon}
       <input aria-label={label} placeholder={label} value={value} disabled={disabled} maxLength={4000} onChange={(e) => write(e.target.value)} className="h-7 min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-muted-foreground" />
-      {value.trim() && <Button size="icon-xs" aria-label={"Send: " + label} disabled={disabled} className="rounded-full"><ArrowUp /></Button>}
+      {value.trim() && <Button size="icon-xs" variant="primary" aria-label={"Send: " + label} disabled={disabled} className="rounded-full"><ArrowUp /></Button>}
     </form>
   )
 }

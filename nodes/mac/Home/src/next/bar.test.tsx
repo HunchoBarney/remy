@@ -73,7 +73,7 @@ it("puts a working dot on an area only while something works there", () => {
 })
 it("lists on Home what is at work, and says of one on an offline computer only that", () => {
   const el = show([thread("a", "running", { started_at: 1 }), thread("b", "running", { lost: true, step: "MacBook is offline", started_at: 1 }), thread("c", "running"), thread("d", "needs_you", { parent: "c" })], <HomeArea route={new Route()} container={null} />)
-  const rows = [...el.querySelectorAll("button")].filter((row) => /^Task/.test(row.querySelector(".text-body")?.textContent ?? ""))
+  const rows = [...el.querySelectorAll('[aria-label="Working on"] [role=button]')].filter((row) => /^Task/.test(row.querySelector(".text-body")?.textContent ?? ""))
   expect(rows.map((row) => row.querySelector(".text-body")!.textContent)).toEqual(["Task a", "Task b"])
   expect(rows.map((row) => Boolean(row.querySelector(".face-work")))).toEqual([true, false])
   expect(rows[1].textContent).toMatch(/MacBook is offline$/)
