@@ -595,6 +595,6 @@ it("lets him give a to-do a day and a time, and take them off again", async () =
 it("shows what today's Remy asks a yes for at once, even while his bots' work is still being read", async () => {
   const loading = new MockWork("empty")
   loading.read = ((now) => () => now)({ ...loading.read(), loading: true })
-  const el = await open(undefined, loading, gmail, { type: "confirm", id: "c1", kind: "send", action: "Send an email to Dana", expires_at: Date.now() + 60_000 })
+  const el = await open(undefined, loading, gmail, { type: "confirm", id: "c1", kind: "send", prompt: "Send an email to Dana", expires_at: Date.now() + 60_000 })
   expect(el.querySelector("main")!.textContent).toContain("Send an email to Dana")
 })
