@@ -9,6 +9,7 @@ import { Ask } from "../../ask"
 import { agentOf, BotFace, Since, useToday } from "../../bits"
 import { ThreadMenu } from "../../manage"
 import type { Route } from "../../route"
+import { goesOn } from "../../steps"
 import { useStopThread } from "../../stop"
 import { GoOn, Moment, names, paneOf } from "../../thread"
 import { NextStep, useHere } from "../here"
@@ -50,7 +51,7 @@ export function AgentTalk({ goal, thread, tab, beside, route }: { goal: Goal; th
       <Follow label="Conversation" stamp={(entries?.length ?? 0) + (entries?.at(-1)?.id ?? "") + (now ?? "") + JSON.stringify(entries?.at(-1) ?? "").length} earlier={source.earlier?.(thread.id)}>
         <div className="mx-auto w-full max-w-[760px] space-y-2.5 px-4 py-3">
           {!said ? <><Skeleton className="ml-auto h-9 w-48 rounded-2xl" /><Skeleton className="h-14" /></> : said.map((e, i) => <Fragment key={e.id}>{i > 0 && <Moment before={said[i - 1].at} at={e.at} today={today} />}<Kept entry={e} place={box}><Words entry={e} open /></Kept></Fragment>)}
-          {now ? <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
+          {now ? (thread.stopping || !goesOn(said)) && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
           {said && <GoOn thread={thread} />}
         </div>
       </Follow>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Plus, X } from "lucide-react"
 import type { CodeClient, CodeTerminalEvent } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
@@ -120,35 +120,37 @@ function Screen({ client, threadId, terminalId, opened }: {
   )
 }
 
-/** His own shell in the task's folder. The agent can't read it or type into it. */
-export function TaskTerminal({ client, threadId }: { client: CodeClient; threadId: string }) {
+/** What the agent ran, if `commands` shows that, and his own shells in the task's folder. The agent can't read those or type into them. */
+export function TaskTerminal({ client, threadId, commands }: { client: CodeClient; threadId: string; commands?: ReactNode }) {
   const thread = useThread(client, threadId)
   const offline = useOffline(client)
   const actions = useActions(client)
   const terminals = thread?.terminals ?? []
-  const [view, setView] = useState<{ n: number; id?: string; none?: boolean }>(() => ({ n: 0, id: terminals.filter(t => t.running).at(-1)?.id }))
+  const [view, setView] = useState<{ n: number; id?: string; none?: boolean }>(() => ({ n: 0, id: terminals.filter(t => t.running).at(-1)?.id, none: !!commands }))
   if (!thread) return null
+  if (commands && (thread.workspaceMissing || thread.readOnly || (!thread.path && thread.status === "starting"))) return commands
   if (thread.workspaceMissing) return <p className="text-muted-foreground">This task’s folder is gone</p>
   if (thread.readOnly || (!thread.path && thread.status === "starting")) return <p className="text-muted-foreground">{thread.readOnly ? "Not available for this task" : "Opens once the task has its folder"}</p>
   const show = (id?: string) => setView(({ n }) => ({ n: n + 1, id }))
   const close = async (id: string) => {
     if (!await actions.run(`${threadId}:terminal:${id}`, { type: "terminalClose", terminalId: id })) return
     const left = terminals.filter(t => t.id !== id).at(-1)?.id
-    if (id === view.id) setView(({ n }) => ({ n: n + 1, id: left, none: !left }))
+    if (!view.none && id === view.id) setView(({ n }) => ({ n: n + 1, id: left, none: !left }))
   }
   return (
     <div className="flex h-full min-h-64 flex-col" data-terminal>
       <div className="mb-2 flex flex-wrap items-center gap-1">
+        {commands && <Button size="sm" variant="ghost" aria-pressed={!!view.none} className="aria-pressed:bg-foreground/10" onClick={() => setView(({ n }) => ({ n: n + 1, none: true }))}>Commands</Button>}
         {terminals.map((terminal, i) => (
           <span key={terminal.id} className="inline-flex items-center">
-            <Button size="sm" variant="ghost" aria-pressed={terminal.id === view.id} className="aria-pressed:bg-accent"
-              onClick={() => { if (terminal.id !== view.id) show(terminal.id) }}>Shell {i + 1}{!terminal.running && " · Ended"}</Button>
+            <Button size="sm" variant="ghost" aria-pressed={!view.none && terminal.id === view.id} className="aria-pressed:bg-foreground/10"
+              onClick={() => { if (view.none || terminal.id !== view.id) show(terminal.id) }}>Shell {i + 1}{!terminal.running && " · Ended"}</Button>
             <Button size="icon-xs" variant="ghost" aria-label={`Close shell ${i + 1}`} title="Close" disabled={offline} onClick={() => void close(terminal.id)}><X /></Button>
           </span>
         ))}
         <Button size="icon-sm" variant="ghost" aria-label="New shell" title="New shell" disabled={offline} onClick={() => show()}><Plus /></Button>
       </div>
-      {view.none ? <p className="text-muted-foreground">No shell open</p> : <Screen key={view.n} client={client} threadId={threadId} terminalId={view.id} opened={id => setView(now => ({ ...now, id }))} />}
+      {view.none ? commands ? <div className="min-h-0 flex-1">{commands}</div> : <p className="text-muted-foreground">No shell open</p> : <Screen key={view.n} client={client} threadId={threadId} terminalId={view.id} opened={id => setView(now => ({ ...now, id }))} />}
     </div>
   )
 }

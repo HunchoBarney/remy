@@ -8,7 +8,7 @@ import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreInbound,
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
+import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type PlanDraftPiece, type Printed, type SavedContact, type StepId, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
@@ -353,8 +353,33 @@ export class CoreSource implements WorkSource {
     return events
   }
 
-  workspace = async (thread: string, what: keyof Workspace): Promise<Workspace> => {
-    if (what === "terminal") return { terminal: from.commands([...await this.stepsBefore(thread), ...(this.copy.logs.get(thread)?.events ?? [])]) }
+  commands = async (thread: string) => {
+    const before = await this.stepsBefore(thread)
+    return from.commands([...before, ...(this.copy.logs.get(thread)?.events ?? [])], this.copy)
+  }
+
+  /** Reads from the computer that has it, and says why when it can't. Nothing was sent that he has to check. */
+  private async reach(what: Omit<Extract<CoreInbound, { type: "core.fetch"; run: string }>, "id">): Promise<Reply> {
+    try { return await this.ask(what) } catch (error) {
+      if (error instanceof Refused && error.code !== "refused" && error.code !== "not_found") throw new Refused(error.message === UNSURE ? "No answer yet. Try again." : "Remy is offline.")
+      throw error
+    }
+  }
+  output = async ({ run, step }: StepId) => {
+    let text = ""
+    for (let offset: number | undefined = 0; offset !== undefined && text.length < MAX_PATCH;) {
+      const part: Reply = await this.reach({ type: "core.fetch", run, step, ...(offset && { offset }) })
+      text += part.text ?? ""
+      offset = part.next
+    }
+    return text
+  }
+  printed = async (run: string, below?: number) => {
+    const { text = "", next } = await this.reach({ type: "core.fetch", run, ...(below && { offset: below }) })
+    return { printed: text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Printed), next }
+  }
+
+  workspace = async (thread: string): Promise<Workspace> => {
     const { copy } = this, t = copy.get("thread", thread)
     const diff = t && from.changesOf(t, copy.all("result").filter((r) => r.thread === thread), copy)
     if (!diff?.full) return {}

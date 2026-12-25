@@ -1,7 +1,7 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, contactDraft, refusal } from "./from-core"
-import { chosenFor, editRepo, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
+import { chosenFor, editRepo, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Printed, type Request, type SavedContact, type Step, type StepId, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -42,8 +42,11 @@ diff --git a/brain/test/link.test.ts b/brain/test/link.test.ts
 +  })
  })
 `
-const terminal = `$ pnpm vitest run test/link.test.ts
-
+/** What the steps of the preview printed or changed. */
+const prints: Record<string, string> = {
+  search: "brain/src/link.ts:44:  private reconnect() {\nbrain/src/link.ts:61:    this.reconnect()\n",
+  edit: patch,
+  test: `
  RUN  v5.1.2 ~/Remy/work/rem-214/brain
 
  ✓ test/link.test.ts (19 tests) 412ms
@@ -53,11 +56,16 @@ const terminal = `$ pnpm vitest run test/link.test.ts
 
  Test Files  1 passed (1)
       Tests  19 passed (19)
-
-$ git push -u origin rem-214/reconnect
-To github.com:HunchoBarney/remy.git
+`,
+  push: `To github.com:HunchoBarney/remy.git
  * [new branch]      rem-214/reconnect -> rem-214/reconnect
-`
+`,
+  again: `
+ RUN  v5.1.2 ~/Remy/work/rem-214/brain
+
+${Array.from({ length: 19 }, (_, i) => ` ✓ test/link.test.ts > HomeLink > drop ${i + 1} of 19\n`).join("")}`,
+}
+const ran = (step: string, command: string, more: Partial<Step> = {}): Step => ({ text: (more.going ? "Running " : "Ran ") + command, output: command, id: { run: "run-reconnect", step }, command: true, more: true, ...more })
 
 function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
   const at = (ago: number) => now - ago
@@ -158,11 +166,12 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
     ]],
     ["reconnect", [
       e(18 * MIN, { kind: "you", text: "REM-214. Retry at once when the network comes back, back off when it keeps failing. Add a test for both." }),
-      e(17 * MIN, { kind: "steps", agent: "patch", label: "Read 6 files", items: [{ text: "brain/src/link.ts" }, { text: "brain/test/link.test.ts" }, { text: "nodes/mac/Sources/Remy/BrainLink.swift" }, { text: "rg reconnect brain/src", output: "brain/src/link.ts:44:  private reconnect() {\nbrain/src/link.ts:61:    this.reconnect()" }] }),
+      e(17 * MIN, { kind: "steps", agent: "patch", label: "Read 6 files", items: [{ text: "brain/src/link.ts" }, { text: "brain/test/link.test.ts" }, { text: "nodes/mac/Sources/Remy/BrainLink.swift" }, ran("search", "rg reconnect brain/src", { ms: 90 })] }),
       e(16 * MIN, { kind: "say", agent: "patch", text: "The wait is a fixed 5 seconds, so even a half-second blip shows Offline. I’m making it start at half a second and double, and adding online() so the Mac can say the network is back." }),
-      e(12 * MIN, { kind: "steps", agent: "patch", label: "Edited 2 files", items: [{ text: "brain/src/link.ts" }, { text: "brain/test/link.test.ts" }] }),
-      e(8 * MIN, { kind: "steps", agent: "patch", label: "Tests passed, pushed the branch", items: [{ text: "pnpm vitest run test/link.test.ts", output: "19 passed" }, { text: "git push -u origin rem-214/reconnect" }] }),
+      e(12 * MIN, { kind: "steps", agent: "patch", label: "Edited 2 files", items: [{ text: "Edited 2 files", id: { run: "run-reconnect", step: "edit" }, more: true }] }),
+      e(8 * MIN, { kind: "steps", agent: "patch", label: "Tests passed, pushed the branch", items: [ran("test", "pnpm vitest run test/link.test.ts", { ms: 3_412 }), ran("push", "git push -u origin rem-214/reconnect", { ms: 1_870 })] }),
       e(8 * MIN, { kind: "say", agent: "patch", text: "remy#512 is open. A reviewer caught that a closed link could reopen itself, so I’m clearing the timer in close() and running the tests again." }),
+      e(4_000, { kind: "steps", agent: "patch", label: "Running a command", items: [ran("again", "pnpm vitest run test/link.test.ts", { going: at(4_000) })] }),
     ]],
     ["reconnect-ui", [
       e(17 * MIN, { kind: "you", text: "REM-215. The app says Offline after 5 seconds even when it’s just connecting. Fix the wording and when it shows." }),
@@ -216,6 +225,8 @@ export class MockWork implements WorkSource {
   /** Told when he says yes, so the preview's mail can show what was sent. */
   answered?: (request: Request, text?: string) => void
 
+  private began = clock()
+
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
@@ -234,7 +245,17 @@ export class MockWork implements WorkSource {
   workspace = async (thread: string): Promise<Workspace> => {
     await this.wait()
     const t = this.work.threads.find((x) => x.id === thread)
-    return t?.added ? { patch, terminal } : {}
+    return t?.added ? { patch } : {}
+  }
+  commands = async (thread: string) => { await this.wait(); return this.entries(thread).flatMap((e) => (e.kind === "steps" ? e.items.filter((step) => step.command) : [])) }
+  output = async ({ step }: StepId) => {
+    await this.wait()
+    if (this.work.offline) throw new Error("MacBook Pro is offline. Open it there to see this.")
+    return step === "again" ? prints.again.split("\n").slice(0, Math.floor((clock() - this.began) / 700)).join("\n") : prints[step] ?? ""
+  }
+  printed = async (run: string): Promise<{ printed: Printed[]; next?: number }> => {
+    const steps = [...this.log.values()].flat().flatMap((e) => (e.kind === "steps" ? e.items.flatMap(({ id, command }) => (id?.run === run && command ? [id] : [])) : []))
+    return { printed: await Promise.all(steps.reverse().map(async (id) => ({ step: id.step, text: await this.output(id) }))) }
   }
   /** The preview's PC runs the setup a few seconds after the code shows, and connects a little later. */
   private inviting?: Promise<void>

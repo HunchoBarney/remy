@@ -3,7 +3,7 @@ import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreKind, Co
 import { dueAt } from "@/lib/format"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Thread, Told } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -187,11 +187,24 @@ function answered(r: CoreRequest): string {
   return said.length ? r.title + " — " + said.join(" · ") : r.title
 }
 
-/** The commands of a log, each once and in the order they began, as a terminal shows them. */
-export function commands(events: CoreEvent[]): string {
-  const ran = new Map<string, string>()
-  for (const { run, body } of events) if (body.type === "step" && body.tool === "command" && body.detail) ran.set(run + ":" + body.step, `$ ${body.detail}${body.state === "failed" ? "\nFailed" : ""}`)
-  return [...ran.values()].join("\n")
+/** A step as it is now. What only its beginning said, `was`, stays with it when it ends. */
+function stepOf({ at, run, body }: CoreEvent & { body: Extract<CoreEvent["body"], { type: "step" }> }, from: Lookup, was?: Step): Step {
+  const command = body.tool === "command" || was?.command, more = body.full || was?.more
+  const works = body.state === "started" && run && from.get("run", run)
+  return {
+    text: stepTitle(body.title, body.state), output: body.detail ?? was?.output, failed: body.state === "failed" || undefined,
+    ...(run && (command || more) && { id: { run, step: body.step }, ...(command && { command }), ...(more && { more }), ...(works && active(works) && { going: was?.going ?? at }), ...(body.exit !== undefined && { exit: body.exit }), ...(body.ms !== undefined && { ms: body.ms }) }),
+  }
+}
+
+/** The commands of a log, each once and in the order they began. */
+export function commands(events: CoreEvent[], from: Lookup): Step[] {
+  const ran = new Map<string, Step>()
+  for (const event of events) if (event.body.type === "step") {
+    const { body } = event, key = event.run + ":" + body.step, was = ran.get(key)
+    if (was || body.tool === "command") ran.set(key, stepOf({ ...event, body }, from, was))
+  }
+  return [...ran.values()]
 }
 
 /** A log as a conversation: his words, theirs, and the work between them folded into one line. */
@@ -225,9 +238,9 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         break
       case "step": {
         const key = run + ":" + body.step
-        const item = { text: stepTitle(body.title, body.state), output: body.detail, failed: body.state === "failed" || undefined }
         const seen = steps.get(key)
-        if (seen) seen.entry.items[seen.at] = { ...item, output: item.output ?? seen.entry.items[seen.at].output }
+        const item = stepOf({ log, seq, at, run, body }, from, seen?.entry.items[seen.at])
+        if (seen) seen.entry.items[seen.at] = item
         else {
           const entry = last?.kind === "steps" && last.agent === by ? last : { id, at, kind: "steps" as const, agent: by, label: "", items: [] }
           if (entry !== last) out.push(entry)

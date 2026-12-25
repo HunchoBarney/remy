@@ -2,10 +2,3 @@
 .goal-lines > [data-row] + [data-row]:not([data-row="first"]) { border-top: 1px solid var(--border); }
 /* Times stay readable where the band runs behind them. */
 .goal-time > span { color: color-mix(in srgb, var(--foreground) 58%, transparent); }
-
-@keyframes goal-works { to { transform: rotate(1turn); } }
-.goal-works { animation: goal-works 1.4s linear infinite; }
-:root[data-asleep] .goal-works { animation-play-state: paused; }
-/* Out of view (out-of-view.ts) they stop. */
-.goal-works[data-out] { animation: none; }
-@media (prefers-reduced-motion: reduce) { .goal-works { animation: none; } }

@@ -20,18 +20,8 @@ import { Prose, WebLink } from "@/components/prose"
 import { RequestCard } from "./request"
 import { issuePlace, type Route } from "./route"
 import { ShortlistCard } from "./shortlist"
+import { Steps } from "./steps"
 import { useStopThread } from "./stop"
-
-function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
-  return (
-    <details className="group/steps text-small text-muted-foreground">
-      <summary className="flex w-fit cursor-default list-none items-center gap-1 rounded-md py-0.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">{entry.label}<ChevronRight className="size-3.5 transition-transform group-open/steps:rotate-90" /></summary>
-      <ul className="mt-1 mb-1 space-y-1 border-l pl-3 font-mono text-meta">
-        {entry.items.map((s, i) => <li key={i} className={cn("wrap-anywhere", s.failed && "text-destructive")}>{s.text}{s.output && <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap text-faint">{s.output}</pre>}</li>)}
-      </ul>
-    </details>
-  )
-}
 
 /** The agents this conversation started, each a door into its own. */
 function Team({ threads, route }: { threads: Thread[]; route: Route }) {

@@ -10,6 +10,7 @@ import { agentOf, BotFace, useToday } from "../../bits"
 import { PlanMenu, ThreadMenu } from "../../manage"
 import { RequestCard } from "../../request"
 import type { Route } from "../../route"
+import { goesOn } from "../../steps"
 import { useStopThread } from "../../stop"
 import { GoOn, Moment } from "../../thread"
 import { PullIcon } from "../../pane"
@@ -163,7 +164,7 @@ export function Talk({ goal, beside, route }: { goal: Goal; beside: Beside; rout
               {line.kind === "event" ? <Event said={line} goal={goal} route={route} /> : line.kind === "told" ? <ToldLine told={line.told} route={route} /> : <Kept entry={line.entry} place={boxOf(goal)}><Words entry={line.entry} open={alone(goal)} /></Kept>}
             </div>
           ))}
-          {doing && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={doing}>{doing}</span></p>}
+          {doing && !(alone(goal) && !lead?.stopping && goesOn(said)) && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" /><span className="min-w-0 truncate" title={doing}>{doing}</span></p>}
           {lead && said && <GoOn thread={lead} box={boxOf(goal)} />}
           {drafting && <p role="status" className="flex items-center gap-2 text-body text-muted-foreground"><Mark state="works" />Splitting it into tasks</p>}
           {plan?.state === "ready" && <p className="text-body">Here is the plan. Change what you like, then start it.</p>}
