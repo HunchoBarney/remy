@@ -10,6 +10,7 @@ import { bare, clip, KEPT, Mask, plain, Printed } from "../src/output.ts";
 import type { RunEvent } from "../src/protocol.ts";
 import type { Brain } from "./brain.ts";
 import { env, fix, git, node, setUp, spec } from "./harness.ts";
+import { scripted } from "./scripted.ts";
 
 const SECRET = "stand-in-secret-0123456789";
 const began = (event: RunEvent) => event.data.started === true;
@@ -162,6 +163,41 @@ test("deleting a thread deletes what it printed, though its work or a run stays"
   assert.deepEqual(files(join(runs, "a", "printed")), []);
   assert.equal((await close()).closed, false);
   assert.match((await brain.command("run.read", { runId: "a", what: "diff" })).text, /a \+ b/, "its work is still there");
+});
+
+test("a secret that a color splits is gone from the disk too", async (t) => {
+  const { root, brain, start } = await setUp(t);
+  start({ secrets: new Set([SECRET]) });
+  await brain.command("run.start", spec("a", [{ print: [`key ${SECRET.slice(0, 9)}\x1b[31m${SECRET.slice(9)}\x1b[0m end`] }]));
+  await brain.ended("a");
+  assert.deepEqual(files(join(root, "runner", "runs", "a", "printed")).map((file) => readFileSync(file, "utf8")), ["key [hidden] end"]);
+});
+
+test("deleting a thread has the engine delete its conversation, once no run is in it, and again after one that failed", async (t) => {
+  const { root, brain, start } = await setUp(t);
+  const asked: string[] = [];
+  let works = false;
+  const engine = { ...scripted, forget: async (session: string) => { asked.push(session); if (!works) throw new Error("The engine is away."); },
+    run: (run: Parameters<typeof scripted.run>[0]) => { run.saveSession("talk"); return scripted.run(run); } };
+  const first = start({ engines: { scripted: engine } });
+  const place = { workspace: "place", branch: "remy/place" };
+  await brain.command("run.start", spec("a", [fix], place));
+  await brain.ended("a");
+  await brain.command("run.start", spec("b", [{ hear: "go.txt" }], place));
+  await brain.event("b", (event) => event.data.state === "running");
+  assert.equal((await brain.command("run.close", { runId: "a", place: true })).closed, false);
+  assert.deepEqual(asked, [], "a run is still in it");
+  await brain.command("run.say", { runId: "b", text: "go" });
+  await brain.ended("b");
+  const unwanted = () => JSON.parse(readFileSync(join(root, "runner", "unwanted.json"), "utf8"));
+  for (const until = Date.now() + 5_000; !asked.length && Date.now() < until;) await sleep(20);
+  assert.deepEqual(asked, ["talk"]);
+  assert.equal(unwanted().length, 1);
+  await first.close();
+  works = true;
+  start({ engines: { scripted: engine } });
+  for (const until = Date.now() + 5_000; unwanted().length && Date.now() < until;) await sleep(20);
+  assert.deepEqual([asked, unwanted()], [["talk", "talk"], []]);
 });
 
 test("a command that was cut short is closed, and one from before a restart says why it is empty", async (t) => {

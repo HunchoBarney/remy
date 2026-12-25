@@ -6,6 +6,7 @@ import type { CoreCommand, CoreKind, CoreObjects, CoreOutbound, RunnerOutbound, 
 import type { Body } from "../src/core/agents.ts";
 import { Core } from "../src/core/core.ts";
 import { said, takes } from "../src/core/said.ts";
+import { BRAIN_RUNNER } from "../src/core/work.ts";
 import type { Sql } from "../src/memory.ts";
 import { workTools } from "../src/tools/work.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
@@ -834,6 +835,20 @@ test("deleting a thread that moved tells every computer it worked on, one that i
   it.run();
   assert.equal(it.mac.told.at(-1)!.op, "close");
   assert.equal(it.core.store.orders(MAC).length, 0);
+});
+
+test("deleting a thread that the Brain worked in too leaves no order for the Brain, which nobody would take", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.mac.report(run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  const { store } = it.core;
+  store.need("runner", BRAIN_RUNNER);
+  it.core.change(() => store.add("run", { ...it.object("run", run), id: "run_brain", runner: BRAIN_RUNNER }));
+  it.drop();
+  it.change({ op: "thread.delete", thread });
+  assert.equal(store.orders(BRAIN_RUNNER).length, 0);
+  assert.deepEqual(store.orders(MAC).map(({ command }) => command.op), ["close"]);
 });
 
 test("however the link drops and either side restarts, every run ends once with its whole log", () => {

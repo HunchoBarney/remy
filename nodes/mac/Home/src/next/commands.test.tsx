@@ -62,6 +62,24 @@ it("opens a step to its command, what it prints while it runs, and how it ended"
   expect(v.output).toHaveBeenCalledTimes(reads)
 })
 
+it("reads the end of a command that ended while the window was hidden", async () => {
+  const said: Record<string, string | Error> = { a: "" }
+  const v = await show("steps", [ran("a", "npm test", { going: Date.now() })], said)
+  await v.open()
+  expect(v.text()).toContain("Nothing printed yet")
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true)
+  const look = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")) })
+  await look()
+  await v.wait(5_000)
+  said.a = "3 failed\n"
+  await v.change([ran("a", "npm test", { exit: 1, ms: 4_000 })])
+  hidden.mockRestore()
+  await look()
+  await v.wait()
+  expect(v.text()).toContain("3 failed")
+  expect(v.text()).not.toContain("It printed nothing")
+})
+
 it("names a computer that is offline instead of showing an empty box, and tries again when he asks", async () => {
   const said: Record<string, string | Error> = { a: new Error("STUDIO-PC is offline. Open it there to see this.") }
   const v = await show("steps", [ran("a", "npm test", { ms: 900 })], said)
@@ -93,6 +111,32 @@ it("shows every command as one log, goes on with the one that runs, and finds wo
   expect(v.text()).toContain("1 of 3")
   await v.find("nowhere")
   expect(v.text()).toContain("Not found")
+})
+
+it("offers to read a command again whose last read failed", async () => {
+  const said: Record<string, string | Error> = { a: "so far\n" }
+  const v = await show("log", [ran("a", "npm test", { going: Date.now() })], said)
+  await v.wait()
+  said.a = new Error("STUDIO-PC didn’t answer. Try again.")
+  await v.change([ran("a", "npm test", { exit: 1, ms: 4_000 })])
+  expect(v.text()).toContain("so far")
+  expect(v.text()).toContain("STUDIO-PC didn’t answer.")
+  said.a = "so far\nthe end\n"
+  await v.press("Try again")
+  await v.wait()
+  expect(v.text()).toContain("the end")
+  expect(v.text()).not.toContain("didn’t answer")
+})
+
+it("says that it copies only what is loaded while there is more", async () => {
+  const v = await show("log", [ran("a", "npm ci", { exit: 0 }), ran("b", "npm test", { exit: 0 })], { a: new Error("Gone."), b: "ok\n" })
+  await v.wait()
+  const label = () => v.el.querySelector("[aria-label^=Copy]")!.getAttribute("aria-label")
+  expect(label()).toBe("Copy all")
+  v.printed.mockImplementation(async (_, below = 99) => ({ printed: below === 99 ? [{ step: "b", text: "ok\n" }] : [], next: below - 1 }))
+  await v.press("Try again")
+  await v.wait()
+  expect(label()).toBe("Copy what’s loaded")
 })
 
 it("marks the newest places when there are too many, and stays at one when more is printed", async () => {

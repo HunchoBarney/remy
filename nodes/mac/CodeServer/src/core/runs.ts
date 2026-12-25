@@ -1254,7 +1254,7 @@ export class CoreRuns {
   /** Something the agent does began, goes on or ended. The Brain hears what it is and how it ended, never what it printed. */
   did(threadId: string, item: OrchestrationV2TurnItem, cwd: string) {
     const run = this.at(threadId);
-    const step = run && stepOf(item, cwd);
+    const step = run && stepOf(item, cwd, (text) => this.host.hide(text));
     if (!step) return;
     const { id, doing, done, command, files, tool, ended } = step;
     const { journal } = run;
@@ -1262,10 +1262,9 @@ export class CoreRuns {
     if (!news && !(ended && journal.begun.has(id))) return;
     this.guard(() => {
       this.told(run);
-      const hide = (text: string) => this.host.hide(text);
-      if (news) journal.add("step", { id, title: hide(doing), started: true, ...(command !== undefined && { command: hide(command).slice(0, COMMAND_CHARS) }), ...(files && { files }), ...(tool && { tool }) });
+      if (news) journal.add("step", { id, title: doing, started: true, ...(command !== undefined && { command: command.slice(0, COMMAND_CHARS) }), ...(files && { files }), ...(tool && { tool }) });
       const begun = ended && journal.begun.get(id);
-      if (begun) journal.add("step", { of: begun.seq, title: hide(done), ...ended });
+      if (begun) journal.add("step", { of: begun.seq, title: done, ...ended });
       this.report(run);
     });
   }

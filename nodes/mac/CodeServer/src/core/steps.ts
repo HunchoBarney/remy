@@ -1,6 +1,5 @@
-import { type OrchestrationV2CommandOutputFrame, type OrchestrationV2TurnItem, ThreadId, TurnItemId } from "@t3tools/contracts";
+import type { OrchestrationV2CommandOutputFrame, OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { bare, clip, KEPT, plain } from "../../../../../runner/src/output.ts";
-import type { T3Client } from "../t3client.ts";
 import { firstLine } from "../turns.ts";
 
 /** One thing the agent did, by the engine's name for it, which reads it again when he opens it. */
@@ -28,19 +27,19 @@ const endOf = (item: OrchestrationV2TurnItem): Step["ended"] => {
   return { ok, ...((status === "cancelled" || status === "interrupted") && { cut: true as const }), ...(code !== undefined && { code }), ...(ms >= 0 && { ms }) };
 };
 
-/** What of a turn is a step he can open. `cwd` is the task's folder, which the names of its files leave out. */
-export const stepOf = (item: OrchestrationV2TurnItem, cwd: string): Step | undefined => {
+/** What of a turn is a step he can open. `cwd` is the task's folder, which the names of its files leave out. `hide` takes out known secrets, before anything is cut. */
+export const stepOf = (item: OrchestrationV2TurnItem, cwd: string, hide: (text: string) => string): Step | undefined => {
   const ended = endOf(item);
-  const step = (doing: string, done: string, more: Partial<Step> = {}): Step => ({ id: item.id, doing: firstLine(doing), done: firstLine(done), ...more, ...(ended && { ended }) });
+  const step = (doing: string, done: string, more: Partial<Step> = {}): Step => ({ id: item.id, doing: firstLine(hide(doing)), done: firstLine(hide(done)), ...more, ...(ended && { ended }) });
   switch (item.type) {
     case "command_execution": {
       if (item.nativeItemRef === null) return undefined;
-      const command = bare(item.input);
+      const command = hide(bare(item.input));
       return step(`Running ${command}`, `Ran ${command}`, { command });
     }
     case "file_change": {
       const names = item.changes?.length ? item.changes.map(({ path }) => path) : [item.fileName];
-      const files = names.slice(0, FILES).map((name) => (name.startsWith(`${cwd}/`) ? name.slice(cwd.length + 1) : name));
+      const files = names.slice(0, FILES).map((name) => (name.startsWith(`${cwd}/`) ? name.slice(cwd.length + 1) : name)).map(hide);
       const what = names.length === 1 ? files[0]! : `${names.length} files`;
       return step(`Editing ${what}`, ended?.ok === false ? `Didn't edit ${what}` : `Edited ${what}`, { files });
     }
@@ -59,7 +58,7 @@ export const stepOf = (item: OrchestrationV2TurnItem, cwd: string): Step | undef
 };
 
 /** What the engine gives of a command isn't its end, which has to be read by itself. */
-const lacksEnd = (item: OrchestrationV2TurnItem) => item.type === "command_execution" && (endOf(item) === undefined || item.output?.endsWith(CUT_END) === true);
+export const lacksEnd = (item: OrchestrationV2TurnItem) => item.type === "command_execution" && (endOf(item) === undefined || item.output?.endsWith(CUT_END) === true);
 
 const wordsOf = (value: unknown): string => {
   if (value === undefined || value === null) return "";
@@ -70,7 +69,7 @@ const wordsOf = (value: unknown): string => {
 };
 
 /** What there is to see of a step: what a command printed, the lines an edit changed, what was searched for, or what a tool got and gave. */
-const shownOf = (item: OrchestrationV2TurnItem, end: OrchestrationV2CommandOutputFrame | undefined, hide: (text: string) => string): string => {
+export const shownOf = (item: OrchestrationV2TurnItem, end: OrchestrationV2CommandOutputFrame | undefined, hide: (text: string) => string): string => {
   const clean = (text: string) => hide(plain(text));
   switch (item.type) {
     case "command_execution": {
@@ -89,12 +88,4 @@ const shownOf = (item: OrchestrationV2TurnItem, end: OrchestrationV2CommandOutpu
     default:
       return "";
   }
-};
-
-/** Reads one step from the engine, so far if it still goes on. Undefined when the engine doesn't have it. */
-export const readStep = async (client: T3Client, threadId: string, id: string, hide: (text: string) => string): Promise<string | undefined> => {
-  const target = { threadId: ThreadId.make(threadId), itemId: TurnItemId.make(id) };
-  const { item } = await client.call(client.rpc["orchestration.getTurnItem"](target));
-  if (!item) return undefined;
-  return shownOf(item, lacksEnd(item) ? await client.first(client.rpc["orchestration.subscribeCommandOutput"](target)) : undefined, hide);
 };

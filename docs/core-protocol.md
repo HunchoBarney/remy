@@ -144,7 +144,7 @@ What a runner must do:
 7. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
 
 8. **Merge only what he agreed to.** `merge` is a run that asks first. His yes is for the commit in `details`: when the pull request has another one by then, or is worse than he was told, report `failed` with the reason, and don't ask again. Send a merge once: if its answer gets lost, only look whether it is merged, and say so when that can't be known. `merge` comes again only while the Brain has no report of that run; a runner that lost one it had reported on doesn't get it back, and the run fails.
-9. **Clear up on `close`.** The thread was deleted, so delete what its commands printed, always, and remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed.
+9. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed. A runner that keeps what commands printed deletes that either way, also from its engine's conversation. His Mac keeps none of its own: the output is in the engine's conversation there, which stays and goes with the copy.
 
 What the brain does:
 

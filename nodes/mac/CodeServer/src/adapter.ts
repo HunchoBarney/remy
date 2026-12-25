@@ -14,7 +14,7 @@ import type { Options } from "./args.ts";
 import type { Pull } from "./core/journal.ts";
 import type { Host } from "./core/host.ts";
 import { CoreRuns, taskName } from "./core/runs.ts";
-import { readStep } from "./core/steps.ts";
+import { readStep } from "./core/reading.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";

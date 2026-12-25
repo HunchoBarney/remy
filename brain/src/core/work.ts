@@ -199,7 +199,7 @@ export class Work {
   private dropThread(name: string): void {
     const { store } = this;
     const { workspace } = store.need("thread", name);
-    for (const { run, place } of placesOf(store.all("run", { thread: name }), workspace)) {
+    for (const { run, place } of placesOf(store.all("run", { thread: name }).filter(({ runner }) => runner !== BRAIN_RUNNER), workspace)) {
       if (store.get("runner", place.runner)) this.order(run, { op: "close", thread: name, workspace: place });
     }
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {

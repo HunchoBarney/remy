@@ -131,7 +131,7 @@ class Log {
 const textOf = (step: Step, said?: Said) => ["$ " + (step.output ?? step.text), said?.text?.replace(/\n$/, "")].filter(Boolean).join("\n")
 
 /** One command and what it printed. `found` is where the words he looks for are in it, `at` the place he is at. */
-const Ran = memo(function Ran({ step, said, note, found = [], wide, at }: { step: Step; said?: Said; note?: string; found?: Found[]; wide: number; at?: number }) {
+const Ran = memo(function Ran({ step, said, note, again, found = [], wide, at }: { step: Step; said?: Said; note?: string; /** Reads all of it once more, when what this printed couldn’t be read. */ again?: () => void; found?: Found[]; wide: number; at?: number }) {
   const text = textOf(step, said), end = endOf(step)
   const command = 2 + (step.output ?? step.text).length
   const here = useRef<HTMLElement>(null)
@@ -150,7 +150,7 @@ const Ran = memo(function Ran({ step, said, note, found = [], wide, at }: { step
     <div className="[content-visibility:auto] [contain-intrinsic-size:auto_60px]">
       <pre className="font-mono text-[12px] leading-[18px] whitespace-pre-wrap wrap-anywhere"><span className="font-medium">{marked(0, command)}</span><span className="text-foreground/75">{marked(command, text.length)}</span></pre>
       {step.going !== undefined && <p className="flex items-center gap-1.5 text-small text-muted-foreground"><Works />Running<Since from={step.going} /></p>}
-      {(note || step.exit || step.failed) && <p className="text-small text-muted-foreground">{[note, step.exit || step.failed ? end : undefined].filter(Boolean).join(" · ")}</p>}
+      {(note || step.exit || step.failed) && <p className="text-small text-muted-foreground">{[note, step.exit || step.failed ? end : undefined].filter(Boolean).join(" · ")}{again && <> <Button size="xs" variant="ghost" onClick={again}>Try again</Button></>}</p>}
     </div>
   )
 })
@@ -166,6 +166,7 @@ export function Commands({ thread }: { thread: Thread }) {
   const seen = useShown()
   // A new command, or the end of one, is a change of the conversation.
   const loaded = lines !== undefined
+  const reload = useCallback(() => setAgain((n) => n + 1), [])
   const makes = useCallback(() => new Log(source, thread.id, () => draw((n) => n + 1)), [source, thread.id])
   useEffect(() => {
     if (!loaded) return
@@ -194,9 +195,10 @@ export function Commands({ thread }: { thread: Thread }) {
   if (held < 0 && found.length) setOn(placeOf(found[now]))
   const go = (by: number) => setOn(placeOf(found[(now + by + found.length) % found.length]))
   const box = useRef<HTMLInputElement>(null)
-  if (failed) return <p className="text-body text-muted-foreground">Couldn’t load the commands. <Button size="xs" variant="ghost" onClick={() => setAgain((n) => n + 1)}>Try again</Button></p>
+  if (failed) return <p className="text-body text-muted-foreground">Couldn’t load the commands. <Button size="xs" variant="ghost" onClick={reload}>Try again</Button></p>
   if (!steps || !log.current!.ready) return <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
   if (!steps.length) return <p className="text-body text-muted-foreground">Nothing has run yet</p>
+  const copies = more ? "Copy what’s loaded" : "Copy all"
   const away = [...new Set(log.current!.away.values())]
   let told: string | undefined
   return (
@@ -208,9 +210,9 @@ export function Commands({ thread }: { thread: Thread }) {
         {looks && <><span role="status" className="shrink-0 px-1 text-small text-muted-foreground tabular">{found.length ? `${now + 1} of ${found.length}${found.length === FOUND ? "+" : ""}` : more ? "Not in what’s loaded" : "Not found"}</span>
           <Button size="icon-xs" variant="ghost" aria-label="Previous" title="Previous" disabled={!found.length} onClick={() => go(-1)}><ChevronUp /></Button>
           <Button size="icon-xs" variant="ghost" aria-label="Next" title="Next" disabled={!found.length} onClick={() => go(1)}><ChevronDown /></Button></>}
-        <Button size="icon-xs" variant="ghost" aria-label="Copy all" title="Copy all" onClick={() => void navigator.clipboard?.writeText(whole).then(() => toast("Copied"), () => toast.error("Couldn’t copy that"))}><Copy /></Button>
+        <Button size="icon-xs" variant="ghost" aria-label={copies} title={copies} onClick={() => void navigator.clipboard?.writeText(whole).then(() => toast("Copied"), () => toast.error("Couldn’t copy that"))}><Copy /></Button>
       </div>
-      {away.length > 0 && <p role="status" className="mb-2 shrink-0 text-small text-muted-foreground">{away.join(" ")} <Button size="xs" variant="ghost" onClick={() => setAgain((n) => n + 1)}>Try again</Button></p>}
+      {away.length > 0 && <p role="status" className="mb-2 shrink-0 text-small text-muted-foreground">{away.join(" ")} <Button size="xs" variant="ghost" onClick={reload}>Try again</Button></p>}
       <Follow label="Commands" stamp={looks ? "" : whole.length + ":" + shown.length} earlier={more ? log.current!.earlier : undefined}>
         <div className="space-y-2.5 select-text">
           {shown.map((step, i) => {
@@ -218,7 +220,7 @@ export function Commands({ thread }: { thread: Thread }) {
             // The same reason under many commands in a row is said once.
             const why = !step.more ? "What this printed wasn’t kept" : it?.error, note = why === told ? undefined : why
             told = why
-            return <Ran key={key} step={step} said={it} note={note} found={by.get(i)} wide={looks.length} at={looks && found[now]?.command === i ? now : undefined} />
+            return <Ran key={key} step={step} said={it} note={note} again={note && it?.error ? reload : undefined} found={by.get(i)} wide={looks.length} at={looks && found[now]?.command === i ? now : undefined} />
           })}
         </div>
       </Follow>

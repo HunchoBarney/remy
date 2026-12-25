@@ -156,6 +156,13 @@ export class Codex implements Engine {
     }
   }
 
+  async forget(session: string): Promise<void> {
+    const server = await this.start();
+    await server.request("thread/delete", { threadId: session }).catch((error: Error) => {
+      if (!error.message.startsWith("no rollout found")) throw error;
+    });
+  }
+
   async close(): Promise<void> {
     const server = await this.server?.catch(() => undefined);
     await endGroup(server?.process.pid);

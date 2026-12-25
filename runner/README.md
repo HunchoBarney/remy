@@ -66,6 +66,7 @@ He can open every command, also while it runs. The Brain asks for the output whe
 - **How much.** The first and last 32,000 characters of each command, with a line between them that says how many are missing, and the newest 8 MB of each thread. Older output is deleted first, and he is told so when he opens it. Setup and checks count too.
 - **Secrets.** The sign-in, the gateway key and the run's own token are replaced with `[hidden]` before anything is written or sent. The runner can't know a secret that only the project has.
 - **How long.** Until he deletes the thread, even when its clone stays because of unpushed work. A runner that was offline then deletes it when it connects again.
+- **Codex's own copy.** Codex keeps each conversation in its home, with what the commands printed, whole and without `[hidden]`. The runner has Codex delete that conversation with the thread, and tries again at the next deletion or start if it couldn't. Codex's database may hold the freed bytes until it uses the space again. Runs can't read that folder.
 - **Edits** keep nothing of their own. Opening one shows what the task has changed in those files by now.
 
 ## Codex

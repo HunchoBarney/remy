@@ -27,8 +27,14 @@ test("what a step shows has none of the secrets this computer knows, also ones t
   assert.equal(lacksEnd({ ...command, output: long }), true);
   assert.equal(lacksEnd({ ...command, output: "all" }), false);
   assert.equal(lacksEnd({ ...command, status: "running", output: "so far" }), true);
-  assert.deepEqual(stepOf({ ...command, exitCode: 2, status: "failed" }, "/w"), { id: "c", doing: "Running echo hi", done: "Ran echo hi", command: "echo hi", ended: { ok: true, code: 2 } });
-  assert.deepEqual(stepOf({ ...command, status: "interrupted" }, "/w").ended, { ok: false, cut: true });
+  assert.deepEqual(stepOf({ ...command, exitCode: 2, status: "failed" }, "/w", hide), { id: "c", doing: "Running echo hi", done: "Ran echo hi", command: "echo hi", ended: { ok: true, code: 2 } });
+  assert.deepEqual(stepOf({ ...command, status: "interrupted" }, "/w", hide).ended, { ok: false, cut: true });
+  // The title is cut at 120 characters, wherever in the secret that is.
+  for (let before = 80; before < 125; before++) {
+    const { doing, done, command: told } = stepOf({ ...command, input: `${"x".repeat(before)} ${secret}` }, "/w", hide);
+    for (const text of [doing, done, told]) assert.doesNotMatch(text, /ghp_/);
+  }
+  assert.deepEqual(stepOf({ id: "f", type: "file_change", status: "completed", fileName: `/w/${secret}.txt` }, "/w", hide).files, ["[hidden].txt"]);
 });
 
 test("splits lines across chunks and keeps a trailing partial line", () => {

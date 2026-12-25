@@ -29,7 +29,7 @@ function useOutput({ id, going }: Step): [Shown, () => void] {
   const { source } = useStore()
   const [now, setNow] = useState<Shown>({})
   const [again, setAgain] = useState(0)
-  const live = useShown() && going !== undefined
+  const ended = going === undefined, live = useShown() && !ended
   const { run, step } = id!
   useEffect(() => {
     let gone = false, timer: ReturnType<typeof setTimeout> | undefined
@@ -41,7 +41,7 @@ function useOutput({ id, going }: Step): [Shown, () => void] {
     }
     void read()
     return () => { gone = true; clearTimeout(timer) }
-  }, [source, run, step, live, again])
+  }, [source, run, step, live, ended, again])
   return [now, () => { setNow({}); setAgain((n) => n + 1) }]
 }
 

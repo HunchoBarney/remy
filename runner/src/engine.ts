@@ -45,6 +45,8 @@ export interface Command {
 export interface Engine {
   /** Resolves with a short summary. A rejection fails the run with its message, which the person reads. */
   run(run: EngineRun): Promise<{ summary: string }>;
+  /** Deletes a conversation, which has its own copy of what the commands in it printed. One that is gone already is fine. */
+  forget?(session: string): Promise<void>;
   /** Ends anything the engine keeps between runs. */
   close?(): Promise<void>;
 }

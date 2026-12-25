@@ -80,6 +80,8 @@ export class Runner {
   private readonly workspaces: Workspaces;
   private readonly link: Link;
   private readonly closedRuns: string[];
+  /** Conversations of deleted threads that their engine still has. */
+  private readonly unwanted: { engine: string; session: string }[];
   private working = 0;
   private closing = false;
   /** Events wait for the welcome, which says what to send first. */
@@ -94,6 +96,7 @@ export class Runner {
     const kept = (name: string) => (existsSync(join(options.root, name)) ? JSON.parse(readFileSync(join(options.root, name), "utf8")) : []);
     this.closedRuns = kept("closed.json");
     this.answers = new Map(kept("answers.json"));
+    this.unwanted = kept("unwanted.json");
     for (const journal of Journal.open(join(options.root, "runs"))) this.runs.set(journal.id, journal);
     const wire = options.core && new CoreWire({ ...options.core, spec: (runId) => this.runs.get(runId)?.saved.spec });
     this.link = new Link({ ...options.link, wire }, {
@@ -119,6 +122,7 @@ export class Runner {
       this.state(journal, "queued", { reason: "The runner restarted." });
       this.begin(journal, true);
     }
+    void this.forgetTalks();
   }
 
   /** Stops taking work and ends what is running here. The runs carry on when the runner starts again. */
@@ -356,11 +360,37 @@ export class Runner {
   private async clear(runId: string): Promise<{ closed: boolean; reason?: string }> {
     const { spec } = this.find(runId).saved;
     for (const run of this.sharing(spec)) run.forget();
+    await this.dropTalks(spec);
     if (this.busy(spec)) return { closed: false, reason: "Work is still going there." };
     if (await this.unsaved(spec)) return { closed: false, reason: "Some of its work isn't pushed, so this computer kept its copy." };
     for (const run of this.sharing(spec)) await this.discard(run.id, true);
     return { closed: true };
   }
+
+  /** Has the engine delete the conversations of a deleted thread. While a run is still in one, its end does this. */
+  private async dropTalks(spec: RunSpec): Promise<void> {
+    if (this.busy(spec)) return;
+    const runs = this.sharing(spec).filter((run) => run.saved.forgotten && run.saved.session);
+    for (const { saved: { session, spec: { engine } } } of runs) {
+      if (!this.unwanted.some((talk) => talk.session === session)) this.unwanted.push({ engine, session: session! });
+    }
+    this.saveUnwanted();
+    for (const run of runs) run.update({ session: undefined });
+    await this.forgetTalks();
+  }
+
+  /** One that an engine can't delete now is tried again with the next, and when the runner starts. */
+  private async forgetTalks(): Promise<void> {
+    for (const talk of [...this.unwanted]) {
+      const engine = this.options.engines[talk.engine];
+      if (this.closing || !engine) continue;
+      try { await engine.forget?.(talk.session); } catch { continue; }
+      const at = this.unwanted.indexOf(talk);
+      if (at >= 0) this.unwanted.splice(at, 1);
+      this.saveUnwanted();
+    }
+  }
+  private saveUnwanted(): void { replace(join(this.options.root, "unwanted.json"), JSON.stringify(this.unwanted)); }
 
   /** Whether something in a run's place is nowhere else: an edit, or a commit nobody pushed. */
   private async unsaved(spec: RunSpec): Promise<boolean> {
@@ -441,6 +471,7 @@ export class Runner {
     } else {
       this.state(live.journal, "done", outcome as { summary: string });
     }
+    if (live.journal.ended && live.journal.saved.forgotten) void this.dropTalks(live.journal.saved.spec);
     live.settle();
   }
 
@@ -540,7 +571,7 @@ export class Runner {
     live.printing.delete(seq);
     if (!now) return;
     // A full disk loses what it printed, never the run.
-    try { journal.print(seq, now.printed.end().text); } catch { return; }
+    try { journal.print(seq, this.shown(journal, now.printed.end().text)); } catch { return; }
     const runs = this.sharing(journal.saved.spec);
     let over = runs.reduce((total, run) => [...run.printed.values()].reduce((sum, bytes) => sum + bytes, total), -THREAD_KEEPS);
     for (const run of runs) for (const [old, bytes] of [...run.printed].sort(([a], [b]) => a - b)) {
