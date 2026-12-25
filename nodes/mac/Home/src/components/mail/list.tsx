@@ -275,15 +275,19 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
   const last = useMemo(() => (mail ?? []).filter((row) => row.app === "gmail" && (!list.account || row.connection_key === list.account)).sort((a, b) => b.at - a.at), [mail, list.account])
   const inbox = list.view.label === "INBOX" && !list.view.query && !list.sorted
   const reading = inbox && list.loading && !list.rows.length && last.length > 0
-  const [asked, setAsked] = useState<HomeMailRow>()
+  const opened = open && mailKey(open)
+  /** The row he pressed, and what was open as he did: once he opens or closes something himself, the press is over. */
+  const [press, setPress] = useState<{ row: HomeMailRow; over?: string }>()
+  const asked = press?.over === opened ? press?.row : undefined
   useEffect(() => {
+    if (press && !asked) return setPress(undefined)
     if (!asked || reading) return
     const row = inbox ? conversationOf(desk, asked) : undefined
     // Each mailbox answers for itself, so the one it is in may still be on its way
     if (!row && inbox && list.waiting.some((account) => !asked.connection_key || account === asked.connection_key)) return
-    setAsked(undefined)
-    if (row && !desk.snapshot().open) desk.go(row)
-  }, [asked, reading, inbox, list.waiting, desk])
+    setPress(undefined)
+    if (row) desk.go(row)
+  }, [press, asked, reading, inbox, list.waiting, desk])
   const { lines, height } = useMemo(() => linesOf(list.rows, clock(), !list.view.query), [list.rows, list.view.query, today])
   const id = desk.listId
   const [view, setView] = useState({ top: desk.scroll.get(id) ?? 0, height: 900 })
@@ -364,7 +368,7 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
               <Row key={line.key} row={line.row} top={line.top} now={now} accounts={known} view={list.view.label} both={both} desk={desk} current={open !== undefined && mailKey(open) === line.key} cursor={cursor === line.key} selected={selected.has(line.key)} picking={selected.size > 0} />
             ) : <h3 key={line.key} className="absolute inset-x-0 px-5.5 pt-2.5 text-meta font-medium text-muted-foreground" style={{ top: line.top, height: line.height }}>{line.heading}</h3>)}
           </div>
-        ) : reading ? <LastInbox rows={last} now={now} asked={asked} ask={setAsked} /> : !list.loadingMore && <Blank list={list} />}
+        ) : reading ? <LastInbox rows={last} now={now} asked={asked} ask={(row) => setPress({ row, over: opened })} /> : !list.loadingMore && <Blank list={list} />}
         {list.loadingMore ? <div role="status" aria-label="Loading more" className="grid h-12 place-items-center text-muted-foreground"><Spinner /></div>
           : held && list.more ? <div className="grid h-12 place-items-center"><Button size="xs" variant="ghost" className="rounded-full" onClick={() => { pages.current.count = 0; desk.more() }}>Older</Button></div>
           : lines.length > 0 && !list.more && !list.loading && <p className="pt-4 text-center text-meta text-muted-foreground tabular">{list.rows.length === 1 ? "1 conversation" : list.rows.length.toLocaleString() + " conversations"}</p>}

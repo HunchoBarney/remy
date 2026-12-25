@@ -12,7 +12,7 @@ const guests = (event: CalEvent) => (event.attendees ?? []).filter((attendee) =>
 /** The last Gmail thread with a meeting's guests, kept for the day. */
 export class CalendarPrep {
   /** The searches on their way, so two reads of the same day search once. */
-  private readonly searching = new Map<string, { current: () => void; found: Promise<Related[]> }>();
+  private readonly searching = new Map<string, { current: () => void; found: Promise<Related[] | undefined> }>();
 
   constructor(private readonly sql: Sql, private readonly now: () => number, private readonly cache: PlanCache) {
     sql.exec("CREATE TABLE IF NOT EXISTS calendar_prep (event TEXT NOT NULL, day TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (event, day))");
@@ -32,23 +32,25 @@ export class CalendarPrep {
     return { prep, missing };
   }
 
+  /** One search for each of these meetings; one that fails brings nothing. */
   async find(events: CalEvent[], today: string, search: (query: string) => Promise<Related[]>): Promise<Map<string, Related[]>> {
-    return new Map(await Promise.all(events.map(async (event): Promise<[string, Related[]]> => [event.id, await this.shared(event, today, search)])));
+    return new Map(await Promise.all(events.map(async (event): Promise<[string, Related[]]> => [event.id, await this.shared(event, today, search) ?? []])));
   }
 
-  private shared(event: CalEvent, today: string, search: (query: string) => Promise<Related[]>): Promise<Related[]> {
+  private shared(event: CalEvent, today: string, search: (query: string) => Promise<Related[]>): Promise<Related[] | undefined> {
     const under = this.searching.get(event.id);
+    const current = this.cache.guard();
     try {
       under?.current();
-      if (under) return under.found;
+      // The other read's search may have stopped with its chat, so this read then asks for itself
+      if (under) return under.found.then((found) => found ?? this.ask(event, today, search, current));
     } catch { /* His apps changed since it began */ }
-    const current = this.cache.guard();
     const found = this.ask(event, today, search, current).finally(() => { if (this.searching.get(event.id)?.found === found) this.searching.delete(event.id); });
     this.searching.set(event.id, { current, found });
     return found;
   }
 
-  private async ask(event: CalEvent, today: string, search: (query: string) => Promise<Related[]>, current: () => void): Promise<Related[]> {
+  private async ask(event: CalEvent, today: string, search: (query: string) => Promise<Related[]>, current: () => void): Promise<Related[] | undefined> {
     const now = this.now();
     const keep = (value: unknown) => this.sql.exec("INSERT OR REPLACE INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", event.id, today, JSON.stringify(value));
     try {
@@ -60,7 +62,7 @@ export class CalendarPrep {
       current();
       keep({ failed: now });
       console.error(JSON.stringify({ event: "calendar_prep_failed", error: error instanceof Error ? error.name : "error" }));
-      return [];
+      return undefined;
     }
   }
 }

@@ -345,6 +345,28 @@ test("today's events don't wait for a slow search for past email, which follows 
   assert.equal(searching, undefined);
 });
 
+test("a search for past email that stopped with one read is made again for the read that joined it", async () => {
+  const calendar = new Calendar(memorySql(), () => NOW);
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "meeting", start: { dateTime: new Date(NOW).toISOString() },
+      end: { dateTime: new Date(NOW + HOUR).toISOString() }, attendees: [{ email: "guest@example.test" }] }] },
+    GMAIL_FETCH_EMAILS: { messages: [{ threadId: "prep", subject: "Review notes" }] },
+  }, []);
+  let stop = () => {};
+  const stopped = new Promise<never>((_, reject) => { stop = () => reject(new DOMException("Stopped", "AbortError")); });
+  const read = async (run: typeof fake.run) => {
+    let searching: Promise<Map<string, { title: string }[]>> | undefined;
+    await calendar.get(["googlecalendar", "gmail"], run, NOW, NOW + DAY, PACIFIC, true, undefined, undefined, true, false, (prep) => { searching = prep; });
+    return { found: searching! };
+  };
+  const chat = await read(async (tool, args) => tool === "GMAIL_FETCH_EMAILS" ? stopped : fake.run(tool, args));
+  const home = await read(fake.run);
+  stop();
+  assert.deepEqual([...await chat.found].flatMap(([, rows]) => rows), []);
+  assert.equal([...await home.found][0][1][0].title, "Review notes");
+});
+
 test("checking today reports shown calendars beyond the per-provider cap without reading more or counting hidden ones", async () => {
   const items = Array.from({ length: 11 }, (_, i) => ({ id: `cal${i}` }));
   const fake = composio({

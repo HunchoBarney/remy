@@ -94,7 +94,7 @@ test("the inbox Home last had shows while Mail reads it, can't be changed, and a
   expect(list()).toBeNull()
 }, 20_000)
 
-test("a press on a row from the inbox Home last had waits for that row's own mailbox when another answers first", async () => {
+test.each([false, true])("a press on a row from the inbox Home last had waits for that row's own mailbox, unless he opens something else meanwhile (%s)", async (moved) => {
   let held = true
   const late: { account: string; say: () => void }[] = [], rows: { account: string; id: string; messages: string[] }[] = []
   const { client } = await open(undefined, "busy", (message, say) => {
@@ -115,8 +115,14 @@ test("a press on a row from the inbox Home last had waits for that row's own mai
   await act(async () => { late.filter((page) => page.account !== account).forEach(({ say }) => say()) })
   expect(list()).toBeNull()
   expect(client.mail.desk!.snapshot().open).toBeUndefined()
+  if (moved) {
+    await act(async () => client.mail.desk!.go(client.mail.desk!.snapshot().list.rows[0]))
+    await act(async () => client.mail.desk!.go())
+  }
   await act(async () => { late.filter((page) => page.account === account).forEach(({ say }) => say()) })
-  await see(() => expect(client.mail.desk!.snapshot().open).toMatchObject({ account, id }))
+  await see(() => expect(client.mail.desk!.snapshot().list.rows.some((row) => row.account === account)).toBe(true))
+  if (moved) expect(client.mail.desk!.snapshot().open).toBeUndefined()
+  else await see(() => expect(client.mail.desk!.snapshot().open).toMatchObject({ account, id }))
 }, 20_000)
 
 test("a sorted folder with nothing in its first pages still lets him go further back", async () => {
