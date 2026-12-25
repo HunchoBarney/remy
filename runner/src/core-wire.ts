@@ -42,13 +42,14 @@ export class CoreWire {
       return reply;
     }
     if (message.type === "begin") return [this.begin(message)];
+    if (message.type === "file") return [{ type: "runner.read", read: message.read, run: message.runId, file: message.file, offset: message.offset }];
     const active = (run: { state: string }) => !["done", "failed", "stopped"].includes(run.state);
     const owed = (run: (typeof message.runs)[number]) => active(run) || run.begun !== undefined || run.seen < run.seq;
     const runs = [...message.runs].sort((a, b) => Number(owed(a)) - Number(owed(b)));
     this.unlisted = Object.fromEntries(runs.splice(0, Math.max(0, runs.length - HELD)).map(({ runId, seen }) => [runId, seen]));
     const { name, engines, parallel }: RunnerInfo = message.runner;
     this.folders = message.folders?.slice(0, FOLDERS).map(({ folder, name, repo, branch }) => ({ folder, name: line(name) || folder, ...(repo && { repo }), ...(branch && { branch: line(branch) }) }));
-    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(message.merges && { merges: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
+    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(message.merges && { merges: true }), ...(message.files && { files: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
   }
 
   /** The Brain drops one with a field that doesn't fit, and with it everything the run reports, so each is made to fit. */
@@ -74,6 +75,7 @@ export class CoreWire {
     else if (message.type === "runner.command") down.push(...take(message.command));
     else if (message.type === "runner.ack") down.push({ type: "seen", runId: message.run, seq: message.seq });
     else if (message.type === "runner.ask") down.push({ type: "again" });
+    else if (message.type === "runner.file") down.push({ type: "file", read: message.read, data: message.data, next: message.next, error: message.error });
     else if (message.type === "runner.fetch") {
       const { fetch, run, offset } = message;
       const step = /^e(\d+)$/.exec(message.key)?.[1];
@@ -105,7 +107,7 @@ export class CoreWire {
         return typeof params === "string" ? { error: params } : send({ type: "command", key, method: "run.start", params }, () => undefined);
       }
       case "merge": return send({ type: "command", key, method: "run.merge", params: { runId, workspace: command.workspace.id, url: command.url } }, () => undefined);
-      case "message": return send({ type: "command", key, method: "run.say", params: { runId, text: command.text } }, ({ accepted }) => (accepted ? undefined : "That work already ended."));
+      case "message": return send({ type: "command", key, method: "run.say", params: { runId, text: command.text, ...(command.files?.length && { files: command.files }) } }, ({ accepted }) => (accepted ? undefined : "That work already ended."));
       case "answer": {
         const { yes, answers } = command;
         // The parts went out numbered from 1.
@@ -120,6 +122,7 @@ export class CoreWire {
         });
         return { made: { type: "command", key, method: "run.stop", params: { runId } } };
       }
+      case "forget": return send({ type: "command", key, method: "files.forget", params: { files: command.files } }, () => undefined);
       // A thread was deleted, and with it the need for its copy, which has the name of the first run in it.
       case "close": {
         this.replies.set(key, (reply) => {
@@ -141,7 +144,8 @@ export class CoreWire {
     const repo: string | undefined = workspace?.repo ?? (this.folders ? (workspace ? undefined : start.repo ?? folder?.repo) : repos[0]?.repo);
     const known = repos.find((one) => same(one.repo, repo));
     const run = {
-      runId: start.run, engine: this.options.engine, prompt: start.text || start.title, access: start.access,
+      runId: start.run, engine: this.options.engine, prompt: start.text || (start.files?.length ? "" : start.title), access: start.access,
+      ...(start.files?.length && { files: start.files }),
       ...(start.context && { context: start.context }),
       ...(workspace && { workspace: workspace.id }),
       ...(start.parent && { parentRunId: start.parent }),
