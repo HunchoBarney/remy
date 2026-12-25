@@ -768,6 +768,25 @@ test("his yes waits neither for its turn in the line nor for another email that 
   assert.deepEqual([it.ran.map(({ args }) => args.subject), it.said(thread)], [["ana", "bo"], ["Both went."]]);
 });
 
+for (const [what, set] of Object.entries({ "may only read that app": { connections: [{ app: "gmail", access: "read" as const }] }, "may change nothing": { read_only: true as const } })) test(`a yes goes by what he allows when he gives it, also when the bot ${what} since his last one`, async (t) => {
+  let slow: (() => void) | undefined;
+  const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Done.") : ask.all.includes("He has been asked") ? new Promise<Item>(() => {}) : [sendTo("ana"), sendTo("bo")]);
+  it.onApp(() => it.ran.at(-1)!.args.subject === "ana" ? new Promise((resolve) => { slow = () => resolve(isSent()); }) : Promise.resolve(isSent()));
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", access: "write" }] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Write to both" })).made;
+  const asked = await it.asked(2);
+  const yes = (who: string) => it.change({ op: "request.answer", request: asked.find(({ details }) => JSON.stringify(details).includes(who))!.id, yes: true });
+  await yes("ana@b.c");
+  await it.until(() => slow, "the first email");
+  await it.change({ op: "agent.update", agent, set });
+  await yes("bo@b.c");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  slow!();
+  await it.ended(thread);
+  assert.deepEqual(it.ran.map(({ args }) => args.subject), ["ana"]);
+});
+
 test("a yes and a Stop in one moment end the run, and nothing goes out twice", async (t) => {
   const slow: (() => void)[] = [];
   const it = lab(t, (ask) => ask.all.includes("He has been asked") ? new Promise<Item>(() => {}) : [sendTo("ana"), sendTo("bo")]);
@@ -794,6 +813,19 @@ test("a bot he runs himself doesn't wait for other work to finish", async (t) =>
   const thread = (await it.change({ op: "agent.run", agent: bot })).made;
   await it.ended(thread);
   assert.deepEqual([it.said(thread), it.list("run", { state: ["queued"] }).length], [["Done."], 1]);
+});
+
+test("the first call of a bot he runs himself takes the place other work leaves him", async (t) => {
+  const reply = (text: string) => Response.json({ id: "r", object: "response", status: "completed", output: [say(text)], usage: { input_tokens: 1, output_tokens: 1 } }, { headers: { "x-remy-places": "2", "x-remy-per-minute": "1000" } });
+  const it = lab(t, (ask) => ask.all.includes("chore") ? new Promise<Item>(() => {}) : reply("Done."));
+  await it.open();
+  await it.ended((await it.change({ op: "thread.create", text: "The limits" })).made);
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Daily", instructions: "Plan." } })).made;
+  for (let i = 0; i < 3; i++) await it.change({ op: "thread.create", text: `chore ${i}` });
+  await it.until(() => it.asks.length === 2, "the first chore");
+  const thread = (await it.change({ op: "agent.run", agent: bot })).made;
+  await it.ended(thread);
+  assert.deepEqual([it.said(thread), it.asks.filter(({ all }) => all.includes("chore")).length], [["Done."], 1]);
 });
 
 test("many runs go at once up to the Brain's limit, and one that waits for him gives up its place", async (t) => {

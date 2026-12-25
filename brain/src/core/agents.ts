@@ -195,10 +195,9 @@ export class Agents {
         this.going.delete(id);
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
       }
-      const agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
-      const job: Job = { run, agent, text: store.body(id), scheduled: Boolean(run.scheduled), readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, plan: this.hub.work.plans.writtenIn(thread.id), his: this.notes(id)?.his };
-      if (!this.notes(id)) this.takeIn(job);
-      if (await this.carryOutAll(job, signal)) continue;
+      if (!this.notes(id)) this.takeIn(this.job(id));
+      if (await this.carryOutAll(id, signal)) continue;
+      const job = this.job(id);
       this.takeIn(job);
       const notes = this.notes(id)!;
       if (!notes.due) {
@@ -215,6 +214,13 @@ export class Agents {
     }
   }
 
+  /** The run with its agent and what they are allowed, as it stands now. */
+  private job(id: string): Job {
+    const { store } = this.hub;
+    const run = store.need("run", id), agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
+    return { run, agent, text: store.body(id), scheduled: Boolean(run.scheduled), readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, plan: this.hub.work.plans.writtenIn(thread.id), his: this.notes(id)?.his };
+  }
+
   private hasAnswer(id: string): boolean {
     return this.calls(id).some((call) => call.state === "asked" && this.settled(call));
   }
@@ -228,8 +234,7 @@ export class Agents {
   }
 
   /** Carries out every call that is ready, and each one he answers meanwhile without waiting for the rest. False: there was none. */
-  private async carryOutAll(job: Job, signal: AbortSignal): Promise<boolean> {
-    const { id } = job.run;
+  private async carryOutAll(id: string, signal: AbortSignal): Promise<boolean> {
     const doing = new Map<string, Promise<void>>();
     for (let any = false; ; any = true) {
       if (signal.aborted) {
@@ -237,7 +242,7 @@ export class Agents {
         return true;
       }
       for (const call of this.calls(id)) {
-        if (!doing.has(call.id) && this.settled(call)) doing.set(call.id, this.carryOut(job, call, signal).finally(() => doing.delete(call.id)));
+        if (!doing.has(call.id) && this.settled(call)) doing.set(call.id, this.carryOut(this.job(id), call, signal).finally(() => doing.delete(call.id)));
       }
       if (!doing.size) return any;
       const answered = this.untilAnswered(id);
