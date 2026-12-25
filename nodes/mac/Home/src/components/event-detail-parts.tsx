@@ -11,6 +11,8 @@ export const HomeEventDetails = React.createContext<{
   requestDelete: (eventId: string) => void;
   /** It can't be saved without a connection: a stored event is then read-only */
   offline: (event: object) => boolean;
+  /** It is drawn from what was saved, so it is read-only until the event itself comes */
+  refreshing?: (eventId: string) => boolean;
   guests: (eventId: string) => CalEvent["attendees"];
   /** The event, when it is an invite he can answer here */
   invite?: (eventId: string) => CalEvent | undefined;

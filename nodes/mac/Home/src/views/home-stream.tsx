@@ -80,8 +80,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, clear, decisio
   return (
     <>
       <div ref={workRoom} className={cn("group/home", own ? "day-list" : "day-decisions")}>
-        <Reading />
-        {!own && <Checks />}
+        {!own && <><Reading /><Checks /></>}
         <ScanStatus />
         {!own && <StaleLine parts={["apps"]} />}
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}

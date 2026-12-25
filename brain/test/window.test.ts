@@ -6,7 +6,7 @@ import { REMY_MAC } from "../src/agent.ts";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import type { OutlookGrantRequest } from "../src/outlook-grants.ts";
 import { holdCents, keysClient, limitReply, type ModelStats, replyCents } from "../src/keys.ts";
-import { ModelLine } from "../src/line.ts";
+import { ModelLine, RANK } from "../src/line.ts";
 import { type Admit, type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { CEILING_PERCENT, LIGHT_MODEL, NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, TOPUP, ULTRAFAST_SHARE } from "../src/plans.ts";
 import { arrange, endOfDay, Feed, HOME_MAIL_REFRESH_MS, person, same, type FeedItem, type IncomingMail } from "../src/feed.ts";
@@ -487,6 +487,29 @@ test("KAR-544: a draft batch that finishes after removal saves only the remainin
   gate.resolve();
   assert.equal(await drafts, 1);
   assert.deepEqual(sql.exec("SELECT draft FROM feed_drafts").toArray().map(({ draft }) => draft), ["Second draft"]);
+});
+
+test("a draft he asks for while Remy's own work already has it in line goes ahead of that work", async () => {
+  const gate = Promise.withResolvers<void>();
+  const asked: string[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    asked.push(unwrapped((await request.json()).input));
+    if (asked.length === 1) await gate.promise;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant",
+      status: "completed", content: [{ type: "output_text", text: JSON.stringify({ drafts: ["A draft"] }), annotations: [] }] }] }, { headers: { "x-remy-places": "2", "x-remy-per-minute": "1000" } });
+  } };
+  const { instance, ws } = home({ KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "fixture", MODEL: "fixture" });
+  const inside = instance as any;
+  const item = (name: string) => ({ id: `gmail:${gmailFixtureKey}:${name}`, app: "gmail", kind: "reply", title: name, at: Date.now() });
+  inside.inLine(undefined, RANK.later).line.learn(new Headers({ "x-remy-places": "2", "x-remy-per-minute": "1000" }));
+  const [first, second, third] = ["first", "second", "third"].map((name) => inside.draftFeed(ws, [item(name)], RANK.later));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(asked.length, 1);
+  assert.equal(await inside.draftFeed(ws, [item("third")], RANK.first, true), 0);
+  assert.equal(await third, 1);
+  assert.deepEqual(asked.map((input) => JSON.parse(input)[0].title ?? input).map((title) => /first|second|third/.exec(title)?.[0]), ["first", "third"]);
+  gate.resolve();
+  assert.deepEqual(await Promise.all([first, second]), [1, 1]);
 });
 
 test("KAR-544: legacy Google offers, morning brief and pending scans are evicted by account", async () => {

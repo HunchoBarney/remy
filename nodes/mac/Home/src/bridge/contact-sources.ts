@@ -54,7 +54,7 @@ export class ContactSources {
     const id = `contacts-meetings-${++this.sequence}`
     const timer = setTimeout(() => this.answer({ type: "error", id, error: "" }), ANSWER_MS)
     this.asks.set(id, { kind: "meetings", from, to, timer })
-    this.directory.send({ type: "calendar.get", id, from, to })
+    this.directory.send({ type: "calendar.get", id, from, to, prep: "later" })
   }
 
   /** Who he writes to, from his newest sent mail. */

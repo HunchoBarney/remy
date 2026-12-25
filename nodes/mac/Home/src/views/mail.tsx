@@ -127,7 +127,7 @@ function Desk({ folders, ...handOff }: MailHandOff & { folders?: boolean }) {
 
   const first = useMail((_, desk) => { const opens = desk.opens(); return opens && (opens.row ? mailKey(opens.row) : "") })
   useEffect(() => {
-    const row = wide && first ? desk.row(first) : undefined
+    const row = wide && first ? desk.opens()?.row : undefined
     if (row) desk.go(row, undefined, true)
   }, [desk, wide, first])
 
