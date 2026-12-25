@@ -86,6 +86,15 @@ it("runs a bot now, once, and shows the run on its page", async () => {
   expect((button("Run now") as HTMLButtonElement).disabled).toBe(true)
 })
 
+it("doesn't run a bot without what he is writing to it", async () => {
+  const { el, type, button } = await open("scout")
+  const ask = el.querySelector('textarea[aria-label="Ask Scout"]')!
+  await type(ask, "Only the 27-inch ones")
+  expect(button("Run now")).toMatchObject({ disabled: true, title: "Send or clear what you’re writing first" })
+  await type(ask, "")
+  expect(button("Run now")!.disabled).toBe(false)
+})
+
 it("takes a new time and says when it runs next", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 14, 7, 0) })
   const { bot, part, type, leave, el } = await open("juno", ["bots.schedule"])

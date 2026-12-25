@@ -375,6 +375,7 @@ describe("Code workspace", () => {
     const v = mount({ threads: [waiting] })
     let resolve!: () => void
     v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    expect(v.button("Allow once").closest("[data-clear]"), "notices keep off it").toBeTruthy()
     await v.click("Allow once")
     await v.click("Stop")
     expect(v.send.mock.calls).toEqual([

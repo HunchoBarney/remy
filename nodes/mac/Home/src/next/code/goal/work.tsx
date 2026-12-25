@@ -202,7 +202,7 @@ export function Work({ goal, agent, tab: pane = "live", route }: { goal: Goal; a
     const name = agentOf(work, agent.agent)?.name ?? "Someone"
     return <aside ref={box} aria-label={name} className={side}><Agent key={agent.id} goal={goal} thread={agent} name={name} tab={pane} route={route} /></aside>
   }
-  if (draft) return <aside aria-label="Plan" className={side}><PlanDraft plan={goal.plan!} removed={() => route.go({ area: "code" })} /></aside>
+  if (draft) return <aside data-clear aria-label="Plan" className={side}><PlanDraft plan={goal.plan!} removed={() => route.go({ area: "code" })} /></aside>
   return (
     <aside ref={box} aria-label="Team" className={side} onClickCapture={(e) => { pressed.current = (e.target as Element).closest<HTMLElement>("[data-row]")?.dataset.row }}>
       <header className="flex h-9 shrink-0 items-center gap-2 pr-5 pl-2">

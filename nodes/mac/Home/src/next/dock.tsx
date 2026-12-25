@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils"
 import type { About, Thread, Work } from "@/work/model"
 import { useClient } from "@/state"
 import { useEntries, useRun, useWork } from "@/work/store"
-import { Ask, typed } from "./ask"
+import { Ask, typed, useBoxWords } from "./ask"
 import { agentOf, Face, useToday } from "./bits"
 import { areaInfo } from "./nav"
 import { threadPlace, usePlace, type Place, type Route } from "./route"
@@ -72,8 +72,9 @@ export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; rou
   const Icon = about ? icons[about.kind] : areaInfo(place.area).icon
   useBeside(thread, about, take)
   const box = thread ? "thread:" + thread : "dock:" + key
+  const [asking] = useBoxWords(box)
   return (
-    <aside ref={ref} aria-label="Remy" className="mr-3 mb-3 flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
+    <aside ref={ref} aria-label="Remy" className="mr-3 mb-[calc(var(--notice-room,0px)+12px)] flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
       <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">
         <span className="flex-1 text-body font-semibold">Remy</span>
         {shown && <Button size="icon-xs" variant="ghost" aria-label="Open the conversation" title="Open the conversation" onClick={() => route.go(threadPlace(shown))}><ArrowUpRight /></Button>}
@@ -85,7 +86,7 @@ export function Dock({ ref, route, about, close }: { ref?: Ref<HTMLElement>; rou
       </p>
       {thread ? <Talk key={thread} thread={thread} route={route} /> : (
         <div className="flex min-h-0 flex-1 flex-col items-start justify-end gap-1 overflow-y-auto px-3 pb-2">
-          {offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
+          {!asking.trim() && offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
         </div>
       )}
       <div className="shrink-0 p-2.5 pt-1"><Ask key={box} place={box} thread={thread} agent="remy" running={shown?.state === "running" || shown?.state === "queued"} onStop={() => { if (thread) void stop(thread) }} about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>

@@ -343,7 +343,7 @@ export function Home({ go, preview, ask, reminders, decisions, decided, working,
     </header>
   )
   const day = (
-    <aside aria-label="Your day" className="day-column">
+    <aside aria-label="Your day" data-clear={dayRight || undefined} className="day-column">
       {dayRight && date}
       <WhoopDay />
       {!dayRight && <StaleLine parts={["calendar"]} />}
