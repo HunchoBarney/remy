@@ -82,7 +82,7 @@ function Say({ goal, tell, alone: only, stop }: { goal: Goal; tell: ReturnType<t
   const [picking, setPicking] = useState(false)
   const { plan, lead } = goal
   const place = boxOf(goal)
-  const [words, write] = useBoxWords(place), [files] = useBoxFiles(place)
+  const [words, write] = useBoxWords(place), files = useBoxFiles(place)
   const [unsent, drop] = useBoxWords(planBox(goal))
   /** He was typing when the box changed around him, so he goes on in the new one. */
   const typing = useRef(false)
@@ -174,7 +174,7 @@ export function Talk({ goal, beside, route }: { goal: Goal; beside: Beside; rout
       </Follow>
       <div className="mx-auto flex max-h-[70%] w-full max-w-[760px] shrink-0 flex-col px-4 pb-4">
         <Asks goal={goal} route={route} />
-        {lead && !plan && <Held thread={lead} entries={said} place={boxOf(goal)} />}
+        {lead && !plan && <Held thread={lead} entries={said} place={boxOf(goal)} toIt={() => tell.choose("lead")} />}
         <div className="shrink-0"><Say goal={goal} tell={tell} alone={solo} stop={() => lead && void stop(lead.id)} /></div>
       </div>
     </section>

@@ -13,6 +13,14 @@ it("keeps a separately resumed helper outside the original stop group even after
   expect(project(original, followUp)).toMatchObject({ detached: true, spent: { tokens: 190, runs: 1, reported: 1 } })
 })
 
+it("says how the work went, and nothing of words he took back before they were read", () => {
+  const work: Run = { ...original, started_at: 1, reason: "All links work" }, back: Run = { ...followUp, state: "stopped", reason: "Stopped before it started.", updated_at: 9 }
+  expect(project(work, back)).toMatchObject({ state: "done", step: "All links work", detached: false })
+  expect(project({ ...work, reason: undefined }, back).step).toBeUndefined()
+  expect(project({ ...work, state: "failed", reason: "The site is down" }, back).step).toBe("The site is down")
+  expect(project({ ...back, parent: "lead-run" }).step).toBe("Stopped before it started.")
+})
+
 it("keeps a helper with its lead while words of his wait for the work it does there", () => {
   const going: Run = { ...original, state: "running", sent: true }, waits: Run = { ...followUp, state: "queued", updated_at: 9 }
   expect(project(going, waits)).toMatchObject({ detached: false, run: "first", looking: true, held: [{ run: "second" }] })

@@ -146,7 +146,7 @@ export function Box({ place, label, placeholder, send, disabled, busy, again, ch
     if (went) write((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now))
   }
   return (
-    <form onSubmit={(e) => { e.preventDefault(); void submit() }} className="flex items-end gap-1.5 rounded-[20px] border bg-card py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
+    <form data-box onSubmit={(e) => { e.preventDefault(); void submit() }} className="flex items-end gap-1.5 rounded-[20px] border bg-card py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
       <textarea ref={area} aria-label={label} placeholder={placeholder} rows={1} maxLength={4000} value={text} readOnly={still} onChange={(e) => { changed?.(); write(e.target.value) }}
         onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return; e.preventDefault(); if (!e.repeat) void submit() }}
         className="field-sizing-content max-h-44 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint" />

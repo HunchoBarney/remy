@@ -2,7 +2,7 @@
 import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
-import { clearLeft, useNoticePlace, type Box } from "./notice-place"
+import { clearLeft, clearPlace, useNoticePlace, type Box } from "./notice-place"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 afterEach(() => { document.body.innerHTML = ""; vi.useRealTimers(); vi.restoreAllMocks() })
@@ -25,6 +25,41 @@ it("puts them beside a request they would cover", () => {
 it("finds no place where a request leaves too little room, or only the sidebar would do", () => {
   expect(place({ left: 348, top: 507, right: 1000, bottom: 598 })).toBeUndefined()
   expect(place({ left: 600, top: 507, right: 1000, bottom: 598 })).toBeUndefined()
+})
+
+it("puts them beside a message box, or right above it and what waits there, and never on a request", () => {
+  const one = { width: 356, height: 54 }, at = (keep: Box[], over: Box[]) => clearPlace(one, page, 1263 / 2, [...keep, ...over], over)
+  const wide = { left: 432, top: 624, right: 1160, bottom: 670 }, waits = { left: 432, top: 584, right: 1160, bottom: 616 }
+  expect(at([], [{ ...wide, left: 346, right: 860 }])).toEqual({ left: 872, edge: 24 })
+  expect(at([], [wide])).toEqual({ left: 1263 / 2 - 178, edge: 686 - 624 + 12 })
+  expect(at([], [wide, waits])).toEqual({ left: 1263 / 2 - 178, edge: 686 - 584 + 12 })
+  // Right above the box is what he is asked, as wide as the box.
+  expect(at([{ left: 432, top: 400, right: 1160, bottom: 612 }], [wide])).toBeUndefined()
+  expect(at([{ left: 432, top: 400, right: 800, bottom: 612 }], [wide])).toEqual({ left: 812, edge: 74 })
+  // One near the top of the page has no room above it, and needs none.
+  expect(at([], [{ ...wide, top: 40, bottom: 90 }])).toEqual({ left: 1263 / 2 - 178, edge: 24 })
+})
+
+it("keeps a notice off the message box, and gives the place back when it goes", () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(54)
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(356)
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return this.hasAttribute("data-box") ? new DOMRect(20, innerHeight - 62, innerWidth - 40, 46) : new DOMRect(0, 0, innerWidth, innerHeight) })
+  document.body.innerHTML = '<div data-shell="next"><main data-page><div data-box></div></main></div><div id="notices"><ol><li data-sonner-toast></li></ol></div>'
+  const ref = { current: document.getElementById("notices") }
+  let folded: boolean | undefined
+  const Notices = () => {
+    folded = useNoticePlace(ref)
+    return null
+  }
+  const root = createRoot(document.body.appendChild(document.createElement("div")))
+  act(() => root.render(createElement(Notices)))
+  const edge = () => document.documentElement.style.getPropertyValue("--notice-edge")
+  act(() => { dispatchEvent(new Event("resize")) })
+  expect([folded, edge()]).toEqual([false, "74px"])
+  ref.current!.innerHTML = ""
+  act(() => { dispatchEvent(new Event("resize")) })
+  expect(edge()).toBe("")
+  act(() => root.unmount())
 })
 
 it("ends the page above the whole pile while the pointer holds it open", () => {

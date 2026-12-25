@@ -93,7 +93,7 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
   const [adding, setAdding] = useState(false)
   const [held, hold] = useState<string>()
   const [kept, keep] = useWords<string>("goal project")
-  const [words] = useBoxWords("code"), [files] = useBoxFiles("code")
+  const [words] = useBoxWords("code"), files = useBoxFiles("code")
   const writing = Boolean(words || files.length)
   const last = goals.reduce<Goal | undefined>((a, b) => (!a || b.at > a.at ? b : a), undefined)
   const usual = work.projects.find((p) => p.id === (held ?? kept)) ?? work.projects.find((p) => p.id === last?.project) ?? work.projects[0]

@@ -164,7 +164,7 @@ export class Plans {
   }
 
   /** `run` ended. A piece is over once nothing else is going in its thread, such as what he added while it finished. */
-  ended(run: Run, { state, reason }: Run): void {
+  ended(run: Run, { state, reason }: Pick<Run, "state" | "reason">): void {
     const { store, work } = this;
     if (work.activeRuns(run.thread).some((other) => !other.merge)) return;
     const { plan: name } = store.need("thread", run.thread);
