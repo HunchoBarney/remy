@@ -1,10 +1,12 @@
-import { Clock, Copy, Quote, X } from "lucide-react"
-import type { ReactNode } from "react"
+import { Clock, Copy, Paperclip, Quote, X } from "lucide-react"
+import { useState, type ReactNode } from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { useClient } from "@/state"
+import { count, type FileInfo } from "@/work/files"
 import type { Entry, Thread } from "@/work/model"
-import { useRun, useWork } from "@/work/store"
-import { focusAsk, useBoxWords } from "../../ask"
+import { useRun, useStore, useWork } from "@/work/store"
+import { focusAsk, useBoxFiles, useBoxWords } from "../../ask"
 import { quiet } from "./bits"
 import { waiting } from "./goals"
 
@@ -12,22 +14,37 @@ import { waiting } from "./goals"
 export function Held({ thread, entries, place }: { thread: Thread; entries: Entry[] | undefined; place: string }) {
   const { offline } = useWork()
   const run = useRun()
-  const [, write] = useBoxWords(place)
+  const { source } = useStore()
+  const { files: unsent } = useClient()
+  const [, write] = useBoxWords(place), [, attach] = useBoxFiles(place)
+  const [busy, setBusy] = useState(false)
   const held = waiting(entries ?? [], thread.held)
   if (!held.length) return null
-  const back = async (id: string, text?: string) => {
-    if (!await run({ type: "thread.unsay", thread: thread.id, run: id }) || !text) return
-    write((now) => [text, now].filter(Boolean).join("\n"))
-    focusAsk(place)
+  /** Its files go from Remy, so they are read back to this Mac before that. */
+  const back = async (id: string, files: FileInfo[] = [], text?: string) => {
+    setBusy(true)
+    const here: FileInfo[] = []
+    try {
+      if (text !== undefined) for (const file of files) here.push(await unsent.add(new File([await source.file!(file)], file.name, { type: file.type })))
+      if (!await run({ type: "thread.unsay", thread: thread.id, run: id, ...(files.length && { files: files.map(({ id }) => id) }) })) return unsent.drop(here.map(({ id }) => id))
+      if (text === undefined) return
+      attach(here)
+      if (text) write((now) => [text, now].filter(Boolean).join("\n"))
+      focusAsk(place)
+    } catch (error) {
+      unsent.drop(here.map(({ id }) => id))
+      toast.error((error as Error).message)
+    } finally { setBusy(false) }
   }
   return (
     <ul aria-label="Sent once this is done" className="mb-1.5 max-h-28 shrink-0 overflow-y-auto">
-      {held.map(({ run: id, text, whole }) => (
+      {held.map(({ run: id, text, files, whole }) => (
         <li key={id} className="flex h-8 items-center gap-2 pl-4 text-small text-muted-foreground">
           <Clock aria-hidden className="size-3.5 shrink-0" /><span className="shrink-0">Next</span>
-          <span className="min-w-0 flex-1 truncate text-foreground/85" title={text}>{text}</span>
-          {whole && <button className={quiet} disabled={offline} onClick={() => void back(id, text)}>Edit</button>}
-          <Button size="icon-xs" variant="ghost" aria-label="Don’t send" title="Don’t send" disabled={offline} onClick={() => void back(id)}><X /></Button>
+          <span className="min-w-0 flex-1 truncate text-foreground/85" title={text}>{text || files?.map(({ name }) => name).join(", ")}</span>
+          {files && <span title={files.map(({ name }) => name).join(", ")} className="flex shrink-0 items-center gap-1"><Paperclip aria-hidden className="size-3" />{count(files)}</span>}
+          {whole && <button className={quiet} disabled={offline || busy} onClick={() => void back(id, files, text)}>Edit</button>}
+          <Button size="icon-xs" variant="ghost" aria-label="Don’t send" title="Don’t send" disabled={offline || busy} onClick={() => void back(id, files)}><X /></Button>
         </li>
       ))}
     </ul>
@@ -37,7 +54,7 @@ export function Held({ thread, entries, place }: { thread: Thread; entries: Entr
 /** Words with what he can do with them, shown where he points or goes with the keyboard. */
 export function Kept({ entry, place, children }: { entry: Entry; place: string; children: ReactNode }) {
   const [, write] = useBoxWords(place)
-  if (entry.kind !== "say" && entry.kind !== "you") return children
+  if ((entry.kind !== "say" && entry.kind !== "you") || !entry.text) return children
   const { text } = entry
   const quote = () => {
     write((now) => (now ? now.trimEnd() + "\n\n" : "") + text.trim().split("\n").map((line) => "> " + line).join("\n") + "\n\n")

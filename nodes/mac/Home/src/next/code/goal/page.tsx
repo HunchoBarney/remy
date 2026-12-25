@@ -7,7 +7,7 @@ import { useWords } from "@/hooks/use-words"
 import { cn } from "@/lib/utils"
 import type { Project, Thread } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
-import { Ask, useBoxWords } from "../../ask"
+import { Ask, useBoxFiles, useBoxWords } from "../../ask"
 import { projectChoice, useProject } from "../../nav"
 import { addDevice, useAreaPlace, type Route } from "../../route"
 import { NewProject } from "../project"
@@ -91,14 +91,15 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
   const [adding, setAdding] = useState(false)
   const [held, hold] = useState<string>()
   const [kept, keep] = useWords<string>("goal project")
-  const [words] = useBoxWords("code")
+  const [words] = useBoxWords("code"), [files] = useBoxFiles("code")
+  const writing = Boolean(words || files.length)
   const last = goals.reduce<Goal | undefined>((a, b) => (!a || b.at > a.at ? b : a), undefined)
   const usual = work.projects.find((p) => p.id === (held ?? kept)) ?? work.projects.find((p) => p.id === last?.project) ?? work.projects[0]
   // What happens elsewhere while he types doesn't move his goal to another project.
   if (!work.loading && usual && usual.id !== held) hold(usual.id)
   const project = chosen ?? usual
   // His words come back later with the project they were for.
-  useEffect(() => { if (!work.loading) keep(words ? project?.id : undefined) }, [work.loading, words, project?.id, keep])
+  useEffect(() => { if (!work.loading) keep(writing ? project?.id : undefined) }, [work.loading, writing, project?.id, keep])
   const on = goals.filter((g) => g.state === "asks" || g.state === "works" || g.plan?.state === "ready")
   const says = (g: Goal) => {
     const { plan, team } = g, open = g.asks.find((r) => !r.closed), busy = agentRows(work, g).filter((r) => r.look === "works").length

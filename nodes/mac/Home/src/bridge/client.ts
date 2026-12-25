@@ -15,6 +15,7 @@ import { MailLoader } from "./mail-loader"
 import { GridRead, keptParts } from "./grid-read"
 import { isYear, YearRead } from "./year-read"
 import { TodayRead } from "./today-read"
+import { UnsentFiles } from "./unsent-files"
 import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { WHOOP_FEATURE, WhoopLink } from "./whoop"
@@ -395,11 +396,14 @@ export class RemyClient {
   private key = homeKey()
   /** What he typed and hasn't sent. Another home starts with new ones. */
   words = new Words(this.key)
+  /** What is in the files he added to those words. */
+  files = new UnsentFiles(this.key)
   /** The last notice about his spending limit he pressed OK on. */
   private spendingSeen: string | null = null
 
   constructor(private bridge: Bridge) {
     this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...this.restore(), ...this.typed() }
+    this.files.begin(this.added())
     if (this.key) {
       try {
         const ids = JSON.parse(localStorage.getItem(`remy.hidden.${this.key}`) ?? "[]")
@@ -409,6 +413,8 @@ export class RemyClient {
     }
   }
 
+  /** The files of every draft. */
+  private added() { return this.words.all<{ files?: { id: string }[] }>("ask:").flatMap(([, { files = [] }]) => files.map(({ id }) => id)) }
   private typed() { return { ...typedReplies(this.words), composerDraft: this.words.get<string>("chat") ?? "" } }
 
   /** The last Home the brain confirmed, shown at once; every part stays stale until the brain sends it again. */
@@ -507,6 +513,7 @@ export class RemyClient {
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
     this.words = forgetWords(this.words)
+    this.files = this.files.forget()
     this.cancelSignIns()
     this.holdMailUpdates()
     this.gmailUnlink = undefined
@@ -1950,6 +1957,7 @@ export class RemyClient {
         setHomeKey(message.key)
         if (message.key === this.words.key) return
         this.words.keep(message.key)
+        this.files.keep(message.key)
         this.mail.again()
         return this.set(this.typed())
       case "contacts.mac":
