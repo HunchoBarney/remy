@@ -48,6 +48,8 @@ test("what he had open stays readable offline", async () => {
   await area("Mail")
   await shown("Re: Q4 deck")
   await read(page.getByLabel("Reading your inbox"))
+  await page.getByText("Re: Q4 deck").filter({ visible: true }).first().click()
+  await shown("I present at 9 the morning after.")
   await area("Home")
   await offline()
 
@@ -56,7 +58,8 @@ test("what he had open stays readable offline", async () => {
   await shown("Lunch with Jordan")
 
   await area("Mail")
-  await page.getByText("Re: Q4 deck").filter({ visible: true }).first().click()
+  await shown("I present at 9 the morning after.")
+  await page.getByText("Contract redlines, need your OK").filter({ visible: true }).first().click()
   await shown("Offline. The rest of this conversation needs a connection.")
 })
 
