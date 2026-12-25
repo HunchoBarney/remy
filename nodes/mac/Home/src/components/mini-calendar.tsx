@@ -172,7 +172,7 @@ export function MiniCalendar({
           month_caption: cn("hidden", defaultClassNames.month_caption),
           weekdays: cn("flex", defaultClassNames.weekdays),
           weekday: cn(
-            "text-muted-foreground rounded-sm flex-1 font-normal text-xxs select-none",
+            "text-muted-foreground rounded-sm flex-1 font-normal text-small select-none",
             defaultClassNames.weekday,
           ),
           week: cn(
@@ -184,7 +184,7 @@ export function MiniCalendar({
             defaultClassNames.week_number_header,
           ),
           week_number: cn(
-            "text-xxs select-none text-muted-foreground w-5",
+            "text-small select-none text-muted-foreground w-5",
             defaultClassNames.week_number,
           ),
           day: cn(
@@ -323,7 +323,7 @@ const MINI_CALENDAR_COMPONENTS: Partial<CustomComponents> = {
   WeekNumber: ({ children, ...props }) => {
     return (
       <td {...props}>
-        <div className="flex h-(--cell-size) w-5 items-center justify-center text-center text-xxs">
+        <div className="flex h-(--cell-size) w-5 items-center justify-center text-center text-small">
           {children}
         </div>
       </td>

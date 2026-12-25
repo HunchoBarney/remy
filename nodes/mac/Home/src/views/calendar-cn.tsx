@@ -13,7 +13,7 @@ import { MonthView } from "@/components/month-view"
 import { AgendaView } from "@/components/agenda-view"
 import { YearView } from "@/components/year-view"
 import { MiniCalendar } from "@/components/mini-calendar"
-import { EventDraft, QuickEvent } from "@/components/quick-event"
+import { EventDraft, NewEventButton, QuickEvent } from "@/components/quick-event"
 import { EventDeleter, EventEditor, SharedDeleter } from "@/components/event-edit"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { askDay, useAskedDay } from "@/lib/show-day"
@@ -25,6 +25,7 @@ import { calendarEventKey, colorName, conferenceProvider, declined, draftEvent, 
 import { type EventWords, fieldsOf, isShared, takesGuests, wordsPlace } from "@/lib/event-edit"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { useEventChanges } from "@/hooks/use-event-changes"
 import { onShown } from "@/hooks/use-awake"
 import { useWords } from "@/hooks/use-words"
@@ -51,9 +52,10 @@ function Today({ rail, onPick }: { rail: ReactNode; onPick?: () => void }) {
   )
 }
 
-function Sidebar({ rail }: { rail: ReactNode }) {
+function Sidebar({ rail, wide }: { rail: ReactNode; wide: boolean }) {
   return (
     <aside className="flex w-[232px] shrink-0 flex-col gap-3 overflow-y-auto px-2 max-[900px]:hidden" aria-label="Today">
+      {wide && <NewEventButton className="mt-2" />}
       <Today rail={rail} />
     </aside>
   )
@@ -95,7 +97,7 @@ function useAskedHour() {
   return opened
 }
 
-function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
+function Body({ filter, rail, wide }: { filter: ReactNode; rail: ReactNode; wide: boolean }) {
   const { view, monthName, year } = useCalendar()
   const { calendarGrid, calendarYear, connection } = useRemyState()
   const open = calendarYear ?? calendarGrid
@@ -109,7 +111,7 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
           <CalendarPeriodLabel className="ml-2 hidden text-xs text-muted-foreground @lg/header:inline" />
           {open?.loading && open.unseen && connection === "online" && <span role="status" className="ml-2 inline-block animate-in text-xs text-muted-foreground duration-200 fill-mode-backwards fade-in-0 delay-300">Loading events…</span>}
         </h2>
-        <QuickEvent />
+        {!wide && <NewEventButton small />}
         {filter}
         <CalendarViewSwitcher />
         <CalendarNavigation buttonClassName="size-8" />
@@ -128,6 +130,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   const client = useClient()
   const state = useRemyState()
   const { settings, connection, homeGeneration } = state
+  // Where there is room for the left column
+  const wide = useMediaQuery("(min-width: 901px)")
   // The Mac writes its own calendars without a connection
   const offline = useCallback((event: object) => connection !== "online" && !((event as { calendarId?: string }).calendarId ?? fallback).startsWith("mac:"), [connection, fallback])
   const home = `${homeGeneration}:${settings?.epoch}`
@@ -240,8 +244,10 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         <HomeEventDetails.Provider value={{ requestDelete, offline, refreshing, guests, invite: signedIn, edit, more, words: client.words }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
-            <Sidebar rail={rail} />
-            <Body filter={filter} rail={rail} />
+            <QuickEvent>
+              <Sidebar rail={rail} wide={wide} />
+              <Body filter={filter} rail={rail} wide={wide} />
+            </QuickEvent>
           </div>
         </HomeEventDetails.Provider>
       </CalendarProvider>

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react"
-import { AppWindow, BookUser, Building2, Check, ChevronDown, Clock3, Pin, Plus, SquareUserRound, UsersRound } from "lucide-react"
+import { AppWindow, BookUser, Building2, Check, ChevronDown, Clock3, Pin, SquareUserRound, UsersRound } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { NewButton } from "@/components/new-button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AppLogo } from "@/components/app-logo"
 import { logoOf } from "@/components/person"
@@ -77,7 +78,7 @@ export function ContactSidebar({ groups, scope, go, make }: { groups: Groups; sc
   const companies = useCompanies(groups, scope, all)
   const head = "mt-4 mb-1 px-2.5 text-small font-medium text-muted-foreground"
   return (<>
-    {make && <Button variant="pill" title="New contact (⌘N)" data-morph="contact-new" className="mb-2 w-full shrink-0 rounded-full" onClick={make}><Plus /> New contact</Button>}
+    {make && <NewButton label="New contact" data-morph="contact-new" className="mb-2" onClick={make} />}
     <nav aria-label="Contact groups" className="flex min-h-0 flex-col gap-px overflow-y-auto pb-4 [scrollbar-width:none]">
       {groups.main.map(group => <Entry key={group.scope} group={group} active={group.scope === scope} go={go} />)}
       {companies.length > 0 && <h3 className={head}>Companies</h3>}

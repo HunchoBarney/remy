@@ -2,6 +2,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
+import { Notebook } from "@/bridge/notes"
 import { RemyClient } from "@/bridge/client"
 import { FRAME_KEY } from "@/bridge/snapshot"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -10,7 +11,8 @@ import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { toast } from "sonner"
 import { latestChat } from "./dock"
-import { Route, threadPlace } from "./route"
+import { newContact } from "./contact-edit"
+import { addDevice, newChat, Route, threadPlace, type Area } from "./route"
 import { NextShell } from "./shell"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -537,6 +539,72 @@ it("opens what Remy remembers from Settings, not his notes, each time he asks", 
     await settle()
     expect(tab(), time).toMatch(/^Notes/)
   }
+})
+
+it("puts one New button first in each area's left column, and ⌘N does the same, but not in Create", async () => {
+  const { client, el, route, pass, press } = await open()
+  await act(async () => (client as unknown as { set: (state: object) => void }).set({ connection: "online", features: ["devices.link"] }))
+  const areas: [Area, string, () => void][] = [
+    ["home", "New chat", () => expect(route.read()).toEqual(newChat)],
+    ["bots", "New bot", () => expect(route.read()).toMatchObject({ area: "bots", page: "new" })],
+    ["contacts", "New contact", () => expect(route.read()).toEqual(newContact)],
+    ["calendar", "New event", () => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("New event")],
+    ["devices", "Add a device", () => expect(route.read()).toEqual(addDevice)],
+  ]
+  const shut = async () => {
+    await act(async () => { document.querySelector('[role="dialog"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })
+    await act(async () => route.go({ area: "home", page: "did" }))
+    await pass(500)
+  }
+  for (const [area, label, made] of areas) {
+    const button = () => [...el.querySelectorAll("button")].find((b) => b.textContent === label)
+    const enter = async () => {
+      await act(async () => route.go({ area }))
+      await pass(500)
+      await act(async () => { await vi.dynamicImportSettled() })
+      await pass(500)
+    }
+    await enter()
+    expect(button()?.title, area).toBe(`${label} (⌘N)`)
+    expect(button()!.parentElement!.querySelector("button"), area + " has it first").toBe(button())
+    await act(async () => button()!.click())
+    await pass(500)
+    made()
+    await shut()
+    await enter()
+    await press("n")
+    await pass(500)
+    made()
+    await shut()
+  }
+  await act(async () => route.go({ area: "code" }))
+  await pass(500)
+  const shown = [...el.querySelectorAll("button")].filter((b) => { for (let at: HTMLElement | null = b; at; at = at.parentElement) if (at.style.display === "none") return false; return true })
+  expect(shown.length).toBeGreaterThan(5)
+  expect(shown.filter((b) => b.title.endsWith("(⌘N)")).map((b) => b.textContent)).toEqual([])
+}, 30_000)
+
+it("starts a note from Notes and from Memory, and not one he asked for before leaving", async () => {
+  const loading = vi.spyOn(Notebook.prototype, "load").mockResolvedValue()
+  const { el, route, pass, press } = await open()
+  const settle = async () => { await pass(500); await act(async () => { await vi.dynamicImportSettled() }); await pass(500) }
+  const untitled = () => [...el.querySelectorAll("button")].filter((b) => b.textContent!.startsWith("Untitled")).length
+  await act(async () => route.go({ area: "notes" }))
+  await settle()
+  await press("n")
+  await act(async () => route.go({ area: "home" }))
+  loading.mockRestore()
+  await act(async () => route.go({ area: "notes" }))
+  await settle()
+  expect(el.querySelector('[aria-label="Search notes"]')).not.toBeNull()
+  expect(untitled()).toBe(0)
+
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("[role=tab]")].find((t) => t.textContent!.startsWith("Memory"))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })) })
+  await settle()
+  await act(async () => el.querySelector<HTMLElement>('[aria-label="New note"]')!.click())
+  await settle()
+  expect(el.querySelector('[aria-label="Search notes"]')).not.toBeNull()
+  expect(untitled()).toBe(1)
 })
 
 it("opens the chat that finds him a time, and keeps his words when it doesn't start", async () => {

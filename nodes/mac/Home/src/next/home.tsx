@@ -1,6 +1,7 @@
-import { AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
+import { AudioLines, BellDot, History, ListTodo, Search, Sun } from "lucide-react"
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
+import { NewButton } from "@/components/new-button"
 import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
 import { InlineError } from "@/components/inline-error"
@@ -25,7 +26,7 @@ import { useNeeds, useNeedsCount } from "./calls"
 import { DidView, Done } from "./did"
 import { Reminders } from "./reminders"
 import { useRequestRows } from "./request-row"
-import { addDevice, issuePlace, threadPlace, useAreaPlace, type Place, type Route } from "./route"
+import { addDevice, issuePlace, newChat, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
 
@@ -50,11 +51,12 @@ export function HomeSide({ route }: { route: Route }) {
   const today = work.did.filter((d) => d.at > new Date().setHours(0, 0, 0, 0)).length
   return (
     <Side label="Home">
+      <NewButton label="New chat" className="mb-2" onClick={() => route.go(newChat)} />
       <SideItem icon={Sun} label="Today" current={!place.page} onClick={() => route.go({ area: "home" })} />
       <SideItem icon={BellDot} label="Needs you" count={needs} strong={needs > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
       <SideItem icon={ListTodo} label="To-dos" count={matching(work.issues, "mine", undefined, true).length} current={place.page === "todos"} onClick={() => route.go({ area: "home", page: "todos" })} />
       <SideItem icon={History} label="What Remy did" count={today} current={place.page === "did"} onClick={() => route.go({ area: "home", page: "did" })} />
-      <SideGroup title="Chats" action={<span className="flex"><Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button><Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat (⌘N)" onClick={() => route.go({ area: "home", page: "new" })}><SquarePen /></Button></span>}>
+      <SideGroup title="Chats" action={<Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button>}>
         {finding && <input autoFocus type="search" aria-label="Find a chat" placeholder="Find a chat" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { setFinding(false); setQuery("") } if (e.key === "Enter" && chats[0]) route.go(threadPlace(chats[0])) }} className="mb-1 h-7 w-full rounded-lg bg-foreground/[0.05] px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50" />}
         <ThreadTree threads={chats} place={place} route={route} />
         {!q && <Older />}
@@ -152,7 +154,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
       working={held?.room?.working ? <HeldWorking held={held} /> : running.length ? running.map((t) => (
         <div key={t.id} ref={outOfView}>
           <Row title={t.title} onPress={() => route.go(threadPlace(t))} lead={<Face agent={agentOf(work, t.agent)} size={26} className={t.lost ? undefined : "face-work"} />}
-            about={<span className="block truncate">{t.lost ? statusOf(t) : <TextShimmer as="span" duration={2}>{statusOf(t) ?? "Working"}</TextShimmer>}</span>} end={t.started_at && !t.lost && <Since from={t.started_at} />} />
+            about={<span className="block truncate">{t.lost ? statusOf(t) : <TextShimmer as="span" duration={2}>{statusOf(t) ?? "Working"}</TextShimmer>}</span>} end={t.started_at && !t.lost && <Since from={t.started_at} step={t.step} />} />
         </div>
       )) : null} />
   )

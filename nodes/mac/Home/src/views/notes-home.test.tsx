@@ -33,14 +33,15 @@ it("drops a local lookup and open note confirmation on Home change, not reconnec
       </TooltipProvider></MotionConfig></RemyProvider>
     ))
     await act(async () => { await client.submitDraft("Find Instagram in my notes") })
-    await act(async () => { await vi.dynamicImportSettled() })
-    expect(query()).toBe("instagram")
+    await vi.waitFor(async () => { await act(async () => {}); expect(query()).toBe("instagram") })
     await act(async () => {
       receive({ type: "connection", state: "offline" })
       receive({ type: "connection", state: "online" })
     })
     expect(query()).toBe("instagram")
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Move to Trash"]')!.click())
+    await act(async () => { host.querySelector('[aria-label="Note options"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) })
+    await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Move to Trash…")!.click() })
+    await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain("Move to Trash?") })
     expect(document.body.textContent).toContain("Move to Trash?")
     await act(async () => home("b"))
     expect(document.body.textContent).not.toContain("Move to Trash?")

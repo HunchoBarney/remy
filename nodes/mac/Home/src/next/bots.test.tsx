@@ -108,7 +108,7 @@ it("takes a new time and says when it runs next", async () => {
 })
 
 it("keeps a schedule's time zone when its time changes, and holds the field while that is saved", async () => {
-  const { source, bot, part, type, leave, el } = await open("juno")
+  const { source, bot, part, type, leave, el } = await open("juno", ["bots.schedule"])
   await act(async () => { await source.run({ type: "agent.update", agent: "juno", patch: { schedule: { minute: 480, time_zone: "Europe/Paris" } } }) })
   const time = el.querySelector<HTMLInputElement>('input[aria-label="Time"]')!
   await type(time, "09:30")
@@ -195,8 +195,8 @@ it("says what another running task is doing now, not what it made before", async
   expect(part("Work")!.textContent).not.toContain("Yesterday’s pull request")
 })
 
-const wanted = async (change?: (work: Work) => void, reading = false) => {
-  const page = await open("remy", [], change)
+const wanted = async (change?: (work: Work) => void, reading = false, features: string[] = []) => {
+  const page = await open("remy", features, change)
   /** Answers the last time his apps were asked for. */
   const listed = () => page.push({ type: "apps", id: page.send.mock.calls.map(([m]) => m as { type: string; id: string }).filter((m) => m.type === "apps.list").at(-1)!.id, apps: [] })
   await page.push({ type: "connection", state: "online" })
@@ -205,6 +205,31 @@ const wanted = async (change?: (work: Work) => void, reading = false) => {
   const dialog = () => document.querySelector("[role=dialog]")!
   return { ...page, listed, dialog, says: () => dialog().querySelector("[role=status]")?.textContent, ask: (text: string) => page.type(dialog().querySelector("textarea")!, text) }
 }
+
+it("offers a time for a bot only while schedules are on", async () => {
+  const off = await wanted()
+  expect(off.dialog().textContent).not.toMatch(/every (night|morning)/)
+  await off.ask("Watch flight prices every morning, called Scoutly")
+  expect(off.dialog().textContent).toContain("Bot schedules are off")
+  expect(off.button("Every day at 8:00")).toBeUndefined()
+  const run = vi.spyOn(off.source, "run")
+  await off.press("Create Scoutly")
+  expect((run.mock.calls[0][0] as { agent: { schedule?: object } }).agent.schedule).toBeUndefined()
+  await act(async () => off.route.go({ area: "bots", id: "juno" }))
+  expect(off.part("Runs")!.querySelector("button, input")).toBeNull()
+  act(() => root?.unmount())
+  document.body.innerHTML = ""
+
+  const on = await wanted(undefined, false, ["bots.schedule"])
+  expect(on.dialog().textContent).toMatch(/every night.*every morning/)
+  await on.ask("Watch flight prices every morning, called Scoutly")
+  expect(on.dialog().textContent).not.toContain("Bot schedules are off")
+  const made = vi.spyOn(on.source, "run")
+  await on.press("Create Scoutly")
+  expect((made.mock.calls[0][0] as { agent: { schedule?: object } }).agent.schedule).toMatchObject({ minute: 480 })
+  await act(async () => on.route.go({ area: "bots", id: "juno" }))
+  expect(on.part("Runs")!.querySelector('input[aria-label="Time"]')).not.toBeNull()
+})
 
 it.each(["Read my mail every morning and tell me what matters", "Read my email every morning and tell me what matters", "Keep my mailbox tidy"])("gives a bot his mail accounts for “%s”", async (text) => {
   const { dialog, says, ask } = await wanted()

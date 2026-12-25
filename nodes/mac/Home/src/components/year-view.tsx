@@ -62,16 +62,16 @@ const YEAR_VIEW_CLASS_NAMES = {
   month_caption: "px-1 pb-1",
   caption_label: "text-sm font-semibold text-foreground",
   month_grid: "w-full table-fixed border-collapse",
-  weekday: "h-6 p-0 text-center text-xxs font-normal text-muted-foreground",
+  weekday: "h-6 p-0 text-center text-small font-normal text-muted-foreground",
   week_number_header: "w-5 p-0",
-  week_number: "w-5 p-0 text-center text-xxs text-muted-foreground",
+  week_number: "w-5 p-0 text-center text-small text-muted-foreground",
   day: "h-7 p-0 text-center",
   hidden: "invisible",
 };
 
 /** A day: a 28px box, narrower when its month is, with room for a dot under the number */
 const DAY_BUTTON_CLASS =
-  "relative mx-auto flex h-7 w-full max-w-7 cursor-pointer items-center justify-center rounded-sm text-xs tabular-nums text-foreground outline-none select-none hover:bg-calendar-day-hover focus-visible:ring-2 focus-visible:ring-ring";
+  "relative mx-auto flex h-7 w-full max-w-7 cursor-pointer items-center justify-center rounded-sm text-small tabular-nums text-foreground outline-none select-none hover:bg-calendar-day-hover focus-visible:ring-2 focus-visible:ring-ring";
 
 /** Today, in red like the mini calendar and month view */
 const TODAY_BUTTON_CLASS =

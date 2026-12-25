@@ -113,8 +113,8 @@ export function CalendarRail({ todos, todosLoading, onFind }: { todos?: OwnToDo[
         {!offline && <div className="px-3"><InlineError message={calendarError} onRetry={() => client.refreshCalendar()} /></div>}
       </section>
 
-      <section aria-label="Today’s gaps">
-        <Heading>Today’s gaps</Heading>
+      <section aria-label="Free time">
+        <Heading>Free time</Heading>
         {offline ? (
           <p className="px-3 text-small text-muted-foreground">Offline</p>
         ) : calendarError ? (
@@ -126,7 +126,7 @@ export function CalendarRail({ todos, todosLoading, onFind }: { todos?: OwnToDo[
             {schedule.holdIssue} <Button size="xs" variant="ghost" onClick={() => client.refreshCalendar()}>Refresh</Button>
           </div>
         ) : gaps.length === 0 ? (
-          <p className="px-3 text-small text-muted-foreground">No 30-minute gaps before {timeOf(new Date(now).setHours(18, 0, 0, 0))}</p>
+          <p className="px-3 text-small text-muted-foreground">None before {timeOf(new Date(now).setHours(18, 0, 0, 0))}</p>
         ) : (
           <ul>
             {gaps.map((gap) => (
@@ -135,12 +135,11 @@ export function CalendarRail({ todos, todosLoading, onFind }: { todos?: OwnToDo[
                   <p className="line-clamp-2 break-words" title={gap.until}>{span(gap.start, gap.limit)} until {gap.until || timeOf(gap.limit)}</p>
                   {destination && <p className="truncate text-small text-muted-foreground">{timeOf(gap.start)} · {span(gap.start, gap.end)}</p>}
                 </div>
-                {destination && <Button size="xs" variant="secondary" disabled={writing.hold} className="rounded-full px-2.5" aria-label={`Hold ${span(gap.start, gap.end)} at ${timeOf(gap.start)} in ${destination}`} onClick={() => hold(gap)}>Hold</Button>}
+                {destination && <Button size="xs" variant="secondary" disabled={writing.hold} title={`Adds Focus to ${destination}`} className="rounded-full px-2.5" aria-label={`Hold ${span(gap.start, gap.end)} at ${timeOf(gap.start)} in ${destination}`} onClick={() => hold(gap)}>Hold</Button>}
               </li>
             ))}
           </ul>
         )}
-        {gaps.length > 0 && destination && <p className="break-words px-3 text-small text-muted-foreground">{writing.hold ? "Holding" : "Hold"} in {destination}</p>}
         <div className="px-3"><InlineError message={errors.hold} onDismiss={() => client.clearError("hold")} /></div>
       </section>
 

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { useGrow } from "@/hooks/use-grow"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Project, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
@@ -106,6 +106,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const run = useRun()
   const store = useStore()
   const client = useClient()
+  const { features } = useRemyState()
   const kept = useMemo(() => drafts(client), [client])
   const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
   const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
@@ -257,7 +258,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
             {cannot && !work.loading && (
               <span className="flex items-center gap-1 px-1 text-small text-muted-foreground">
                 {cannot}
-                {cannot === NO_CODER && onAddDevice && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
+                {cannot === NO_CODER && onAddDevice && features.includes("devices.link") && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
               </span>
             )}
             {project && codes && coder && !cannot && <span className="flex items-center gap-1 px-1 text-small text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
