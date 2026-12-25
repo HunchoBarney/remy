@@ -6,6 +6,7 @@ import { untrusted } from "../untrusted.ts";
 import { placesOf } from "./places.ts";
 import { Files } from "./files.ts";
 import { firstLine } from "./line.ts";
+import { lastEnd } from "./last-end.ts";
 import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
 
@@ -35,6 +36,8 @@ const NO_LONGER = "changed";
 const nextOf = (run: string) => `${run}:next`;
 /** What he told `run` with others, sent to its device and not answered when he stopped it. */
 const askOf = (run: string) => `${run}:ask`;
+/** Set while its device hasn't confirmed that `run` stops, when he took back just that. */
+const backOf = (run: string) => `${run}:back`;
 /** What `run` was writing when its device went offline, in case that never comes back. */
 export const wordsOf = (run: string) => `${run}:words`;
 const AGAIN = "Remy checks this again before it runs, so it was queued again.";
@@ -253,7 +256,7 @@ export class Work {
     if (on && !owed) this.expectCoder(on, who.id);
     // What it would merge may change now, so a merge he hasn't said yes to is taken back.
     this.stopRuns(this.activeRuns(name).flatMap((run) => (run.merge && !this.approved(run) ? [run.id] : [])));
-    const last = store.all("run", { thread: name }).find((run) => !run.merge);
+    const last = store.all("run", { thread: name }).find((run) => !run.merge && !neverBegan(run));
     const run = begun ?? id("run");
     const repo = !begun && where !== BRAIN_RUNNER && thread.workspace?.runner !== where && thread.project ? store.get("project", thread.project)?.repos[0]?.repo : undefined;
     const may = access ?? (above?.access === "read" || !this.mayWrite(thread, who) ? "read" : "write");
@@ -533,7 +536,7 @@ export class Work {
     const run = store.get("run", name);
     if (!run || !NEXT[run.state].includes(state)) return undefined;
     const ended = !NEXT[state].length;
-    const next = ended && state === "stopped" ? store.body(nextOf(name)) : "", yes = store.body(yesTo(name));
+    const next = ended && state === "stopped" ? store.body(nextOf(name)) : "", yes = store.body(yesTo(name)), took = back || Boolean(store.body(backOf(name)));
     if (next) reason = AGAIN;
     if (state === "done" && run.issue) reason = this.outcome(run, reason);
     const moved = store.set("run", run, {
@@ -546,6 +549,7 @@ export class Work {
       store.setBody(yesTo(name), "");
       store.setBody(nextOf(name), "");
       store.setBody(wordsOf(name), "");
+      store.setBody(backOf(name), "");
       const late = store.ordersFor(name).flatMap((command) => (command.op === "message" && !command.instruction ? [command] : []));
       this.hold(name);
       const asked: TellOrder[] = JSON.parse(store.body(askOf(name)) || "[]");
@@ -558,9 +562,10 @@ export class Work {
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);
     // A merge he turned down or that is done says nothing about how the thread's own work ended, nor does work that never began.
-    const last = (run.merge && state !== "failed") || neverBegan(moved) ? this.lastEnd(run.thread) : moved;
+    const last = (run.merge && state !== "failed") || neverBegan(moved) ? lastEnd(store, run.thread, true) : moved;
     this.refresh(run.thread, last?.state);
-    if (ended && !run.merge) this.plans.ended(run, (back && last) || moved);
+    const before = took && neverBegan(moved) ? lastEnd(store, run.thread) : undefined;
+    if (ended && !run.merge) this.plans.ended(before ? moved : run, before ?? moved);
     return moved;
   }
 
@@ -584,6 +589,7 @@ export class Work {
         this.hold(name);
         this.store.dropOrders(name);
         this.order(run, { op: "stop" });
+        if (!back || !run.stopping) this.store.setBody(backOf(name), back ? "yes" : "");
         waiting.push(run.stopping ? run : this.store.set("run", run, { stopping: true }));
       }
     }
@@ -662,23 +668,6 @@ export class Work {
   taker(thread: string): Run | undefined {
     const active = this.activeRuns(thread).filter((run) => !run.stopping && !run.merge);
     return active.find((run) => run.sent) ?? active.at(-1);
-  }
-
-  /** How the thread's own work ended last. Work that never began counts only where there is no other. */
-  private lastEnd(name: string): Pick<Run, "state" | "reason"> | undefined {
-    let unbegun: Pick<Run, "state" | "reason"> | undefined;
-    for (let before: number | undefined; ;) {
-      const { events, more } = this.store.events(name, { before });
-      for (const { run: id, body } of [...events].reverse()) {
-        if (body.type !== "run" || NEXT[body.state].length || !id) continue;
-        const run = this.store.get("run", id);
-        if (run?.merge) continue;
-        if (!run || !neverBegan(run)) return body;
-        unbegun ??= body;
-      }
-      if (!more) return unbegun;
-      before = events[0].seq;
-    }
   }
 
   /** The thread's state is its runs': what needs him, then what is working, then `last`, how the one that just ended did. */

@@ -716,6 +716,23 @@ it("has a message he takes back to change wait again on Enter, says so before he
   expect(sent().at(-1)).not.toHaveProperty("held")
 })
 
+it("gives words he takes back to change to the one they waited for, whoever the box wrote to", async () => {
+  const log: Entry[] = [{ id: "2", at: 2, kind: "you", text: "Then write the notes", run: "later" }]
+  source.entries = () => log
+  const [lead, help] = chat()
+  const { openTo, pick, press, sent, el, box } = await open([{ ...lead, held: [{ run: "later", text: "Then write the notes" }] }, help], { plans: [] }, beside)
+  await openTo()
+  await pick("Everyone at work2")
+  await press("Edit")
+  const reply = el.querySelector<HTMLTextAreaElement>("textarea[aria-label='Reply']")!
+  expect(reply.value).toBe("Then write the notes")
+  expect(document.activeElement).toBe(reply)
+  expect(box()).toBeNull()
+  await press("When done")
+  expect(sent().map((c) => c.type)).toEqual(["thread.unsay", "thread.say"])
+  expect(sent().at(-1)).toMatchObject({ thread: lead.id, held: true })
+})
+
 it("finds a goal by its name, its team's work or its project, and folds a project but for what waits for him", async () => {
   const threads = [task("a", { title: "Fix the login", state: "done" }), task("b", { title: "Ship the site", state: "needs_you", project: "remy" }), task("c", { title: "Write tests for signing in", parent: "a", state: "done" })]
   await open(threads, { plans: [], requests: [question("b")] })

@@ -128,7 +128,7 @@ export function thread(t: CoreThread, every: Run[], results: Result[], live: Map
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
     detached: !!t.parent && !!whose && (!whose.parent || (from.get("run", whose.parent)?.thread ?? t.parent) !== t.parent),
-    ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: run.id }), ...(run?.lost && { lost: true }), spent: whole ? spent(every.filter((r) => !r.merge)) : undefined,
+    ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: latest(every.filter((r) => !r.merge))!.id }), ...(run?.lost && { lost: true }), spent: whole ? spent(every.filter((r) => !r.merge)) : undefined,
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
     ...(t.effort && { effort: t.effort }), ...(t.read_only && { looks: true as const }), ...(takes && { looking: takes.access === "read" }), ...(t.pinned && { pinned: true }), ...(held.length && { held: held.map((r) => ({ run: r.id, text: r.title })) }),

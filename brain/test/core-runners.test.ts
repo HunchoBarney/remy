@@ -1608,6 +1608,24 @@ test("a no, or a merge that failed, merges nothing, and a no leaves the task as 
   assert.equal(it.core.store.all("result", { thread })[0].pull_request?.state, "open");
 });
 
+test("words he takes back after a merge that failed leave the task failed", () => {
+  const { it, thread, merge, ask } = published();
+  const merging = merge();
+  it.run();
+  it.change({ op: "request.answer", request: ask(merging), yes: true });
+  it.mac.report(merging, { type: "state", state: "failed", reason: "The checks failed." });
+  it.run();
+  it.mac.act = () => {};
+  it.change({ op: "thread.send", thread, text: "Look at the checks" });
+  const { id } = it.runs(thread)[0];
+  assert.equal(it.object("thread", thread).state, "queued");
+  it.change({ op: "run.stop", run: id });
+  it.run();
+  it.mac.report(id, { type: "state", state: "stopped" });
+  it.run();
+  assert.deepEqual([it.object("thread", thread).state, it.runs(thread)[0].state, it.runs(thread)[0].started_at], ["failed", "stopped", undefined]);
+});
+
 test("what he writes in the task takes back a question to merge, never answers it, and starts after a merge he agreed to", () => {
   const { it, thread, merge, ask, orders } = published();
   const first = merge();
