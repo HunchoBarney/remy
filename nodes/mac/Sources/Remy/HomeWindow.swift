@@ -217,10 +217,11 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         webView.evaluateJavaScript("window.remy?.receive(\(json))")
     }
 
-    /// Wipes what the page keeps between opens: the saved Home and the last
-    /// forecast. Tests replace it.
+    /// Wipes what the page keeps between opens: the saved Home, the last
+    /// forecast, and the files he added to a message and hasn't sent. Tests
+    /// replace it.
     var forgetStoredPage: @MainActor () -> Void = {
-        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeLocalStorage], modifiedSince: .distantPast) {}
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeIndexedDBDatabases], modifiedSince: .distantPast) {}
     }
 
     /// The signed-in home's key for the page's saved Home, read each time the
