@@ -24,6 +24,8 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+const newEvent = () => [...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === "New event")!
+
 async function open(id = "mac:work", manual = true, given?: Pick<ComponentProps<typeof EventDraft>, "draft" | "drawn">) {
   vi.useFakeTimers().setSystemTime(new Date(2026, 5, 17, 12))
   const sent: Outbound[] = []
@@ -43,12 +45,11 @@ async function open(id = "mac:work", manual = true, given?: Pick<ComponentProps<
     {given ? <Dialog open><EventDraft place="event:given" close={() => {}} {...given} /></Dialog> : <CalendarView />}
   </TooltipProvider></RemyProvider>))
   const draft = async () => {
-    if (!given) await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.click())
+    if (!given) await act(async () => newEvent().click())
     const input = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
     const enter = (text: string) => act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
       input.dispatchEvent(new Event("input", { bubbles: true }))
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
     })
     const confirm = [...document.querySelectorAll("button")].find(b => b.textContent === "Add event")!
     return { enter, confirm }
@@ -62,7 +63,7 @@ async function open(id = "mac:work", manual = true, given?: Pick<ComponentProps<
   return { ...await draft(), draft, creates, reply, refresh, sent }
 }
 
-it("previews the title, local time and calendar without writing until Add event", async () => {
+it("previews the title, local time and calendar without writing until he adds it", async () => {
   const { enter, confirm, creates } = await open()
   expect(confirm.disabled).toBe(true)
   enter("Friday at 3")
@@ -237,6 +238,7 @@ it("does not send an event that starts in or spans the repeated fall-back hour",
   try {
     const { enter, confirm, creates } = await open()
     enter("Guitar lesson Friday at 3 for 3 hours")
+    press("Edit")
     const set = (name: string, value: string) => act(() => {
       const field = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${name}"]`)!
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value)
@@ -263,6 +265,7 @@ it("does not send an event that starts in or spans the repeated fall-back hour",
 it("preserves the chosen date, time and duration when correcting a title", async () => {
   const { enter, confirm, creates } = await open()
   enter("Gitar lesson Friday at 3")
+  press("Edit")
   const set = (name: string, value: string) => act(() => {
     const field = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${name}"]`)!
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value)
@@ -315,7 +318,7 @@ it("does not carry a refusal or a pending write into the draft after a same-epoc
   await reply({ type: "connection", state: "online" })
   await refresh()
   expect(document.querySelector('[aria-label="Event title and time"]')).toBeNull()
-  expect(document.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.disabled).toBe(false)
+  expect(newEvent().disabled).toBe(false)
   const next = await draft()
   expect(document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!.disabled).toBe(false)
   expect(document.body.textContent).not.toContain("Access denied")
@@ -358,6 +361,7 @@ it("shows the day a repeating event starts, and never tries another event as the
     field.dispatchEvent(new Event("input", { bubbles: true }))
   })
   enter("Party Saturday at 7pm")
+  press("Edit")
   await invite()
   act(() => {
     const repeat = named<HTMLSelectElement>("Repeat")
@@ -392,10 +396,55 @@ const choose = (name: string, value: string) => act(() => {
 })
 const press = (label: string) => act(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === label || b.getAttribute("aria-label") === label)!.click())
 
+const key = (init: KeyboardEventInit = {}) => act(() => { field("Event title and time")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init })) })
+
+it("adds the event on Enter once a day and a time are understood, and only once", async () => {
+  const { enter, creates } = await open()
+  key()
+  enter("Friday at 3")
+  key()
+  expect(creates(), "it has no title").toHaveLength(0)
+  enter("Lunch with Alex tomorrow at 1")
+  expect(field("Date"), "the line is enough").toBeNull()
+  key({ repeat: true })
+  key({ isComposing: true })
+  expect(creates(), "the key is held, or picks a word").toHaveLength(0)
+  key()
+  key()
+  expect(creates()).toHaveLength(1)
+  expect(creates()[0].event).toEqual({ title: "Lunch with Alex", start: +new Date(2026, 5, 18, 13), end: +new Date(2026, 5, 18, 13, 30), calendar: "mac:work" })
+})
+
+it.each([
+  ["Lunch with Alex at 1pm", "Date"],
+  ["Lunch with Alex tomorrow", "Time"],
+  ["Practice Friday 3pm or 5pm", "Time"],
+  ["Offsite from Friday 10pm to Saturday 6", "Duration"],
+  ["Standup every Monday at 9", "Calendar"],
+])("goes to what is missing on Enter, and adds nothing: %s", async (line, missing) => {
+  const { enter, creates } = await open()
+  enter(line)
+  expect(field(missing)).toBeNull()
+  key()
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(missing)
+  key()
+  expect(creates()).toHaveLength(0)
+})
+
+it("adds nothing on Enter while offline", async () => {
+  const { enter, creates, reply } = await open()
+  await reply({ type: "connection", state: "offline" })
+  enter("Guitar lesson Friday at 3")
+  key()
+  expect(creates()).toHaveLength(0)
+  expect(dialog()).toContain("Offline. Reconnect to add an event.")
+})
+
 it("adds the range and the place his line names", async () => {
   const { enter, confirm, creates } = await open("googlecalendar:work")
   enter("Dinner with Priya Saturday 7pm to 9pm at Nopa")
-  expect(dialog()).toContain("Dinner with Priya · Sat, Jun 20 · 7:00 PM – 9:00 PM")
+  expect(dialog()).toContain("Dinner with Priya · Sat, Jun 20 · 7:00 PM – 9:00 PM · Nopa")
+  press("Edit")
   expect(field("Place")!.value).toBe("Nopa")
   act(() => confirm.click())
   expect(creates()[0].event).toEqual({ title: "Dinner with Priya", start: +new Date(2026, 5, 20, 19), end: +new Date(2026, 5, 20, 21), place: "Nopa", calendar: "googlecalendar:work" })
@@ -405,6 +454,7 @@ it.each(["googlecalendar:work", "mac:work"])("adds several whole days, through t
   const { enter, confirm, creates } = await open(id)
   enter("Vacation Jun 28 to Jul 2")
   expect(dialog()).toContain("Vacation · Sun, Jun 28 – Thu, Jul 2 · All day")
+  press("Edit")
   expect([field("Date")!.value, field("Last day")!.value, field("Time")]).toEqual(["2026-06-28", "2026-07-02", null])
   act(() => confirm.click())
   expect(creates()[0].event).toMatchObject({ title: "Vacation", start: +new Date(2026, 5, 28), end: +new Date(2026, 6, 3), all_day: true })
@@ -414,6 +464,7 @@ it("keeps the part of an unclear line it understood and asks only for the rest",
   const { enter, confirm, creates } = await open()
   enter("Practice Friday 3pm or 5pm")
   expect(dialog()).toContain("Practice · Fri, Jun 19")
+  press("Edit")
   expect(dialog()).toContain("Choose a start time.")
   expect([field("Date")!.value, field("Time")!.value, confirm.disabled]).toEqual(["2026-06-19", "", true])
   choose("Time", "17:00")
@@ -435,6 +486,7 @@ it("offers the other half of the day when an hour could be either", async () => 
 it("turns a timed line into whole days, and back with its time", async () => {
   const { enter, confirm, creates } = await open("googlecalendar:work")
   enter("Offsite Friday 9am to 5pm")
+  press("Edit")
   expect(field("Duration")!.value).toBe("480")
   press("All day")
   choose("Last day", "2026-06-21")
@@ -450,6 +502,7 @@ it("says which guest isn't an email address, and adds nothing", async () => {
   const { enter, confirm, creates, sent, reply } = await open("googlecalendar:work")
   await reply({ type: "features", types: ["core.v1", "event.edit"] })
   enter("Party Saturday at 7pm")
+  press("Edit")
   const guest = [...document.querySelectorAll("label")].find(one => one.textContent === "Add guests")!.htmlFor
   act(() => {
     const input = document.getElementById(guest)!
@@ -513,6 +566,7 @@ it.each([
   const { enter, confirm, creates } = await open()
   enter(line)
   expect(confirm.disabled).toBe(true)
+  press("Edit")
   choose(name, value)
   act(() => confirm.click())
   expect(creates()[0].event).toMatchObject({ start: +new Date(2026, 5, 19, hour), end: +new Date(2026, 5, 19, hour + 2) })

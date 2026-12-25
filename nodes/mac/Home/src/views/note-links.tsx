@@ -58,11 +58,11 @@ export function NoteLinks({ note, change, openCode }: { note: Note; change: (lin
       })}
       <Dialog open={open} onOpenChange={value => { setQuery(""); setOpen(value) }}>
         <DialogTrigger asChild>
-          <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={note.links.length >= 128}><Link2 />Link to…</Button>
+          <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={note.links.length >= 128}><Link2 />Link an event or to-do…</Button>
         </DialogTrigger>
         <DialogContent aria-describedby={undefined}>
           <DialogTitle>Link this note</DialogTitle>
-          <Input aria-label="Find a link" placeholder="Events, tasks or code threads" value={query} onChange={e => setQuery(e.target.value)} />
+          <Input aria-label="Find a link" placeholder="Events, to-dos or code tasks" value={query} onChange={e => setQuery(e.target.value)} />
           <div className="max-h-[50dvh] overflow-auto">
             {results.length === 0 && <p className="p-3 text-center text-muted-foreground">No matches</p>}
             {results.map(link => {

@@ -78,7 +78,7 @@ export default function NextPreview() {
     const bridge = withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty"))
     return new RemyClient(withWhoopFixtures(withPhoneFixtures(desk ? withMailDesk(bridge, desk) : bridge, params.get("phone") ?? ""), params.get("whoop") ?? ""))
   }, [])
-  const [store] = useState(() => new WorkStore(goal ? new LiveGoals(source) : source, sayRefused(() => route), undefined, () => client.words))
+  const [store] = useState(() => new WorkStore(goal ? new LiveGoals(source) : source, sayRefused(() => route, client), undefined, () => client.words))
   const [code] = useState(() => (import.meta.env.DEV && codeHere(params.get("code") ?? "")) || codeClient)
   return (
     <MotionConfig reducedMotion="user">

@@ -1,8 +1,8 @@
-import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from "react"
+import { type KeyboardEvent, Fragment, type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from "react"
 import { addDays, differenceInCalendarDays, format, isSameYear } from "date-fns"
-import { Plus } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { NewButton } from "@/components/new-button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -18,6 +18,7 @@ import { useClient, useRemyState } from "@/state"
 import type { CalendarSource, NewEvent } from "@/bridge/types"
 import type { MailEventDraft } from "@/lib/mail"
 import { useWords } from "@/hooks/use-words"
+import { useAskedNew } from "@/lib/ask-new"
 import { dialogFields, GuestRow, RepeatRow, selectStyle, tallDialog, TellRow } from "@/components/event-edit"
 import type { Settles } from "@/components/mail/recipients"
 import { dayOf, type EventWords, follow, isDay, SAVE_WAIT_MS, takesGuests } from "@/lib/event-edit"
@@ -39,22 +40,28 @@ function calendarLabels(calendars: CalendarSource[]) {
   return new Map(calendars.map(c => [c.id, distinct(c) ? qualified(c) : undefined]))
 }
 
-export function QuickEvent() {
+/** The New event window over the calendar inside it, whose button is a NewEventButton. */
+export function QuickEvent({ children }: { children: ReactNode }) {
   const client = useClient()
-  const { writing, settings, homeGeneration } = useRemyState()
+  const { settings, homeGeneration } = useRemyState()
   const [open, setOpen] = useState(false)
   const { goToPeriodOf } = useCalendar()
+  const change = (next: boolean) => {
+    if (next) client.clearError(`quick-event-${homeGeneration}`)
+    setOpen(next)
+  }
+  useAskedNew("event", () => { if (!client.state.writing[`quick-event-${homeGeneration}`]) change(true) })
   return (
-    <Dialog open={open} onOpenChange={next => {
-      if (next) client.clearError(`quick-event-${homeGeneration}`)
-      setOpen(next)
-    }}>
-      <DialogTrigger asChild>
-        <Button size="sm" aria-label="New event" disabled={writing[`quick-event-${homeGeneration}`]} className="shrink-0 rounded-full"><Plus /><span className="max-[560px]:sr-only">New event</span></Button>
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={change}>
+      {children}
       {open && <EventDraft place="event:new" key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} onAdded={start => goToPeriodOf(new Date(start))} />}
     </Dialog>
   )
+}
+
+export function NewEventButton({ small, className }: { small?: boolean; className?: string }) {
+  const { writing, homeGeneration } = useRemyState()
+  return <DialogTrigger asChild><NewButton label="New event" small={small} disabled={writing[`quick-event-${homeGeneration}`]} className={className} /></DialogTrigger>
 }
 
 type SharedWords = Pick<EventWords, "add" | "typing" | "repeat">
@@ -70,15 +77,9 @@ const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240, 360, 480]
 const midnight = (day: string) => new Date(`${day}T00:00`)
 /** The fields that say when and where a new event is, filled from his line for him to check or change. */
 function WhenRows({ when, place, saving, onChange, children }: { when: When; place: string; saving?: boolean; onChange: (part: WhenWords & SharedWords) => void; children: ReactNode }) {
-  const { allDay, day, repeat, hour, said, minutes, further, either, often } = when
+  const { allDay, day, repeat, hour, said, minutes, further } = when
   const lengths = [...new Set([...LENGTHS, minutes, said])].filter((one) => one !== undefined).sort((a, b) => a - b)
   return <>
-    {(either !== undefined || often) && <div className="-mt-2 flex flex-wrap gap-2">
-      {either !== undefined && <Button size="sm" variant="outline" className="rounded-full" disabled={saving} onClick={() => onChange({ flipped: either })}>
-        Make it {format(new Date(2000, 0, 1, 0, either), "h:mm a")}
-      </Button>}
-      {often && <Button size="sm" variant="outline" className="rounded-full" disabled={saving} onClick={() => onChange({ once: often })}>Just once</Button>}
-    </div>}
     <div className="grid grid-cols-2 gap-2">
       <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => onChange({ date: e.target.value, ...(repeat && e.target.value && { repeat: follow(repeat, day, e.target.value) }) })} />
       {allDay ? <Input type="date" aria-label="Last day" min={day} value={day && further !== undefined ? dayOf(addDays(midnight(day), further).getTime()) : ""} disabled={saving || !day}
@@ -93,6 +94,30 @@ function WhenRows({ when, place, saving, onChange, children }: { when: When; pla
       {children}
     </div>
   </>
+}
+
+const noCalendar = (calendar?: CalendarSource, name?: string) => !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : "Quick add isn’t available on this calendar yet."
+
+/** Enter pressed once, and not to pick a word. */
+const onEnter = (act: () => void) => (e: KeyboardEvent) => {
+  if (e.key !== "Enter" || e.repeat || e.nativeEvent.isComposing) return
+  e.preventDefault()
+  act()
+}
+
+/** The time field he still has to fill, if any. */
+const fieldLacking = ({ allDay, day, hour, end }: When) => !day ? "Date" : !allDay && !hour ? "Time" : Number.isFinite(end) ? undefined : allDay ? "Last day" : "Duration"
+
+/** His line as Remy understood it, in one line: the title, when it is, and where. */
+function Understood({ known, ask, overlap }: { known: (string | undefined)[]; ask?: string; overlap?: string }) {
+  return (
+    <DialogDescription aria-live="polite" className="flex min-w-0 flex-1 flex-col pt-[3px]">
+      {known.some(Boolean) && <span className="flex whitespace-pre text-foreground">
+        {known.map((part, i) => part && <Fragment key={i}>{known.slice(0, i).some(Boolean) && <span className="shrink-0"> · </span>}<span className={cn("truncate", i === 1 && "max-w-full shrink-0")}>{part}</span></Fragment>)}
+      </span>}
+      {ask ? <span className="wrap-anywhere">{ask}</span> : overlap !== undefined && <span className="truncate text-coral">Overlaps {overlap}</span>}
+    </DialogDescription>
+  )
 }
 
 /** The new event he types, the one Remy read in a message, or one drawn on the grid offline, to check and add. */
@@ -119,8 +144,8 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const begun = Boolean(seed || text.trim())
   const when = whenOf(read, mine ?? {})
   const { allDay, day, repeat, start, end } = when
-  const known = begun && sayKnown(read.title, when)
   const at = mine?.where ?? read.place ?? more?.place ?? ""
+  const known = begun ? [read.title, sayKnown(when), at.trim()] : []
   const calendars = sources.filter(c => c.writable)
   const calendar = calendars.find(c => c.id === (target ?? pickCalendar(sources)?.id))
   const guests = takesGuests(calendar, state.features)
@@ -139,6 +164,25 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const shared = add.length > 0 || repeat !== null || Boolean(mine?.typing)
   const endsEarly = repeat?.until !== undefined && repeat.until < day
   const canSave = !(shared && !guests) && !endsEarly && ready && begun && !ask && calendar && name && supported && !saving
+  // One he drew, or Remy read, opens with its fields, and so does one he left with something chosen in them
+  const [fields, setFields] = useState(() => Boolean(more) || Object.entries(mine ?? {}).some(([key, value]) => key !== "text" && value !== undefined))
+  const [missing, setMissing] = useState<{ label: string }>()
+  const body = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (missing) body.current?.querySelector<HTMLElement>(`[aria-label="${missing.label}"]`)?.focus() }, [missing])
+  // The calendar's own field says which one it is
+  const status = calendar && name && ready && supported ? [!fields && `Add to ${name}`, calendar.id !== "remy" && "Undo unavailable"].filter(Boolean).join(" · ")
+    : !ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : noCalendar(calendar, name)
+  /** The field that would settle what stops it from being added, or nothing when only the title or a wait does. */
+  const lacking = () => {
+    if (!begun || !read.title || read.title.length > 200) return
+    return fieldLacking(when) ?? (howOften ? guests ? "Repeat" : "Calendar" : ask ? "Date" : ready && !(calendar && name && supported) ? "Calendar" : undefined)
+  }
+  /** Enter adds what the window says, and goes to the field that is missing when it can't. */
+  const enter = () => {
+    if (canSave) return void save()
+    const label = lacking()
+    if (label) { setFields(true); setMissing({ label }) }
+  }
   /** What ends either kind of add: the words are done with, and the window closes on the day it is on. */
   const done = () => {
     keep(undefined)
@@ -164,7 +208,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
     const current = todaySchedule(client.state, clock())
     if (!canSave || !current.ready || !notPast(start, allDay, clock(), drawn?.start) || client.state.writing[writeTarget] ||
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
-    if (guests && !line.current?.settle()) return refuse(client.words.get<typeof mine>(place)?.typing)
+    if (line.current && !line.current.settle()) return refuse(client.words.get<typeof mine>(place)?.typing)
     const now = client.words.get<typeof mine>(place)
     const words = { title: read.title, start, end, ...(allDay && { all_day: true }), ...(at.trim() && { place: at.trim() }), ...(more?.notes && { notes: more.notes }) }
     if (now?.add?.length || now?.repeat) return saveShared({ ...now, repeat: repeat ?? undefined, press: now.press ?? crypto.randomUUID() }, words, calendar.id)
@@ -203,35 +247,37 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
     })
   }
   return (
-    <DialogContent className={cn(tallDialog, !guests && !shared && "sm:max-w-md")}>
+    <DialogContent className={cn(tallDialog, !(fields && (guests || shared)) && "sm:max-w-md")}>
       <DialogTitle>New event</DialogTitle>
-      <div className={dialogFields}>
+      <div ref={body} className={dialogFields}>
         <Input aria-label="Event title and time" autoFocus placeholder={drawn ? "Title" : "Guitar lesson Friday at 3"} maxLength={240} value={text} disabled={saving}
           onChange={e => {
             const text = e.target.value === given ? undefined : e.target.value
             // An empty title starts over, and what he tried to add before is another event
             change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, flipped: undefined, once: undefined, whole: undefined, days: undefined, duration: undefined, where: undefined, ...(mine?.press && { press: undefined, add: undefined, typing: undefined, repeat: undefined, tell: undefined }) })
             client.clearError(writeTarget)
-          }} />
-        <DialogDescription aria-live="polite" className="flex flex-col gap-0.5 wrap-anywhere">
-          {known && <span className="text-foreground">{known}</span>}
-          {ask && <span>{ask}</span>}
-        </DialogDescription>
-        {begun && <WhenRows when={when} place={at} saving={saving} onChange={change}>
+          }}
+          onKeyDown={onEnter(enter)} />
+        <div className="flex min-h-11 items-start gap-2">
+          <Understood known={known} ask={ask} overlap={overlap?.title} />
+          {when.either !== undefined && <Button size="xs" variant="outline" className="shrink-0 rounded-full" disabled={saving} onClick={() => change({ flipped: when.either })}>Make it {format(new Date(2000, 0, 1, 0, when.either), "h:mm a")}</Button>}
+          {when.often && <Button size="xs" variant="outline" className="shrink-0 rounded-full" disabled={saving} onClick={() => change({ once: when.often })}>Just once</Button>}
+          {begun && !fields && <Button size="xs" variant="ghost" className="shrink-0 rounded-full" disabled={saving} onClick={() => { setFields(true); setMissing({ label: lacking() ?? "Date" }) }}>Edit</Button>}
+        </div>
+        {fields && <WhenRows when={when} place={at} saving={saving} onChange={change}>
           <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => change({ target: e.target.value })}>
             {!calendar && <option value="">Choose calendar</option>}
             {calendars.map(c => <option key={c.id} value={c.id} disabled={!labels.get(c.id)}>{labels.get(c.id) ?? `${c.name || "Unnamed calendar"} (same name as another)`}</option>)}
           </select>
         </WhenRows>}
-        {begun && (guests || shared) && <>
+        {fields && (guests || shared) && <>
           <SharedRows line={line} words={{ ...mine, repeat: repeat ?? undefined }} on={isDay(day) ? day : dayOf(clock())} disabled={saving} onChange={change} />
           <InlineError message={!guests ? "Guests and repeats need the Google Calendar account Remy uses. Choose one of its calendars, or take them off." : endsEarly ? "It stops repeating before it starts." : refused && mine?.typing === refused ? `“${refused}” isn’t an email address.` : undefined} />
         </>}
         {more?.notes && <p className="line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">{more.notes}</p>}
       </div>
-      {begun && (guests || shared) && <TellRow told={add.map(({ email, name }) => ({ name: name ?? email, email }))} tell={tell} disabled={saving} onChange={(tell) => change({ tell })} />}
-      {begun && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
-      {overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
+      {fields && (guests || shared) && <TellRow told={add.map(({ email, name }) => ({ name: name ?? email, email }))} tell={tell} disabled={saving} onChange={(tell) => change({ tell })} />}
+      {status && <p className="wrap-anywhere text-small text-muted-foreground">{status}</p>}
       <InlineError message={state.errors[writeTarget]} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost" onClick={() => { if (!saving) keep(undefined) }}>{saving ? "Close" : "Cancel"}</Button></DialogClose>

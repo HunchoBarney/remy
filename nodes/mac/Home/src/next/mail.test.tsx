@@ -56,6 +56,23 @@ it("reads his Gmail in the Mail area, with its folders in the sidebar the whole 
   expect(button("Compose")).toBeDefined()
 }, 15_000)
 
+it("starts an email in Mail and a note in Notes on ⌘N, as their New buttons do", async () => {
+  const { el, route, press, until, button } = await open()
+  const keys = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true, bubbles: true })) })
+  await press("Mail")
+  await until(() => expect(folders()!.querySelector("button")!.textContent).toBe("Compose"))
+  await keys()
+  await until(() => expect(document.querySelector("[role=dialog] [data-mail-writer]")).not.toBeNull())
+  expect(route.read().area).toBe("mail")
+
+  await act(async () => route.go({ area: "notes" }))
+  await until(() => expect(button("New note")).toBeDefined())
+  const title = () => el.querySelector<HTMLInputElement>('[aria-label="Note title"]')
+  await until(() => expect(title()?.value).toBeTruthy())
+  await keys()
+  await until(() => expect(title()!.value).toBe(""))
+}, 15_000)
+
 it("counts one less waiting as soon as he answers", async () => {
   const { client, until, button, press } = await open()
   const count = () => Number(/\d+/.exec(button(/^Mail$/)!.getAttribute("aria-description") ?? "")?.[0] ?? 0)
@@ -98,12 +115,16 @@ it("finds a person from the search over everything, and opens their page", async
   const { el, route, client, until } = await open()
   await act(async () => client.contacts.set({ status: "ready", mac: [{ id: "m", name: "Zoë Marsh", organization: "", emails: ["zoe@example.com"], phones: [] }] }))
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })) })
+  const options = () => [...document.querySelectorAll<HTMLElement>("[role=dialog] [role=option]")]
+  const places = options().map((one) => one.textContent!.trim())
+  expect(places.some((place) => place.startsWith("Mail"))).toBe(true)
+  expect(places.some((place) => place.startsWith("Inbox"))).toBe(false)
   const input = document.querySelector<HTMLInputElement>("[role=dialog] input")!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "zoe")
     input.dispatchEvent(new Event("input", { bubbles: true }))
   })
-  const option = () => [...document.querySelectorAll<HTMLElement>("[role=dialog] [role=option]")].find((one) => one.textContent!.includes("Zoë Marsh"))
+  const option = () => options().find((one) => one.textContent!.includes("Zoë Marsh"))
   await until(() => expect(option()).toBeDefined())
   await act(async () => option()!.click())
   expect(route.read()).toEqual({ area: "contacts" })

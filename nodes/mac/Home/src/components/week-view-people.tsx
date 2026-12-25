@@ -166,7 +166,7 @@ export function FreeTimeBlock({ span, hourHeight }: FreeTimeBlockProps) {
       {heightPx >= FREE_TIME_LABEL_MIN_HEIGHT && (
         <span
           aria-hidden
-          className="text-event-green block truncate px-1 pt-0.5 text-[10px] leading-tight font-medium"
+          className="text-event-green block truncate px-1 pt-0.5 text-small leading-tight font-medium"
         >
           Free
         </span>
@@ -237,19 +237,19 @@ export function PersonEventItem({
         <span
           aria-hidden
           className={cn(
-            "flex size-3.5 shrink-0 items-center justify-center rounded-full text-[8px] leading-none font-semibold text-event-foreground",
+            "flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] leading-none font-semibold text-event-foreground",
             styles.border,
           )}
         >
           {getPersonInitial(person)}
         </span>
         <span className="flex min-w-0 flex-col">
-          <span className="truncate text-[0.625rem] leading-tight font-medium">
+          <span className="truncate text-small leading-tight font-medium">
             <span className="sr-only">{name}: </span>
             {event.title}
           </span>
           {heightPx >= PERSON_EVENT_TIME_MIN_HEIGHT && (
-            <span className="truncate text-[0.625rem] leading-tight opacity-80">
+            <span className="truncate text-small leading-tight opacity-80">
               {time}
             </span>
           )}

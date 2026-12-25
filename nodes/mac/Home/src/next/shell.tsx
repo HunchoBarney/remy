@@ -3,6 +3,7 @@ import { animate, motion, useMotionValue, useReducedMotionConfig, useTransform }
 import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
 import { FaceOnce } from "@/components/remy-mark"
+import { NewKeys } from "@/components/new-button"
 import { ConnectionProgress } from "@/components/connection-progress"
 import { LiveCalls } from "@/components/live-calls"
 import { DetailHost } from "@/components/details"
@@ -18,18 +19,20 @@ import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { toPage } from "@/lib/cursor"
 import { useDither } from "@/lib/dither"
-import { MAIL_EVENT } from "@/lib/mail"
+import { askNew } from "@/lib/ask-new"
+import { MAIL_EVENT, openCompose } from "@/lib/mail"
 import { viewRoom } from "@/lib/room"
 import { spring } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 import { useMinute } from "@/hooks/use-minute"
+import type { RemyClient } from "@/bridge/client"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
 import type { About, Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { Alerts } from "./alerts"
-import { Bots, BotsSide } from "./bots"
+import { Bots, BotsSide, newBot } from "./bots"
 import { Bar } from "./bar"
 import { Issues } from "./code/issues"
 import { boxAt } from "./code/goal/goals"
@@ -46,7 +49,7 @@ import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
 import { Palette } from "./palette"
 import { Rail } from "./rail"
-import { Route, threadPlace, useAreaPlace, usePlace, type Area, type Place } from "./route"
+import { addDevice, newChat, Route, threadPlace, useAreaPlace, usePlace, type Area, type Place } from "./route"
 import { unstopped, useStoppedHere } from "./stop"
 import "./next.css"
 
@@ -132,6 +135,19 @@ function onceEach(make: (area: Area) => ReactNode) {
     if (!made.has(area)) made.set(area, make(area))
     return made.get(area)
   }
+}
+
+/** ⌘N is the New button of the area he is in, and a chat where there is none. */
+function makeNew(route: Route, work: Work, client: RemyClient, mail: boolean) {
+  const { area } = route.read(), { features, connection } = client.state
+  if (area === "code") return route.go({ area })
+  if (area === "bots") return route.go(newBot(work, route))
+  if (area === "mail" && mail) return openCompose()
+  if (area === "calendar") return askNew("event")
+  if (area === "contacts" && work.contacts) return route.go(newContact)
+  if (area === "notes") return askNew("note")
+  if (area === "devices" && features.includes("devices.link")) return connection === "online" ? route.go(addDevice) : undefined
+  route.go(newChat)
 }
 
 export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
@@ -240,7 +256,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         : e.ctrlKey && e.metaKey && e.code === "KeyS" ? toggleSide
         : e.key === "j" ? () => { if (!toBox()) setDock((d) => !d) }
         : e.key === "." ? stop
-        : e.key === "n" ? () => route.go(route.read().area === "code" ? { area: "code" } : route.read().area === "contacts" && store.read().contacts ? newContact : { area: "home", page: "new" })
+        : e.key === "n" ? () => makeNew(route, store.read(), client, Boolean(mail))
         : e.key === "," ? () => route.go({ area: "settings" })
         : e.key === "[" ? () => route.step(-1) : e.key === "]" ? () => route.step(1)
         : n >= 1 && shown[n - 1] ? () => route.enter(shown[n - 1].area) : undefined
@@ -250,7 +266,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [native, route, stop, store, toBox, toggleSide])
+  }, [client, mail, native, route, stop, store, toBox, toggleSide])
 
   useMailCheck()
   useEffect(loadAfterHome, [])
@@ -285,6 +301,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   }, [route, mail, dayPreview, root, native, folders])
   return (
     <FaceOnce value>
+    <NewKeys value>
     <Alerts route={route} />
     <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
       {dither && <HomeDither palette={areaInfo(place.area).palette} />}
@@ -324,8 +341,9 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <DetailHost container={root} go={go} uber prep />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
-      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
+      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (toBox()) return; setDock(true); beside.current?.querySelector("textarea")?.focus() }} land={() => land(store.read(), route.read())} feedback={() => setFeedback(true)} />
     </div>
+    </NewKeys>
     </FaceOnce>
   )
 }

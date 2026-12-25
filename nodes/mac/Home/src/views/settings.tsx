@@ -51,17 +51,17 @@ export function Row({ label, hint, morph, children }: { label: string; hint?: Re
 
 export type SettingsSection = "account" | "plan" | "voice" | "phone" | "permissions" | "apps" | "devices" | "privacy" | "general" | "about"
 
-const sections: { id: SettingsSection; label: string; group: number; blurb: string }[] = [
-  { id: "account", label: "Account", group: 0, blurb: "Who's signed in on this Mac, and which home it belongs to." },
-  { id: "plan", label: "Plan and usage", group: 0, blurb: "Your plan, what you've used this month, and when it resets." },
-  { id: "voice", label: "Voice", group: 1, blurb: "How you talk to Remy." },
-  { id: "phone", label: "Phone", group: 1, blurb: "Remy's own number, and the calls it may make." },
-  { id: "permissions", label: "Permissions", group: 1, blurb: "What macOS lets Remy use on this Mac." },
-  { id: "apps", label: "Apps", group: 1, blurb: "Accounts Remy can read and act in." },
-  { id: "devices", label: "Devices", group: 1, blurb: "Your other computers, your phone and your TV." },
-  { id: "privacy", label: "Privacy", group: 2, blurb: "What Remy keeps, and how to clear it." },
-  { id: "general", label: "General", group: 2, blurb: "Appearance, startup and the small things." },
-  { id: "about", label: "About and Help", group: 3, blurb: "Version, updates and getting help." },
+const sections: { id: SettingsSection; label: string; group: number }[] = [
+  { id: "account", label: "Account", group: 0 },
+  { id: "plan", label: "Plan and usage", group: 0 },
+  { id: "voice", label: "Voice", group: 1 },
+  { id: "phone", label: "Phone", group: 1 },
+  { id: "permissions", label: "Permissions", group: 1 },
+  { id: "apps", label: "Apps", group: 1 },
+  { id: "devices", label: "Devices", group: 1 },
+  { id: "privacy", label: "Privacy", group: 2 },
+  { id: "general", label: "General", group: 2 },
+  { id: "about", label: "About and Help", group: 3 },
 ]
 
 /** Sections with enough groups to fill two columns in a wide window. */
@@ -605,7 +605,6 @@ export function SettingsView({ go, section, uses, glance }: { go?: (view: View) 
         <div className={cn("min-w-0 flex-1", glance ? "max-w-[720px] @[940px]:max-w-none" : "max-w-[580px]")}>
           <header className="mb-5 px-1">
             <h1 className="text-[20px] leading-[26px] font-semibold tracking-[-0.015em]">{meta.label}</h1>
-            <p className="mt-0.5 text-[12.5px] text-muted-foreground">{meta.blurb}</p>
           </header>
           <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
           {errors.settings && <div className="h-4" />}

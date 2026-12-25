@@ -21,7 +21,7 @@ let source: MockWork
 beforeEach(() => { source = new MockWork("live") })
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); source.dispose() })
 
-async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Partial<Work> = {}) {
+async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Partial<Work> = {}, features = ["devices.link"]) {
   let tell = () => {}
   const subscribe = source.subscribe
   source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
@@ -31,6 +31,7 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
   await now(change)
   const run = vi.spyOn(source, "run").mockResolvedValue({ id: "made" })
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  client.state = { ...client.state, features }
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Ask place="test" {...props} /></WorkProvider></RemyProvider></TooltipProvider>))
@@ -106,11 +107,21 @@ it("says when no computer can code and offers to add one, instead of starting", 
   expect(add).toHaveBeenCalled()
 })
 
+it("doesn't offer Add a device while codes are off", async () => {
+  const { el, button } = await open({ project: "site", onAddDevice: () => {} }, { coders: [] }, [])
+  expect(el.textContent).toContain("None of your computers is set up for coding yet.")
+  expect(button("Add a device")).toBeUndefined()
+})
+
 it("offers Add a device when an issue can't start for the same reason", () => {
   const said = vi.spyOn(toast, "error").mockReturnValue(1), route = new Route()
-  sayRefused(() => route)("Patch is paused. Resume it first.")
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  sayRefused(() => route, client)(NO_CODER)
+  expect(said, "codes are off").toHaveBeenLastCalledWith(NO_CODER, undefined)
+  client.state = { ...client.state, features: ["devices.link"] }
+  sayRefused(() => route, client)("Patch is paused. Resume it first.")
   expect(said).toHaveBeenLastCalledWith("Patch is paused. Resume it first.", undefined)
-  sayRefused(() => route)(NO_CODER)
+  sayRefused(() => route, client)(NO_CODER)
   const { action } = said.mock.lastCall![1] as { action: { label: string; onClick: () => void } }
   expect(action.label).toBe("Add a device")
   action.onClick()

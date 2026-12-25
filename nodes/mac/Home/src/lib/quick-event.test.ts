@@ -144,6 +144,16 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
     ["Lunch Tuesday 1pm 30m", "Lunch", dec(29, 13), dec(29, 13, 30)],
     ["Lunch Tuesday 1pm, 45m at Nopa", "Lunch", dec(29, 13), dec(29, 13, 45), "Nopa"],
     ["Yoga 90m 7pm Friday", "Yoga", dec(25, 19), dec(25, 20, 30)],
+    // Written short, it can stand before the day as well
+    ["Gym 45m tomorrow 9am", "Gym", dec(25, 9), dec(25, 9, 45)],
+    ["Gym tomorrow 9am 45m", "Gym", dec(25, 9), dec(25, 9, 45)],
+    ["Lunch 30m on Tuesday at 1pm at Nopa", "Lunch", dec(29, 13), dec(29, 13, 30), "Nopa"],
+    ["Review 20m Jan 4 at 9am", "Review", dec(35, 9), dec(35, 9, 20)],
+    ["Swim 50m Friday 6am", "Swim 50m", dec(25, 6), dec(25, 6, 30)],
+    ["Dive 30m tomorrow 9am", "Dive 30m", dec(25, 9), dec(25, 9, 30)],
+    ["Pitch $30m Friday 2pm", "Pitch $30m", dec(25, 14), dec(25, 14, 30)],
+    ["Sprint 400m Tuesday 7am", "Sprint 400m", dec(29, 7), dec(29, 7, 30)],
+    ["Gym 45m tomorrow 9am-10am", "Gym 45m", dec(25, 9), dec(25, 10)],
     ["Run Tuesday 7am 45 m", "Run", dec(29, 7), dec(29, 7, 45)],
     // One that is as likely how far is part of the title
     ["5m run Tuesday 7am", "5m run", dec(29, 7), dec(29, 7, 30)],
