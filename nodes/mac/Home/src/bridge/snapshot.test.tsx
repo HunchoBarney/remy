@@ -7,6 +7,7 @@ import { withoutRemoved } from "./connections"
 import { mockCardOffers } from "./mock-cards"
 import { FRAME_KEY, homeKey, ROOM_KEY, SNAPSHOT_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
+import { eventDeletion } from "@/lib/calendar-adapt"
 import { RemyProvider } from "@/state"
 import { CatchUp } from "@/components/catchup"
 import { NextUp } from "@/components/next-up"
@@ -205,15 +206,22 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     second.push({ type: "connection", state: "online" })
     second.push({ type: "feed", items: [item("a")] })
     const [dentist] = second.client.state.calendar!.events
-    void second.client.write({ type: "calendar.delete", event: dentist.id }, "calendar")
-    void second.client.write({ type: "calendar.update", event: dentist }, "calendar")
-    void second.client.write({ type: "event.rsvp", event: dentist.id, response: "accepted" } as never, "calendar")
-    expect(second.sent.filter((message) => /^(calendar\.(delete|update)|event\.rsvp)$/.test(message.type))).toEqual([])
+    const changed = ({ client, sent }: ReturnType<typeof open>) => {
+      void client.write({ type: "calendar.delete", event: eventDeletion(dentist) }, "delete-dentist", "calendar")
+      client.send({ type: "calendar.update", event: dentist }, "calendar-edit")
+      client.send({ type: "event.rsvp", event: dentist.id, answer: "yes" }, "rsvp-dentist")
+      return sent.map((message) => message.type).filter((type) => ["calendar.delete", "calendar.update", "event.rsvp"].includes(type))
+    }
+    expect(changed(second)).toEqual([])
     vi.advanceTimersByTime(1000)
     second.client.dispose()
     expect(localStorage.getItem(SNAPSHOT_KEY)).toContain('"feed"')
     expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Dentist")
-    expect(open().client.state.calendar).toBeNull()
+    const third = open()
+    expect(third.client.state.calendar).toBeNull()
+    third.push({ type: "connection", state: "online" })
+    third.push({ type: "calendar", part: "brain", from: tomorrow, to: tomorrow + 3 * 86_400_000, calendars: [], events: [dentist] })
+    expect(changed(third)).toEqual(["calendar.delete", "calendar.update", "event.rsvp"])
   })
 
   it("doesn't pass off days saved before today was among them as today's", () => {
@@ -230,7 +238,7 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     const { client, push } = open()
     push({ type: "connection", state: "online" })
     push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [{ id: "c", name: "Work", source: "googlecalendar", color: "#507EEC", writable: true, shown: true }], events: ["a", "b"].map((id) => ({ id, calendar: "c", title: id, start: today() + 15 * 3_600_000, end: today() + 16 * 3_600_000 })) })
-    const prep = { a: [{ app: "gmail", id: "m", title: "Agenda", at: 1 }] }
+    const prep = { a: [{ kind: "thread" as const, app: "gmail", title: "Agenda", at: 1 }] }
     const titles = () => client.state.calendar!.events.map((event) => event.prep?.[0].title)
     push({ type: "calendar.prep", prep })
     expect(titles()).toEqual(["Agenda", undefined])

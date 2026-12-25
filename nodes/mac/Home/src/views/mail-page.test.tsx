@@ -79,7 +79,7 @@ test("the inbox Home last had shows while Mail reads it, can't be changed, and a
   await see(() => expect(rows.length).toBeTruthy())
   const [{ account, id, messages }] = rows
   await act(async () => {
-    client.state = { ...client.state, mail: [{ id: `gmail:${account}:${messages.at(-1)}`, app: "gmail", title: "Kept from Home", at: Date.now() - 60_000, from: { name: "Ana Ruiz" }, connection_key: account }] }
+    client.state = { ...client.state, mail: [{ kind: "waiting", mail_kind: "personal", matters: false, id: `gmail:${account}:${messages.at(-1)}`, app: "gmail", title: "Kept from Home", at: Date.now() - 60_000, from: { name: "Ana Ruiz" }, connection_key: account }] }
     client.mail.desk!.open({ label: "INBOX" })
   })
   const list = () => document.querySelector('[aria-label="Reading your inbox"]')
@@ -105,7 +105,7 @@ test.each([false, true])("a press on a row from the inbox Home last had waits fo
   await see(() => expect(new Set(rows.map((row) => row.account)).size).toBe(2))
   const { account, id, messages } = rows.at(-1)!
   await act(async () => {
-    client.state = { ...client.state, mail: [{ id: `gmail:${account}:${messages.at(-1)}`, app: "gmail", title: "Kept from Home", at: Date.now() - 60_000, from: { name: "Ana Ruiz" }, connection_key: account }] }
+    client.state = { ...client.state, mail: [{ kind: "waiting", mail_kind: "personal", matters: false, id: `gmail:${account}:${messages.at(-1)}`, app: "gmail", title: "Kept from Home", at: Date.now() - 60_000, from: { name: "Ana Ruiz" }, connection_key: account }] }
     client.mail.desk!.open({ label: "INBOX" })
   })
   const list = () => document.querySelector('[aria-label="Reading your inbox"]')
