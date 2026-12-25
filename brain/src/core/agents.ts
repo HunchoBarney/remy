@@ -1,6 +1,7 @@
 import type { AppAction } from "../apps.ts";
 import type { About, Agent, CoreChange, Effort, Plan, Request, Run, Schedule, Usage } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
+import { MAX_READ_TEXT } from "./files.ts";
 import { nextRun } from "./schedule.ts";
 import { asksToRun, BRAIN_RUNNER, isActive, REMY_AGENT, speaker, START, type Work } from "./work.ts";
 
@@ -271,7 +272,8 @@ export class Agents {
     const { run } = job;
     for (let attempt = 0; ; attempt++) {
       try {
-        const reply = await this.body.think(job, fit([developer(this.body.guide(job)), ...this.items(run.id)]), signal, (on) => this.waits(run, on));
+        const said = fit([developer(this.body.guide(job)), ...this.items(run.id)]);
+        const reply = await this.body.think(job, this.hub.work.files.shown(said, Math.max(MAX_READ_TEXT, MAX_INPUT - JSON.stringify(said).length)), signal, (on) => this.waits(run, on));
         if (this.stopped || !this.hub.store.get("run", run.id)) return false;
         this.hub.change((work) => {
           this.add(run.id, reply.items);
@@ -325,7 +327,7 @@ export class Agents {
           this.dropCall(run.id, call.id);
           items.push(developer(`He wrote instead of answering "${store.get("request", call.request!)?.title}", so it was not done. Ask again only if he still wants it.`));
         }
-        items.push({ role: "user", content: order.text });
+        items.push({ role: "user", content: order.text, ...(order.files ? { files: order.files.map(({ id }) => id) } : {}) });
       }
       for (const child of helpers) items.push(developer(this.helped(run, child)));
       this.add(run.id, items);
@@ -349,10 +351,11 @@ export class Agents {
     // Its own words come last, all at once.
     const takers = store.takers(events);
     const said = this.hub.work.readable(run, events).flatMap(({ seq, body, run: from }) => (body.type === "message" && from !== run.id && takers.get(seq) !== run.id ? [body] : []));
-    const before = said.slice(-HISTORY).map(({ from, agent, name, text, instruction }) => from === "agent" && (!agent || agent === run.agent) ? { role: "assistant", content: short(text) }
+    const before = said.slice(-HISTORY).map(({ from, agent, name, text, instruction, files }) => from === "agent" && (!agent || agent === run.agent) ? { role: "assistant", content: short(text) }
       : from === "agent" ? developer(`Another agent said:\n${quoted(short(text))}`)
       : instruction ? developer(`He told this to several agents at once, for the work each had then. Don't act on it now:\n${quoted(short(text))}`)
-      : from === "me" ? { role: "user", content: short(text) } : developer(`Someone else said:\n${quoted(`${name ? `${name}: ` : ""}${short(text)}`)}`));
+      : from === "me" ? { role: "user", content: short(text), ...(files ? { files } : {}) } : developer(`Someone else said:\n${quoted(`${name ? `${name}: ` : ""}${short(text)}`)}`));
+    const files = this.hub.work.files.of(run);
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const project = issue?.project ?? store.need("thread", run.thread).project;
     const { about: open } = store.need("thread", run.thread);
@@ -364,7 +367,7 @@ export class Agents {
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
       this.choosing(run.thread),
     ].filter(Boolean).join("\n\n");
-    return [...before, ...(about ? [developer(about)] : []), { role: "user", content: text || run.title }];
+    return [...before, ...(about ? [developer(about)] : []), { role: "user", content: files.length ? text : this.hub.work.files.words(run, text) || run.title, ...(files.length ? { files: files.map(({ id }) => id) } : {}) }];
   }
 
   /** The card he was given to choose from here in the last day, so "the second one" has a meaning. Its words are the web's. */
@@ -473,6 +476,7 @@ export class Agents {
     const { store } = this.hub;
     const now = store.now;
     if (this.expiries().some((at) => at <= now)) this.hub.change((work) => work.expire());
+    if (this.hub.work.files.due() <= now) this.hub.change((work) => work.files.sweep());
     for (const agent of store.all("agent")) {
       if (!agent.schedule || agent.paused || !this.body.schedules) continue;
       const due = lastDue(agent.schedule, now);
@@ -501,7 +505,7 @@ export class Agents {
   /** When `tick` is needed next: for the next schedule, a request that expires, or to pick work up again after a restart. */
   next(): number {
     const { store } = this.hub;
-    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, ...this.expiries(), ...store.all("agent").map((agent) => (agent.schedule && !agent.paused && this.body.schedules ? nextRun(agent.schedule, store.now) : Infinity)));
+    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, this.hub.work.files.due(), ...this.expiries(), ...store.all("agent").map((agent) => (agent.schedule && !agent.paused && this.body.schedules ? nextRun(agent.schedule, store.now) : Infinity)));
   }
 
   private begin(request: Request): void {

@@ -1,6 +1,9 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ENDED, type EventKind, type RunEvent, type RunSpec, type RunState } from "./protocol.ts";
+import { ENDED, type EventKind, type FileRef, type RunEvent, type RunSpec, type RunState } from "./protocol.ts";
+
+/** Something he said, with what he sent along. */
+export interface Words { text: string; files?: FileRef[] }
 
 interface Saved {
   spec: RunSpec;
@@ -14,7 +17,7 @@ interface Saved {
   /** The context this run gave that conversation. */
   gave?: string;
   /** What the person added while it ran, by command key. A restart may lose what the engine didn't get to. */
-  said?: { key: string; text: string }[];
+  said?: ({ key: string } & Words)[];
   /** The engine's summary, once it is done. What is left is to check and deliver the work. */
   summary?: string;
   /** What the work branched from, and what of it is committed and pushed. */

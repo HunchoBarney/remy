@@ -54,7 +54,7 @@ export const scripted: Engine = {
         writeFileSync(join(cwd, step.hear), await promise);
       } else if ("heard" in step) {
         const all = [...said];
-        onSay((text) => all.push(text));
+        onSay((text) => void text.then((words) => all.push(words)));
         await sleep(500, undefined, { signal });
         writeFileSync(join(cwd, step.heard), JSON.stringify(all));
       } else if ("fail" in step) throw new Error(step.fail);

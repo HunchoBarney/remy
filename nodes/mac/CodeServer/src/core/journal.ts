@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer } from "../harness/publish.ts";
 import type { Unfinished } from "./writing.ts";
-import { ENDED, checkRunId, type EventKind, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
+import { ENDED, checkRunId, type EventKind, type FileRef, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
 
 /** A pull request as GitHub has it. */
 export interface Pull {
@@ -17,6 +17,8 @@ export interface Pull {
 export interface Said {
   readonly key: string;
   readonly text: string;
+  /** What he sent with it. */
+  readonly files?: readonly FileRef[];
   /** The running turn wouldn't take it, so it goes as one of its own. */
   readonly queue?: true;
   /** The task has it, and keeps it from here on. */

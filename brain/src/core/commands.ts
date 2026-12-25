@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
+import type { CoreCommand, CoreFile, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
 import { runNow } from "./agents.ts";
+import { MAX_FILE, MAX_FILES } from "./files.ts";
 import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
 import { deleteProject } from "./projects.ts";
@@ -111,18 +112,25 @@ const contact = z.strictObject({
   photo: z.string().max(MAX_PHOTO).regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/).optional(),
 });
 const piece = z.string().regex(/^[\w-]{1,40}$/);
-export const planPiece = z.strictObject({ id: piece, title: line(120), text: z.string().trim().min(1).max(MAX_PIECE_WORDS), agent: id, runner: id, after: z.array(piece).max(MAX_PIECES) });
+const fileId = z.string().regex(/^fil_[0-9a-f-]{36}$/);
+const files = z.array(fileId).min(1).max(MAX_FILES);
+export const planPiece = z.strictObject({ files: files.optional(), id: piece, title: line(120), text: z.string().trim().min(1).max(MAX_PIECE_WORDS), agent: id, runner: id, after: z.array(piece).max(MAX_PIECES) });
 const thread = z.strictObject({ title: line(200), agent: id, project: id, issue: id, runner: id, base: line(200), read_only: on, model: line(80), effort, pinned: on, archived: on });
 /** Every field optional, and null to clear it. */
 const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
   z.strictObject(Object.fromEntries(Object.entries(shape.shape).map(([key, field]) => [key, (field as z.ZodType).nullable().optional()])));
 
+const create = z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), repo: line(140).optional(), text: words.optional(),
+    base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() });
+const send = z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() });
+/** What he may say with files, which may be nothing. Only he sends files, so agents don't get these. */
+const beside = { text: z.string().trim().max(MAX_WORDS), files };
+
 const changes = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), repo: line(140).optional(), text: words.optional(),
-    base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
+  create,
   z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
   z.strictObject({ op: z.literal("thread.delete"), thread: id, helpers: on.optional() }),
-  z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),
+  send,
   z.strictObject({ op: z.literal("issue.create"), issue }),
   z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words }),
@@ -140,6 +148,10 @@ export const changeSchema = (op: string) => changes.options.find((option) => opt
 
 const command = z.union([
   changes,
+  create.extend(beside),
+  send.extend(beside),
+  z.strictObject({ op: z.literal("file.put"), file: fileId, name: line(200).regex(/^[^/\\]+$/), type: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), size: z.number().int().min(1).max(MAX_FILE * 100), at: z.number().int().nonnegative(), data: z.base64().min(1).max(700_000) }),
+  z.strictObject({ op: z.literal("file.delete"), file: fileId }),
   z.strictObject({ op: z.literal("issue.remind"), issue: id, at: z.number().int().nonnegative().max(8.64e15).nullable(), was: when }),
   z.strictObject({ op: z.literal("issue.import"), issues: z.array(imported).min(1).max(100) }),
   z.strictObject({ op: z.literal("thread.import"), threads: z.array(importedThread).min(1).max(100).refine((threads) => threads.reduce((sum, { messages }) => sum + messages.length, 0) <= 1000) }),
@@ -148,7 +160,7 @@ const command = z.union([
   z.strictObject({ op: z.literal("contact.delete"), contact: id, expect }),
   z.strictObject({ op: z.literal("contact.restore"), contact: id, was: contact }),
   z.strictObject({ op: z.literal("run.tell"), project: id, runs: z.array(id).min(1).max(MAX_TOLD), text: words }),
-  z.strictObject({ op: z.literal("plan.create"), project: id, goal: z.string().trim().min(1).max(MAX_GOAL) }),
+  z.strictObject({ op: z.literal("plan.create"), project: id, goal: z.string().trim().min(1).max(MAX_GOAL), files: files.optional() }),
   z.strictObject({ op: z.literal("plan.draft"), plan: id, expect, text: words.optional() }),
   z.strictObject({ op: z.literal("plan.update"), plan: id, expect, pieces: z.array(planPiece).min(1).max(MAX_PIECES) }),
   z.strictObject({ op: z.literal("plan.start"), plan: id, expect: z.number().int().nonnegative() }),
@@ -164,7 +176,7 @@ const command = z.union([
 ]);
 
 const count = z.number().int().nonnegative();
-const kind = z.enum(["project", "agent", "thread", "run", "issue", "request", "result", "runner", "instruction", "contact", "plan"]) satisfies z.ZodType<CoreKind>;
+const kind = z.enum(["project", "agent", "thread", "run", "issue", "request", "result", "runner", "instruction", "contact", "plan", "file"]) satisfies z.ZodType<CoreKind>;
 const query = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("open") }),
   z.strictObject({ op: z.literal("sync"), revision: count }),
@@ -183,7 +195,13 @@ export const inbound = z.discriminatedUnion("type", [
 ]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */
-export interface Outcome { made?: string; unconfirmed?: string[]; imported?: { issue: string; new: boolean }[]; imported_threads?: { thread: string; new: boolean }[] }
+export interface Outcome { made?: string; next?: number; unconfirmed?: string[]; imported?: { issue: string; new: boolean }[]; imported_threads?: { thread: string; new: boolean }[] }
+
+/** Refuses to send what its agent can't be given, so nothing he added is left out without a word. */
+const expectFit = (work: Work, { runner }: Run, files: readonly CoreFile[]) => {
+  const why = work.files.unfit(runner, files);
+  if (why) throw new CoreError("refused", why);
+};
 
 /** `run`: the agent's run that asks, when it isn't him. */
 export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | "agent" = "me"): Outcome {
@@ -192,10 +210,11 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       const busy = command.issue && command.text !== undefined ? work.worker(command.issue) : undefined;
       if (busy) throw new CoreError("conflict", `Someone is already working on ${command.issue}.`, { kind: "thread", object: work.store.need("thread", busy.thread) });
       if (command.repo) work.expectRepo(command.repo, command.project ?? (command.issue && work.store.need("issue", command.issue).project));
-      const { id: made, title } = work.createThread(command);
+      const { id: made, title } = work.createThread({ ...command, text: command.text || work.files.name(command.files) });
       if (command.text !== undefined) {
-        const said = work.say(made, command.text, "me", undefined, undefined, from === "me");
-        work.startRun(made, { text: command.text, said, ...(command.issue ? { title } : {}) });
+        const files = work.files.claim(command.files, made);
+        const said = work.say(made, command.text, "me", undefined, undefined, from === "me", undefined, files);
+        expectFit(work, work.startRun(made, { text: command.text, said, ...(command.issue || !command.text ? { title } : {}) }), files);
       }
       return { made };
     }
@@ -203,20 +222,23 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.delete": work.deleteThread(command.thread, command.helpers); return {};
     case "thread.send": {
       const going = command.queue ? undefined : work.taker(command.thread);
-      const said = work.say(command.thread, command.text, "me", going, undefined, from === "me");
-      if (going) work.steer(going, command.text, said);
-      else work.startRun(command.thread, { text: command.text, said });
+      const files = work.files.claim(command.files, command.thread);
+      const said = work.say(command.thread, command.text, "me", going, undefined, from === "me", undefined, files);
+      if (going) work.steer(going, command.text, said, files);
+      expectFit(work, going ?? work.startRun(command.thread, { text: command.text, title: command.text || work.files.name(command.files), said }), files);
       return { made: command.thread };
     }
     case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };
     case "run.tell": return { made: work.tell(command.project, command.runs, command.text).id };
-    case "plan.create": return { made: work.plans.create(command.project, command.goal).id };
+    case "plan.create": return { made: work.plans.create(command.project, command.goal, command.files).id };
     case "plan.draft": return { made: work.plans.draft(command.plan, command.text, command.expect).id };
     case "plan.update": return { made: work.plans.update(command.plan, command.pieces, command.expect).id };
     case "plan.start": return { made: work.plans.start(command.plan, command.expect).id };
     case "plan.go": return { made: work.plans.go(command.plan, command.piece).id };
     case "plan.rename": return { made: work.plans.rename(command.plan, command.title, command.expect).id };
     case "plan.delete": work.plans.remove(command.plan, command.everything); return {};
+    case "file.put": return { next: work.files.put(command) };
+    case "file.delete": work.files.remove(command.file); return {};
     case "pull.merge": return { made: work.merge(command.thread, command.url).id };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */

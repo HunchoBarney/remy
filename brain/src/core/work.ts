@@ -1,28 +1,24 @@
 import type {
-  Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreFile, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
 import { placesOf } from "./places.ts";
+import { Files } from "./files.ts";
+import { firstLine } from "./line.ts";
 import { Plans } from "./plans.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, NEXT, REMY_AGENT } from "./states.ts";
 
-export const REMY_AGENT = "remy";
-export const BRAIN_RUNNER = "brain";
+export * from "./states.ts";
+export { firstLine };
+
 /** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
 export const BRAIN_PARALLEL = 16;
-export const ACTIVE = ["queued", "running", "needs_you"] as const satisfies RunState[];
-export const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
 /** What an issue with no project's key starts with. */
 const PERSONAL = "TODO";
 const MAX_BLOCKERS = 50;
 /** The most of an issue's comments a run starts with, newest kept. */
 const MAX_COMMENTS = 100_000;
-const NEXT: Record<RunState, readonly RunState[]> = {
-  queued: ["running", "stopped", "failed"],
-  running: ["needs_you", "done", "failed", "stopped"],
-  needs_you: ["running", "done", "failed", "stopped"],
-  done: [], failed: [], stopped: [],
-};
 /** Why a run that ended didn't get what he told it. */
 const ENDED: Partial<Record<RunState, string>> = { done: "It had already finished.", failed: "It had already failed.", stopped: "It was stopped." };
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
@@ -59,10 +55,6 @@ export const MAX_TOLD = 24;
 const LONG_WORDS = /[^]{1,16000}/gu;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
-export const firstLine = (text: string, length: number) => {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length > length ? `${line.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : line;
-};
 /** Who a message is from, for an agent. A name is whatever its sender or another app gave, so it never stands alone or starts a line: one could be "He". */
 export const speaker = ({ from, name }: { from: "me" | "agent" | "other"; name?: string }) =>
   from === "me" ? "He" : `${from === "agent" ? "Agent" : "Someone else"}${name ? ` (${name.replace(/\s+/g, " ")})` : ""}`;
@@ -77,8 +69,6 @@ const linked = (link: Issue["links"][number], app: string) => {
   if (link.kind === "mail") return `An email conversation is linked: thread_id "${word(link.thread, app)}", account "${word(link.account, app)}".${title}`;
   return `Linked ${link.kind === "url" ? "page" : `pull request${link.state ? ` (${link.state})` : ""}`}: ${word(link.url, app)}${title}`;
 };
-export const isActive = (run: Run) => (ACTIVE as readonly RunState[]).includes(run.state);
-const isOpen = (issue: Issue) => (OPEN_ISSUE as readonly IssueState[]).includes(issue.state);
 type Cleared<T> = { [K in keyof T]?: T[K] | null };
 /** `set` with each null as undefined, which clears the field. */
 const cleared = <T extends object>(set: Cleared<T>) => Object.fromEntries(Object.entries(set).map(([key, value]) => [key, value ?? undefined])) as Partial<T>;
@@ -113,8 +103,9 @@ type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "comman
 /** What may happen to the home's threads, runs, issues, requests, agents and projects. Each method belongs inside `store.change`. */
 export class Work {
   readonly plans: Plans;
+  readonly files: Files;
 
-  constructor(readonly store: CoreStore) { this.plans = new Plans(this); }
+  constructor(readonly store: CoreStore) { this.plans = new Plans(this); this.files = new Files(store); }
 
   /** Remy and the Brain itself, which every home has. */
   seed(): void {
@@ -209,14 +200,15 @@ export class Work {
       else this.dropInstruction(told.id);
     }
     this.plans.forget(name);
+    this.files.dropAll(name);
     store.dropLog(name);
     store.remove("thread", name);
   }
 
-  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string, typed = false, instruction?: string): number {
+  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string, typed = false, instruction?: string, files: readonly CoreFile[] = []): number {
     const { store } = this;
-    const { seq } = store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), ...(typed ? { typed } : {}), ...(instruction ? { instruction } : {}), text }, run?.id);
-    store.set("thread", store.need("thread", name), { preview: firstLine(text, 160), last_at: store.now });
+    const { seq } = store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), ...(typed ? { typed } : {}), ...(instruction ? { instruction } : {}), ...(files.length ? { files: files.map(({ id }) => id) } : {}), text }, run?.id);
+    store.set("thread", store.need("thread", name), { preview: firstLine(text || (files.length === 1 ? files[0].name : `${files.length} files`), 160), last_at: store.now });
     return seq;
   }
 
@@ -384,12 +376,13 @@ export class Work {
     const repos = asked ? [asked, ...project!.repos.filter((one) => one !== asked)] : project?.repos;
     // What he asked for himself follows what he allows by now. What an agent asked for never gets more than that agent had.
     const access = this.mayWrite(thread, agent) && (run.access === "write" || !run.parent) ? "write" : "read";
+    const files = this.files.of(run);
     const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
     this.order(store.set("run", run, { sent: true, reason: undefined, access }), {
-      op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
+      op: "start", thread: thread.id, title: run.title, text: this.files.words(run, store.body(run.id)), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
-      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(context ? { context } : {}), parent: run.parent,
+      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(context ? { context } : {}), ...(files.length ? { files } : {}), parent: run.parent,
     });
   }
 
@@ -437,13 +430,14 @@ export class Work {
   }
 
   /** What he adds to a run that is going, as the message `said` in its thread, and the command that takes it there. One nothing has started takes it with the rest of its text. */
-  steer(run: Run, text: string, said: number): string | undefined {
+  steer(run: Run, text: string, said: number, sent: readonly CoreFile[] = []): string | undefined {
+    const files = sent.length ? { files: this.files.refs(sent.map(({ id }) => id)) } : {};
     if (run.issue) this.expectCoder(run.issue, run.agent);
     let command: string | undefined;
     if (run.state === "queued" && !run.sent) this.add(run, text);
     // A phone call takes no messages, so Remy goes on with it when the call ends.
-    else if (!run.sent && run.runner) this.store.order(run.runner, { command: (command = crypto.randomUUID()), run: run.id, op: "message", text });
-    else command = this.order(run, { op: "message", text });
+    else if (!run.sent && run.runner) this.store.order(run.runner, { command: (command = crypto.randomUUID()), run: run.id, op: "message", text, ...files });
+    else command = this.order(run, { op: "message", text, ...files });
     this.store.takes(run.thread, said, run.id, command);
     return command;
   }
@@ -559,7 +553,7 @@ export class Work {
       store.dropOrders(name);
       for (const command of asked) if (run.runner === BRAIN_RUNNER) this.missed(moved, command.instruction, ""); else store.order(run.runner!, command);
       if (next) this.queueAgain(run, next, yes);
-      else if (late.length && (state !== "stopped" || cut)) this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
+      else if (late.length && (state !== "stopped" || cut)) this.startRun(run.thread, { agent: run.agent, text: late.flatMap(({ text }) => text || []).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);
@@ -744,7 +738,7 @@ export class Work {
 
   /** Everything his yes before `run` is for, kept with the request. */
   private asksFor(run: Run, agent: Agent): string {
-    return JSON.stringify([this.store.body(run.id) || run.title, ...REACH.map((key) => agent[key] ?? null)]);
+    return JSON.stringify([this.files.asked(run), ...REACH.map((key) => agent[key] ?? null)]);
   }
 
   /** What a yes to starting `agent` counts for. */
@@ -755,7 +749,7 @@ export class Work {
   private startDetails(run: Run, { instructions, tools, connections, read_only, glance }: Agent): Request["details"] {
     const apps = connections === "all" ? ["all his apps"] : connections.map(({ app, key, access }) => `${app} (${key ? "one account" : "every account"}${access === "write" ? ", can change things" : ", only reads"})`);
     return [
-      { label: "What it does", value: instructions }, { label: "What it was asked", value: this.store.body(run.id) || run.title },
+      { label: "What it does", value: instructions }, { label: "What it was asked", value: this.files.asked(run) },
       { label: "What it may use", value: [...(tools === "all" ? ["everything"] : tools), ...apps].join(", ") || "Nothing" },
       { label: "Limits", value: [...(read_only ? ["It can't change anything."] : []), ...(glance ? ["Of to-dos and events it sees only titles and times."] : [])].join(" ") || "None" },
     ];

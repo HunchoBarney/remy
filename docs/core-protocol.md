@@ -23,8 +23,9 @@ A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it h
 | `instruction` | One thing he told several runs of a project at once, and what became of it at each: `waiting`, `taken`, or `missed` or `unconfirmed` with a `reason` |
 | `contact` | Someone he saved in Remy: name, job title, company, emails, phones, birthday, address and notes. People from Mac Contacts, mail and meetings are never copied here by themselves |
 | `plan` | One goal of a project, split into pieces for several agents: `drafting`, `ready`, `failed`, `started` or `done`. Each piece has its agent, its runner and the pieces it waits for |
+| `file` | A picture or file he sent, by name, type and size. `parent` is the thread or plan it was sent to. See [Files](#files) |
 
-A thread or an issue also has a **log** of events, named by its id. Files, full diffs and what commands print stay on the runner.
+A thread or an issue also has a **log** of events, named by its id. The project's files, full diffs and what commands print stay on the runner.
 
 ## Messages
 
@@ -35,6 +36,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 | `core.watch {id, logs, talk?, aim?}` | `core {id, revision, heads}` |
 | `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
 | `core.fetch {id, run, step?, offset?}` | `core {id, revision, text, next?}`: what a `full` step printed or changed. Without `step`, what all commands of the run printed |
+| `core.fetch {id, file, offset?}` | `core {id, revision, data, next?}`: a part of a file he sent, as base64 |
 
 Any of them can answer `error {id, error, code, current?}`. `error` is a sentence to show. `code` is `invalid`, `not_found`, `conflict`, `limit` or `refused`, and a conflict carries the newer copy.
 
@@ -113,26 +115,56 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
   Each is refused while a run is going in anything it would delete, and nothing can bring back what it deleted, so before sending the client asks him, or gives him time to undo it. The device gets `close` for each thread's place and keeps a copy that holds work found nowhere else.
 - An issue is `ready` when it is in `todo` and everything in `blocked_by` is done or canceled. `list {kind: "issue", ready: true}` is what agents may take.
 
+## Files
+
+He can send agents pictures and files. A client offers it when `features.types` has `core.files.v1`. `brain/src/core/files.ts` alone decides where they are, for how long and how many.
+
+**Sending.** The client names the file (`fil_` and a UUID) and sends it with `file.put {file, name, type, size, at, data}`, one part after another, each 480 KB but the last. `next` in the answer is how much the brain has, so where to go on, also after a lost connection. Then `files` on `thread.create`, `thread.send` or `plan.create` names them, and `text` may be empty. Each can be sent once.
+
+**Limits.** 10 in one message, 10 MB for a picture (PNG, JPEG, GIF or WebP, by what is in it and not by its name), 25 MB for any other file, and 1 GB for a home. Files also stop at 9 GB of the 10 GB a home can hold, so they never take the room his messages need. At a limit the `limit` error says how much is left.
+
+**Who gets them.**
+
+- Remy and the bots on the Brain see pictures and read text up to 200 KB. For anything else the message is refused, and says that an agent on a computer can take it. What is in a file is marked as data for the model, never as his words. Text that doesn't fit a model call is left out, oldest first, and the model is told which.
+- A computer gets a file only while a run that was given it is going there, and asks for it with `runner.read`. One whose `runner.hello` lacks `files` gets no such message, and he is told to update Remy there.
+- In a plan, Remy says which piece gets which file. One that no piece of the first draft names goes to all. After that he decides, and a new draft gives back none that he took away.
+- On a runner with users of its own, an agent can read only what was sent to its thread. On his Mac every agent works as him, so one that knew the path could open another thread's, like his other files there.
+- No other home can read them, and no agent's tool can send one.
+
+**What is kept, where and for how long.**
+
+| Where | What | Until |
+|---|---|---|
+| His home in the Brain | The whole file, in its Durable Object | He removes it, or deletes the thread or goal it was sent to. An upload that no message took goes after a day |
+| A computer whose agent got it | A copy outside the project, so it can't end up in a commit | The same. A computer that is offline deletes it when it connects again. A runner he removed from Remy deletes all of them once it hears that. A Mac he removed keeps them until its tasks are deleted there |
+| The Mac he adds it on | What he hasn't sent yet, in Home's own storage | He sends it, takes it out or signs out |
+
+- `file.delete {file}` removes one and leaves the thread. The message then says that a file was removed, without its name, and a thread that was named after it is called "Removed file".
+- **What stays.** An agent may have copied a file into its work or written about it, and what it was told on that computer has the file's name. A picture that a model saw is also in the coding engine's own conversation on that computer, and goes with that. Neither is searched for when he removes the file.
+- **Recovery.** Cloudflare can put a Durable Object back to any moment of the last 30 days, so what was deleted from the Brain can be recovered by whoever runs it for that long. Remy has no button for it.
+
 ## Runners
 
 A device that executes runs, such as the Mac's coding helper, adds `runner.v1` to `capabilities` and uses the same socket. The brain keeps the record, decides what starts and when, and owns the queue. The device keeps the work, so nothing stops when the link drops.
 
 | Runner sends | Meaning |
 |---|---|
-| `runner.hello {name, engines, parallel, folders, merges?, runs}` | On every connection, and when its folders or engines change. `merges: true`: it takes `merge`, which only counts from a Mac. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
+| `runner.hello {name, engines, parallel, folders, merges?, files?, runs}` | On every connection, and when its folders or engines change. `merges: true`: it takes `merge`, which only counts from a Mac. `files: true`: it takes files and `forget`. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
 | `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
 | `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run. `waiting {reason?}` says what a queued run waits for there. A `stopped` with `cut: true` was cut off because the device closed: it stays stopped until he goes on with it |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
 | `runner.live {run, step?, text?, from?}` | The current step, or words of the message being written and where in it they begin. The brain holds them in memory, and stores them only when the device goes offline, in case it never comes back. So the device sends all of that message again after `runner.ready`, but no words at all to a brain whose `runner.ready` lacks `live`: that one doesn't know `from`. Only what the agent says to him: never a file, a diff or what a command printed |
 | `runner.part {fetch, text?, next?, error?, gone?}` | The answer to `runner.fetch`. `gone: true`: it never has that again |
+| `runner.read {read, run, file, offset}` | Asks for the part of a file from `offset`, for a run that is going there. Asked again when no answer comes |
 
 | Brain sends | Meaning |
 |---|---|
 | `runner.ready {runner, commands, acked, live}` | Answers `runner.hello`. `live: true` says that it reads `from` in `runner.live` |
-| `runner.command {command}` | `start`, `merge`, `message`, `answer`, `stop` or `close` |
+| `runner.command {command}` | `start`, `merge`, `message`, `answer`, `stop`, `close` or `forget`. `files` on `start` and `message` lists what he sent along: `{id, name, type, size}` |
 | `runner.ack {run, seq}` | Reports up to `seq` are stored. 0 answers `runner.begin` |
 | `runner.ask` | Send `runner.hello` again |
 | `runner.fetch {fetch, run, key, offset}` | Someone is looking at a result now, or at the step reported under `key`. The key `printed` is what all commands of the run printed |
+| `runner.file {read, data?, next?, error?}` | The answer to `runner.read`, as base64. An `error` means that the run doesn't get it, such as when he removed it |
 
 What a runner must do:
 
@@ -146,6 +178,7 @@ What a runner must do:
 
 8. **Merge only what he agreed to.** `merge` is a run that asks first. His yes is for the commit in `details`: when the pull request has another one by then, or is worse than he was told, report `failed` with the reason, and don't ask again. Send a merge once: if its answer gets lost, only look whether it is merged, and say so when that can't be known. `merge` comes again only while the Brain has no report of that run; a runner that lost one it had reported on doesn't get it back, and the run fails.
 9. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed. A runner that keeps what commands printed deletes that either way, also from its engine's conversation. His Mac keeps none of its own: the output is in the engine's conversation there, which stays and goes with the copy.
+10. **Keep files apart and let them go.** Accept a command with `files` first and get them after, before the agent hears the words. Keep them outside every clone, where no other thread's agent can read them on a runner with users of its own. `forget {files}` deletes them wherever they are, and `close` deletes those of its thread once the copy goes. The `run` in a `forget` is no run.
 
 What the brain does:
 

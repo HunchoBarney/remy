@@ -1,9 +1,9 @@
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreFile, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { dueAt } from "@/lib/format"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, FileInfo, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -21,7 +21,7 @@ const ADDED = "rnr_"
 export const isAdded = (id: string) => id.startsWith(ADDED)
 export const computers = (runners: Runner[]): Computer[] => runners.filter((r) => isAdded(r.id)).sort((a, b) => a.created_at - b.created_at)
   .map((r) => ({ id: r.id, name: r.name, kind: r.kind === "cloud" ? "cloud" : "pc", online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
-export const coders = (runners: Runner[]): Coder[] => runners.flatMap((r) => (r.kind !== "brain" && r.engines.length ? [{ id: r.id, name: r.name, kind: r.kind, online: r.online, at: r.created_at }] : []))
+export const coders = (runners: Runner[]): Coder[] => runners.flatMap((r) => (r.kind !== "brain" && r.engines.length ? [{ id: r.id, name: r.name, kind: r.kind, online: r.online, ...(r.files && { files: r.files }), at: r.created_at }] : []))
   .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1)).map(({ at: _, ...coder }) => coder)
 /** Whether work given to this bot in this project is coding, and so needs a computer of his. */
 export const codes = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && (agent?.kind === "lead" || agent?.kind === "code")
@@ -134,7 +134,8 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
 }
 
 export const told = (i: Instruction): Told => ({ id: i.id, at: i.created_at, text: i.title, targets: i.targets })
-export const plan = ({ id, created_at: at, title, goal, project, state, reason, thread, pieces }: CorePlan): Plan => ({ id, at, title, goal, project, state, reason, thread, pieces })
+export const file = ({ id, name, type, size, text }: CoreFile): FileInfo => ({ id, name, type, size, ...(text && { text }) })
+export const plan = ({ id, created_at: at, title, goal, project, state, reason, thread, pieces }: CorePlan, files: CoreFile[] = []): Plan => ({ id, at, title, goal, project, state, reason, thread, ...(files.length && { files: files.map(file) }), pieces })
 
 const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
 const ends: Record<Exclude<CoreRequest["state"], "open">, string> = { approved: "Approved without your changes", declined: "You said no", answered: "Already answered", expired: "No answer in time", canceled: "No longer needed" }
@@ -231,7 +232,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
     switch (body.type) {
       case "message":
         if (body.from === "me") {
-          const words = { id, at, kind: "you" as const, text: body.text }
+          const files = (body.files ?? []).flatMap((id) => from.get("file", id) ?? []).map(file), removed = (body.files?.length ?? 0) - files.length
+          const words = { id, at, kind: "you" as const, text: body.text, ...(files.length && { files }), ...(removed && { removed }) }
           out.push(words)
           if (!run) loose = words
         } else out.push(body.from === "other" ? { id, at, kind: "other", name: body.name ?? "Someone else", text: body.text } : { id, at, kind: "say", agent: body.agent ?? by, text: body.text })

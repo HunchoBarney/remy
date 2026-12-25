@@ -162,7 +162,7 @@ export function agentRows(work: Work, goal: Goal): AgentRow[] {
 /** What still waits for its turn, with all of his words where they are here. */
 export const waiting = (entries: Entry[], held: Thread["held"] = []) => held.map(({ run, text }) => {
   const entry = entries.find((e) => e.kind === "you" && e.run === run)
-  return { run, text: entry?.kind === "you" ? entry.text : text, whole: Boolean(entry) }
+  return entry?.kind === "you" ? { run, text: entry.text, files: entry.files, whole: true } : { run, text, whole: false }
 })
 /** The conversation without what still waits, which is above the box instead. */
 export const spoken = (entries: Entry[], held?: Thread["held"]) =>

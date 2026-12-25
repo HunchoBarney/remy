@@ -240,7 +240,7 @@ export class Codex implements Engine {
         }
       },
     });
-    const say = (text: string) => [{ type: "text", text }];
+    const say = (text: string) => [{ type: "text", text }, ...run.pictures(text).map(({ type, bytes }) => ({ type: "image", url: `data:${type};base64,${bytes.toString("base64")}` }))];
     try {
       const starting = server.request("turn/start", {
         threadId, environments: [{ environmentId: place(spec), cwd: run.cwd }],
@@ -256,9 +256,13 @@ export class Codex implements Engine {
       }, () => {});
       await Promise.race([starting, done.promise]);
       run.gaveContext();
-      run.onSay((words) => {
-        talk.unsaid.push(words);
-        talk.saying.push(server.request("turn/steer", { threadId, expectedTurnId: turnId, input: say(words) }).then(() => {}, () => {}));
+      run.onSay((coming) => {
+        const passing = coming.then((words) => {
+          talk.unsaid.push(words);
+          return server.request("turn/steer", { threadId, expectedTurnId: turnId, input: say(words) }).then(() => {}, () => {});
+        });
+        passing.catch(() => {});
+        talk.saying.push(passing);
       });
       const ended = await done.promise;
       if (ended.status !== "completed") throw new (outOfReach(ended.error?.codexErrorInfo) ? OutOfReach : Error)(ended.error?.message ?? `Codex ended the turn (${ended.status}).`);

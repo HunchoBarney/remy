@@ -1,5 +1,6 @@
 import { clock } from "@/lib/clock"
-import type { MockWork } from "@/work/mock"
+import type { FileInfo } from "@/work/files"
+import { without, type MockWork } from "@/work/mock"
 import { chosenFor, live, type Agent, type Answer, type Command, type Entry, type Plan, type PlanPiece, type Pull, type Request, type Step as Did, type StepId, type Thread, type Work } from "@/work/model"
 import type { WorkSource } from "@/work/store"
 
@@ -129,6 +130,7 @@ export class LiveGoals implements WorkSource {
     if (!t) return this.base.workspace(thread)
     return t.added ? this.base.workspace("reconnect") : {}
   }
+  file = (file: FileInfo) => this.base.file(file)
   invite = (another?: boolean) => this.base.invite(another)
   commands = async (thread: string) => (this.log.has(thread) ? this.log.get(thread)!.flatMap((e) => (e.kind === "steps" ? e.items.filter((step) => step.command) : [])) : this.base.commands(thread))
   output = async (id: StepId) => {
@@ -148,24 +150,29 @@ export class LiveGoals implements WorkSource {
     }
     if (command.type === "thread.say" && this.threads.some((t) => t.id === command.thread)) {
       const t = this.threads.find((x) => x.id === command.thread)!
+      await this.base.upload(command.files)
       if (command.held && live(t.state)) {
         const run = "later" + ++this.n
-        this.add(t.id, { kind: "you", text: command.text, run })
+        this.add(t.id, { kind: "you", text: command.text, files: command.files, run })
         this.change((x) => (x === t ? { held: [...(t.held ?? []), { run, text: command.text }] } : undefined))
         this.tell()
         return {}
       }
-      this.add(t.id, { kind: "you", text: command.text })
+      this.add(t.id, { kind: "you", text: command.text, files: command.files })
       this.tell()
       const busy = this.threads.filter((x) => x.state === "running" && x.id !== t.id && (x.parent === t.id || (t.id === "lead" && this.plan.pieces.some((p) => p.thread === x.id)))).length
       setTimeout(() => { this.add(t.id, { kind: "say", agent: t.agent, text: busy ? `I’ve told the ${busy} agents working on it.` : "Got it. I’ll work that in." }); this.tell() }, 1600)
       return {}
     }
     if (command.type === "thread.unsay" && this.threads.some((t) => t.id === command.thread)) {
-      this.log.set(command.thread, this.log.get(command.thread)!.map((e) => (e.kind === "you" && e.run === command.run ? { ...e, unsent: true } : e)))
+      this.log.set(command.thread, this.log.get(command.thread)!.map((e) => (e.kind === "you" && e.run === command.run ? { ...e, files: undefined, unsent: true } : e)))
       this.change((t) => (t.id === command.thread ? { held: t.held?.filter(({ run }) => run !== command.run) } : undefined))
       this.tell()
       return {}
+    }
+    if (command.type === "file.delete") {
+      for (const [thread, entries] of this.log) this.log.set(thread, without(entries, command.file))
+      this.tell()
     }
     if (command.type === "thread.set" && this.threads.some((t) => t.id === command.thread)) {
       this.change((t) => (t.id === command.thread ? chosenFor(command) : undefined))

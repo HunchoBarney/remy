@@ -1,13 +1,14 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Command as Began, Engine } from "./engine.ts";
-import { Journal, replace } from "./journal.ts";
+import { FileStore } from "./files.ts";
+import { Journal, replace, type Words } from "./journal.ts";
 import { CoreWire, type CoreWireOptions } from "./core-wire.ts";
 import { Link, type LinkOptions } from "./link.ts";
 import { Mask, plain, Printed } from "./output.ts";
 import { run, RUN_MARK, sweep } from "./proc.ts";
 import {
-  checkRunId, checkSpec, type Command, type Commands, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, type RunEvent, RunnerError, type RunnerInfo, type RunSpec, type RunState, whyNot,
+  checkFiles, checkRunId, checkSpec, type Command, type Commands, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, type RunEvent, RunnerError, type RunnerInfo, type RunSpec, type RunState, whyNot,
 } from "./protocol.ts";
 import { type Author, type Users, Workspaces } from "./workspace.ts";
 
@@ -55,11 +56,11 @@ interface Live {
   settle: () => void;
   questions: Map<string, (allow: boolean) => void>;
   /** `done` once the engine takes no more messages. */
-  heard?: ((text: string) => void) | "done";
+  heard?: ((words: Words) => void) | "done";
   /** Messages that came before the engine could take them. */
-  waiting: string[];
+  waiting: Words[];
   /** What he had said before the runner restarted. */
-  said: string[];
+  said: Words[];
   /** What the commands under way print, by the number of the event each began with. */
   printing: Map<number, { printed: Printed; end: Began["ended"] }>;
   /** What the engine said to hide, besides the runner's own. */
@@ -78,6 +79,7 @@ export class Runner {
   private readonly answers: Map<string, Answer>;
   private readonly answering = new Map<string, Promise<Answer>>();
   private readonly workspaces: Workspaces;
+  private readonly files: FileStore;
   private readonly link: Link;
   private readonly closedRuns: string[];
   /** Conversations of deleted threads that their engine still has. */
@@ -93,6 +95,7 @@ export class Runner {
     mkdirSync(options.root, { recursive: true });
     chmodSync(options.root, options.users ? 0o711 : 0o700);
     this.workspaces = new Workspaces({ root: join(options.root, "work"), remote: options.remote, remoteEnv: options.remoteEnv, author: options.author, env: options.env, users: options.users });
+    this.files = new FileStore(join(options.root, "files"), (message) => this.link.send(message));
     const kept = (name: string) => (existsSync(join(options.root, name)) ? JSON.parse(readFileSync(join(options.root, name), "utf8")) : []);
     this.closedRuns = kept("closed.json");
     this.answers = new Map(kept("answers.json"));
@@ -104,12 +107,16 @@ export class Runner {
         this.welcomed = false;
         this.hellos++;
         return {
-          type: "hello", protocol: PROTOCOL, runner: { ...options.info, engines: Object.keys(options.engines) },
+          type: "hello", protocol: PROTOCOL, runner: { ...options.info, engines: Object.keys(options.engines) }, files: true,
           runs: [...this.runs.values()].map((run) => ({ runId: run.id, state: run.saved.state, seq: run.seq, seen: run.saved.seen })),
         };
       },
       receive: (message) => this.receive(message),
-      removed: () => { for (const live of this.live.values()) live.abort.abort(new Stopped("stop")); },
+      removed: (gone) => {
+        for (const live of this.live.values()) live.abort.abort(new Stopped("stop"));
+        // Nothing will ask for them to go later. One that is still open is deleted when the Brain next says so.
+        if (gone) try { this.files.clear(); } catch { /* It says so at every try to connect. */ }
+      },
       active: () => this.live.size > 0 || [...this.runs.values()].some((run) => run.saved.seen < run.seq),
     });
     for (const journal of this.runs.values()) {
@@ -139,7 +146,9 @@ export class Runner {
   // The Brain's side
 
   private receive(message: Down): void {
-    if (message.type === "welcome") {
+    if (message.type === "file") this.files.got(message);
+    else if (message.type === "welcome") {
+      this.files.again();
       const hello = this.hellos;
       void Promise.all((message.commands ?? []).map((command) => this.answer(command))).then(() => {
         if (this.hellos !== hello) return;
@@ -204,10 +213,13 @@ export class Runner {
         const { said = [] } = journal.saved;
         // Kept before a kill that lost the answer. The run may have ended since.
         if (said.some(({ key }) => key === command.key)) return { accepted: true };
-        if (!live || live.heard === "done" || typeof command.params.text !== "string" || !command.params.text) return { accepted: false };
-        journal.update({ said: [...said, { key: command.key, text: command.params.text }] });
-        if (live.heard) live.heard(command.params.text);
-        else live.waiting.push(command.params.text);
+        const { text } = command.params;
+        const files = checkFiles(command.params.files);
+        if (!live || live.heard === "done" || typeof text !== "string" || !(text || files?.length)) return { accepted: false };
+        const words: Words = { text, ...(files?.length && { files }) };
+        journal.update({ said: [...said, { key: command.key, ...words }] });
+        if (live.heard) live.heard(words);
+        else live.waiting.push(words);
         return { accepted: true };
       }
       case "run.answer": {
@@ -220,6 +232,10 @@ export class Runner {
       case "run.read": return this.read(this.find(command.params.runId), command.params);
       case "run.push": return this.pushAgain(this.find(command.params.runId));
       case "run.close": return command.params.place === true ? this.clear(command.params.runId) : this.discard(command.params.runId, command.params.discard === true);
+      case "files.forget": {
+        this.files.forget(command.params.files);
+        return { forgotten: true };
+      }
       default: throw new RunnerError("invalid", "Unknown method.");
     }
   }
@@ -351,6 +367,7 @@ export class Runner {
     if (this.sharing(spec).length === 1) {
       await this.sweep(spec);
       this.workspaces.remove(spec);
+      this.files.clear(basename(this.workspaces.tree(spec)));
     }
     this.shut(journal.id);
     this.runs.delete(journal.id);
@@ -432,7 +449,7 @@ export class Runner {
     const { said = [], summary } = journal.saved;
     const live: Live = {
       journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [], recovered, printing: new Map(), secrets: new Set(),
-      said: said.map(({ text }) => text), ...(summary !== undefined && { heard: "done" }),
+      said, ...(summary !== undefined && { heard: "done" }),
     };
     this.live.set(journal.id, live);
     this.queue.push(live);
@@ -508,12 +525,21 @@ export class Runner {
         journal.update({ from });
       }
       const { session, gave } = this.conversation(journal);
+      const bring = ({ text, files }: Words, late: boolean) => this.files.bring({ runId: spec.runId, work: basename(cwd), text, files, as, late, signal });
+      // He is heard in the order he spoke, also when one message waits for its files.
+      let last: Promise<string> = Promise.resolve("");
+      const inOrder = (words: Words, late = true) => {
+        last = last.then(() => bring(words, late));
+        last.catch(() => {});
+        return last;
+      };
       const summary = journal.saved.summary ?? (await this.options.engines[spec.engine]!.run({
-        spec, cwd, env, as, signal,
+        spec: { ...spec, prompt: await inOrder({ text: spec.prompt, files: spec.files }, false) }, cwd, env, as, signal,
         session,
         ...(spec.context !== gave && { context: spec.context }),
         again: journal.saved.session !== undefined,
-        said: live.said,
+        said: await Promise.all(live.said.map((words) => inOrder(words))),
+        pictures: (text) => this.files.pictures(text, basename(cwd)),
         saveSession: (session) => journal.update({ session }),
         gaveContext: () => { if (spec.context !== undefined) journal.update({ gave: spec.context }); },
         emit: (kind, data) => this.emit(journal, kind, data),
@@ -521,8 +547,9 @@ export class Runner {
         hide: (secret) => live.secrets.add(secret),
         ask: (question) => this.ask(live, question),
         onSay: (heard) => {
-          live.heard = heard ?? "done";
-          if (heard) for (const text of live.waiting.splice(0)) heard(text);
+          const hear = heard && ((words: Words) => heard(inOrder(words)));
+          live.heard = hear ?? "done";
+          if (hear) for (const words of live.waiting.splice(0)) hear(words);
         },
       })).summary;
       live.heard = "done";

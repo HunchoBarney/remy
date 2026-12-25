@@ -46,6 +46,8 @@ export const saved = (fact: Fact): MemoryItem => ({ ...fact, id: `fact-${fact.id
 
 /** The part of a Durable Object's `ctx.storage.sql` the store uses. */
 export interface Sql {
+  /** How much the home's storage holds, in bytes. */
+  readonly databaseSize?: number;
   exec(query: string, ...bindings: (string | number | null)[]): { toArray(): Record<string, unknown>[] };
 }
 

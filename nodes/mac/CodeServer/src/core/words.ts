@@ -1,4 +1,5 @@
 // What a run says to him, and the few things its agent is told, apart from when it says them.
+import type { QuestionPart } from "../../../../../runner/src/protocol.ts";
 import type { ApprovalKind, TurnOutcome } from "../protocol.ts";
 import { waitsBecause } from "../waits.ts";
 
@@ -10,10 +11,35 @@ export const MOVED_ON = "Something newer began in this task, so the question to 
 export const UNREAD = "Remy couldn't check whether the changes and tests are still what you said yes to, so nothing was published. Write here to be asked again.";
 export const UNSURE = "Remy was cut off while it published this, so some of it may be on GitHub already.";
 /** What a yes can be about. Whatever else Codex asks, such as a form with values filled in, can't be shown whole. */
-export const WANTS: Partial<Record<ApprovalKind, string>> = {
+const WANTS: Partial<Record<ApprovalKind, string>> = {
   command: "Codex wants to run a command",
   fileChange: "Codex wants to change files",
   fileRead: "Codex wants to read files",
+};
+/** More than this the Brain would cut, and he would say yes to something he can't see. */
+const SHOWN_CHARS = 8_000;
+
+interface Shown {
+  readonly id: string;
+  readonly question: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>;
+  readonly multiple: boolean;
+  readonly freeText: boolean;
+}
+
+/** What he is shown of something the agent asks, and the names of its questions. Undefined when he couldn't see all of what a yes would allow. */
+export const askedOf = (params: Record<string, unknown>): { data: Record<string, unknown>; parts: string[] } | undefined => {
+  const { kind, command, changes, reason } = params as { kind: ApprovalKind; command?: string | null; changes?: string | null; reason?: string | null };
+  const questions = params.questions as readonly Shown[] | undefined;
+  if (questions) {
+    const about = questions.flatMap(({ options }) => options.filter(({ description }) => description).map(({ label, description }) => `${label}: ${description}`)).join("\n");
+    const parts = questions.map(({ question, options, multiple, freeText }): QuestionPart => ({ text: question, options: options.map(({ label }) => label), several: multiple, open: freeText }));
+    return { data: { questions: parts, ...(about && { detail: about }) }, parts: questions.map(({ id }) => id) };
+  }
+  const what = [command, changes].filter(Boolean).join("\n\n");
+  const detail = [what, reason].filter(Boolean).join("\n\n");
+  const title = WANTS[kind];
+  return title && what && detail.length <= SHOWN_CHARS ? { data: { title, detail }, parts: [] } : undefined;
 };
 
 export const CLOSED = "Remy closed while this was running.";

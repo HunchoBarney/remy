@@ -8,6 +8,7 @@ import { onResize } from "@/lib/on-resize"
 import { cn } from "@/lib/utils"
 import type { Entry, IssueState, Thread } from "@/work/model"
 import { useBox, useBoxWords } from "../../ask"
+import { SentFiles } from "../../files"
 import { outOfView } from "@/lib/out-of-view"
 import { Since } from "../../bits"
 import { Steps, Works } from "../../steps"
@@ -79,7 +80,7 @@ export function Tabs<T extends string>({ tabs, on, pick, label }: { tabs: { tab:
 
 /** Something he said or was told, or what an agent did. */
 export const Words = memo(function Words({ entry, open }: { entry: Entry; /** Its steps show without a press. */ open?: boolean }) {
-  if (entry.kind === "you") return <p className={cn("ml-auto w-fit max-w-[88%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>
+  if (entry.kind === "you") return <><SentFiles entry={entry} />{entry.text && <p className={cn("ml-auto w-fit max-w-[88%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body whitespace-pre-wrap text-pretty wrap-anywhere", entry.unsent && "text-muted-foreground")}>{entry.text}{entry.unsent && <span className="block text-small text-faint">Not sent</span>}</p>}</>
   if (entry.kind === "say") return <Prose text={entry.text} />
   if (entry.kind === "steps") return <Steps entry={entry} open={open} />
   if (entry.kind === "notice") return <p className="text-small text-muted-foreground">{entry.text}</p>

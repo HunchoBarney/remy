@@ -107,6 +107,10 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[][] = [[
   "ALTER TABLE core_events ADD COLUMN taker TEXT",
   "ALTER TABLE core_events ADD COLUMN command TEXT",
   upgradeMessages,
+], [
+  "CREATE TABLE core_files (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, got INTEGER NOT NULL, text INTEGER NOT NULL, claimed INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID",
+  "CREATE TABLE core_file_parts (file TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (file, at))",
+  "CREATE TABLE core_file_readers (file TEXT NOT NULL, runner TEXT NOT NULL, PRIMARY KEY (file, runner)) WITHOUT ROWID",
 ]];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -458,6 +462,7 @@ export class CoreStore {
   /** Every command for a runner that won't be back. */
   dropOrdersTo(runner: string): void {
     void this.open;
+    this.sql.exec("DELETE FROM core_file_readers WHERE runner = ?", runner);
     this.sql.exec("DELETE FROM core_commands WHERE runner = ?", runner);
   }
 
