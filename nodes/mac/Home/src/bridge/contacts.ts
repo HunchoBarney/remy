@@ -76,10 +76,12 @@ export class ContactDirectory {
   private active?: Set<string>
   private sequence = 0
   private timer?: ReturnType<typeof setTimeout>
-  /** When Mac Contacts, the contacts he saved in Remy, and the brain's list last arrived. */
+  /** When Mac Contacts and the contacts he saved in Remy last arrived, and when each app in the brain's list was last read. */
   readAt = 0
   savedAt = 0
-  workAt = 0
+  workAt = new Map<string, number>()
+  /** Whether the brain's list has everyone, with no app still being read or only partly read. */
+  whole = false
   /** What the open Contacts area asks for, made by that area so Home starts without it. */
   sources?: ContactSources
   private known?: { from: unknown[]; people: Everyone }
@@ -141,14 +143,16 @@ export class ContactDirectory {
     return !scope || this.visible(scope[1], scope[2])
   }
 
-  update(work?: ContactWork[], names?: KnownName[]) {
+  /** `unread`: apps whose people in this list are from an earlier read, or missing. */
+  update(work?: ContactWork[], names?: KnownName[], unread: string[] = []) {
     for (const slug of this.refreshing) {
       if (!this.active?.has(slug)) continue
       this.changedApps.delete(slug)
       this.kept.delete(slug)
     }
     this.refreshing.clear()
-    this.workAt = Date.now()
+    this.whole = !unread.length
+    for (const { app } of work ?? []) if (!unread.includes(app)) this.workAt.set(app, Date.now())
     this.set({ work: work?.filter(row => this.visible(row.id, row.app)) ?? null, names: names?.filter(row => this.visible(row.id, row.app)) })
   }
 

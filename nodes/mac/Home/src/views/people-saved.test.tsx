@@ -28,9 +28,9 @@ function start() {
     push({ type: "connection", state: "online" })
     push({ type: "apps", id: sent.filter(m => m.type === "apps.list").at(-1)!.id, apps } as Inbound)
   }
-  const readMac = () => {
+  const readMac = (entries = cards) => {
     act(() => client.contacts.readMac(false))
-    push({ type: "contacts.mac", id: sent.filter(m => m.type === "contacts.mac").at(-1)!.id, status: "ready", entries: cards })
+    push({ type: "contacts.mac", id: sent.filter(m => m.type === "contacts.mac").at(-1)!.id, status: "ready", entries })
   }
   const readMail = (contacts: ContactWork[]) => {
     act(() => client.contacts.set({ meetings: { rows: [], state: "ready", at: Date.now() } }))
@@ -39,10 +39,10 @@ function start() {
   return { client, push, online, readMac, readMail, sent }
 }
 
-function show(client: RemyClient, keeps = true) {
+function show(client: RemyClient, keeps = true, tools?: () => null) {
   const container = document.body.appendChild(document.createElement("div"))
   const root = createRoot(container)
-  const draw = (mode: "visible" | "hidden") => act(() => root.render(<RemyProvider client={client}><Activity mode={mode}><ContactsView keeps={keeps} /></Activity></RemyProvider>))
+  const draw = (mode: "visible" | "hidden") => act(() => root.render(<RemyProvider client={client}><Activity mode={mode}><ContactsView keeps={keeps} tools={tools} /></Activity></RemyProvider>))
   draw("visible")
   cleanup.push(() => { act(() => root.unmount()); container.remove() })
   const rows = () => [...container.querySelectorAll("[data-index]")].map(row => row.textContent!)
@@ -125,6 +125,59 @@ it("fills rows in where they are, keeps who he is reading, and takes headings on
   expect(rows().map(row => row.slice(2, 5))).toEqual(["Eve", "Cle", "Dev"])
   expect(page().querySelector("h2")?.textContent).toBe("Dev Shah")
   expect([...container.querySelectorAll("[role=listbox] h3")].map(head => head.textContent)).toContain("Today")
+})
+
+it("never offers to change someone in the moment before they are read again", () => {
+  const home = start()
+  const tools = vi.fn(() => null)
+  const { click, find } = show(home.client, true, tools)
+  find("ana@")
+  click("Ana Ruiz")
+  home.online()
+  act(() => home.client.contacts.set({ sent: { rows: [], state: "loading", at: 0 } }))
+  expect(tools).not.toHaveBeenCalled()
+  home.readMac()
+  expect(tools).toHaveBeenCalled()
+})
+
+it("keeps everyone in his place in All too, with anyone new at the end", () => {
+  const home = start()
+  const { container, rows } = show(home.client)
+  act(() => container.querySelector<HTMLElement>("nav [title=All]")!.click())
+  const names = () => rows().map(row => row.slice(2, 5))
+  expect(names()).toEqual(["Ana", "Cle", "Dev"])
+  home.readMac([...cards, { ...cards[0], id: "b", name: "Bea Cole", emails: ["bea@example.com"] }])
+  expect(names()).toEqual(["Ana", "Cle", "Dev", "Bea"])
+  act(() => home.client.contacts.pin(savedPeople(home.client).snapshot().people.find(person => person.name === "Bea Cole")!))
+  expect(names()).toEqual(["Ana", "Cle", "Dev", "Bea"])
+  expect(container.querySelector("[role=listbox] h3")).toBeNull()
+})
+
+it("opens on everyone when nobody saved is recent", () => {
+  localStorage.clear()
+  const last = start()
+  savedPeople(last.client)
+  last.online()
+  last.readMac()
+  act(() => vi.advanceTimersByTime(1000))
+  const now = Date.now()
+  vi.clearAllTimers()
+  vi.setSystemTime(now)
+  clearing.clear()
+  const { container, rows } = show(start().client)
+  expect(rows()).toEqual(["ARAna Ruizana@example.com"])
+  expect(container.textContent).not.toContain("No contacts yet")
+})
+
+it("goes to everyone once nobody he had in Recent is still there", () => {
+  const home = start()
+  const { container, rows } = show(home.client)
+  expect(rows()).toHaveLength(2)
+  home.online()
+  home.readMac()
+  home.readMail([])
+  expect(rows().map(row => row.slice(2, 5))).toEqual(["Ana"])
+  expect(container.textContent).not.toContain("No contacts yet")
 })
 
 it("says why the rest is missing while offline", () => {

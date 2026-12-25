@@ -95,13 +95,15 @@ for (const [save, read] of [[0, 0], [1_500, 0], [5_000, 1_500]]) test(`a dropped
 })
 
 test("a read already on its way when he drops it never puts it back", async () => {
-  const was = stored(), row = google.rows.get("gym"), { list } = google, slow = 5_000
+  const was = stored(), row = google.rows.get("gym"), list = google.list.bind(google), slow = 5_000, { pageFrames } = rig.mac, from = pageFrames.length
   let behind = 0, saved = Infinity
   await rig.cloud.aged(rig.account, 10 * 60_000)
   await me.reopen()
+  await until("today is read", () => pageFrames.slice(from).some(({ to, message }) => to === "page" && message.type === "calendar" && message.events?.length))
+  // Slow before Calendar opens, so its own read is the one still on its way
+  rig.fault(READ, { delay: slow })
   await me.go("Calendar")
   await swim().waitFor()
-  rig.fault(READ, { delay: slow })
   // A read asked for before the save tells what Google had then
   google.list = (args) => {
     if (Date.now() - slow >= saved) return list(args)

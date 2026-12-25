@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { SavedContact } from "@/work/model"
+import { MAIL_CAPABILITY } from "@/lib/mail"
 import { RemyClient } from "./client"
-import { savedPeople } from "./saved-people"
+import { expirePeople, savedPeople } from "./saved-people"
 import { clearing, PEOPLE_KEY } from "./snapshot"
 import type { ConnectedApp, ContactWork, Inbound, MacContact, Outbound } from "./types"
 
@@ -21,14 +22,14 @@ function open() {
   client.start()
   const people = savedPeople(client)
   const push = (message: Inbound) => emit(message)
-  const online = () => { push({ type: "connection", state: "online" }); push({ type: "apps", id: sent.filter(m => m.type === "apps.list").at(-1)!.id, apps } as Inbound) }
+  const online = (has = apps) => { push({ type: "connection", state: "online" }); push({ type: "apps", id: sent.filter(m => m.type === "apps.list").at(-1)!.id, apps: has } as Inbound) }
   const readMac = (entries: MacContact[]) => {
     client.contacts.readMac(false)
     push({ type: "contacts.mac", id: sent.filter(m => m.type === "contacts.mac").at(-1)!.id, status: "ready", entries })
   }
-  const readMail = (contacts: ContactWork[]) => {
+  const readMail = (contacts: ContactWork[], unread: { reading?: string[]; partial?: string[] } = {}) => {
     client.contacts.set({ meetings: { rows: [], state: "ready", at: Date.now() } })
-    push({ type: "feed", id: sent.filter(m => m.type === "feed.get").at(-1)!.id!, contacts, items: [] })
+    push({ type: "feed", id: sent.filter(m => m.type === "feed.get").at(-1)!.id!, contacts, items: [], ...unread })
   }
   const names = () => people.snapshot().people.map(person => person.name)
   const pending = () => [...people.snapshot().pending].map(person => person.name)
@@ -175,7 +176,9 @@ it("moves nobody while he looks, puts anyone new at the end, and takes today's o
   home.push({ type: "settings", settings: { epoch: "e", account_key: "k", apps: [], hotkey: "", contacts: true } as never })
   home.readMail([{ ...mail("Dev Shah", "dev@example.com"), at: Date.now() - 500 }, mail("Cleo Park", "cleo@example.com")])
   expect(home.pending()).toEqual([])
-  expect(home.names()).toEqual(["Cleo Park", "Dev Shah", "Ana Ruiz", "Ben Cole"])
+  expect(home.names()).toEqual(["Cleo Park", "Ana Ruiz", "Ben Cole", "Dev Shah"])
+  expect(home.people.snapshot().recent.map(person => person.name)).toEqual(["Cleo Park", "Dev Shah"])
+  expect(home.people.snapshot().byName!.map(person => person.name)).toEqual(["Ana Ruiz", "Ben Cole", "Cleo Park", "Dev Shah"])
   vi.advanceTimersByTime(1000)
   expect(JSON.parse(disk()!).people.map((person: { name: string }) => person.name)).toEqual(["Dev Shah", "Cleo Park", "Ana Ruiz", "Ben Cole"])
   away()
@@ -231,8 +234,80 @@ it("keeps who mail named while offline or while mail can't be read, and lets nob
   home.push({ type: "connection", state: "offline" })
   expect(home.names()).toHaveLength(3)
   home.online()
-  home.push({ type: "feed", id: "x", contacts: [], items: [], partial: ["outlook"] } as never)
+  home.readMail([], { reading: ["outlook"], partial: ["outlook"] })
   expect(home.names()).toContain("Cleo Park")
+  expect(disk()).toContain("cleo@")
+  home.client.refreshFeed()
+  home.readMail([])
+  expect(home.names()).not.toContain("Cleo Park")
+  expect(disk()).not.toContain("cleo@")
+})
+
+it("lets nobody go because the connection went before his sent mail was read", () => {
+  const gmail: ConnectedApp[] = [{ slug: "gmail", name: "Gmail", status: "connected" }]
+  const first = open()
+  first.online(gmail)
+  first.readMail([{ ...mail("Cleo Park", "cleo@example.com"), app: "gmail", id: "gmail:k:cleo@example.com" }])
+  close()
+  const home = open()
+  home.online(gmail)
+  home.push({ type: "features", types: [MAIL_CAPABILITY] })
+  home.readMail([])
+  expect(home.names()).toEqual(["Cleo Park"])
+  home.push({ type: "connection", state: "offline" })
+  expect(home.names()).toEqual(["Cleo Park"])
+  expect(disk()).toContain("cleo@")
+})
+
+it("doesn't start someone's three days again from an earlier read of his mail", () => {
+  firstDay()
+  const at = () => JSON.parse(disk()!).people.find((person: { name: string }) => person.name === "Cleo Park").at
+  const before = at()
+  vi.setSystemTime(START + DAY)
+  const home = open()
+  home.online()
+  home.readMail([mail("Cleo Park", "cleo@example.com")], { partial: ["outlook"] })
+  vi.advanceTimersByTime(1000)
+  expect(at()).toBe(before)
+  home.client.refreshFeed()
+  home.readMail([mail("Cleo Park", "cleo@example.com")])
+  vi.advanceTimersByTime(1000)
+  expect(at()).toBeGreaterThan(before)
+})
+
+it("lets go of whoever only an app can name when he disconnects one, even while another can't be read", () => {
+  firstDay()
+  const both: ConnectedApp[] = [...apps, { slug: "googlecalendar", name: "Google Calendar", status: "connected" }]
+  const home = open()
+  home.online(both)
+  home.readMail([], { partial: ["outlook"] })
+  expect(home.names()).toContain("Cleo Park")
+  home.client.loadApps()
+  home.online()
+  expect(home.names().sort()).toEqual(["Ana Ruiz", "Ben Cole"])
+  expect(disk()).not.toContain("cleo@")
+})
+
+it("saves today's order for a card that also has mail", () => {
+  firstDay()
+  const home = open()
+  home.people.look()
+  home.readMac(cards)
+  home.online()
+  home.push({ type: "settings", settings: { epoch: "e", account_key: "k", apps: [], hotkey: "", contacts: true } as never })
+  home.readMail([{ ...mail("Ana Ruiz", "ana@example.com"), at: Date.now() - 500 }, mail("Cleo Park", "cleo@example.com")])
+  vi.advanceTimersByTime(1000)
+  expect(home.people.snapshot().held).toBe(true)
+  expect(JSON.parse(disk()!).people.map((person: { name: string }) => person.name)).toEqual(["Ana Ruiz", "Cleo Park", "Ben Cole"])
+})
+
+it("deletes old people even if he never opens People", () => {
+  firstDay()
+  vi.setSystemTime(START + DAY)
+  expirePeople()
+  expect(disk()).toContain("cleo@")
+  vi.advanceTimersByTime(2 * DAY + 10_000)
+  expect(disk()).toBeNull()
 })
 
 it("opens as if nothing was saved when the copy can't be read or there is no room to write it", () => {
