@@ -615,7 +615,7 @@ it("goes on again with work that was cut off when he stopped that before it bega
   await vi.waitFor(() => expect(cut()).toBeTruthy())
   await press()
   await vi.waitFor(() => expect(cut()).toBeUndefined())
-  h.core.change((work) => work.stopRuns([runs()[0].id]))
+  h.elsewhere({ op: "run.stop", run: runs()[0].id })
   await vi.waitFor(() => expect(cut()).toBeTruthy())
   await press()
   expect(runs().map((r) => r.state)).toEqual(["queued", "stopped", "stopped"])
