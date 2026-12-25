@@ -210,8 +210,8 @@ export function commands(events: CoreEvent[], from: Lookup): Step[] {
   return [...ran.values()]
 }
 
-/** A log as a conversation: his words, theirs, and the work between them folded into one line. `changed` is when the plan written there last changed. */
-export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>, changed = 0): Entry[] {
+/** A log as a conversation: his words, theirs, and the work between them folded into one line. `changed` is when the plan written there last changed, `halted` the runs he stopped himself. */
+export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>, changed = 0, halted?: ReadonlySet<string>): Entry[] {
   const out: Entry[] = []
   const steps = new Map<string, { entry: Extract<Entry, { kind: "steps" }>; at: number }>()
   const results = new Map<string, Result>()
@@ -287,7 +287,7 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         if (run && body.state !== "queued") asked.delete(run)
         if (run && words && body.state === "stopped") { words.unsent = true; back = { words, run, at }; break }
         // When he changes the plan, the brain stops whoever wrote it. He stopped nothing then.
-        if (run && run === wrote?.run && body.state === "stopped" && !body.reason && changed > wrote.at) break
+        if (run && run === wrote?.run && body.state === "stopped" && !body.reason && changed > wrote.at && !halted?.has(run)) break
         if (body.state === "failed" || body.state === "stopped") out.push({ id, at, kind: "notice", text: body.reason ?? (body.state === "failed" ? "It couldn’t finish" : "Stopped") })
         break
       }

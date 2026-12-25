@@ -65,7 +65,7 @@ const DATED = `(?:,? ${WHICH}${DAY}){0,2}`
 /** A length straight after a time, or after the day beside it: "8pm, 2 hours", "3pm (1 hour)", "8pm Friday 2h". One that runs into another word is part of a name: "9am 2 hour hike". */
 const BARE_AFTER = re(`((?:${TIMED}|\\b${NEAR},? (?:1[0-2]|[1-9]|[01]\\d[0-5]\\d|2[0-3][0-5]\\d)(?![\\d:/]| ?[ap]m))${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${BARE}\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b| ${WHICH}(?:${DAY}|${WEEKDAY}s\\b)| (?:${OFTEN}|weekdays|every (?:day|week|month|year|weekday))(?=$|,))`)
 /** The same in days, which can also follow the day alone: "Saturday 9am, 2 days", "Saturday, 2 days", but not "Saturday 2 day hike". */
-const DAYS_AFTER = re(`((?:${TIMED}|${DAY})${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${AMOUNT}[ -]?(days?|nights?|weeks?)\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b)`)
+const DAYS_AFTER = re(`((?:${TIMED}|${DAY})${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${AMOUNT}[ -]?(days?|nights?)\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b)`)
 const before = (start: string, end: string, said = BARE) => re(`(?<!\\b(?:in|for|after|before|every|each|the|within|by|than|next|last|first|or|and|to|about|around|over|under|of|half|couple|\\d|${Object.keys(COUNT).join("|")}) |[\\w:./–—-])${start}\\(?${said}\\)?(?=${end},? ${TIMED}(?! ?(?:[-–—]|to\\b|until\\b) ?\\d))`)
 /** What a number before the day measures in metres or money: "Freestyle 50m Saturday 9am", "Series B 45m Tuesday 3pm". */
 const NOT_LONG = "\\b(?:freestyle|(?:back|breast)stroke|butterfly|medley|relay|hurdles|track|pool|rais(?:e|ing)|series [a-h]|seed|funding|usd)\\b"
@@ -292,6 +292,8 @@ export function readQuickEvent(line: string, now: number): QuickLine {
     return answer({ ...onDay, all_day: true, ...(covers && { days: covers }), ...(day && covers && { start: day.getTime(), end: addDays(day, covers).getTime() }) })
   }
 
+  // Days that also have a time are those days, with the time kept for when he turns All day off. Weeks may be how long it repeats
+  const spans = length?.days && covers && !clock?.end && !missing.has("repeat") && !/week/i.test(lasting![0]) ? { all_day: true as const, days: covers } : undefined
   const words = clock?.text ?? ""
   const split = clock?.end ? /^(.*)(?:[-–—]|\b(?:to|until|through)\b)(.*)$/i.exec(words) : null
   const [startWords, endWords] = split ? [split[1], split[2]] : [words, ""]
@@ -301,7 +303,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   if (unclear) {
     missing.add("time")
     if (range || daysAndTime || times.some(one => one.end)) missing.add("end")
-    return answer({ ...onDay, ...(length?.minutes && { minutes: length.minutes }), ...(range && covers && { days: covers }) })
+    return answer({ ...onDay, ...(length?.minutes && { minutes: length.minutes }), ...(range && covers && { days: covers }), ...spans })
   }
 
   /** The first of these the part of the day he names covers. */
@@ -346,8 +348,8 @@ export function readQuickEvent(line: string, now: number): QuickLine {
     else minutes = time === undefined ? half : endSettled ? (until - time + 2880) % 1440 || 1440 : (until - time + 2880) % 720 || 720
     // Past midnight is fine; almost a whole day more likely has its am and pm mixed up
     if (minutes === undefined || minutes <= 0 || (!otherDay && minutes > 960) || (length && length.minutes !== minutes)) { missing.add("end"); minutes = undefined }
-  } else if (length?.days && (!covers || missing.has("repeat"))) missing.add("end")
-  const lasts = minutes ? { minutes } : {}
+  } else if (length?.days && !spans) missing.add("end")
+  const lasts = minutes ? { minutes } : { ...spans }
   if (time === undefined) { missing.add("time"); return answer({ ...onDay, ...lasts }) }
 
   // A night's hours after midnight are on the next day, unless he says "tonight" once it is past midnight
@@ -365,8 +367,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   if (!start) { missing.add("time"); return answer({ day: day.getTime(), ...lasts }) }
   if (start.getTime() <= now) { missing.add("day"); return answer(known) }
 
-  // Days that also have a time are those days, with the time kept for when he turns All day off
-  if (length?.days && covers && !endPart && !missing.has("end")) return answer({ ...known, day: day.getTime(), all_day: true, days: covers, start: day.getTime(), end: addDays(day, covers).getTime() })
+  if (spans && !missing.has("end")) return answer({ ...known, day: day.getTime(), start: day.getTime(), end: addDays(day, spans.days).getTime() })
 
   const ends = time + (minutes ?? 0)
   const end = endPart ? at(addDays(day, Math.floor(ends / 1440)), ends % 1440) : new Date(start.getTime() + (minutes ?? 30) * 60_000)

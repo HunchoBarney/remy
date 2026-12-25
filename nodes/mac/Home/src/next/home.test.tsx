@@ -111,7 +111,7 @@ it("keeps notices off every row and button in his lists, on Home and on the Need
     const el = await open(page, source, gmail, { type: "feed", items: [mail(1), mail(2, { kind: "promised", reply_expected: false })] })
     const listed = [...el.querySelectorAll("main section :is(button, [data-press-row])")]
     expect(listed.length).toBeGreaterThan(3)
-    expect(listed.filter((one) => !one.closest("[data-clear], .day-column")).map((one) => one.textContent)).toEqual([])
+    expect(listed.filter((one) => !one.closest("[data-above-notices], .day-column")).map((one) => one.textContent)).toEqual([])
     close()
   }
 })

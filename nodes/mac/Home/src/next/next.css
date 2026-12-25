@@ -37,6 +37,8 @@
   :root:has([data-shell="next"]) [data-sonner-toaster][data-x-position="center"] { left: var(--notice-middle, 50%); }
   :root:has([data-shell="next"]) [data-sonner-toaster][data-y-position="bottom"] { bottom: var(--notice-edge, var(--offset-bottom)); }
 }
+/* A list of what waits for him ends above them, so they lie on none of its rows. */
+:root[style*="--notice-under"] [data-above-notices] { max-height: calc(100% - var(--notice-under)); }
 /* With no room beside it, a dialog keeps to what is left above them. */
 :root[style*="--notice-room"]:has([data-shell="next"]) :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) { margin-top: calc(var(--notice-room) / -2); max-height: calc(100dvh - var(--notice-room) - 32px); overflow-y: auto; }
 /* A menu he opens is over the notices, never under one. */

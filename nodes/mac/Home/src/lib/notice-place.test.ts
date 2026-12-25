@@ -56,9 +56,12 @@ it("keeps a notice off the message box, and gives the place back when it goes", 
   const edge = () => document.documentElement.style.getPropertyValue("--notice-edge")
   act(() => { dispatchEvent(new Event("resize")) })
   expect([folded, edge()]).toEqual([false, "74px"])
+  // A list of what waits for him ends above it meanwhile.
+  const under = () => document.documentElement.style.getPropertyValue("--notice-under")
+  expect(under()).toBe(74 + 54 + 12 + "px")
   ref.current!.innerHTML = ""
   act(() => { dispatchEvent(new Event("resize")) })
-  expect(edge()).toBe("")
+  expect(edge() + under()).toBe("")
   act(() => root.unmount())
 })
 

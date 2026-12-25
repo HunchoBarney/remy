@@ -1621,6 +1621,17 @@ it("says nothing stopped when he changes a plan while Remy writes its last line,
   const stopped = await wrote("Launch it again")
   ends(stopped.run, stopped.thread)
   await vi.waitFor(() => expect(shows(stopped.thread)).toEqual(["Here is the", "Stopped"]))
+
+  const pressed = await wrote("Launch it at last")
+  const press = h.store.run({ type: "stop", thread: pressed.thread })
+  await vi.waitFor(() => expect(h.core.store.need("run", pressed.run).stopping).toBe(true))
+  await settle()
+  ends(pressed.run, pressed.thread)
+  await press
+  await new Promise((next) => setTimeout(next, 5))
+  await h.store.run({ type: "plan.rename", plan: pressed.id, title: "Launch day", was: "Launch it at last" })
+  await settle()
+  expect(shows(pressed.thread)).toEqual(["Here is the", "Stopped"])
 })
 
 it("asks a new connection for nothing until that connection says it has the core", async () => {
