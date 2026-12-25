@@ -1,7 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react"
-import { AnimatePresence } from "@/components/in-place"
+import type { ReactNode } from "react"
 import { toast } from "sonner"
-import { MovingRow } from "@/components/moving-row"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -11,7 +9,6 @@ import type { Question, Request } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
 import { agentOf, BotFace, useMinute } from "./bits"
 import { RequestMail } from "./request-mail"
-import { RequestRow } from "./request-row"
 import { type Route } from "./route"
 
 export type Filled = { chosen: Record<string, string[]>; typed: Record<string, string> }
@@ -49,33 +46,6 @@ function Questions({ place, questions, only, answer, after }: { place: string; q
       ))}
       {(!quick || Object.values(typed).some((t) => t.trim())) && <div className="flex items-center gap-1.5"><Button size="sm" type="submit" variant="primary" disabled={!complete} className="rounded-full px-3.5">Answer</Button>{after}</div>}
     </form>
-  )
-}
-
-/** The rows for `requests`, or null once the last one has gone. */
-export function useRequestRows(requests: Request[], route: Route): ReactNode {
-  const { loading } = useWork()
-  const [gone, setGone] = useState(!requests.length)
-  // What was there when he opened the page or the list is just there. A later one makes room for itself, the first one too.
-  const [ready, setReady] = useState(false)
-  const [first, setFirst] = useState(false)
-  useEffect(() => { if (!loading) setReady(true) }, [loading])
-  useEffect(() => setFirst(false), [first])
-  if (gone && requests.length) {
-    setGone(false)
-    setFirst(ready)
-  }
-  // One that asks again takes the place of the one before it, so he never sees both.
-  const places = useRef(new Map<string, string>()).current
-  const placeOf = (r: Request) => {
-    const place = places.get(r.id) ?? (r.replaces ? places.get(r.replaces) ?? r.replaces : r.id)
-    places.set(r.id, place)
-    return place
-  }
-  return gone ? null : (
-    <AnimatePresence initial={first} onExitComplete={() => setGone(!requests.length)}>
-      {requests.map((r) => <MovingRow key={placeOf(r)}><div data-ask><RequestRow key={r.id} request={r} route={route} /></div></MovingRow>)}
-    </AnimatePresence>
   )
 }
 

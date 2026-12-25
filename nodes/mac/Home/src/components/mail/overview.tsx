@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from "react"
+import { useEffect, type ReactNode } from "react"
 import { PersonAvatar } from "@/components/person"
 import { All, Group, Row } from "@/components/row"
 import type { Aside } from "@/bridge/mail"
@@ -21,10 +21,11 @@ export function Overview() {
   const list = useMail((state) => state.list)
   const mailbox = useMail((state) => state.mailbox)
   const shut = useMail((state) => state.aside)
-  const threads = useMail((state) => state.revision)
+  useMail((state) => state.revision)
   const asides = useAsides()
   const now = clock()
-  const { all, words } = useMemo(() => ({ all: desk.needs(), words: needsHim(desk.waiting(), clock(), desk.fallback()) }), [desk, list, mailbox, threads])
+  const all = desk.needs()
+  const words = needsHim(desk.waiting(), now, desk.fallback())
   const drafts = desk.drafts()
   const read = list.rows.length > 0
   useEffect(() => { if (read) desk.readDrafts() }, [desk, read, mailbox])

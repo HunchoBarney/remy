@@ -8,7 +8,8 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import type { Request } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
-import { RequestCard, useRequestRows } from "./request"
+import { RequestCard } from "./request"
+import { useRequestRows } from "./request-row"
 import { Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true

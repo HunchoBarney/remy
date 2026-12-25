@@ -1,0 +1,32 @@
+import type { Sorted } from "@/bridge/mail"
+import { clock } from "./clock"
+import type { MailRow } from "./mail"
+import { important, needsHim, unansweredAt } from "./mail-needs"
+import { mailKey, newestFirst } from "./mail-rows"
+
+/** The parts of Remy's sorting of the inbox. */
+export const kinds: Record<Sorted, (row: MailRow) => boolean> = {
+  reply: unansweredAt,
+  matters: important,
+  people: (row) => row.sort?.kind === "person",
+  plans: (row) => ["travel", "event", "appointment", "invite"].includes(row.sort?.kind ?? ""),
+  bills: (row) => ["bill", "renewal"].includes(row.sort?.kind ?? ""),
+  updates: (row) => ["delivery", "account", "notification"].includes(row.sort?.kind ?? ""),
+  promotions: (row) => ["promotion", "newsletter", "outreach"].includes(row.sort?.kind ?? ""),
+}
+
+/** How many of what needs him come first in the inbox. */
+const TOP = 5
+
+/** What needs him of `rows`: what is due soon, whom he hasn't answered, and what is due later. */
+export const needsOf = (rows: MailRow[], fallback: boolean, now = clock()): MailRow[] =>
+  [...new Set([...needsHim(rows, now, fallback).all, ...rows.filter((row) => unansweredAt(row, now, fallback)).sort(newestFirst)])]
+
+/** The inbox with `needs` on top, where `before` were last time. The one he has open keeps its place there until he leaves it, so answering it doesn't take it away from under him. */
+export function onTop(rows: MailRow[], needs: MailRow[], before: string[], open?: string) {
+  const top = needs.slice(0, TOP)
+  const at = open === undefined ? -1 : before.indexOf(open)
+  const answered = at >= 0 && !needs.some((row) => mailKey(row) === open) && rows.find((row) => mailKey(row) === open)
+  if (answered) top.splice(at, 0, answered)
+  return { first: top.map(mailKey), rows: top.length ? [...top, ...rows.filter((row) => !top.includes(row))] : rows, needs: top.length ? { shown: top.length, all: needs.length } : undefined }
+}

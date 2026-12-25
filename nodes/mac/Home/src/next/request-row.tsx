@@ -1,7 +1,9 @@
-import { useContext, useState, type ReactNode } from "react"
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { useIsPresent } from "motion/react"
 import { CircleHelp, CreditCard, GitMerge, KeyRound, Mail, MessageCircleQuestion, Pencil, Phone, SquareTerminal, Trash2, type LucideIcon } from "lucide-react"
+import { AnimatePresence } from "@/components/in-place"
 import { DetailCard } from "@/components/detail-card"
+import { MovingRow } from "@/components/moving-row"
 import { PersonAvatar } from "@/components/person"
 import { Fits, Mark, NewRows, Row, RowButton } from "@/components/row"
 import { Button } from "@/components/ui/button"
@@ -96,5 +98,32 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
         <RequestCard request={request} route={route} inCard leave={() => setOpen(false)} />
       </DetailCard>
     </article>
+  )
+}
+
+/** The rows for `requests`, or null once the last one has gone. */
+export function useRequestRows(requests: Request[], route: Route): ReactNode {
+  const { loading } = useWork()
+  const [gone, setGone] = useState(!requests.length)
+  // What was there when he opened the page or the list is just there. A later one makes room for itself, the first one too.
+  const [ready, setReady] = useState(false)
+  const [first, setFirst] = useState(false)
+  useEffect(() => { if (!loading) setReady(true) }, [loading])
+  useEffect(() => setFirst(false), [first])
+  if (gone && requests.length) {
+    setGone(false)
+    setFirst(ready)
+  }
+  // One that asks again takes the place of the one before it, so he never sees both.
+  const places = useRef(new Map<string, string>()).current
+  const placeOf = (r: Request) => {
+    const place = places.get(r.id) ?? (r.replaces ? places.get(r.replaces) ?? r.replaces : r.id)
+    places.set(r.id, place)
+    return place
+  }
+  return gone ? null : (
+    <AnimatePresence initial={first} onExitComplete={() => setGone(!requests.length)}>
+      {requests.map((r) => <MovingRow key={placeOf(r)}><div data-ask><RequestRow key={r.id} request={r} route={route} /></div></MovingRow>)}
+    </AnimatePresence>
   )
 }

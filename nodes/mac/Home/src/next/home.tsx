@@ -24,7 +24,7 @@ import { agentOf, Dot, Face, Since, statusOf, useClockAt, useMinute } from "./bi
 import { useNeeds, useNeedsCount } from "./calls"
 import { DidView, Done } from "./did"
 import { Reminders } from "./reminders"
-import { useRequestRows } from "./request"
+import { useRequestRows } from "./request-row"
 import { addDevice, issuePlace, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"

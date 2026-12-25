@@ -5,10 +5,12 @@ import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
 import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
-import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf } from "@/lib/mail-rows"
-import { clock } from "@/lib/clock"
+import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits, subscribeMailFallback } from "@/lib/mail-fallback"
-import { important, needsHim, unansweredAt, verdicts } from "@/lib/mail-needs"
+import { verdicts } from "@/lib/mail-needs"
+import { base64 } from "@/lib/base64"
+import { kinds, needsOf, onTop } from "@/lib/mail-order"
+import { doing, said } from "@/lib/mail-words"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
 import type { FeedItem, Inbound, MailRow as HomeRow } from "./types"
@@ -84,8 +86,6 @@ const INBOX: MailView = { label: "INBOX" }
 const DRAFTS: MailView = { label: "DRAFT" }
 /** The most conversations the brain changes in one go. */
 const CHANGES_MAX = 100
-/** How many of what needs him come first in the inbox. */
-const NEEDS = 5
 const LISTS = 12
 const THREADS = 60
 const SECOND = 1_000
@@ -105,28 +105,7 @@ const idle: OpenThread = { loading: false }
 const none: MailList = { view: INBOX, rows: [], loading: false, waiting: [], errors: [], more: false, loadingMore: false }
 const initial: MailState = { on: false, online: false, accounts: null, list: none, search: "", selected: new Set(), outbox: [], composers: {}, revision: 0 }
 
-const kinds: Record<Sorted, (row: MailRow) => boolean> = {
-  reply: unansweredAt,
-  matters: important,
-  people: (row) => row.sort?.kind === "person",
-  plans: (row) => ["travel", "event", "appointment", "invite"].includes(row.sort?.kind ?? ""),
-  bills: (row) => ["bill", "renewal"].includes(row.sort?.kind ?? ""),
-  updates: (row) => ["delivery", "account", "notification"].includes(row.sort?.kind ?? ""),
-  promotions: (row) => ["promotion", "newsletter", "outreach"].includes(row.sort?.kind ?? ""),
-}
-
-const said = (change: MailChange, name?: string) => typeof change === "object" ? (change.on ? "Labelled " : "Removed ") + (name ?? "label")
-  : ({ archive: "Archived", inbox: "Moved to Inbox", trash: "Moved to Trash", untrash: "Moved to Inbox", spam: "Marked as spam", not_spam: "Moved to Inbox", read: "Marked read", unread: "Marked unread", star: "Starred", unstar: "Star removed" })[change]
-const doing = (change: MailChange) => typeof change === "object" ? "change the label"
-  : ({ archive: "archive", inbox: "move to Inbox", trash: "move to Trash", untrash: "take it out of Trash", spam: "mark as spam", not_spam: "take it out of Spam", read: "mark read", unread: "mark unread", star: "star", unstar: "remove the star" })[change]
 const quietly = new Set<MailChange>(["read", "unread", "star", "unstar"])
-
-const base64 = (file: File) => new Promise<string>((resolve, reject) => {
-  const reader = new FileReader()
-  reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "")
-  reader.onerror = () => reject(reader.error)
-  reader.readAsDataURL(file)
-})
 
 /**
  * All of Mail while Home is open, in memory only: nothing here is written to the saved Home or to storage but the messages
@@ -738,22 +717,16 @@ export class MailDesk {
     return (sorted ? all.filter((row) => needs ? needs.has(row) : kinds[sorted](row)) : all).sort(newestFirst)
   }
 
-  /** What needs him in the inbox: what is due soon, whom he hasn't answered, and what is due later. The one count of it, wherever it's shown. */
+  /** What needs him in the inbox. The one count of it, wherever it's shown. */
   needs(rows: MailRow[] = this.inbox()): MailRow[] {
-    const waiting = rows.filter((row) => !this.wrote(row))
-    return [...new Set([...needsHim(waiting, clock(), this.fallback()).all, ...waiting.filter((row) => unansweredAt(row, clock(), this.fallback())).sort(newestFirst)])]
+    return needsOf(rows.filter((row) => !this.wrote(row)), this.fallback())
   }
 
   private first: string[] = []
-  /** The inbox with what needs him on top. The one he has open keeps its place there until he leaves it, so answering it doesn't take it away from under him. */
   private needsFirst(rows: MailRow[]): Pick<MailList, "rows" | "needs"> {
-    const all = this.needs(rows)
-    const first = all.slice(0, NEEDS)
-    const open = this.state.open && mailKey(this.state.open), at = open === undefined ? -1 : this.first.indexOf(open)
-    const answered = at >= 0 && !all.some((row) => mailKey(row) === open) && rows.find((row) => mailKey(row) === open)
-    if (answered) first.splice(at, 0, answered)
-    this.first = first.map(mailKey)
-    return first.length ? { rows: [...first, ...rows.filter((row) => !first.includes(row))], needs: { shown: first.length, all: all.length } } : { rows }
+    const { first, ...list } = onTop(rows, this.needs(rows), this.first, this.state.open && mailKey(this.state.open))
+    this.first = first
+    return list
   }
 
   private asHomeSees(row: MailRow): MailRow {
@@ -1131,7 +1104,7 @@ export class MailDesk {
     const earlier = this.ops.filter((op) => [...op.rows.keys()].some((key) => keys.has(key))).map((op) => op.done)
     let finish = () => {}
     const op: Op = { rows: new Map(group.map((row) => [mailKey(row), row])), changes, done: new Promise<void>((resolve) => { finish = resolve }) }
-    const shift = { seq: Infinity, op, at: this.counts(group, changes) }
+    const shift = { seq: Infinity, op, at: unreadShifts(group, changes) }
     this.ops.push(op)
     this.shifts.push(shift)
     const session = this.session
@@ -1141,7 +1114,7 @@ export class MailDesk {
       failures.push(...lost.map((key) => ({ key, error })))
       if (made) this.settle(lost, changes.slice(0, made))
       const back = new Set(lost)
-      shift.at = this.counts(group.filter((row) => !failures.some((failure) => failure.key === mailKey(row))), changes)
+      shift.at = unreadShifts(group.filter((row) => !failures.some((failure) => failure.key === mailKey(row))), changes)
       for (const key of back) op.rows.delete(key)
     }
     await Promise.all(earlier)
@@ -1172,17 +1145,6 @@ export class MailDesk {
     }
     finish()
     return failures
-  }
-
-  private counts(rows: MailRow[], changes: MailChange[]): [string, string, number][] {
-    return rows.flatMap((row) => {
-      const after = changes.reduce(changeRow, row)
-      const labels = new Set([...row.labels, ...after.labels].filter((label) => label !== "UNREAD"))
-      return [...labels].flatMap((label): [string, string, number][] => {
-        const by = Number(after.unread && after.labels.includes(label)) - Number(row.unread && row.labels.includes(label))
-        return by ? [[row.account, label, by]] : []
-      })
-    })
   }
 
   /** Gmail made these changes: they become what every list and conversation here says. */

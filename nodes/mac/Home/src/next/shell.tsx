@@ -41,7 +41,7 @@ import { carry, focusAsk } from "./ask"
 import { Dock, latestChat, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
 import { newContact } from "./contact-edit"
-import { handOf } from "./hand"
+import { useGiving } from "./hand"
 import { useKeptFrame } from "./frame"
 import { HomeArea, HomeSide, placeFor, useDueToDos } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
@@ -146,9 +146,6 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [palette, setPalette] = useState(false)
   const [dock, setDock] = useState(false)
-  /** The bot he is giving an email to, and which one, while the panel is open on it. */
-  const [giving, setGiving] = useState<{ agent: string; mail: string }>()
-  const [Hand] = useState(() => handOf(route, (agent, { thread }) => { setGiving({ agent, mail: thread }); setDock(true) }))
   const [visited, setVisited] = useState<Area[]>([place.area])
   if (!visited.includes(place.area)) setVisited([...visited, place.area])
   const wide = sideChoice.use()
@@ -161,7 +158,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const openMail = slot?.useOpen()
   const waiting = slot?.useWaiting() ?? 0
   const about = onScreen(place, work, openMail)
-  if (giving && (!dock || about?.kind !== "mail" || about.id !== giving.mail)) setGiving(undefined)
+  const { Hand, to } = useGiving(route, about, dock, setDock)
   // On a page with its own box the panel stays away, and is back when he leaves.
   const panel = dock && !ownBox(work, place)
   /** Goes to the page's own box, and from Today to his latest chat with what he had typed there. False where there is none. */
@@ -288,7 +285,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       }
     }
     return onceEach((area) => <Timely of={() => view(area)} />)
-  }, [route, mail, dayPreview, root, native, folders])
+  }, [route, mail, dayPreview, root, native, folders, Hand])
   return (
     <FaceOnce value><NewRows value={root}>
     <Alerts route={route} />
@@ -325,7 +322,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           ))}
           </motion.div>
         </main>
-        {panel && <Dock ref={beside} route={route} about={about} to={about?.kind === "mail" && about.id === giving?.mail ? giving.agent : undefined} close={() => setDock(false)} />}
+        {panel && <Dock ref={beside} route={route} about={about} to={to} close={() => setDock(false)} />}
       </div>
       <DetailHost container={root} go={go} uber prep />
       <PlanEvents />

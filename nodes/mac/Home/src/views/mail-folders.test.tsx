@@ -69,11 +69,10 @@ test("with nothing open, every row beside the list opens its conversation or dra
   expect(above()[0].textContent).toBe("Needs you")
   expect(titles().join()).not.toMatch(/off this weekend|harbor reopens|Partnership|Confirm your sign-in/)
   expect(page.querySelector('section[aria-label="Needs you"]')).toBeNull()
-  { const title = "Studio visit in January"
-    await act(async () => [...page.querySelectorAll<HTMLElement>("section button")].find((one) => one.textContent!.includes(title))!.click())
-    await vi.waitFor(() => act(async () => { expect(page.querySelector("[data-mail-reader] h2")?.textContent).toBe(title) }), 5_000)
-    await back()
-  }
-  await act(async () => [...page.querySelectorAll<HTMLElement>("section button")].find((one) => one.textContent!.includes("Re: Interview loop notes"))!.click())
+  const row = (title: string) => page.querySelector<HTMLElement>(`section [role=button][aria-label="${title}"]`)!
+  await act(async () => row("Studio visit in January").click())
+  await vi.waitFor(() => act(async () => { expect(page.querySelector("[data-mail-reader] h2")?.textContent).toBe("Studio visit in January") }), 5_000)
+  await back()
+  await act(async () => row("Re: Interview loop notes").click())
   await vi.waitFor(() => act(async () => { expect(page.querySelector<HTMLTextAreaElement>("[data-mail-writer] textarea")?.value).toMatch(/^In the Hiring folder/) }), 5_000)
 }, 30_000)
