@@ -58,7 +58,7 @@ const PART = "(morning|afternoon|evening|night)"
 /** A time said so plainly it can't be anything else: "8pm", "19:30", "noon", "at 8", but not "at 5 Guys". */
 const TIMED = `(?:(?:(?:at|from) )?(?:${CLOCK} ?[ap]m\\b|\\d{1,2}:\\d\\d|noon\\b)|(?:at|from) \\d{1,2}(?= *$|[,;.()]| ?[–—-] ?\\d| +(?:[(@–—-]|\\d|(?:at|with|for|from|on|in|to|until|and|this|next|every|each|${Object.keys(COUNT).join("|")})\\b|${DAY}))(?! ?[ap]m))`
 /** "30m" beside a time is minutes, unless it is as likely a distance: "Dive 9am 30m", "Run 7am 10m", "Swim 6am 400m". */
-const SHORT = "(?<=(?<![\\d.])(?:(?<!\\bdiv(?:e|ing)\\b.*)(?:30|45|60|90)|(?<!\\b(?:div(?:e|ing)|swim(?:ming)?|sprints?|dash|race|run(?:ning)?|jog|walk|hike|climb|row(?:ing)?|ride|bike|cycling)\\b.*)(?:5|[1-9][05]))[ -]?)m"
+const SHORT = "(?<=(?<![\\d.$€£])(?:(?<!\\bdiv(?:e|ing)\\b.*)(?:30|45|60|90)|(?<!\\b(?:div(?:e|ing)|swim(?:ming)?|sprints?|dash|race|run(?:ning)?|jog|walk|hike|climb|row(?:ing)?|ride|bike|cycling)\\b.*)(?:5|[1-9][05]))[ -]?)m"
 const BARE = `${AMOUNT}[ -]?(hours?|hrs?|h|minutes?|mins?|${SHORT})(?![a-z])${rest(",?(?: and)?")}`
 const WHICH = "(?:on |this |next |every |each )?"
 const DATED = `(?:,? ${WHICH}${DAY}){0,2}`

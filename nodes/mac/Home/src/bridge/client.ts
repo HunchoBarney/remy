@@ -1754,7 +1754,7 @@ export class RemyClient {
     if (!replay && generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined
     this.edits.answered(message)
-    if (message.type === "calendar" && !id?.startsWith("year-")) this.year.fold(message)
+    if (message.type === "calendar" && !id?.startsWith("year-") && (!/^(?:grid|calendar-load)-/.test(id ?? "") || message.part === "mac" || this.pending.has(id!))) this.year.fold(message)
     if (id?.startsWith("grid-") || id?.startsWith("year-")) {
       if (id.startsWith("grid-")) this.grid.receive(message, id)
       else this.year.receive(message, id)

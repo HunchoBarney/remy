@@ -848,6 +848,86 @@ describe("an event he moves or stretches", () => {
     expect(starts()).toEqual([at(20)])
   })
 
+  it("keeps the Undo of a Mac's all-day event, which the Mac ends a second before midnight", async () => {
+    const id = `mac:abc@${at(0)}`, trip = { ...review, id, title: "Trip", all_day: true, start: at(0), end: at(24) - 1000 }
+    const view = grid([trip])
+    act(() => provider.props.onEventUpdate({ ...trip, id: JSON.stringify([work.id, id]), calendarId: work.id, start: new Date(at(24)), end: new Date(at(24)), isAllDay: true }))
+    await saved(view)
+    act(() => view.client.refreshCalendar())
+    for (const read of view.reads().slice(-2)) view.answer(read, [{ ...trip, id: `mac:abc@${at(24)}`, start: at(24), end: at(48) - 1000 }])
+    expect(toast.dismiss).not.toHaveBeenCalled()
+    await undo()
+    expect(updates(view).at(-1)!.event).toMatchObject({ start: at(0), all_day: true })
+  })
+
+  it("says it moved once, however he renames it after", async () => {
+    const view = grid()
+    await move(view, at(16), at(17))
+    for (const title of ["R", "Re", "Ret"]) {
+      act(() => provider.props.onEventUpdate({ ...review, title, id: JSON.stringify([work.id, review.id]), calendarId: work.id, start: new Date(at(16)), end: new Date(at(17)), isAllDay: false, conference: { url: review.link } }))
+      await saved(view)
+    }
+    expect(said()).toHaveLength(1)
+    await undo()
+    expect(updates(view).at(-1)!.event).toMatchObject({ title: "Ret", start: review.start })
+  })
+
+  it("leaves ⌘Z to the field he is typing in when the move is saved only then", async () => {
+    const view = grid(), box = document.body.appendChild(document.createElement("input"))
+    cleanup.push(() => box.remove())
+    drop(16)
+    box.focus()
+    await saved(view)
+    expect(said()).toHaveLength(1)
+    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true })))
+    expect(updates(view)).toHaveLength(1)
+  })
+
+  it("offers no move back of one he is deleting, and never draws it again once it is gone", async () => {
+    const view = grid()
+    view.push({ type: "features", types: ["event.edit"] })
+    drop(16)
+    let decide = (_undone: boolean) => {}
+    act(() => { void view.client.deletes.remove({ ...review, start: at(16), end: at(17) }, true, new Promise((resolve) => { decide = resolve })) })
+    await saved(view)
+    expect([starts(), said()]).toEqual([[], []])
+    await act(async () => decide(true))
+    expect(starts()).toEqual([at(16)])
+    drop(18)
+    await act(async () => { void view.client.deletes.remove({ ...review, start: at(18), end: at(19) }, true, Promise.resolve(false)) })
+    await act(async () => view.push({ type: "event.saved", id: view.sent.find((m) => m.type === "event.delete")!.id, event: review.id, said: "Deleted" } as Inbound))
+    expect(starts()).toEqual([])
+    await saved(view)
+    expect([starts(), said()]).toEqual([[], []])
+  })
+
+  it("takes its message down when it is moved somewhere else while he is on Home", async () => {
+    const view = grid()
+    act(() => view.client.closeCalendarGrid())
+    let over: AbortSignal | undefined
+    act(() => view.client.edits.save({ ...review, start: at(18), end: at(19) }, (_, signal) => { over = signal; return new Promise(() => {}) }))
+    await saved(view)
+    expect(over!.aborted).toBe(false)
+    act(() => view.client.refreshCalendar())
+    view.answer(view.reads().at(-1)!, [{ ...review, start: at(20), end: at(21) }])
+    expect(over!.aborted).toBe(true)
+  })
+
+  it("doesn't say a move wasn't saved when nobody answered", async () => {
+    const view = grid()
+    act(() => view.client.closeCalendarGrid())
+    act(() => view.client.edits.save({ ...review, start: at(16), end: at(17) }))
+    await act(async () => vi.advanceTimersByTimeAsync(15_000))
+    expect(vi.mocked(toast.error).mock.calls[0][0]).toMatch(/^“Review”: .*didn't answer in time/)
+  })
+
+  it("shows what he saved in its window over a drag still on its way", () => {
+    const view = grid()
+    drop(16)
+    act(() => view.client.edits.saved(review, { title: "Retro", start: at(16), end: at(17) }))
+    expect(provider.props.events).toMatchObject([{ title: "Retro", start: new Date(at(16)) }])
+  })
+
   it("goes back when nobody answers in time, and reads the days again if it lands after all", async () => {
     const view = grid()
     drop(16)

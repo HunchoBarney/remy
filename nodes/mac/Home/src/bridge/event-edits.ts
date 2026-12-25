@@ -1,4 +1,5 @@
 import { toast } from "sonner"
+import { lastDay } from "@/lib/whole-days"
 import type { RemyClient, RemyState } from "./client"
 import type { CalendarSource, CalEvent, Inbound } from "./types"
 
@@ -11,7 +12,8 @@ export type Said = <E extends CalEvent>(events: E[], days?: Days) => E[]
 export type Offer = (now: CalEvent, over: AbortSignal) => Promise<boolean>
 
 type Times = Pick<CalEvent, "start" | "end" | "all_day">
-const sameTimes = (a: Times, b: Times) => a.start === b.start && a.end === b.end && Boolean(a.all_day) === Boolean(b.all_day)
+const sameTimes = (a: Times, b: Times) => a.start === b.start && Boolean(a.all_day) === Boolean(b.all_day) &&
+  (a.all_day ? +lastDay(a.start, a.end) === +lastDay(b.start, b.end) : a.end === b.end)
 
 /** One event he is changing, or can still take a move of back. */
 interface Change {
@@ -112,12 +114,25 @@ export class EventEdits {
 
   /** Shows what was saved of an event some other way, until its calendar is read again. */
   saved(event: CalEvent, part: Partial<CalEvent>) {
-    this.land({ id: event.id, calendar: event.calendar, kept: event, left: [], moves: [] }, part)
+    const change = this.changes.find((one) => is(one, event))
+    for (const one of change?.left ?? []) one.sent = { ...one.sent, ...part }
+    this.land(change ?? { id: event.id, calendar: event.calendar, kept: event, left: [], moves: [] }, part)
+    this.draw()
+  }
+
+  /** It is deleted, so nothing more is said or shown of it. */
+  gone(event: CalEvent) {
+    const change = this.changes.find((one) => is(one, event))
+    if (!change) return
+    this.end(change)
+    for (const [id, one] of this.asked) if (one === change) this.asked.delete(id)
+    this.changes = this.changes.filter((one) => one !== change)
+    this.draw()
   }
 
   private add(change: Change, sent: CalEvent, undo?: true) {
     const before = now(change), after = { ...before, ...sent }, waiting = change.left.at(-1), here = sameTimes(before, after)
-    if (!here || before.title !== after.title) this.end(change)
+    if (!here) this.end(change)
     // A title goes out letter by letter, so what hasn't left yet goes as one
     if (here && change.left.length > 1) waiting!.sent = { ...waiting!.sent, ...sent }
     else change.left.push({ sent, undo })
@@ -164,7 +179,7 @@ export class EventEdits {
     const { state } = this.client
     if (!saved && state.connection === "online") this.client.refreshCalendar()
     // Calendar says it above the days
-    if (wrong && !state.calendarGrid && !state.calendarYear) toast.error(`“${sent.title}” wasn’t changed. ${wrong}`)
+    if (wrong && !state.calendarGrid && !state.calendarYear) toast.error(`“${sent.title}”${saved === undefined ? ":" : " wasn’t changed."} ${wrong}`)
     if (change.left.length) this.next(change)
     else void this.rest(change)
   }
@@ -182,9 +197,10 @@ export class EventEdits {
   private async rest(change: Change) {
     const move = change.moves.at(-1)
     if (change.over) return
-    if (!move || !change.offer || !sameTimes(move.now, change.kept)) return this.drop(change)
-    const over = change.over = new AbortController()
+    if (!move || !change.offer || !sameTimes(move.now, change.kept) || this.astray(change)) return this.drop(change)
+    const over = change.over = new AbortController(), unwatch = this.client.subscribe(() => this.look(change))
     const undone = await change.offer(change.kept, over.signal)
+    unwatch()
     if (change.over !== over) return
     change.over = undefined
     if (!undone) return this.drop(change)
@@ -194,16 +210,18 @@ export class EventEdits {
     this.add(change, { id: change.id, calendar: change.calendar, title, start, end, all_day, ...(!change.id.startsWith("mac:") && { place, link, notes }) }, true)
   }
 
-  /** Ends each message whose event was moved some other way, or has gone. */
-  look() {
-    const grid = this.client.shown.calendarGrid
-    for (const change of this.changes) {
-      if (!change.over) continue
-      const row = this.found(change), at = now(change)
-      if (row ? sameTimes(row, at) : !grid || grid.loading || at.start >= grid.to || at.end <= grid.from) continue
-      this.end(change)
-      this.drop(change)
-    }
+  /** Ends the message of an event that was moved some other way, or has gone. */
+  private look(change: Change) {
+    if (!change.over || !this.astray(change)) return
+    this.end(change)
+    this.drop(change)
+  }
+
+  /** Whether it isn't where he left it: moved some other way, gone, or on its way out. */
+  private astray(change: Change) {
+    const { calendarGrid: grid, calendar } = this.client.shown, days = grid ?? calendar, row = this.found(change), at = now(change)
+    if (this.client.deletes.has({ id: row?.id ?? change.id, calendar: change.calendar }) || this.client.deletes.has({ id: named(change.id, at), calendar: change.calendar })) return true
+    return row ? !sameTimes(row, at) : Boolean(days && !grid?.loading && at.start < days.to && at.end > days.from)
   }
 
   forget() {
@@ -214,7 +232,10 @@ export class EventEdits {
     this.last = undefined
   }
 
-  private found(change: Change) { return this.client.shown.calendarGrid?.events.find((one) => is(change, one)) }
+  private found(change: Change) {
+    const { calendarGrid, calendar } = this.client.shown
+    return (calendarGrid ?? calendar)?.events.find((one) => is(change, one))
+  }
 
   private end(change: Change) {
     const { over } = change

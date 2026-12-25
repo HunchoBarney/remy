@@ -151,6 +151,7 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
     ["Swim Friday 6am 50m", "Swim 50m", dec(25, 6), dec(25, 6, 30)],
     ["Dive Friday 9am 30 m", "Dive 30 m", dec(25, 9), dec(25, 9, 30)],
     ["Run 10m 7am Tuesday", "Run 10m", dec(29, 7), dec(29, 7, 30)],
+    ["Pitch $30m 2pm Friday", "Pitch $30m", dec(25, 14), dec(25, 14, 30)],
     // A length that runs into another word is part of the title
     ["2 hour hike Saturday 9am", "2 hour hike", dec(26, 9), dec(26, 9, 30)],
     ["24 hour fitness Monday 6am", "24 hour fitness", dec(28, 6), dec(28, 6, 30)],
