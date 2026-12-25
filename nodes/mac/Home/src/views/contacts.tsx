@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react"
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react"
 import { BookUser, Plus, RotateCw, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { NewButton } from "@/components/new-button"
@@ -16,6 +16,7 @@ import { findContacts, fold, type Contact } from "@/lib/contacts"
 import { letterOf, peopleIn, type People } from "@/lib/person"
 import { dayLabel } from "@/lib/format"
 import { room } from "@/lib/room"
+import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 
 export { ContactSearch } from "@/components/contact-search"
@@ -28,7 +29,8 @@ const PAGE = 10
 /** Fewer people than this fit on a screen or two, where letters would only spread them out. */
 const LETTERS = 40
 
-const unsaved = { subscribe: () => () => {}, snapshot: (): Shown | undefined => undefined }
+const nothing = () => {}
+const unsaved = { subscribe: () => nothing, snapshot: (): Shown | undefined => undefined, look: () => nothing, settle: nothing }
 
 /** Everyone to show: with `keeps`, also whoever was here last and hasn't been read again yet. */
 function useShown(live: Contact[], keeps?: boolean) {
@@ -36,7 +38,8 @@ function useShown(live: Contact[], keeps?: boolean) {
   const saved = keeps ? savedPeople(client) : unsaved
   const shown = useSyncExternalStore<Shown | undefined>(saved.subscribe, saved.snapshot, saved.snapshot)
   const people = useMemo(() => shown ? { ...peopleIn(shown.people), recent: shown.recent } : peopleIn(live), [shown, live])
-  return { people, pending: shown?.pending, settled: shown?.settled ?? true }
+  useLayoutEffect(() => saved.look(), [saved])
+  return { people, pending: shown?.pending, held: Boolean(shown?.held), settle: saved.settle }
 }
 
 /** The list under its headings: letters by name, or how long ago for the ones in order of when they last spoke. `flat` leaves those out. */
@@ -73,15 +76,15 @@ function listed(people: People, scope: Scope, query: string, pinned: Set<Contact
   return items
 }
 
-/** `expected`: his Mac contacts are on their way, so nothing asks for them. */
-function Notice({ data, waiting, expected }: { data: ReturnType<typeof useDirectory>; waiting: boolean; expected: boolean }) {
+/** `expected`: his Mac contacts are on their way, so nothing asks for them. `below`: under the list, where it pushes no row down. */
+function Notice({ data, waiting, expected, below }: { data: ReturnType<typeof useDirectory>; waiting: boolean; expected: boolean; below: boolean }) {
   const client = useClient()
   const { connection, paused, errors, partial } = useRemyState()
   const { status, contacts, mac, work } = data
   const apps = connection === "offline" || paused ? "Connected apps offline" : errors["load-feed"] || errors["load-apps"] || (work === null && !waiting) ? "App contacts unavailable" : partial.length ? "Some apps unavailable" : ""
   const text = status === "denied" ? "Contacts is off" : status === "unavailable" ? "Couldn’t read Mac Contacts" : status === "ready" && !mac.length ? "No Mac contacts" : ""
   return (
-    <div aria-live="polite" className="shrink-0 text-small text-muted-foreground empty:hidden">
+    <div aria-live="polite" className={cn("shrink-0 text-small text-muted-foreground empty:hidden", below && "order-last")}>
       {(status === "unavailable" || (!expected && (status === "off" || (status === "reading" && !mac.length)))) && (
         <Button variant="pill" size="sm" className="my-1 w-full rounded-full" disabled={status === "reading"} onClick={() => contacts.readMac()}>
           <BookUser />{status === "reading" ? "Reading contacts…" : "Show Mac Contacts"}
@@ -125,7 +128,7 @@ const Rows = ({ count }: { count: number }) => (
 function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } & Extras) {
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
-  const { people, pending, settled } = useShown(data.named, keeps)
+  const { people, pending, held, settle } = useShown(data.named, keeps)
   const { place } = contacts
   const { apps, connection, paused, errors, loaded, reading, settings } = useRemyState()
   const box = useRef<HTMLDivElement>(null)
@@ -140,11 +143,6 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
   const [selected, setSelected] = useState(focusId ?? place.id)
   const [hit, setHit] = useState<string>()
 
-  // Headings would push down the rows he is looking at, so they wait until he looks at something else.
-  const [flat, setFlat] = useState(!settled)
-  const headed = useEffectEvent(() => { if (settled) setFlat(false) })
-  useLayoutEffect(() => headed(), [])
-
   const pinned = useMemo(() => {
     const set = new Set(marks)
     return new Set(set.size ? people.all.filter(person => person.ids.some(id => set.has(mark(id)))) : [])
@@ -155,7 +153,7 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
   const sought = !query && selected ? people.byId.get(selected) : undefined
   const outside = Boolean(focusId && !picked && sought && !(known === "recent" ? people.recent.includes(sought) : inScope(known, sought, one => pinned.has(one))))
   const scope: Scope = outside ? "all" : known
-  const items = useMemo(() => listed(people, scope, query, pinned, flat), [people, scope, query, pinned, flat])
+  const items = useMemo(() => listed(people, scope, query, pinned, held), [people, scope, query, pinned, held])
   const rows = useMemo(() => items.flatMap(item => item.person ?? []), [items])
   const at = useRef(0)
   const chosen = useMemo(() => {
@@ -166,7 +164,7 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
   }, [people, rows, query, hit, selected])
   useEffect(() => { if (!query && chosen) at.current = rows.indexOf(chosen) }, [query, rows, chosen])
   // The person on screen stays there when the list takes its order.
-  if (!settled && !selected && !query && chosen) setSelected(chosen.id)
+  if (held && !selected && !query && chosen) setSelected(chosen.id)
   // The list he was shown someone in stays when they go.
   useEffect(() => { if (outside) setPicked("all") }, [outside])
   const shown = useDeferredValue(chosen)
@@ -174,7 +172,7 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
 
   const go = (next: Scope) => {
     setPicked(next)
-    if (settled) setFlat(false)
+    settle()
     setQuery("")
     Object.assign(place, { scope: next, query: "", list: 0 })
     box.current?.querySelector("[data-contact-list]")?.scrollTo(0, 0)
@@ -256,7 +254,7 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
           </InputGroup>
           {(status === "ready" || (status === "reading" && mac.length > 0)) && <Button variant="ghost" size="icon-sm" title="Refresh Mac Contacts" aria-label="Refresh Mac Contacts" disabled={status === "reading"} className="shrink-0 rounded-full text-muted-foreground" onClick={() => contacts.readMac()}><RotateCw /></Button>}
         </div>
-        <Notice data={data} waiting={waiting} expected={connection !== "offline" && settings?.contacts !== false && people.all.some(person => pending?.has(person) && person.id.startsWith("mac:"))} />
+        <Notice data={data} waiting={waiting} below={held} expected={connection !== "offline" && settings?.contacts !== false && people.all.some(person => pending?.has(person) && person.id.startsWith("mac:"))} />
         {loading ? <Rows count={8} />
           : rows.length ? <ContactList key={query ? "found" : scope} items={items} chosen={chosen} choose={choose} open={openPage} isPinned={person => pinned.has(person)} photos={photos} scroll={query ? 0 : focusId && !picked ? undefined : place.list} onScroll={top => { if (!query) place.list = top }} />
             : <p role="status" className="px-2.5 pt-3 text-body text-muted-foreground">{query.trim() ? "No matching contacts" : scope === "pinned" ? "No pinned contacts" : "No contacts yet"}</p>}

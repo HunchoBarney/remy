@@ -1,5 +1,5 @@
 import { mailFinder } from "@/lib/contact-mail"
-import { emailKey, fold, savedId, sortKey, type Contact } from "@/lib/contacts"
+import { emailKey, fold, named, savedId, sortKey, type Contact } from "@/lib/contacts"
 import type { RemyClient } from "./client"
 import { clearing, homeKey, PEOPLE_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 
@@ -15,8 +15,8 @@ export interface Shown {
   recent: Contact[]
   /** The saved ones no source has answered for yet. They can be looked at and nothing else. */
   pending: ReadonlySet<Contact>
-  /** Everything People is made of has answered since it opened, so the order is today's and no longer the saved one. */
-  settled: boolean
+  /** Still in the order he left them in, with anyone new at the end, so no row moves while he looks at it. */
+  held: boolean
 }
 
 const SAVE_MS = 1000
@@ -87,11 +87,11 @@ function asContact({ id, name, emails }: SavedPerson, known?: Contact): Contact 
 }
 
 /**
- * Who is known now with who was saved. A saved person takes on the live one's details in the place he had, until
- * everything has answered and the list takes its own order once. A saved card whose address turned up in mail before the
- * card did keeps its name, so the row doesn't change twice.
+ * Who is known now with who was saved. While `hold`, a saved person takes on the live one's details in the place he had.
+ * A saved name stays until what named him has answered: a card's address can turn up in mail first, and a calendar can
+ * give only the address of someone mail names. `kept` is who still goes by the saved name.
  */
-function merge(live: Contact[], rows: SavedPerson[], heard: Heard, settled: boolean) {
+function merge(live: Contact[], rows: SavedPerson[], heard: Heard, hold: boolean) {
   const byId = new Map<string, Contact>(), byEmail = new Map<string, Contact>()
   for (const person of live) {
     for (const id of person.ids) byId.set(id, person)
@@ -107,21 +107,25 @@ function merge(live: Contact[], rows: SavedPerson[], heard: Heard, settled: bool
   for (const row of rows) take(row, byId.get(row.id))
   for (const row of rows) if (!byId.has(row.id)) for (const email of row.emails) take(row, byEmail.get(emailKey(email)))
 
-  const held: Contact[] = [], recent = new Set<Contact>(), pending = new Map<Contact, SavedPerson>(), as = new Map<Contact, Contact>()
+  const held: Contact[] = [], recent = new Set<Contact>(), pending = new Set<Contact>(), kept = new Map<Contact, SavedPerson>(), as = new Map<Contact, Contact>()
   for (const row of rows) {
     const match = found.get(row)
     const answered = byId.has(row.id) || heard[!isCard(row.id) ? "mail" : row.id.startsWith(MAC) ? "mac" : "saved"]
     if (answered && !match) continue
-    const person = answered ? match! : asContact(row, match)
-    if (!answered) pending.set(person, row)
+    const unnamed = answered && !isCard(row.id) && !heard.mail && match!.name === match!.emails[0] && row.name !== match!.name
+    const person = !answered ? asContact(row, match) : unnamed ? named(match!, row.name) : match!
+    if (!answered) pending.add(person)
+    if (!answered || unnamed) kept.set(person, row)
     if (match) as.set(match, person)
-    if (row.recent && (!answered || !settled)) recent.add(person)
+    if (row.recent && (!answered || hold)) recent.add(person)
     held.push(person)
   }
   const shown = live.map(person => as.get(person) ?? person)
-  const known = new Set(settled ? shown : held)
-  const people = settled ? [...shown, ...held.filter(person => !known.has(person))] : [...held, ...shown.filter(person => !known.has(person))]
-  return { people, recent: people.filter(person => person.last || recent.has(person)), pending }
+  const known = new Set(hold ? held : shown)
+  const all = hold ? [...held, ...shown.filter(person => !known.has(person))] : [...shown, ...held.filter(person => !known.has(person))]
+  const recents = hold ? [...all.filter(person => recent.has(person)), ...all.filter(person => person.last && !recent.has(person))] : all.filter(person => person.last || recent.has(person))
+  const first = new Set(recents)
+  return { people: hold ? [...recents, ...all.filter(person => !first.has(person))] : all, recent: recents, pending, kept }
 }
 
 /** Names and addresses of everyone in People, kept on this Mac for up to three days so it opens already filled in. */
@@ -134,6 +138,7 @@ class SavedPeople {
   private expiring?: ReturnType<typeof setTimeout>
   /** When meetings and sent mail were last read whole; what they hold while they are read again is from then. */
   private readAt: { meetings?: number; sent?: number } = {}
+  private looking = 0
   private client: RemyClient
   /** Whose people these are. Once he signs out, nothing more is kept until the page opens again, like the saved Home. */
   private key = homeKey()
@@ -141,7 +146,7 @@ class SavedPeople {
   constructor(client: RemyClient) {
     this.client = client
     this.rows = readPeople(this.key, Date.now())
-    this.shown = { people: [], recent: [], pending: new Set(), settled: !this.rows.length }
+    this.shown = { people: [], recent: [], pending: new Set(), held: this.rows.length > 0 }
     this.update()
     client.subscribe(this.check)
     client.contacts.subscribe(this.check)
@@ -150,7 +155,7 @@ class SavedPeople {
       this.saving = undefined
       this.key &&= homeKey()
       this.rows = []
-      this.shown = { ...this.shown, settled: true }
+      this.shown = { ...this.shown, held: false }
       this.update()
     })
   }
@@ -161,6 +166,23 @@ class SavedPeople {
   }
 
   snapshot = () => this.shown
+
+  /** He has People in front of him until the returned function runs, so nothing he sees changes places. */
+  look = () => {
+    this.looking++
+    window.addEventListener("blur", this.settle)
+    return () => {
+      if (!--this.looking) window.removeEventListener("blur", this.settle)
+      this.settle()
+    }
+  }
+
+  /** He looks at something else, so the list can take today's order once everything has answered. */
+  settle = () => {
+    if (!this.shown.held || !allRead(this.client)) return
+    this.shown = { ...this.shown, held: false }
+    this.update()
+  }
 
   private check = () => {
     const { apps, reading, partial, errors, settings, connection, loaded, stale, features } = this.client.state
@@ -175,10 +197,10 @@ class SavedPeople {
     const { meetings, sent } = contacts.snapshot()
     if (meetings?.state === "ready") this.readAt.meetings = meetings.at
     if (sent?.state === "ready") this.readAt.sent = sent.at
-    const settled = this.shown.settled || allRead(this.client)
-    const { people, recent, pending } = merge(contacts.people(state.apps).named, this.rows.filter(row => current(row, now)), heard(this.client), settled)
-    this.shown = { people, recent, pending: new Set(pending.keys()), settled }
-    this.keep(people, new Set(recent), pending, now)
+    const held = this.shown.held && (this.looking > 0 || !allRead(this.client))
+    const { people, recent, pending, kept } = merge(contacts.people(state.apps).named, this.rows.filter(row => current(row, now)), heard(this.client), held)
+    this.shown = { people, recent, pending, held }
+    this.keep(people, new Set(recent), kept, now)
     this.listeners.forEach(listener => listener())
   }
 
@@ -194,10 +216,10 @@ class SavedPeople {
     }
   }
 
-  private keep(people: Contact[], recent: Set<Contact>, pending: Map<Contact, SavedPerson>, now: number) {
+  private keep(people: Contact[], recent: Set<Contact>, saved: Map<Contact, SavedPerson>, now: number) {
     const seenAt = this.seenAt(), before = new Map(this.rows.map(row => [row.id, row]))
     this.rows = people.flatMap(person => {
-      const row = pending.get(person)
+      const row = saved.get(person)
       if (row) return row
       const { ids: [id], name, emails, phones } = person
       // A number is no name or address he agreed to keep, and someone known only in a chat app has neither.
@@ -215,7 +237,13 @@ class SavedPeople {
   private save = () => {
     clearTimeout(this.saving)
     this.saving = undefined
-    writePeople(this.key, this.rows)
+    writePeople(this.key, this.shown.held && allRead(this.client) ? this.ordered() : this.rows)
+  }
+
+  /** In today's order, for next time, while the list on screen still waits to take it. */
+  private ordered() {
+    const place = new Map(this.client.contacts.people(this.client.state.apps).named.map((person, i) => [person.id, i]))
+    return [...this.rows].sort((a, b) => (place.get(a.id) ?? MOST) - (place.get(b.id) ?? MOST))
   }
 }
 

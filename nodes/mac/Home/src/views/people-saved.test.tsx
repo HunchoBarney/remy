@@ -118,11 +118,12 @@ it("fills rows in where they are, keeps who he is reading, and takes headings on
   expect(rows()[2]).toContain("Eve Lund")
 
   home.push({ type: "settings", settings: { contacts: true } } as never)
-  expect(rows().map(row => row.slice(2, 5))).toEqual(["Eve", "Cle", "Dev"])
+  expect(rows().map(row => row.slice(2, 5))).toEqual(["Cle", "Dev", "Eve"])
   expect(container.querySelector("[role=listbox] h3")).toBeNull()
-  expect(page().querySelector("h2")?.textContent).toBe("Dev Shah")
   draw("hidden")
   draw("visible")
+  expect(rows().map(row => row.slice(2, 5))).toEqual(["Eve", "Cle", "Dev"])
+  expect(page().querySelector("h2")?.textContent).toBe("Dev Shah")
   expect([...container.querySelectorAll("[role=listbox] h3")].map(head => head.textContent)).toContain("Today")
 })
 

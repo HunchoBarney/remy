@@ -161,20 +161,58 @@ it("drops a contact deleted in Remy at once, without waiting to save", () => {
   expect(disk()).not.toContain("ana@")
 })
 
-it("keeps people where they were as each source answers, and takes today's order once when all have", () => {
+it("moves nobody while he looks, puts anyone new at the end, and takes today's order once he looks away", () => {
   firstDay()
   const home = open()
+  const away = home.people.look()
   const before = home.names()
   home.readMac(cards)
   expect(home.names()).toEqual(before)
   expect(home.pending()).toEqual(["Cleo Park"])
-  expect(home.people.snapshot().settled).toBe(false)
+  home.people.settle()
+  expect(home.people.snapshot().held).toBe(true)
   home.online()
   home.push({ type: "settings", settings: { epoch: "e", account_key: "k", apps: [], hotkey: "", contacts: true } as never })
   home.readMail([{ ...mail("Dev Shah", "dev@example.com"), at: Date.now() - 500 }, mail("Cleo Park", "cleo@example.com")])
   expect(home.pending()).toEqual([])
-  expect(home.people.snapshot().settled).toBe(true)
+  expect(home.names()).toEqual(["Cleo Park", "Dev Shah", "Ana Ruiz", "Ben Cole"])
+  vi.advanceTimersByTime(1000)
+  expect(JSON.parse(disk()!).people.map((person: { name: string }) => person.name)).toEqual(["Dev Shah", "Cleo Park", "Ana Ruiz", "Ben Cole"])
+  away()
+  expect(home.people.snapshot().held).toBe(false)
   expect(home.names()).toEqual(["Dev Shah", "Cleo Park", "Ana Ruiz", "Ben Cole"])
+})
+
+it("takes today's order by itself while nobody looks, and when the window loses focus", () => {
+  for (const looking of [false, true]) {
+    firstDay()
+    const home = open()
+    if (looking) home.people.look()
+    home.online()
+    home.push({ type: "settings", settings: { epoch: "e", account_key: "k", apps: [], hotkey: "", contacts: false } as never })
+    home.readMail([mail("Cleo Park", "cleo@example.com")])
+    expect(home.people.snapshot().held).toBe(looking)
+    window.dispatchEvent(new Event("blur"))
+    expect(home.people.snapshot().held).toBe(false)
+    close()
+  }
+})
+
+it("keeps a saved name when a meeting gives only the address, until mail answers, and its three days don't start again", () => {
+  firstDay()
+  const home = open()
+  home.online()
+  const at = () => JSON.parse(disk()!).people.find((person: { name: string }) => person.name === "Cleo Park").at
+  const before = at()
+  vi.setSystemTime(START + DAY)
+  const lunch = { id: "m", calendar: "c", title: "Lunch", start: START, end: START + 3_600_000, attendees: [{ name: "cleo@example.com", email: "cleo@example.com" }] }
+  home.client.contacts.set({ calendars: [{ id: "c", name: "Work", source: "outlook", color: "#888", shown: true, writable: true }], meetings: { rows: [lunch], state: "ready", at: Date.now() } })
+  expect(home.client.contacts.people(home.client.state.apps).named.map(person => person.name)).toEqual(["cleo@example.com"])
+  expect(home.pending()).not.toContain("Cleo Park")
+  expect(home.names()).toContain("Cleo Park")
+  expect(home.names()).not.toContain("cleo@example.com")
+  vi.advanceTimersByTime(1000)
+  expect(at()).toBe(before)
 })
 
 it("lets nobody go because mail answered before his apps did", () => {
