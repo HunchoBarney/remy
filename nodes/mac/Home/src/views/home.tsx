@@ -269,7 +269,7 @@ export function DayTimeline() {
         <div className="relative" style={{ height: hoursPx }}>
           {Array.from({ length: last - first }, (_, i) => (
             <div key={i} className="absolute inset-x-0 flex items-start" style={{ top: i * HOUR_PX }}>
-              <span className="-mt-[7px] w-11 shrink-0 pr-1.5 text-right text-small whitespace-nowrap text-faint tabular">{i === 0 ? "" : new Date(start.getTime() + (first + i) * 3_600_000).toLocaleTimeString("en-US", { hour: "numeric" })}</span>
+              <span className="-mt-[7px] w-[44px] shrink-0 pr-1 text-right text-small whitespace-nowrap text-faint tabular">{i === 0 ? "" : new Date(start.getTime() + (first + i) * 3_600_000).toLocaleTimeString("en-US", { hour: "numeric" })}</span>
               <span className="h-px flex-1 bg-border/70" />
             </div>
           ))}
