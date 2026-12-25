@@ -54,7 +54,7 @@ function PullView({ thread, pull, asked }: { thread: Thread; pull: Pull; asked?:
           {pull.url && <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Open on GitHub" title="Open on GitHub" onClick={() => client.send({ type: "open", target: pull.url! })}><ExternalLink /></Button>}</p>
         {pull.title !== thread.title && <h3 className="mt-1 text-lead font-semibold text-pretty">{pull.title}</h3>}
         {(thread.branch || thread.added !== undefined) && <p className="mt-1 flex flex-wrap items-center gap-x-3 text-small text-muted-foreground">
-          {thread.branch && <span className="flex min-w-0 items-center gap-1"><GitBranch className="size-3.5 shrink-0" /><span className="font-mono text-meta wrap-anywhere">{thread.branch}</span></span>}
+          {thread.branch && <span className="flex min-w-0 items-center gap-1"><GitBranch className="size-3.5 shrink-0" /><span className="font-mono text-small wrap-anywhere">{thread.branch}</span></span>}
           {thread.added !== undefined && <span className="tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}
         </p>}
         {pull.body && <p className="mt-1.5 whitespace-pre-wrap text-pretty text-foreground/85 wrap-anywhere">{pull.body}</p>}
@@ -66,7 +66,7 @@ function PullView({ thread, pull, asked }: { thread: Thread; pull: Pull; asked?:
       </section>}
       {!!pull.comments?.length && <section aria-label="Review">
         <h4 className="mb-1 text-small font-medium text-muted-foreground">Review</h4>
-        {pull.comments.map((c, i) => <div key={i} className="py-1.5"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.by}</span>{c.file && <span className="ml-1.5 font-mono text-meta">{c.file}</span>}</p><p className="mt-0.5 text-pretty">{c.text}</p></div>)}
+        {pull.comments.map((c, i) => <div key={i} className="py-1.5"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.by}</span>{c.file && <span className="ml-1.5 font-mono text-small">{c.file}</span>}</p><p className="mt-0.5 text-pretty">{c.text}</p></div>)}
       </section>}
     </div>
   )
@@ -115,5 +115,5 @@ function Sent({ thread, pane }: { thread: Thread; pane: Pane }) {
   return !space ? <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
     : "error" in space ? <p className="text-body text-muted-foreground">Couldn’t reach {thread.runner ?? "the computer it runs on"}. <Button size="xs" variant="ghost" onClick={() => { setSpace(undefined); setAgain((n) => n + 1) }}>Retry</Button></p>
     : pane === "changes" ? <>{space.title && <p className="mb-2 text-small text-muted-foreground">{space.title}</p>}{space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">{thread.diff && !thread.diff.full ? "Patch unavailable" : "No changes yet"}</p>}</>
-    : space.terminal ? <pre className="font-mono text-[12px] leading-[18px] whitespace-pre-wrap wrap-anywhere">{space.terminal}</pre> : <p className="text-body text-muted-foreground">Nothing has run yet</p>
+    : space.terminal ? <pre className="font-mono text-small leading-[18px] whitespace-pre-wrap wrap-anywhere">{space.terminal}</pre> : <p className="text-body text-muted-foreground">Nothing has run yet</p>
 }

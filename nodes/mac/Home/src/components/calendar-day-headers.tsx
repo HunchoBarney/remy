@@ -73,7 +73,7 @@ export function CalendarDayHeaders({
       style={{ gridTemplateColumns: `${TIME_AXIS_WIDTH}px 1fr` }}
     >
       {/* Timezone label */}
-      <div className="text-muted-foreground flex items-center justify-end pr-2 text-xxs">
+      <div className="text-muted-foreground flex items-center justify-end pr-2 text-small">
         {timezone}
       </div>
 

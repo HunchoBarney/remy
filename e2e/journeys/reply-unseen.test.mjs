@@ -6,7 +6,8 @@ import { startRig } from "../rig.mjs"
 /** Gmail quotes the newest message in every reply, so a yes given before someone wrote again would send words he never saw. */
 let rig, me
 const until = async (what, look) => { for (let tries = 0; tries < 200; tries++) { const found = await look(); if (found) return found; await new Promise((done) => setTimeout(done, 100)) } assert.fail(what) }
-const cards = (page = me.page) => page.getByRole("main").getByRole("article").filter({ has: page.getByRole("textbox", { name: "Message" }) })
+/** Opens the card of the first email Home asks him to send. */
+const card = async (page = me.page) => { await page.getByRole("main").getByRole("article", { name: /^Send|^Reply/ }).first().getByRole("button").first().click(); const open = page.getByRole("dialog").getByRole("article"); await open.getByRole("textbox", { name: "Message" }).waitFor(); return open }
 const button = (name, within) => within.getByRole("button", { name, exact: true })
 const JORDAN = "Jordan Lee <jordan.lee@gmail.com>", NEW = "Wait, please keep PELICAN between us.", HIS = "We are in, see you at seven."
 
@@ -21,8 +22,8 @@ test("a reply he approves after someone wrote again isn't sent, keeps his words,
   await me.ask("Reply to Jordan saying we are in")
   const thread = rig.services.world.gmail.all.find((one) => one.sender === JORDAN).threadId
   await me.go("Home")
-  await cards().first().waitFor()
-  await cards().getByRole("textbox", { name: "Message" }).fill(HIS)
+  const first = await card()
+  await first.getByRole("textbox", { name: "Message" }).fill(HIS)
 
   rig.services.deliver({ from: JORDAN, subject: "Re: Dinner Saturday?", body: NEW, thread })
   const wanted = { tool: "apps", args: { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: thread, recipient_email: "jordan.lee@gmail.com", message_body: HIS } } }
@@ -34,16 +35,18 @@ test("a reply he approves after someone wrote again isn't sent, keeps his words,
     again = true
     return wanted
   }
-  await button("Send", cards().first()).click()
+  await button("Send", first).click()
   const why = "Jordan Lee wrote after you were asked, so nothing was sent"
   const held = me.page.getByRole("main").getByRole("article").filter({ hasText: why })
   await Promise.race([held.waitFor(), until("nothing was said and nothing went", () => rig.services.outbox.length)])
   assert.deepEqual(rig.services.outbox, [])
   assert.match(await held.innerText(), new RegExp(HIS))
 
-  await cards().filter({ hasText: why }).waitFor()
   assert.equal(await held.count(), 1)
-  await button("Send", cards().first()).click()
+  assert.equal(await button("Send", held).count(), 0, "Send is offered beside a message he hasn't seen")
+  const second = await card()
+  await second.getByText(why).waitFor()
+  await button("Send", second).click()
   await until("the second yes sent nothing", () => rig.services.outbox.length)
   assert.deepEqual(rig.services.outbox.map(({ to, body, quoted }) => [to, body, quoted]), [["jordan.lee@gmail.com", HIS, NEW]])
   await held.waitFor({ state: "detached" })

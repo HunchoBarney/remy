@@ -137,9 +137,9 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
               <span className="ml-auto shrink-0 text-muted-foreground tabular">{whenOf(e.start, now)}</span>
             </span>
             {leave ? (
-              <span className="flex w-full min-w-0 items-center gap-1 pl-[42px] text-meta text-event-blue-strong"><Car className="size-3 shrink-0" aria-hidden /><span className="truncate">Leave by <span className="font-medium tabular">{whenOf(leave.at, now)}</span>{leave.travel && <span className="text-muted-foreground"> · {leave.travel}</span>}</span></span>
+              <span className="flex w-full min-w-0 items-center gap-1 pl-[42px] text-small text-event-blue-strong"><Car className="size-3 shrink-0" aria-hidden /><span className="truncate">Leave by <span className="font-medium tabular">{whenOf(leave.at, now)}</span>{leave.travel && <span className="text-muted-foreground"> · {leave.travel}</span>}</span></span>
             ) : place && (
-              <span className="flex w-full min-w-0 items-center gap-1 pl-[42px] text-meta text-muted-foreground"><MapPin className="size-3 shrink-0" aria-hidden /><span className="truncate">{place}</span></span>
+              <span className="flex w-full min-w-0 items-center gap-1 pl-[42px] text-small text-muted-foreground"><MapPin className="size-3 shrink-0" aria-hidden /><span className="truncate">{place}</span></span>
             )}
           </PressRow>
         </motion.div>
@@ -168,7 +168,7 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
                       <button onClick={() => client.send({ type: "open", target: r.url ?? r.app })} className="-mx-1 flex w-[calc(100%+8px)] min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left text-small text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
                         <AppLogo src={logoOf(r.app)} name={r.app} className="size-3.5 rounded-[3px]" />
                         <span className="min-w-0 truncate">{r.title}</span>
-                        {r.at ? <span className="ml-auto shrink-0 text-meta text-faint tabular">{ago(r.at, now)}</span> : null}
+                        {r.at ? <span className="ml-auto shrink-0 text-small text-faint tabular">{ago(r.at, now)}</span> : null}
                       </button>
                     </RowActions>
                   </li>
@@ -219,7 +219,7 @@ export function MenuBarStill() {
   const bar = e ? `${e.title.length > 22 ? e.title.slice(0, 21) + "…" : e.title} · ${minutes <= 0 ? "now" : minutes < 60 ? `in ${minutes} m` : whenOf(e.start, now)}` : ""
   return (
     <div className="min-h-dvh bg-[linear-gradient(160deg,#9db4d6,#cdb9d9_55%,#e7c9b8)] p-0 font-sans">
-      <div className="flex h-7 items-center gap-4 bg-white/45 px-4 text-[13px] font-medium text-black/85 backdrop-blur-2xl">
+      <div className="flex h-7 items-center gap-4 bg-white/45 px-4 text-body font-medium text-black/85 backdrop-blur-2xl">
         <span className="font-semibold">Remy</span><span className="font-normal">File</span><span className="font-normal">Edit</span><span className="font-normal">View</span>
         <span className="ml-auto flex items-center gap-4 font-normal">
           {e && <span className="flex items-center gap-1.5 rounded-[5px] bg-black/12 px-2 py-px tabular"><span className="size-1.5 rounded-full bg-[#507EEC]" />{bar}</span>}
@@ -227,19 +227,19 @@ export function MenuBarStill() {
         </span>
       </div>
       <div className="flex justify-end pr-[150px]">
-        <div className="mt-1.5 w-[300px] rounded-[12px] border border-black/10 bg-white/80 p-1.5 text-[13px] text-black/85 shadow-[0_12px_40px_rgb(0_0_0/0.22)] backdrop-blur-2xl dark:text-black/85">
+        <div className="mt-1.5 w-[300px] rounded-[12px] border border-black/10 bg-white/80 p-1.5 text-body text-black/85 shadow-[0_12px_40px_rgb(0_0_0/0.22)] backdrop-blur-2xl dark:text-black/85">
           {e && (
             <div className="rounded-[8px] px-2.5 py-2">
-              <p className="text-[12px] text-black/50 tabular">{minutes <= 0 ? "Now" : minutes < 60 ? `In ${minutes} min` : whenOf(e.start, now)} · {whenRange(e.start, e.end, now)}</p>
+              <p className="text-small text-black/50 tabular">{minutes <= 0 ? "Now" : minutes < 60 ? `In ${minutes} min` : whenOf(e.start, now)} · {whenRange(e.start, e.end, now)}</p>
               <p className="mt-0.5 font-semibold">{e.title}</p>
-              {e.link && <button onClick={() => client.send({ type: "open", target: e.link! })} className="mt-2 flex h-7 w-full items-center justify-center gap-1.5 rounded-[7px] bg-[#507EEC] text-[12.5px] font-medium text-white"><Video className="size-3.5" />Join<span className="ml-1 rounded bg-white/20 px-1 text-[11px]">↩</span></button>}
+              {e.link && <button onClick={() => client.send({ type: "open", target: e.link! })} className="mt-2 flex h-7 w-full items-center justify-center gap-1.5 rounded-[7px] bg-[#507EEC] text-small font-medium text-white"><Video className="size-3.5" />Join<span className="ml-1 rounded bg-white/20 px-1 text-small">↩</span></button>}
             </div>
           )}
           <div className="my-1 h-px bg-black/10" />
           <ul>
             {today.filter((x) => x.id !== e?.id).slice(0, 6).map((x) => (
               <li key={x.id} className="flex items-center gap-2 rounded-[6px] px-2.5 py-1 hover:bg-black/5">
-                <span className="w-[62px] shrink-0 text-[12px] text-black/50 tabular">{timeOf(x.start)}</span>
+                <span className="w-[62px] shrink-0 text-small text-black/50 tabular">{timeOf(x.start)}</span>
                 <span className="truncate">{x.title}</span>
               </li>
             ))}

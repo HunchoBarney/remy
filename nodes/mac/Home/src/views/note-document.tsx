@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react"
-import { Brain, Download, History, Network, Pin, PinOff, Trash2, Undo2 } from "lucide-react"
+import { Brain, Download, Ellipsis, History, Network, Pin, PinOff, Trash2, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Textarea } from "@/components/ui/textarea"
 import { NoteEditor, type TitleMove } from "@/components/note-editor"
 import { markdown, noteText, noteTitle, type Note, type Notebook } from "@/bridge/notes"
@@ -38,7 +39,7 @@ function Revisions({ book, note, restore }: { book: Notebook; note: Note; restor
         <h3 className="mb-2 text-lg font-semibold wrap-anywhere">{noteTitle(version)}</h3>
         <p className="whitespace-pre-wrap wrap-anywhere">{noteText(version.body)}</p>
       </div>
-      <DialogFooter><Button onClick={() => restore(version)}>Restore version {version.version}</Button></DialogFooter>
+      <DialogFooter><Button variant="primary" onClick={() => restore(version)}>Restore version {version.version}</Button></DialogFooter>
     </>}
   </>
 }
@@ -50,6 +51,29 @@ type Props = {
   localGraph: () => void
   openCode?: () => void
   reviewFacts: () => void
+}
+
+/** What he can do with a note, in one menu. */
+function NoteMenu({ note, saving, exporting, pin, localGraph, download, show }: { note: Note; saving: boolean; exporting: boolean; pin: () => void; localGraph: () => void; download: () => void; show: (dialog: "history" | "trash") => void }) {
+  const picked = useRef<"history" | "trash">(undefined)
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Note options" title="Note options"><Ellipsis /></Button></DropdownMenuTrigger>
+      {/* What he picks opens once the menu has handed focus back, so the window it opens keeps it. */}
+      <DropdownMenuContent align="end" className="w-48" onCloseAutoFocus={() => { if (picked.current) show(picked.current); picked.current = undefined }}>
+        {!note.trashed && <>
+          <DropdownMenuItem onSelect={pin}>{note.pinned ? <PinOff /> : <Pin />}{note.pinned ? "Unpin" : "Pin"}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={localGraph}><Network />Show in graph</DropdownMenuItem>
+          <DropdownMenuItem disabled={saving} onSelect={() => { picked.current = "history" }}><History />Version history</DropdownMenuItem>
+        </>}
+        <DropdownMenuItem disabled={exporting} onSelect={download}><Download />Export as Markdown</DropdownMenuItem>
+        {!note.trashed && <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => { picked.current = "trash" }}><Trash2 />Move to Trash…</DropdownMenuItem>
+        </>}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
 
 export function NoteDocument({ note, book, openNote, localGraph, openCode, reviewFacts }: Props) {
@@ -135,20 +159,16 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-h-8 flex-wrap items-center gap-0.5 text-muted-foreground">
         <span role="status" className="mr-auto text-[11px]" title={`Edited ${date(note.editedAt)}`}>
-          {saveError ? "Not saved" : saving ? "Saving…" : `Saved · v${note.version}`}
+          {saveError ? "Not saved" : saving ? "Saving…" : "Saved"}
         </span>
         {trashed ? <Button variant="ghost" size="sm" onClick={() => book.edit(id, { trashed: false })}><Undo2 />Restore</Button> : <>
-          <Button size="xs" variant="ghost" disabled={!selection.trim() || !available}
+          {selection.trim() && <Button size="xs" variant="ghost" disabled={!available}
             title={!available ? "Memory unavailable" : "Save selected text to Memory"}
             onClick={() => { client.clearError("remember"); setPicked(selection.replace(/\s+/g, " ").trim()); setDialog("remember") }}>
             <Brain />Remember this
-          </Button>
-          <Button variant="ghost" size="icon-sm" aria-label={note.pinned ? "Unpin" : "Pin"} title={note.pinned ? "Unpin" : "Pin"} onClick={() => book.edit(id, { pinned: !note.pinned })}>{note.pinned ? <PinOff /> : <Pin />}</Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Local graph" title="Local graph" onClick={localGraph}><Network /></Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Version history" title="Version history" disabled={!!saving} onClick={() => setDialog("history")}><History /></Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Move to Trash" title="Move to Trash" onClick={() => setDialog("trash")}><Trash2 /></Button>
+          </Button>}
         </>}
-        <Button variant="ghost" size="icon-sm" aria-label="Export Markdown" title="Export Markdown" disabled={exporting} onClick={download}><Download /></Button>
+        <NoteMenu note={note} saving={Boolean(saving)} exporting={exporting} pin={() => book.edit(id, { pinned: !note.pinned })} localGraph={localGraph} download={() => void download()} show={setDialog} />
       </div>
       {saveError && <div role="alert" className="flex flex-wrap items-center gap-1 text-xs">
         {saving === "conflict" ? <>A newer version exists.<Button size="xs" onClick={async () => {
@@ -185,7 +205,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
             {errors.remember && <p role="alert">{errors.remember}</p>}
             <DialogFooter>
               <Button variant="ghost" disabled={writing.remember} onClick={() => { keepFact(undefined); setDialog(null) }}>Cancel</Button>
-              <Button disabled={!available || !normalized || normalized.length > 500 || writing.remember} onClick={remember}>Save fact</Button>
+              <Button variant="primary" disabled={!available || !normalized || normalized.length > 500 || writing.remember} onClick={remember}>Save fact</Button>
             </DialogFooter>
           </>}
           {dialog === "trash" && <>

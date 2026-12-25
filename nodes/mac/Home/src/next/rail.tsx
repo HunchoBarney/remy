@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils"
 import { atWork } from "@/work/model"
 import { useWork } from "@/work/store"
 import { arrange, layoutChoice, move, settingsArea, type AreaInfo } from "./nav"
+import { useNeedsCount } from "./calls"
 import { usePlace, type Area, type Route } from "./route"
 
 export const RAIL = 72
@@ -37,18 +38,19 @@ const AreaButton = memo(function AreaButton({ info: { area, label, icon: Icon },
       {current && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
       <span className="relative transition-transform group-active/area:scale-90">
         <Icon className="size-[18px]" strokeWidth={current ? 2.1 : 1.75} />
-        {count ? <span data-passing className="absolute -top-1.5 left-3 grid h-[15px] min-w-[15px] place-items-center rounded-full bg-coral px-[3.5px] text-[9.5px] leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
+        {count ? <span data-passing className="absolute -top-1.5 left-3 grid h-4 min-w-4 place-items-center rounded-full bg-coral px-1 text-small leading-none font-semibold text-white tabular">{count > 99 ? "99" : count}</span>
           : running && <span data-passing role="img" aria-label="Working" className="work-pulse absolute -top-0.5 -right-1 size-[7px] rounded-full bg-blue shadow-[0_0_0_1.5px_var(--background)]" />}
       </span>
-      <span className={cn("relative text-[10.5px] leading-3 [@media(max-height:600px)]:hidden", current ? "font-semibold" : "font-medium")}>{label}</span>
+      <span className={cn("relative text-small leading-3 [@media(max-height:600px)]:hidden", current ? "font-semibold" : "font-medium")}>{label}</span>
     </button>
   )
   return at ? <Tooltip><TooltipTrigger asChild><span className="contents"><AreaMenu area={area}>{node}</AreaMenu></span></TooltipTrigger><TooltipContent side="right">{label}  ⌘{at}</TooltipContent></Tooltip> : node
 })
 
-/** The areas, always in the same place. A dot says work is running there; a number says something there needs him. */
-export function Rail({ route, unread }: { route: Route; unread: Partial<Record<Area, number>> }) {
+/** The areas, always in the same place. A dot says work is running there; a number says how much there needs him. */
+export function Rail({ route, unread: given }: { route: Route; unread: Partial<Record<Area, number>> }) {
   const work = useWork()
+  const unread: Partial<Record<Area, number>> = { ...given, home: useNeedsCount(), code: work.requests.filter((r) => !r.closed && work.threads.find((t) => t.id === r.thread)?.project).length }
   const place = usePlace(route)
   const { shown } = arrange(layoutChoice.use())
   const running: Partial<Record<Area, boolean>> = {

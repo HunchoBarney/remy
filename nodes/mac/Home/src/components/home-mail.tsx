@@ -13,9 +13,10 @@ import { Empty, Section, ShowMore } from "./cards"
 import { topNeeds } from "./needs-you"
 import { PersonAvatar } from "./person"
 import { PressRow, RowActions } from "./press-row"
+import { All, MoreRow, Row as SharedRow, SlimWords, useNewRows } from "./row"
 import { TeachMail } from "./teach-mail"
 
-const SHOWN = 8
+const SHOWN = 8, NEW_SHOWN = 5
 const mailApps = new Set(["gmail", "outlook"])
 const labels: Record<string, string> = { travel: "Trip", event: "Tickets", appointment: "Appointment", bill: "Bill", renewal: "Renewal", delivery: "Delivery", invite: "Invite", account: "Account" }
 const rest: Record<string, string> = { newsletter: "newsletters", promotion: "promotions", notification: "notifications", outreach: "sales" }
@@ -26,10 +27,19 @@ const when = (at: number) => {
   return now - at < 6 * 86_400_000 ? new Date(at).toLocaleDateString("en-US", { weekday: "short" }) : new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" })
 }
 
+/** A mail's first words a sentence at a time, so what fits on a line ends where a sentence does. */
+const sentences = (text = "") => text.split(/(?<=[.!?…])\s+/).filter(Boolean)
+
 function Row({ row }: { row: MailRow }) {
   const person = useKnown()(row.from)
   const from = person?.name ?? row.app
   const tag = row.answered ? "Replied" : labels[row.mail_kind]
+  if (useNewRows()) return (
+    <SharedRow slim label={`${row.unread ? "Unread, " : ""}${from}: ${row.title}`} detail={{ kind: "feed", id: row.id }}
+      lead={<PersonAvatar person={person ?? { name: from }} app={row.app === "gmail" ? undefined : row.app} size="sm" />}
+      title={<SlimWords column strong={row.unread} name={from} rest={[<span className={cn(row.unread && "font-medium")}>{row.title}</span>, ...sentences(row.snippet).map((words) => <span className="text-muted-foreground">{words}</span>)]} />}
+      end={[tag, when(row.at)].filter(Boolean).join(" · ")} more={!row.answered && !row.needed && <TeachMail item={row} needs />} />
+  )
   return (
     <PressRow label={`${row.unread ? "Unread, " : ""}${from}: ${row.title}`} detail={{ kind: "feed", id: row.id }} className="items-center gap-2.5 py-1.5">
       <span aria-hidden className={cn("-mr-1 size-1.5 shrink-0 rounded-full", row.unread && "bg-blue")} />
@@ -49,7 +59,8 @@ function Row({ row }: { row: MailRow }) {
 }
 
 /** His newest mail: what matters first, the rest one press away with what it is, and nothing left out. */
-export function HomeMail({ needs, judged }: { needs: number; judged?: boolean }) {
+export function HomeMail({ needs, judged, onOpen }: { needs: number; judged?: boolean; /** Opens his mail. */ onOpen?: () => void }) {
+  const rows = useNewRows()
   const state = useRemyState()
   useMailFallback()
   const { mail, mailMore, reading, apps, checks, connection, partial, errors, loaded } = state
@@ -57,7 +68,7 @@ export function HomeMail({ needs, judged }: { needs: number; judged?: boolean })
   if (!apps.some((app) => mailApps.has(app.slug) && app.status === "connected")) return null
   const shownAbove = new Set(topNeeds(state, needs, judged).map(({ id }) => id))
   const all = (mail ?? []).filter((row) => !shownAbove.has(row.id))
-  const first = [...all.filter((row) => row.matters), ...all.filter((row) => !row.matters)].slice(0, SHOWN)
+  const first = [...all.filter((row) => row.matters), ...all.filter((row) => !row.matters)].slice(0, rows ? NEW_SHOWN : SHOWN)
   const lead = new Set(first)
   const folded = all.filter((row) => !lead.has(row))
   const counts = Object.entries(rest).flatMap(([kind, name]) => {
@@ -69,10 +80,11 @@ export function HomeMail({ needs, judged }: { needs: number; judged?: boolean })
   const answered = checks.some((c) => mailApps.has(c.slug) && c.channel === "feed")
   const loading = connection !== "offline" && !mail?.length && !errors["load-feed"] && (reading.some((app) => mailApps.has(app)) || !loaded.feed || mail !== null && !answered && !failed)
   if (!loading && (!mail || (mail.length ? !all.length : failed))) return null
+  const news = unread > 0 && <span className="text-small text-muted-foreground tabular">{unread}{mailMore && "+"} unread</span>
   return (
-    <Section title="Mail" action={unread > 0 && <span className="text-small text-muted-foreground tabular">{unread}{mailMore && "+"} unread</span>}>
+    <Section title="Mail" action={rows ? <span className="flex items-center gap-2">{news}{onOpen && <All onClick={onOpen}>Open Mail</All>}</span> : news}>
       {loading ? (
-        <div role="status" aria-label="Reading mail" className="space-y-1 px-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div>
+        <div role="status" aria-label="Reading mail" className={cn("space-y-1 px-3", rows && "py-3")}>{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div>
       ) : !mail?.length ? <Empty>{connection === "offline" ? "Offline" : "Inbox empty"}</Empty> : (
         <>
           <ul>
@@ -82,7 +94,7 @@ export function HomeMail({ needs, judged }: { needs: number; judged?: boolean })
               ))}
             </AnimatePresence>
           </ul>
-          {folded.length > 0 && (
+          {rows ? <MoreRow hidden={folded.length} open={open} onToggle={() => setOpen(!open)} about={counts.join(", ")} /> : folded.length > 0 && (
             <div className="ml-1.5 flex flex-wrap items-center gap-x-1">
               <ShowMore allowWhileStale hidden={folded.length} open={open} onToggle={() => setOpen(!open)} />
               {!open && counts.length > 0 && <span className="text-small text-muted-foreground tabular">{counts.join(", ")}</span>}

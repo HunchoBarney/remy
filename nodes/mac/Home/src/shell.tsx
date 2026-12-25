@@ -101,8 +101,8 @@ function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
       <div className="flex items-center gap-2.5 rounded-xl px-2.5 py-2">
         <span className="grid size-5 place-items-center text-muted-foreground"><WifiOff className="size-3.5" /></span>
         <div className="min-w-0 flex-1">
-          <p className="text-[12px] font-medium">Offline</p>
-          <p className="text-[11px] text-muted-foreground">Retrying…</p>
+          <p className="text-small font-medium">Offline</p>
+          <p className="text-small text-muted-foreground">Retrying…</p>
         </div>
         <Button size="icon-xs" variant="ghost" aria-label="Retry now" onClick={() => client.reconnect()}><RotateCw /></Button>
       </div>
@@ -176,7 +176,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
       <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.button === 0 && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
       <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px] [@media(max-height:600px)]:hidden">
         <RemyMark size={26} className="shrink-0" />
-        <motion.span {...label} className="font-heading text-[15px] font-semibold whitespace-nowrap tracking-[-0.01em]">Remy</motion.span>
+        <motion.span {...label} className="font-heading text-lead font-semibold whitespace-nowrap tracking-[-0.01em]">Remy</motion.span>
       </div>
       <nav className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2" aria-label="Sections">
         {nav.map(({ view: v, label: name, icon: Icon }, i) => {
@@ -192,7 +192,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
               aria-description={count ? `${count} decisions` : undefined}
               title={collapsed ? undefined : shortcut ? `${name} (${shortcut})` : name}
               className={cn(
-                "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-[13px] text-sidebar-foreground/80 transition-colors outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-body text-sidebar-foreground/80 transition-colors outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
                 "shrink-0",
                 (v === "activity" || v === "tasks") && "mt-2",
                 view === v && "text-sidebar-foreground"
@@ -201,7 +201,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
               {view === v && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
               <Icon className="relative size-4 shrink-0" strokeWidth={1.75} />
               <motion.span {...label} className="relative flex-1 text-left whitespace-nowrap">{name}</motion.span>
-              {count ? <motion.span {...label} className="relative text-[11px] text-muted-foreground tabular"><Rolling value={count} /></motion.span> : null}
+              {count ? <motion.span {...label} className="relative text-small text-muted-foreground tabular"><Rolling value={count} /></motion.span> : null}
               {count ? <motion.span initial={false} animate={{ opacity: collapsed ? 1 : 0, scale: collapsed ? 1 : 0.5 }} transition={collapsed ? m.show : m.hide} className="absolute top-[7px] left-[25px] size-[7px] rounded-full bg-coral shadow-[0_0_0_1.5px_var(--sidebar)]" aria-hidden /> : null}
             </button>
           )

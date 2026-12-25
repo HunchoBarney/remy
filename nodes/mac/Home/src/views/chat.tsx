@@ -37,7 +37,7 @@ function Working({ run, named }: { run: Run; named: boolean }) {
   return (
     <motion.li initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={spring} aria-label="Remy is working" className="flex gap-2.5">
       <RemyCharacter state={run.stuck ? "error" : "thinking"} size={22} className="shrink-0" />
-      <div className="min-w-0 flex-1 text-[13px] leading-[22px]">
+      <div className="min-w-0 flex-1 text-body leading-[22px]">
         {named && <p className="truncate font-medium" title={run.title}>{run.title}</p>}
         {run.steps?.map((step, i) => <p key={i} className="text-muted-foreground wrap-anywhere">{step}</p>)}
         {run.partial && <div className="mt-px mb-1.5" inert><Prose text={run.partial} /></div>}
@@ -62,7 +62,7 @@ function Actions({ actions = [] }: { actions?: Turn["actions"] }) {
       {[...said].map(([text, app]) => {
         const connected = apps.find((one) => one.name === app)
         return (
-          <span key={text} className="inline-flex items-center gap-1.5 rounded-full border bg-card py-0.5 pr-2.5 pl-0.5 text-[11.5px] text-muted-foreground">
+          <span key={text} className="inline-flex items-center gap-1.5 rounded-full border bg-card py-0.5 pr-2.5 pl-0.5 text-small text-muted-foreground">
             {connected?.logo ? <span className="grid size-5 place-items-center"><AppLogo src={connected.logo} name={connected.name} className="size-3.5" /></span> : <AppIcon app={app ?? "Remy"} className="size-5 rounded-full" />}
             {text}
           </span>
@@ -78,8 +78,8 @@ const Message = memo(function Message({ turn, turns, at, found, enters, connect,
     <motion.li ref={at} data-chat-match={found || undefined} initial={enters ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
       {turn.who === "you" ? (
         <div className="flex flex-col items-end">
-          <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{turn.text}</p>
-          <p className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-faint">
+          <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-body leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{turn.text}</p>
+          <p className="mt-1 flex items-center gap-1 pr-1 text-small text-faint">
             {turn.via === "voice" ? <Mic className="size-3" /> : <Keyboard className="size-3" />}
             {turn.via === "voice" ? "Said" : "Typed"} · <span className="tabular">{clock(turn.at)}</span>
             {openCode && <UseInCode text={turn.text} openCode={openCode} />}
@@ -165,7 +165,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
       }}>
         <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
           {empty && connection === "offline" ? (
-            <div className="py-24 text-center text-[13px] text-muted-foreground">Offline</div>
+            <div className="py-24 text-center text-body text-muted-foreground">Offline</div>
           ) : !loaded.history && empty ? (
             !errors["load-history"] && (
               <div className="space-y-5 py-4">
@@ -178,7 +178,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
           ) : empty ? (
             <div className="flex flex-col items-center py-24 text-center">
               <RemyCharacter state={character} level={voice.level} size={52} />
-              <p className="mt-4 text-[13px] text-muted-foreground">No messages yet</p>
+              <p className="mt-4 text-body text-muted-foreground">No messages yet</p>
             </div>
           ) : (
             <>
@@ -188,7 +188,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                     {loadingHistory ? <TextShimmer as="span" duration={1.4}>Loading earlier</TextShimmer> : "Load earlier"}
                   </Button>
                 ) : (
-                  <span className="text-[11.5px] text-faint">Start of your history</span>
+                  <span className="text-small text-faint">Start of your history</span>
                 )}
               </div>}
               <ol className="space-y-4">
@@ -200,7 +200,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                   return (
                     <Fragment key={turn.id}>
                       {newConversation && (
-                        <li className="flex items-center justify-center gap-1 pt-2 pb-1 text-[11.5px] font-medium text-faint">
+                        <li className="flex items-center justify-center gap-1 pt-2 pb-1 text-small font-medium text-faint">
                           <span>{newDay ? `${dayLabel(turn.at)} · ` : ""}{clock(turn.at)}{turn.conversation.startsWith("mac-local-") ? " · This session" : continued ? " · Continued" : ""}</span>
                           {!continued && <DropdownMenu>
                             <DropdownMenuTrigger asChild>
@@ -221,7 +221,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                   {voice.state === "thinking" && !working.length && (
                     <motion.li key="thinking" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.12 } }} transition={spring} className="flex items-center gap-2.5">
                       <RemyCharacter state="thinking" size={22} />
-                      <TextShimmer as="span" duration={1.6} className="text-[13px]">Thinking</TextShimmer>
+                      <TextShimmer as="span" duration={1.6} className="text-body">Thinking</TextShimmer>
                     </motion.li>
                   )}
                 </AnimatePresence>

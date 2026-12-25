@@ -80,7 +80,7 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
       <div className="flex items-center gap-2" onKeyDown={e => { if (e.repeat) e.preventDefault() }}>
         <Button type="button" variant="outline" disabled={pending || offline} onClick={() => decide(false)}>
           {approval.kind === "question" ? "Skip" : "Deny"}</Button>
-        {questions.length > 0 && <Button type="submit" disabled={!complete || pending || offline}>Answer</Button>}
+        {questions.length > 0 && <Button variant="primary" type="submit" disabled={!complete || pending || offline}>Answer</Button>}
         {questions.length > 1 && !complete && <span className="text-small text-muted-foreground">{answered} of {questions.length} answered</span>}
         {approval.kind !== "question" && <Button type="button" disabled={pending || offline || codex !== "ready"}
           onClick={e => { if (e.detail < 2) decide(true) }}>Allow once</Button>}
@@ -172,10 +172,10 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
             onClick={e => { if (e.detail < 2) void actions.run(stopKey, { type: "stop", threadId }) }}><Square /> {stopping ? "Stopping…" : "Stop"}</Button>}
           {!thread.readOnly && (codex === "signedOut" ? <SignIn client={client} /> : active ? <>
             <Button variant="outline" title="Send when this finishes (⌘↩)" disabled={!ready || !text.trim()} onClick={() => send("queue")}>Queue</Button>
-            {started ? <Button title="Send now (↩)" disabled={!ready || !text.trim()} onClick={() => send("steer")}>Steer</Button> :
+            {started ? <Button variant="primary" title="Send now (↩)" disabled={!ready || !text.trim()} onClick={() => send("steer")}>Steer</Button> :
               /* Keeps its place, so Stop doesn't move from under the pointer when the task starts. */
-              <Button asChild className="invisible"><span aria-hidden>Steer</span></Button>}
-          </> : <Button aria-label="Send" title="Send" size="icon-lg" className="rounded-full" disabled={!ready || !text.trim()}
+              <Button variant="primary" asChild className="invisible"><span aria-hidden>Steer</span></Button>}
+          </> : <Button variant="primary" aria-label="Send" title="Send" size="icon-lg" className="rounded-full" disabled={!ready || !text.trim()}
             onClick={() => send(usual)}><ArrowUp /></Button>)}
         </span>
       </div>

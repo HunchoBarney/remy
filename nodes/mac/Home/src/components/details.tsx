@@ -192,10 +192,10 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
               <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim() || behind || sending} onClick={send}>{sending ? "Sending…" : "Send anyway"}</Button>
             </>
           ) : replyable ? (
-            <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || behind || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
+            <Button variant="primary" size="sm" className="rounded-full px-3.5" disabled={!text.trim() || behind || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
           ) : invite ? <InviteAnswer invite={invite} leaves onSent={() => closeDetail(detail)} />
           : item.kind === "invite" ? (
-            <Button size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
+            <Button variant="primary" size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
           ) : null}
           {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
@@ -296,8 +296,8 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
       info={s.why}
       footer={stale.suggestions !== undefined ? <StaleLine parts={["suggestions"]} /> :
         <>
-          {s.mail_actions?.map(({ kind, label }, i) => (
-            <Button key={kind} size="sm" variant={i === 0 ? "default" : "pill"} className="h-auto min-h-7 max-w-full rounded-full px-3.5 py-1 wrap-anywhere whitespace-normal aria-disabled:opacity-50" aria-disabled={Boolean(writing[target])} onClick={async () => {
+          {s.mail_actions?.map(({ kind, label }) => (
+            <Button key={kind} size="sm" variant="pill" className="h-auto min-h-7 max-w-full rounded-full px-3.5 py-1 wrap-anywhere whitespace-normal aria-disabled:opacity-50" aria-disabled={Boolean(writing[target])} onClick={async () => {
               if (writing[target]) return
               if (await client.acceptMailAction(s.id, kind)) {
                 closeDetail(detail)
@@ -305,7 +305,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
               }
             }}>{label}</Button>
           ))}
-          {!mail && s.offer && <Button size="sm" className="rounded-full px-3.5" disabled={writing[target] || (Boolean(s.draft) && !text.trim())} onClick={accept}>{s.offer.label}</Button>}
+          {!mail && s.offer && <Button variant="primary" size="sm" className="rounded-full px-3.5" disabled={writing[target] || (Boolean(s.draft) && !text.trim())} onClick={accept}>{s.offer.label}</Button>}
           {event && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => openDetail({ kind: "event", id: event.id })}>{event.title} <ArrowUpRight /></Button>}
           {s.kind !== "brief" && !event && <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={writing[target]} onClick={() => act("snooze", clock() + 3_600_000)}>In an hour</Button>}
           {!writing[target] && <More>
@@ -508,7 +508,7 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
           ))}
         </ol>
       )}
-      <p className="mt-2 text-meta text-faint tabular">{started ? "Remy is on it, and stops before anything you pay for or submit." : `Checked ${day === "Today" ? timeOf(found.checked_at) : day}`}</p>
+      <p className="mt-2 text-small text-faint tabular">{started ? "Remy is on it, and stops before anything you pay for or submit." : `Checked ${day === "Today" ? timeOf(found.checked_at) : day}`}</p>
     </div>
   )
 }

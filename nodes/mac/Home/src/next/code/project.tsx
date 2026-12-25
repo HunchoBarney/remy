@@ -30,7 +30,7 @@ export function NewProject({ cancel: close }: { cancel?: () => void }) {
       <Folder className="size-4 text-muted-foreground" />
       <input autoFocus aria-label="Project name" placeholder="Name your project" maxLength={80} disabled={saving} value={name} onChange={(e) => setTyped(e.target.value ? { name: e.target.value } : undefined)} onKeyDown={(e) => { if (e.key === "Escape" && !saving) cancel?.() }} className="min-w-24 flex-1 bg-transparent py-1 text-[14px] leading-[20px] outline-none placeholder:text-faint" />
       {cancel && <Button type="button" size="sm" variant="ghost" className="rounded-full" disabled={saving} onClick={cancel}>Cancel</Button>}
-      <Button size="sm" className="rounded-full px-3.5" disabled={saving || work.offline || !name.trim()}>{saving ? "Creating…" : "Create project"}</Button>
+      <Button size="sm" variant="primary" className="rounded-full px-3.5" disabled={saving || work.offline || !name.trim()}>{saving ? "Creating…" : "Create project"}</Button>
     </form>
   )
 }

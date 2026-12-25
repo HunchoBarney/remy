@@ -8,7 +8,7 @@ const pnpm = { run: "corepack pnpm install --frozen-lockfile" }
 const npm = { run: "npm ci --no-audit --no-fund" }
 // Home's tests load the Brain's real core, and these are the files outside brain/src/core/ that it loads. check.test.mjs says when one is missing.
 const loadedByCore = [
-  "approval-keys", "apps", "bots", "bulk", "calendar", "calendar-behind", "calendar-marks", "contacts", "device-keys", "devices", "feed", "gmail-metadata",
+  "approval-keys", "apps", "bots", "bulk", "calendar", "calendar-behind", "calendar-marks", "calendar-prep", "contacts", "device-keys", "devices", "feed", "gmail-metadata",
   "homes", "itinerary", "mail-contract", "mail-facts", "mail-judge", "mail-kind", "mail-read", "mail-scan", "mail-source",
   "outlook-grants", "outlook-mail", "plans", "promises", "recent-mail", "remote-approval", "runs", "saved-replies", "triage", "untrusted"
 ].map((name) => `brain/src/${name}.ts`)

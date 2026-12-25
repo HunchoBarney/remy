@@ -5,6 +5,6 @@
 .day-preview[data-reduce="true"] *, body:has(.day-preview[data-reduce="true"]) [data-slot="popover-content"] { animation: none !important; transition: none !important; }
 @media(max-width: 740px) {
   .day-preview { padding: 5px; gap: 5px; }
-  .preview-controls { font-size: 11px; gap: 5px 8px; }
+  .preview-controls { font-size: 12px; gap: 5px 8px; }
   .day-preview .day-window { height: 100%; }
 }

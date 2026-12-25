@@ -139,7 +139,7 @@ export function GuestRow({ guests, words, onChange, line, disabled, fixed }: { g
                 <PersonAvatar person={one} size="sm" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate leading-4">{name}{one.organizer && <span className="text-muted-foreground"> · Organizer</span>}</span>
-                  {one.email && one.email !== one.name && !one.you && <span className="block truncate text-meta text-muted-foreground">{one.email}</span>}
+                  {one.email && one.email !== one.name && !one.you && <span className="block truncate text-small text-muted-foreground">{one.email}</span>}
                 </span>
                 <span className="shrink-0 text-small text-muted-foreground">{fresh ? "New" : ANSWERS[one.status ?? "pending"]}</span>
                 {!disabled && one.email && !one.you && !one.organizer && (fresh || !fixed)
@@ -224,8 +224,9 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
     const press = now.press ?? crypto.randomUUID()
     keep({ ...now, press })
     const saved = await client.write({ type: "event.save", calendar: event.calendar, event: event.id, press, scope, tell: told.length > 0 && (now.tell ?? true), was: seenOf(details), change: next }, target, "event.saved", SAVE_WAIT_MS)
-    const { title = event.title, start = event.start, end = event.end, all_day = event.all_day, place = event.place, notes = event.notes, repeat } = next
-    if (saved && !saved.half && repeat === undefined) client.edits.saved(event, { title, start, end, all_day, place, notes })
+    const { title, start, end, all_day, place, notes, repeat } = next
+    // Only what he changed here: he may have moved it on the grid meanwhile
+    if (saved && !saved.half && repeat === undefined) client.edits.saved(event, Object.fromEntries(Object.entries({ title, start, end, all_day, place, notes }).filter(([, value]) => value !== undefined)))
     client.refreshCalendar()
     if (saved?.half) {
       if (!here.current) toast.error(saved.said)
@@ -273,7 +274,7 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
       <InlineError message={half ? errors[target] ?? words.half : errors[target]} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost" onClick={() => { if (!saving && !half) { keep(undefined); client.clearError(target) } }}>{saving || half ? "Close" : "Cancel"}</Button></DialogClose>
-        {shown.can !== "nothing" && <Button size="sm" className="rounded-full" disabled={!details || saving || connection !== "online" || Boolean(plan.wrong) || !(changed || half || words.typing)} onClick={() => void save()}>{saving ? "Saving…" : half ? "Save again" : "Save"}</Button>}
+        {shown.can !== "nothing" && <Button variant="primary" size="sm" className="rounded-full" disabled={!details || saving || connection !== "online" || Boolean(plan.wrong) || !(changed || half || words.typing)} onClick={() => void save()}>{saving ? "Saving…" : half ? "Save again" : "Save"}</Button>}
       </DialogFooter>
     </DialogContent>
   )

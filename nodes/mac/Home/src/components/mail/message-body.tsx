@@ -7,7 +7,7 @@ import { type CleanMail, cleanMail, mailPage, mailText } from "@/lib/mail-html"
 import { splitQuote } from "@/lib/mail-text"
 import { cn } from "@/lib/utils"
 import { openMailto } from "./open-link"
-import { useDesk } from "./use-mail"
+import { useDesk, useMail } from "./use-mail"
 
 const cleaned = new WeakMap<MailMessage, Map<string, CleanMail>>()
 /** Cleaning a long newsletter takes a moment, so each message is cleaned once for each way it's shown. */
@@ -39,7 +39,7 @@ function PlainBody({ text }: { text: string }) {
   const { words, quote } = useMemo(() => splitQuote(text), [text])
   const [open, setOpen] = useState(false)
   return (
-    <div dir="auto" className="text-[14px] leading-[1.55] whitespace-pre-wrap wrap-anywhere select-text">
+    <div dir="auto" className="text-lead leading-[1.5] tracking-normal whitespace-pre-wrap wrap-anywhere select-text">
       <Words text={words} />
       {quote && <div><Quote open={open} onClick={() => setOpen(!open)} />{open && <div className="mt-2 text-muted-foreground"><Words text={quote} /></div>}</div>}
     </div>
@@ -128,7 +128,7 @@ function Frame({ message, account, mail, dark, pictures, onBlank }: { message: M
         openMailto(link.dataset.mailto)
         link.blur()
       }
-      if (inside?.getSelection()?.isCollapsed !== false) el.closest<HTMLElement>("[data-mail-reader]")?.focus({ preventScroll: true })
+      if (inside?.getSelection()?.isCollapsed !== false) el.closest<HTMLElement>("[data-mail-scroll]")?.focus({ preventScroll: true })
     }
     const left = () => setTimeout(() => {
       if (document.activeElement !== frame.current || timer) return
@@ -155,7 +155,10 @@ export function MessageBody({ message, account }: { message: MailMessage; accoun
   const desk = useDesk()
   const dark = useTheme().resolvedTheme === "dark"
   const sender = message.from.email.toLowerCase()
-  const [pictures, setPictures] = useState(() => desk.pictures.has(sender))
+  const auto = useMail((state) => state.open?.auto === true)
+  const [pictures, setPictures] = useState(() => desk.pictures.has(sender) && !auto)
+  // Drawing the message again under a press in it would lose that press.
+  useEffect(() => { if (!auto && desk.pictures.has(sender) && document.activeElement?.tagName !== "IFRAME") setPictures(true) }, [desk, sender, auto])
   const [blank, setBlank] = useState(false)
   const html = message.html?.trim() ? message.html : undefined
   const mail = html === undefined || blank ? undefined : clean(message, pictures, dark)

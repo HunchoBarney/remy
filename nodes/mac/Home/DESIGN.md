@@ -28,6 +28,11 @@ Rules the owner set. Each one quotes him. Read this before you change any visibl
 - Why (owner, 2026-12-23, on the day column at the left): "i feel like this should be on the right side".
 - **Remy's face is on screen once, on Ask Remy.** Everywhere else he is his name, a plain icon or the app he worked in. Bots he made keep their own icon, once per item.
 - Why (owner, 2026-12-23): "why is there so many Remy characters everywhere it does not feel professional and polished like apple".
+- **A list is one kind of row: a picture, a title, who and when, the words, and one action at the right** (`components/row.tsx`). A heading is 15px and bold, with "All N" at its right. A button is grey; the white one (`variant="primary"`) is only for finishing a dialog or a message he is writing. An answer, Send or Merge sits on a row only when everything it answers is shown there whole; otherwise the row says Answer or Review and opens the card.
+- **What needs him has one name, "Needs you", and one number**, the same on the area's icon, in the left column and in the heading.
+- **Text has four sizes: 22, 15, 13 and 12** (`text-display`, `text-lead`, `text-body`, `text-small`). `scripts/lint` refuses a new one. Letters inside a picture scale with the picture instead.
+- **The dither is gone by 200px from the top of the window**, and grey text is stronger while it is on.
+- Why (owner, 2026-12-25, on the redrawn Home and Mail): "Ok looks good".
 - **Devices get their own tab.** The sidebar's Devices tab, after Chat, lists the Mac, PC, iPhone and TV, each drawn as its own device shape, with a status line and a detail beside it (Playing, Working on, Recently, then Remove…). Settings links there and keeps no device list of its own. Whatever the detail opens, such as TV setup, still opens as the centred card.
 - **Home is never a generic dashboard.** No card grids, no tiles of stats and no per-device widgets on Home. Device state lives in the Devices tab.
 - Why (owner, 2026-11-27, after rejecting six redesigns of Home across three rounds): "Nah let's just keep the old ui the one I sent from before, and add like a devices tab or something".

@@ -50,10 +50,10 @@ export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           placeholder="What happened?"
           className="min-h-28 max-h-64 resize-none"
         />
-        <p className="-mt-2 text-xs text-muted-foreground">Sent with your name so the Remy team can follow up.</p>
+        <p className="-mt-2 text-small text-muted-foreground">Sent with your name so the Remy team can follow up.</p>
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
         <DialogFooter>
-          <Button onClick={send} disabled={!text.trim() || sending} className="rounded-full px-4">Send</Button>
+          <Button variant="primary" onClick={send} disabled={!text.trim() || sending} className="rounded-full px-4">Send</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

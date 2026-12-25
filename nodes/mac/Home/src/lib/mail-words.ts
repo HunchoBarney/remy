@@ -1,4 +1,4 @@
-import type { MailAccount, MailAddress, MailRow } from "./mail"
+import type { MailAccount, MailAddress, MailChange, MailRow } from "./mail"
 
 const DAY = 86_400_000
 const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" })
@@ -66,7 +66,7 @@ export function evidence(row: MailRow, now: number): { text: string; soon: boole
 }
 
 export const FOLDERS = [["INBOX", "Inbox"], ["STARRED", "Starred"], ["SENT", "Sent"], ["DRAFT", "Drafts"], ["", "All mail"], ["SPAM", "Spam"], ["TRASH", "Trash"]] as const
-export const SORTED = { reply: "Needs reply", matters: "Important", people: "People", plans: "Plans", bills: "Bills", updates: "Updates", promotions: "Promotions" } as const
+export const SORTED = { reply: "Needs you", matters: "Important", people: "People", plans: "Plans", bills: "Bills", updates: "Updates", promotions: "Promotions" } as const
 
 /** Mailboxes are told apart by a colour that follows them from the sidebar to every row. Blue is left out: it means unread. */
 const colors = ["#B284FF", "#F4B242", "#60DAAE", "#F784AA", "#4CCCE0"]
@@ -81,3 +81,9 @@ export function fileSize(bytes?: number) {
   return (bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0) + " MB"
 }
 export const fileKind = (name: string, mime: string) => /\.([a-z0-9]{1,5})$/i.exec(name)?.[1].toUpperCase() ?? mime.split("/")[1]?.toUpperCase() ?? "File"
+
+/** What a change did, and what it was asked to do. */
+export const said = (change: MailChange, name?: string) => typeof change === "object" ? (change.on ? "Labelled " : "Removed ") + (name ?? "label")
+  : ({ archive: "Archived", inbox: "Moved to Inbox", trash: "Moved to Trash", untrash: "Moved to Inbox", spam: "Marked as spam", not_spam: "Moved to Inbox", read: "Marked read", unread: "Marked unread", star: "Starred", unstar: "Star removed" })[change]
+export const doing = (change: MailChange) => typeof change === "object" ? "change the label"
+  : ({ archive: "archive", inbox: "move to Inbox", trash: "move to Trash", untrash: "take it out of Trash", spam: "mark as spam", not_spam: "take it out of Spam", read: "mark read", unread: "mark unread", star: "star", unstar: "remove the star" })[change]

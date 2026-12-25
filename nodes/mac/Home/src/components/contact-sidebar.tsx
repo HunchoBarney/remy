@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react"
-import { AppWindow, BookUser, Building2, Check, ChevronDown, Clock3, Pin, Plus, SquareUserRound, UsersRound } from "lucide-react"
+import { AppWindow, BookUser, Building2, Check, ChevronDown, Clock3, Pin, SquareUserRound, UsersRound } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { NewButton } from "@/components/new-button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AppLogo } from "@/components/app-logo"
 import { logoOf } from "@/components/person"
@@ -59,7 +60,7 @@ function Entry({ group, active, go }: { group: Group; active: boolean; go: (scop
       className={cn("flex h-7.5 w-full shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-body text-foreground/80 outline-none focus-visible:ring-2 focus-visible:ring-ring/60", active ? "bg-foreground/[0.08] text-foreground" : "hover:bg-foreground/[0.04]")}>
       <Icon scope={group.scope} />
       <span dir="auto" className="min-w-0 flex-1 truncate">{group.label}</span>
-      <span className="text-meta text-muted-foreground tabular">{group.count ? group.count.toLocaleString("en-US") : ""}</span>
+      <span className="text-small text-muted-foreground tabular">{group.count ? group.count.toLocaleString("en-US") : ""}</span>
     </button>
   )
 }
@@ -75,9 +76,9 @@ function useCompanies(groups: Groups, scope: Scope, all: boolean) {
 export function ContactSidebar({ groups, scope, go, make }: { groups: Groups; scope: Scope; go: (scope: Scope) => void; make?: () => void }) {
   const [all, setAll] = useState(false)
   const companies = useCompanies(groups, scope, all)
-  const head = "mt-4 mb-1 px-2.5 text-meta font-medium text-muted-foreground"
+  const head = "mt-4 mb-1 px-2.5 text-small font-medium text-muted-foreground"
   return (<>
-    {make && <Button variant="pill" title="New contact (⌘N)" data-morph="contact-new" className="mb-2 w-full shrink-0 rounded-full" onClick={make}><Plus /> New contact</Button>}
+    {make && <NewButton label="New contact" data-morph="contact-new" className="mb-2" onClick={make} />}
     <nav aria-label="Contact groups" className="flex min-h-0 flex-col gap-px overflow-y-auto pb-4 [scrollbar-width:none]">
       {groups.main.map(group => <Entry key={group.scope} group={group} active={group.scope === scope} go={go} />)}
       {companies.length > 0 && <h3 className={head}>Companies</h3>}

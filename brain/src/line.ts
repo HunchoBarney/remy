@@ -2,11 +2,11 @@
 export const RANK = { first: 0, asked: 1, later: 2 } as const;
 export type Rank = (typeof RANK)[keyof typeof RANK];
 
-/** After one of his own calls, the rest leave a place free this long for its next step. */
-const NEXT_STEP_MS = 30_000;
 /** The part of a minute's calls the rest leave for him, until this far into the minute. */
 const HIS_SHARE = 1 / 4;
 const SHARE_ENDS_MS = 45_000;
+/** The part they never use, so what he presses late in a busy minute doesn't wait for the next. */
+const HIS_LAST = 1 / 10;
 const MINUTE_MS = 60_000;
 /** Remy's own work that has waited this long goes in line with what he asked for, so it is never left out for good. */
 const LONG_MS = 5 * 60_000;
@@ -30,7 +30,6 @@ export class ModelLine {
   private running: Rank[] = [];
   private sent: { minute: number; ranks: Rank[] } = { minute: 0, ranks: [] };
   private shutUntil = 0;
-  private lastFirst = -Infinity;
   private waiting: { turn: Turn; go: () => void; drop: (reason: unknown) => void }[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private closed?: Error;
@@ -86,9 +85,7 @@ export class ModelLine {
       if (left) return;
       left = true;
       this.running.splice(this.running.indexOf(rank), 1);
-      if (refused === undefined) {
-        if (rank === RANK.first) this.lastFirst = Date.now();
-      } else {
+      if (refused !== undefined) {
         sent.ranks.splice(sent.ranks.indexOf(rank), 1);
         this.shutUntil = Math.max(this.shutUntil, Date.now() + refused);
       }
@@ -96,14 +93,15 @@ export class ModelLine {
     };
   }
 
+  /** What he doesn't wait on always leaves him a place, and calls to use it with: he may press something at any moment. */
   private hasRoom(rank: Rank, now: number): boolean {
     const { running, places, perMinute, sent: { ranks } } = this;
     if (now < this.shutUntil || running.length >= places || ranks.length >= perMinute) return false;
     if (rank === RANK.first) return true;
     const others = (list: Rank[]) => list.filter((other) => other !== RANK.first).length;
-    const his = running.includes(RANK.first) || now < this.lastFirst + NEXT_STEP_MS;
-    if (his && places > 1 && others(running) >= places - 1) return false;
-    return now % MINUTE_MS >= SHARE_ENDS_MS || others(ranks) < Math.max(1, Math.floor(perMinute * (1 - HIS_SHARE)));
+    const without = (share: number) => Math.max(1, Math.floor(perMinute * (1 - share)));
+    if (others(running) >= Math.max(1, places - 1) || ranks.length >= without(HIS_LAST)) return false;
+    return now % MINUTE_MS >= SHARE_ENDS_MS || others(ranks) < without(HIS_SHARE);
   }
 
   /** Sends whoever fits, and looks again when the next limit eases. */
@@ -115,7 +113,7 @@ export class ModelLine {
     this.waiting.sort((a, b) => rank(a) - rank(b) || a.turn.at - b.turn.at);
     while (this.waiting.length && this.hasRoom(this.waiting[0].turn.rank, now)) this.waiting.shift()!.go();
     if (!this.waiting.length) return;
-    const eases = [this.shutUntil, minute * MINUTE_MS + SHARE_ENDS_MS, (minute + 1) * MINUTE_MS, this.lastFirst + NEXT_STEP_MS];
+    const eases = [this.shutUntil, minute * MINUTE_MS + SHARE_ENDS_MS, (minute + 1) * MINUTE_MS];
     this.timer = setTimeout(() => this.serve(), Math.min(...eases.filter((at) => at > now)) - now);
   }
 }

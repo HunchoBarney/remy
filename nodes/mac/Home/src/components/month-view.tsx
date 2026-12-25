@@ -473,7 +473,7 @@ export function MonthView({
           style={{ display: "grid", gridTemplateColumns }}
         >
           {showWeekNumbers && (
-            <div className="py-2 text-center text-[11px] text-muted-foreground">
+            <div className="py-2 text-center text-small text-muted-foreground">
               w
             </div>
           )}

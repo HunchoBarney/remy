@@ -39,8 +39,8 @@ function blocks(text: string): Block[] {
 /** What Remy or a bot wrote, with the few marks they use. Anything else stays the text it is. An email's or a page's words can end up here, so nothing in it loads by itself: an image is only a link. */
 export function Prose({ text }: { text: string }) {
   return (
-    <div className="space-y-2 text-[13.5px] leading-[20px] text-pretty wrap-anywhere select-text">
-      {blocks(text).map(({ kind, lines, start }, i) => kind === "code" ? <pre key={i} className="overflow-x-auto rounded-lg bg-muted/70 px-3 py-2 font-mono text-[12px] leading-[18px]">{lines.join("\n")}</pre>
+    <div className="space-y-2 text-body leading-[20px] text-pretty wrap-anywhere select-text">
+      {blocks(text).map(({ kind, lines, start }, i) => kind === "code" ? <pre key={i} className="overflow-x-auto rounded-lg bg-muted/70 px-3 py-2 font-mono text-small leading-[18px]">{lines.join("\n")}</pre>
         : kind === "h" ? <p key={i} className="font-semibold">{words(lines[0])}</p>
         : kind === "p" ? <p key={i} className="whitespace-pre-wrap">{words(lines.join("\n"))}</p>
         : kind === "ul" ? <ul key={i} className="list-disc space-y-0.5 pl-4 marker:text-faint">{lines.map((l, n) => <li key={n}>{words(l)}</li>)}</ul>

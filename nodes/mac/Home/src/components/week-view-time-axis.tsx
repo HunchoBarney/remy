@@ -9,7 +9,7 @@ import type { WeekViewTimeAxisProps } from "./week-view-types";
  * everything drawn and everything measured takes it from here, never from a
  * rem class. Each additional time zone adds a column of the same width.
  */
-export const TIME_AXIS_WIDTH = 52;
+export const TIME_AXIS_WIDTH = 64;
 
 /**
  * Column of hour labels beside the grid, using CSS Grid with the same rows
@@ -45,7 +45,7 @@ export function WeekViewTimeAxis({
         return (
           <div
             key={hourSlot.hour}
-            className="text-muted-foreground relative pr-2 text-right text-xxs"
+            className="text-muted-foreground relative pr-2 text-right text-small"
           >
             {/* Show label at top of each cell, skip the first row (it would sit on the grid's top edge) */}
             {index > 0 && label && (

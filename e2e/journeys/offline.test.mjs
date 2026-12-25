@@ -17,6 +17,8 @@ const shared = async () => {
 }
 const area = (name) => page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name, exact: true }).click()
 const shown = (text) => page.getByText(text).filter({ visible: true }).first().waitFor()
+/** What he had open is there whole, not only what Home already knew of it. */
+const read = (waiting) => waiting.waitFor({ state: "hidden" })
 const box = (name) => page.getByRole("textbox", { name }).first()
 const holds = async (name, words) => { await settle(500); assert.equal(await box(name).inputValue(), words) }
 const offline = async () => { rig.mac.setOnline(false); await page.getByText("Can't reach Remy's servers").waitFor() }
@@ -42,8 +44,12 @@ after(async () => { await me?.close(); await rig?.stop() })
 test("what he had open stays readable offline", async () => {
   await area("Calendar")
   await shown("Lunch with Jordan")
+  await read(page.getByText("Loading events…"))
   await area("Mail")
   await shown("Re: Q4 deck")
+  await read(page.getByLabel("Reading your inbox"))
+  await page.getByText("Re: Q4 deck").filter({ visible: true }).first().click()
+  await shown("I present at 9 the morning after.")
   await area("Home")
   await offline()
 
@@ -52,7 +58,8 @@ test("what he had open stays readable offline", async () => {
   await shown("Lunch with Jordan")
 
   await area("Mail")
-  await page.getByText("Re: Q4 deck").filter({ visible: true }).first().click()
+  await shown("I present at 9 the morning after.")
+  await page.getByText("Contract redlines, need your OK").filter({ visible: true }).first().click()
   await shown("Offline. The rest of this conversation needs a connection.")
 })
 
