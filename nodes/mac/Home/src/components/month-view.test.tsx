@@ -415,3 +415,10 @@ it.each(settings)("keeps the month or year in the title when he goes to Week and
     expect(title(el)).toBe(name)
   }
 }, 20_000)
+
+it("keeps notices off an event he opened", () => {
+  height = 600
+  const el = show([{ id: "gym", title: "Gym", start: at(16, 9), end: at(16, 10) }])
+  act(() => el.querySelector<HTMLElement>("[data-event-id=gym]")!.click())
+  expect(document.querySelector('[aria-label="Event details"]')!.matches("[data-clear]")).toBe(true)
+})

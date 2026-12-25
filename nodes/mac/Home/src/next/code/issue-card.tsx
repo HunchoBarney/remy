@@ -5,6 +5,7 @@ import { DetailCard, Group } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useWords } from "@/hooks/use-words"
+import { sendDraft, type Draft } from "@/lib/draft"
 import { ago, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
@@ -12,7 +13,7 @@ import { useClient, useRemyState } from "@/state"
 import type { IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
 import { isTask } from "@/work/from-core"
-import { useRun, useStore, useWork, type Draft } from "@/work/store"
+import { useRun, useStore, useWork } from "@/work/store"
 import { taker } from "../ask"
 import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, movesOf, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
 import { PullIcon } from "../pane"
@@ -196,12 +197,8 @@ export function Words({ place, label, value, long, disabled, onSave }: { place: 
     if (saving || disabled) return
     const text = edit.text.trim()
     if (text === value || (!long && !text)) return setEdit(undefined)
-    const sent: Draft = { ...edit }, over = changed ? value : edit.was
-    sent.sending = onSave(text, over).then((taken) => {
-      if (words.get(place) === sent) setEdit(taken ? undefined : { text: edit.text, was: over })
-      return taken
-    })
-    setEdit(sent, { text: edit.text, was: over })
+    const over = changed ? value : edit.was
+    sendDraft(words, place, { text: edit.text, was: over }, onSave(text, over))
   }
   const props = {
     "aria-label": long ? "Description" : label.charAt(0).toUpperCase() + label.slice(1), autoFocus: pressed, value: edit.text, readOnly: saving,

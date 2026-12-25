@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Addressable, control, declines, DEFAULT_LIMITS, draftAddressees, editIdentity, followingSend, freeSlot, intendedGroup, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+import { type Addressable, control, declines, DEFAULT_LIMITS, draftAddressees, editIdentity, followingSend, freeSlot, intendedGroup, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopsThis, stopTargets } from "../src/runs.ts";
+
+test("only words that say just to stop are a bare stop", () => {
+  const runs = [{ id: "new", request: "Research bikes", label: "Research bikes", started: 2 }, { id: "old", request: "Plan dinner", label: "Plan dinner", started: 1 }];
+  for (const text of ["Stop", "Stop?", "Stop, Remy", "Hey Remy, just stop it now please", "Um, stop", "Stop… stop, stop", "Can you stop?", "I want you to stop", "Stop working on that", "Stop what you’re doing", "Stop the task", "Actually, never mind", "Yes, stop", "So stop"]) {
+    assert.equal(stopsThis(text), true, text);
+    assert.deepEqual(control(text, runs), { kind: "stop", runs: ["new"] }, text);
+    assert.equal(control(text, runs, true), undefined, text);
+    assert.deepEqual(pendingReply(text, [], stopAction({ tool: "mail_send", sending: true, mailbox: "dana@example.test" })), { kind: "decline" }, text);
+  }
+  for (const text of ["Don't stop", "No, don't stop", "Stop by the shop", "Can you stop the music", "Stop doing that", "Stop everything", "Can you stop by five?", "Should I stop?", "Did it stop", "Stop working on dinner", "Yes, forget it", "Yeah, cancel it", "Yes, stop it", "Can you cancel it?", "Just cancel it", "Remy", "Please", "Now", `Stop${".".repeat(8000)}x`]) assert.equal(stopsThis(text), false, text.slice(0, 40));
+});
 
 test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
   const prior = stopAction({ tool: "computer", sending: true, request: "Email Cara" });

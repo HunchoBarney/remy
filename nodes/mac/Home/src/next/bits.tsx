@@ -5,6 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { SourceIcon } from "@/components/source-icon"
 import { useShown } from "@/hooks/use-awake"
 import { clock } from "@/lib/clock"
+import { lineAt } from "@/lib/line"
 import { outOfView } from "@/lib/out-of-view"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
@@ -36,37 +37,11 @@ export function Face({ agent, size = 20, state, className }: { agent?: Pick<Agen
 /** Where Remy's name says enough: a bot's icon, and nothing for him. */
 export const BotFace = (props: ComponentProps<typeof Face>) => props.agent && props.agent.face < 0 ? null : <Face {...props} />
 
-/** `key` is that of a press that didn't go, kept until he changes the words, so sending them again is the same press. */
-interface Line { text: string; key?: string }
-/** The field's words, then any that didn't go while he had started others. `going` are on their way: out of the field, and back in it if the window closes before they are taken. */
-interface Lines { all: Line[]; going: Line[] }
-const NO_LINES: Lines = { all: [], going: [] }
-
 /** A line he types at `place` and sends. It empties at once, and gets the words back if they didn't go. */
 export function useLine(place = "") {
   const { words } = useClient()
-  const at = "line:" + place
-  const get = () => words.get<Lines>(at) ?? NO_LINES
-  const line = useSyncExternalStore(words.subscribe, get, get).all[0]?.text ?? ""
-  const set = (change: (now: Lines) => Lines) => {
-    const now = change(get())
-    const left = [...now.all, ...now.going].filter((one) => one.text)
-    words.set(at, now.all.some((one) => one.text) || now.going.length ? now : undefined, left.length ? { all: left, going: [] } : undefined)
-  }
-  // Emptying the field brings up the words still waiting behind it
-  const write = (text: string) => set(({ all: [, ...kept], going }) => ({ all: text || !kept.length ? [{ text }, ...kept] : kept, going }))
-  const send = async (go: (line: string, key: string) => Promise<unknown>) => {
-    const now = get().all[0]
-    if (!now?.text.trim()) return
-    const sent = { text: now.text, key: now.key ?? crypto.randomUUID() }
-    set(({ all, going }) => ({ all: all.slice(1), going: [...going, sent] }))
-    const taken = await go(sent.text.trim(), sent.key)
-    set(({ all: [first, ...kept], going }) => ({
-      all: taken ? (first ? [first, ...kept] : []) : first?.text ? [first, sent, ...kept] : [sent, ...kept],
-      going: going.filter((one) => one !== sent),
-    }))
-  }
-  return [line, write, send] as const
+  const { read, write, send } = lineAt(words, place)
+  return [useSyncExternalStore(words.subscribe, read, read), write, send] as const
 }
 
 export const stateWords: Record<RunState, string> = { queued: "Queued", running: "Working", needs_you: "Needs you", done: "Done", failed: "Failed", stopped: "Stopped" }

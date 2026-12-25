@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest"
-import { emptyWork, type Answer, type Command, type Issue, type Request, type Work } from "./model"
+import { Words } from "@/bridge/words"
+import { sendDraft } from "@/lib/draft"
+import { lineAt } from "@/lib/line"
+import { emptyWork, type Agent, type Answer, type Command, type Issue, type Request, type Work } from "./model"
 import { WorkStore, type WorkSource } from "./store"
 
 const issue: Issue = { id: "i1", key: "REM-1", title: "One", state: "todo", priority: 0, labels: [], threads: [], at: 0 }
@@ -15,8 +18,9 @@ function setup() {
     entries: () => undefined, open: () => () => {}, workspace: async () => ({}),
   }
   const error = vi.fn()
-  const store = new WorkStore(source, error)
-  return { store, waiting, error, push: (next: Partial<Work>) => { work = { ...work, ...next }; listeners.forEach((l) => l()) } }
+  const words = new Words()
+  const store = new WorkStore(source, error, undefined, () => words)
+  return { store, words, waiting, error, push: (next: Partial<Work>) => { work = { ...work, ...next }; listeners.forEach((l) => l()) } }
 }
 
 it("shows a change at once and keeps it while other updates arrive", async () => {
@@ -152,4 +156,154 @@ it("keeps his unsent words when an email stops waiting, until he drops them", ()
   expect(store.read().requests).toEqual([])
   push({ requests: [email], loading: undefined })
   expect(store.read().requests[0].edited).toBeUndefined()
+})
+
+const draft = (text: string, was: string) => ({ text, was })
+const bot: Agent = { id: "patch", name: "Patch", face: 1, kind: "code", role: "Fixes", instructions: "Fix things" } as Agent
+const start: Command = { type: "issue.update", issue: "i1", patch: { assignee: "patch", state: "doing" } }
+
+it("saves the words he hasn't saved on an issue before the work on it starts", async () => {
+  const { store, words, waiting, error, push } = setup()
+  words.set("issue:i1:title", draft("One, on every screen", "One"))
+  words.set("issue:i1:body", draft("Don’t touch the sign-in.", ""))
+  words.set("line:comment:i1", { all: [{ text: "Ask me first" }], going: [] })
+  const sent = store.run(start)
+  // The press shows at once, and nothing has started.
+  expect(store.read().issues[0]).toMatchObject({ assignee: "patch", state: "doing" })
+  expect(waiting.map(({ command }) => command)).toMatchObject([
+    { type: "issue.update", issue: "i1", patch: { title: "One, on every screen", body: "Don’t touch the sign-in." }, was: { title: "One", body: "" } },
+  ])
+  push({ issues: [{ ...issue, title: "One, on every screen", body: "Don’t touch the sign-in." }] })
+  waiting[0].done({})
+  await new Promise((done) => setTimeout(done))
+  // A comment changes the issue too, so it waits for the rest to be saved.
+  expect(waiting).toHaveLength(2)
+  expect(waiting[1].command).toMatchObject({ type: "issue.comment", issue: "i1", text: "Ask me first" })
+  waiting[1].done({})
+  await vi.waitFor(() => expect(waiting).toHaveLength(3))
+  expect(waiting[2].command).toMatchObject(start)
+  waiting[2].done({ id: "t1" })
+  expect(await sent).toEqual({ id: "t1" })
+  expect(error).not.toHaveBeenCalled()
+  expect(["issue:i1:title", "issue:i1:body", "line:comment:i1"].map((place) => words.get(place))).toEqual([undefined, undefined, undefined])
+})
+
+it.each(["issue:i1:body", "line:comment:i1"])("starts nothing when his words at %s can't be saved, says why and keeps them", async (place) => {
+  const { store, words, waiting, error } = setup()
+  words.set(place, place.startsWith("line:") ? { all: [{ text: "Only the 503 page" }], going: [] } : draft("Only the 503 page", ""))
+  const sent = store.run(start)
+  await vi.waitFor(() => expect(waiting).toHaveLength(1))
+  waiting[0].fail(new Error("Remy is offline."))
+  expect(await sent).toBeUndefined()
+  expect(waiting).toHaveLength(1)
+  expect(store.read().issues[0].state).toBe("todo")
+  expect(error.mock.calls).toEqual([["Nothing started, because what you wrote isn’t saved yet. Remy is offline."]])
+  expect(JSON.stringify(words.get(place))).toContain("Only the 503 page")
+})
+
+it("keeps his comment in its box when the description before it can't be saved", async () => {
+  const { store, words, waiting, error } = setup()
+  words.set("issue:i1:body", draft("Only the 503 page", ""))
+  words.set("line:comment:i1", { all: [{ text: "Ask me first" }], going: [] })
+  const sent = store.run(start)
+  waiting[0].fail(new Error("Remy is offline."))
+  expect(await sent).toBeUndefined()
+  expect(waiting).toHaveLength(1)
+  expect(error).toHaveBeenCalledTimes(1)
+  expect([words.get<{ text: string }>("issue:i1:body")?.text, lineAt(words, "comment:i1").read()]).toEqual(["Only the 503 page", "Ask me first"])
+})
+
+it.each<[string, Command, Partial<Issue> | undefined]>([
+  ["he gives it back to himself", { type: "issue.update", issue: "i1", patch: { assignee: "me", state: "todo" } }, { assignee: "me", state: "todo" }],
+  ["he cancels it", { type: "issue.update", issue: "i1", patch: { state: "canceled" } }, { state: "canceled" }],
+  ["he presses Stop", { type: "stop" }, { state: "todo" }],
+  ["he deletes it", { type: "issue.delete", issue: "i1" }, undefined],
+])("never starts work when %s while his words are being saved", async (_, then, shown) => {
+  const { store, words, waiting, error } = setup()
+  words.set("issue:i1:body", draft("Only the 503 page", ""))
+  const sent = store.run(start)
+  void store.run(then)
+  if (shown) expect(store.read().issues[0]).toMatchObject(shown)
+  waiting[0].done({})
+  expect(await sent).toBeUndefined()
+  expect(waiting.map(({ command }) => command)).toMatchObject([{ patch: { body: "Only the 503 page" } }, then])
+  expect(error).not.toHaveBeenCalled()
+})
+
+it("still starts when he changes something else on it while his words are being saved", async () => {
+  const { store, words, waiting } = setup()
+  words.set("issue:i1:body", draft("Only the 503 page", ""))
+  void store.run(start)
+  void store.run({ type: "issue.update", issue: "i1", patch: { priority: 1 } })
+  waiting[0].done({})
+  await vi.waitFor(() => expect(waiting).toHaveLength(3))
+  expect(waiting[2].command).toMatchObject(start)
+})
+
+it("starts nothing while his words and someone else's differ", async () => {
+  const { store, words, waiting, error, push } = setup()
+  push({ issues: [{ ...issue, body: "Theirs" }] })
+  words.set("issue:i1:body", draft("Mine", ""))
+  expect(await store.run(start)).toBeUndefined()
+  expect(waiting).toEqual([])
+  expect(error).toHaveBeenCalledWith("Nothing started, because what you wrote isn’t saved yet. REM-1 was changed somewhere else too. Open it and choose which to keep.")
+})
+
+it("waits for a save already on its way, and starts once however often he presses", async () => {
+  const { store, words, waiting } = setup()
+  let saved!: (taken: boolean) => void
+  sendDraft(words, "issue:i1:body", draft("Only the 503 page", ""), new Promise((done) => { saved = done }))
+  const sent = [store.run(start), store.run({ ...start })]
+  await Promise.resolve()
+  expect(waiting).toEqual([])
+  saved(true)
+  await vi.waitFor(() => expect(waiting).toHaveLength(1))
+  waiting[0].done({ id: "t1" })
+  expect(await Promise.all(sent)).toEqual([{ id: "t1" }, { id: "t1" }])
+  expect(waiting).toHaveLength(1)
+})
+
+it("keeps what he writes after he pressed, and saves only what was there when he did", async () => {
+  const { store, words, waiting } = setup()
+  let saved!: (taken: boolean) => void
+  sendDraft(words, "issue:i1:title", draft("One, on every screen", "One"), new Promise((done) => { saved = done }))
+  words.set("issue:i1:body", draft("First line.", ""))
+  words.set("line:comment:i1", { all: [{ text: "Ask me first" }], going: [] })
+  const sent = store.run(start)
+  words.set("issue:i1:body", draft("First line. Second line.", ""))
+  lineAt(words, "comment:i1").write("And ano")
+  saved(true)
+  expect(waiting.map(({ command }) => command)).toMatchObject([{ type: "issue.update", patch: { body: "First line." } }])
+  waiting[0].done({})
+  await vi.waitFor(() => expect(waiting).toHaveLength(2))
+  expect(waiting[1].command).toMatchObject({ type: "issue.comment", text: "Ask me first" })
+  waiting[1].done({})
+  await vi.waitFor(() => expect(waiting).toHaveLength(3))
+  expect(waiting[2].command).toMatchObject(start)
+  waiting[2].done({ id: "t1" })
+  await sent
+  expect(words.get("issue:i1:body")).toMatchObject({ text: "First line. Second line." })
+  expect(lineAt(words, "comment:i1").read()).toBe("And ano")
+})
+
+it("saves what a bot does before it runs", async () => {
+  const { store, words, waiting, push } = setup()
+  push({ agents: [bot] })
+  words.set("bot:patch:instructions", draft("Fix things, never the schema", "Fix things"))
+  const sent = store.run({ type: "agent.run", agent: "patch" })
+  await vi.waitFor(() => expect(waiting).toHaveLength(1))
+  expect(waiting[0].command).toMatchObject({ type: "agent.update", agent: "patch", patch: { instructions: "Fix things, never the schema" }, was: { instructions: "Fix things" } })
+  waiting[0].done({})
+  await vi.waitFor(() => expect(waiting).toHaveLength(2))
+  expect(waiting[1].command).toEqual({ type: "agent.run", agent: "patch" })
+  waiting[1].done({})
+  await sent
+})
+
+it("doesn't hold up a change that starts no work", () => {
+  const { store, words, waiting } = setup()
+  words.set("issue:i1:body", draft("Not done writing", ""))
+  void store.run({ type: "issue.update", issue: "i1", patch: { priority: 1 } })
+  expect(waiting.map(({ command }) => command.type)).toEqual(["issue.update"])
+  expect(words.get("issue:i1:body")).toEqual(draft("Not done writing", ""))
 })

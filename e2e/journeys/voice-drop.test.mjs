@@ -35,7 +35,7 @@ const holdPage = async () => {
   return { release: async () => { release(); await Promise.all(waiting); await me.page.unroute(path) } }
 }
 
-before(async () => { rig = await startRig({ core: true, connected: ["gmail", "googlecalendar"], talk: true, brainVars: { RUNNERS: "on" }, keysVars: { RESPONSES_PER_MINUTE: "600" } }); me = await person(rig) })
+before(async () => { rig = await startRig({ core: true, connected: ["gmail", "googlecalendar"], talk: true, brainVars: { RUNNERS: "on" }, keysVars: { RESPONSES_PER_MINUTE: "600" } }); me = await person(rig); await me.page.getByRole("button", { name: "Talk to Remy" }).first().waitFor() })
 after(async () => { await me?.close(); await rig?.stop() })
 
 test("what he says while the connection is down goes to the conversation he is looking at", async () => {
@@ -137,6 +137,7 @@ test("a second drop that loses where he went doesn't send his next words to wher
   await answer
   assert.equal((await his(there)).length, words)
   assert.deepEqual(await Promise.all((await since(before)).map(({ id }) => his(id))), [["What's on my calendar tomorrow?"]])
+  await until("the new conversation never opened", aim)
   rig.mac.talk("standby")
 })
 

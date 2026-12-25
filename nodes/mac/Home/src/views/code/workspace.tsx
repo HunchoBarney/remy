@@ -340,7 +340,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
             {busy && !running && <p role="status" className="mb-1 text-small">{sending ? state.codex === "starting" ? "Waiting for Codex" : "Sending…" : "Another task is active in this folder"}</p>}
             {folder && !supported && <p role="status" className="mb-1 text-small">Permission unavailable</p>}
             {thread && approval && <div key={JSON.stringify([thread.id, thread.turnId, approval.id, approval.kind, approval.detail])}
-              className="mb-2" role="group" aria-label="Permission request">
+              data-clear className="mb-2" role="group" aria-label="Permission request">
               <h3 className="flex items-center gap-2 font-semibold"><ShieldQuestion className="size-5 text-event-yellow" />
                 {approval.kind === "question" ? "Codex asked a question" : approval.kind === "file" ? "Allow file change?" : "Allow command?"}
               </h3>

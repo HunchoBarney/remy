@@ -70,6 +70,19 @@ it("counts one less waiting as soon as he answers", async () => {
   await until(() => { expect(count()).toBe(before - 1); expect(reply()).toBe(before - 1) })
 }, 15_000)
 
+it("keeps notices off a reply and its Send", async () => {
+  const { client, until, press } = await open()
+  await press("Mail")
+  await until(() => expect(client.mail.desk?.waiting().length).toBeGreaterThan(0))
+  const desk = client.mail.desk!, row = desk.waiting()[0]
+  const thread = (await act(() => desk.thread(row.account, row.id)))!
+  await act(async () => { desk.go({ account: row.account, id: row.id }); desk.composer(desk.answer(thread, "reply")!, { text: "Yes." }) })
+  await until(() => {
+    const send = [...document.querySelectorAll<HTMLElement>("[data-mail-writer] button")].find((one) => one.textContent?.startsWith("Send"))
+    expect(send?.closest("[data-clear]")?.querySelector("textarea")?.value).toBe("Yes.")
+  })
+}, 15_000)
+
 it("keeps what isn't email one press from Home, and brings Mail forward to write to someone", async () => {
   const { el, route, press, until } = await open()
   await until(() => expect(folders()).toBeNull())
