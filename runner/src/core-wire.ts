@@ -200,7 +200,8 @@ export class CoreWire {
       case "text": return String(data.text).trim() ? { type: "message", text: String(data.text).slice(0, WORDS), ...(data.from === "me" && { from: "me" }) } : step("Thinking");
       case "step": return step(String(data.title), data.ok !== false, {
         ...(data.command !== undefined && { tool: "command", detail: String(data.command).slice(0, 4_000) }),
-        ...(Array.isArray(data.files) && { detail: data.files.join("\n").slice(0, 4_000) }),
+        ...(typeof data.tool === "string" && { tool: data.tool }),
+        ...(Array.isArray(data.files) && { tool: "edit", detail: data.files.join("\n").slice(0, 4_000) }),
       });
       case "request": {
         const parts = data.questions as QuestionPart[] | undefined;

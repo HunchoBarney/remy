@@ -11,6 +11,25 @@ import { engineEnvironment } from "../src/harness/git.ts";
 import { authFrom, isUnknownThread } from "../src/t3results.ts";
 import { bundledCodex, t3Environment, warmCodex } from "../src/t3server.ts";
 import { Turn } from "../src/turns.ts";
+import { Diagnostics } from "../src/diagnostics.ts";
+import { lacksEnd, shownOf, stepOf } from "../src/core/steps.ts";
+
+test("what a step shows has none of the secrets this computer knows, also ones that a color splits or a cut goes through", () => {
+  const diagnostics = new Diagnostics(() => {});
+  const secret = "ghp_abcdefghijklmnop";
+  diagnostics.redact(secret);
+  const hide = (text) => diagnostics.hide(text);
+  const command = { id: "c", type: "command_execution", nativeItemRef: {}, status: "completed", input: "/bin/bash -lc 'echo hi'" };
+  assert.equal(shownOf({ ...command, output: `a ${secret} b ghp_abcd\x1b[31mefghijklmnop` }, undefined, hide), "a [hidden] b [hidden]");
+  const long = `${"x".repeat(31_990)}${secret}${"y".repeat(300_000)}\n… output truncated for transport`;
+  const both = shownOf({ ...command, output: long }, { kind: "replace", text: `${"z".repeat(100)}${secret}${"z".repeat(31_990)}`, truncated: true, running: false }, hide);
+  assert.doesNotMatch(both, /ghp_|mnop/);
+  assert.equal(lacksEnd({ ...command, output: long }), true);
+  assert.equal(lacksEnd({ ...command, output: "all" }), false);
+  assert.equal(lacksEnd({ ...command, status: "running", output: "so far" }), true);
+  assert.deepEqual(stepOf({ ...command, exitCode: 2, status: "failed" }, "/w"), { id: "c", doing: "Running echo hi", done: "Ran echo hi", command: "echo hi", ended: { ok: true, code: 2 } });
+  assert.deepEqual(stepOf({ ...command, status: "interrupted" }, "/w").ended, { ok: false, cut: true });
+});
 
 test("splits lines across chunks and keeps a trailing partial line", () => {
   const splitter = new LineSplitter(64);

@@ -11,7 +11,7 @@ import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sl
 import { gitHub } from "./hub.mjs";
 import { git, gitServer, plainRepo } from "./repos.mjs";
 
-const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_steering,plan_questions";
+const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_steering,plan_questions,command_output_streaming,web_search,tool_call_restricted_granular";
 const SIMPLE = "[replay:simple] Say it.";
 const LONG = "[replay:turn_interrupt] Run sleep 30, then answer.";
 const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
@@ -263,6 +263,80 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     const answers = codexFrames(mac).filter(({ direction, frame }) => direction === "in" && frame.result?.answers).map(({ frame }) => Object.values(frame.result.answers)[0].answers);
     assert.deepEqual(answers, [[options[1]]]);
     assert.equal((await core.ended(mac.first(allowed))).state, "done");
+  });
+
+  test("what a step printed or changed is read from this Mac, while it runs and after, and the Brain never has it", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const steps = (thread) => core.log(thread).filter(({ type }) => type === "step");
+    const prints = mac.thread("[replay:command_output_streaming] [slow] Run it.");
+    const run = mac.first(prints);
+    const begun = await core.wait("the command began", () => steps(prints).find(({ tool }) => tool === "command"));
+    assert.equal(begun.state, "started");
+    assert.equal(begun.full, true);
+    assert.match(begun.detail, /^for i in 1 2 3 4; do printf/);
+    let shown;
+    for (const until = Date.now() + 10_000; Date.now() < until; await sleep(100)) {
+      shown = await core.read(run, begun.step);
+      if (shown.text) break;
+    }
+    assert.match(shown.text, /^stream line 2\n/);
+    assert.doesNotMatch(shown.text, /100%/);
+    assert.equal((await core.ended(run)).state, "done");
+    const over = steps(prints).filter(({ step }) => step === begun.step).at(-1);
+    assert.deepEqual([over.state, over.exit, over.title.startsWith("Ran for i in 1 2 3 4")], ["done", 0, true]);
+    assert.ok(over.ms >= 0);
+    const all = "stream line 2\nstream line 3\nstream line 4\nprogress 100%\n";
+    assert.equal((await core.read(run, begun.step)).text, all);
+    assert.deepEqual((await core.read(run)).text.trim().split("\n").map(JSON.parse), [{ step: begun.step, text: all }]);
+    assert.doesNotMatch(JSON.stringify([core.log(prints), core.heard.filter(({ type }) => type !== "runner.part")]), /stream line 2\\n/);
+
+    const huge = mac.thread("[replay:command_output_streaming] [huge] Run it.");
+    await core.ended(mac.first(huge));
+    const { text } = await core.read(mac.first(huge), steps(huge).find(({ tool }) => tool === "command").step);
+    assert.ok(text.startsWith("the first line\n") && text.endsWith("the last line\n") && text.includes("… the middle is left out …"));
+    assert.ok(text.length < 70_000);
+
+    const edits = mac.thread("[replay:tool_call_restricted_granular] Make it.");
+    const { id } = await mac.request();
+    core.change({ op: "request.answer", request: id, yes: true });
+    await core.ended(mac.first(edits));
+    const doing = steps(edits).find(({ tool }) => tool === "edit");
+    const done = steps(edits).filter(({ step }) => step === doing.step).at(-1);
+    assert.deepEqual([doing.title, doing.detail, doing.state, done.title, done.state], [`Editing ${PROBE}`, PROBE, "started", `Edited ${PROBE}`, "done"]);
+    assert.match((await core.read(mac.first(edits), doing.step)).text, /\+codex app-server approval fixture\./);
+
+    const looks = mac.thread("[replay:web_search] Look it up.");
+    await core.ended(mac.first(looks));
+    const search = steps(looks).find(({ tool }) => tool === "search");
+    const searched = steps(looks).filter(({ step }) => step === search.step).at(-1);
+    assert.equal(searched.title, "Searched the web: FIFA World Cup 2026 ticket prices official");
+    assert.match((await core.read(mac.first(looks), searched.step)).text, /FIFA World Cup 2026/);
+    assert.match((await core.read(mac.first(looks), "e999")).error, /didn't keep more/);
+  });
+
+  test("a step that was cut short is closed, also when the helper was killed meanwhile, and stays readable", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const steps = (thread) => core.log(thread).filter(({ type, tool }) => type === "step" && tool === "command");
+    const thread = mac.thread("[replay:command_output_streaming] [slow] Run it.");
+    await core.wait("the command began", () => steps(thread).length === 1);
+    core.change({ op: "run.stop", run: mac.first(thread) });
+    await core.ended(mac.first(thread));
+    const last = core.log(thread).filter(({ type }) => type === "step").at(-1);
+    assert.deepEqual([last.step, last.state, last.exit], [steps(thread)[0].step, "failed", undefined]);
+
+    const second = mac.thread("[replay:command_output_streaming] [slow] Run it.");
+    await core.wait("the command began", () => steps(second).length === 1);
+    await mac.kill();
+    await core.wait("the Brain knows it is gone", () => core.runs(second)[0].lost);
+    assert.match((await core.read(mac.first(second), steps(second)[0].step)).error, /is offline/);
+    await mac.start();
+    core.change({ op: "run.stop", run: mac.first(second) });
+    await core.ended(mac.first(second));
+    const states = core.log(second).filter(({ type, step }) => type === "step" && step === steps(second)[0].step).map(({ state }) => state);
+    assert.deepEqual(states, ["started", "failed"]);
+    assert.equal((await core.read(mac.first(second), steps(second)[0].step)).error, undefined);
   });
 
   test("words to a run that works reach it once, and those its turn won't take go after it", async () => {

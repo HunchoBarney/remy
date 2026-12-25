@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Command, Engine, EngineRun } from "./engine.ts";
+import { bare } from "./output.ts";
 import { endGroup, type Identity } from "./proc.ts";
 
 export interface CodexOptions {
@@ -212,7 +213,7 @@ export class Codex implements Engine {
           // Codex keeps trying for as long as the network is away. Say so once, not at every try.
           if (!talk.waiting) run.emit("step", { title: "Waiting to reach the model" });
           talk.waiting = true;
-        } else if (method === "item/started" && params.item.type === "commandExecution") talk.commands.set(params.item.id, run.began(String(params.item.command)));
+        } else if (method === "item/started" && params.item.type === "commandExecution") talk.commands.set(params.item.id, run.began(bare(String(params.item.command))));
         else if (method === "item/commandExecution/outputDelta") talk.commands.get(params.itemId)?.printed(String(params.delta));
         else if (method === "item/completed") {
           const { item } = params;
@@ -225,7 +226,7 @@ export class Codex implements Engine {
           }
           if (item.type === "agentMessage") run.emit("text", { text: String(summary = item.text).slice(0, 16_000) });
           else if (item.type === "commandExecution") {
-            (talk.commands.get(item.id) ?? run.began(String(item.command))).ended({ code: item.exitCode, ms: item.durationMs, all: item.aggregatedOutput });
+            (talk.commands.get(item.id) ?? run.began(bare(String(item.command)))).ended({ code: item.exitCode, ms: item.durationMs, all: item.aggregatedOutput });
             talk.commands.delete(item.id);
           }
           else if (item.type === "fileChange") run.emit("step", { title: "Edited files", files: item.changes.slice(0, 50).map((change: Json) => change.path) });

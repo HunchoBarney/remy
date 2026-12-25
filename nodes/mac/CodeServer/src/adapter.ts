@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadProjection,
   ProjectId,
   ThreadId,
+  TurnItemId,
   type ModelSelection,
   type OrchestrationV2RuntimeRequest,
   type RunId,
@@ -14,6 +15,7 @@ import type { Options } from "./args.ts";
 import type { Pull } from "./core/journal.ts";
 import type { Host } from "./core/host.ts";
 import { CoreRuns, taskName } from "./core/runs.ts";
+import { lacksEnd, shownOf, stepOf } from "./core/steps.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";
@@ -495,6 +497,14 @@ export class Adapter {
       },
       changes: (threadId) => harness.changes(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),
+      step: (threadId, id) =>
+        this.call(async (client) => {
+          const target = { threadId: ThreadId.make(threadId), itemId: TurnItemId.make(id) };
+          const { item } = await client.call(client.rpc["orchestration.getTurnItem"](target));
+          if (!item) return undefined;
+          return shownOf(item, lacksEnd(item) ? await client.first(client.rpc["orchestration.subscribeCommandOutput"](target)) : undefined, (text) => this.diagnostics.hide(text));
+        }, "Remy couldn't read that on this computer."),
+      hide: (text) => this.diagnostics.hide(text),
       usage: async (threadId) => (harness.state.children(threadId).length > 0 ? undefined : usedBy(await this.countedTurns(threadId))),
       propose: async (threadId, input, signal) => {
         const found = await harness.propose(threadId, input, signal);
@@ -915,6 +925,10 @@ export class Adapter {
         this.core?.heard(threadId, event, event === "turn.approval" ? { ...params, command: turn.asks(String(params.approvalId)) ?? params.command } : params);
       },
       whole: (id, text) => this.core?.spoke(threadId, id, text),
+      acted: (item) => {
+        const step = this.core?.drives(threadId) && stepOf(item, cwd);
+        if (step) this.core?.did(threadId, step);
+      },
       nextApprovalId: () => `approval-${++this.approvalCounter}`,
       readOnly: mode === "readOnly",
       harness: this.harness?.task(threadId) !== undefined,

@@ -88,6 +88,8 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
     log: (thread: string): Json[] => it.store.events(thread, { limit: 200 }).events.map((event: Json) => event.body),
     ended: (run: string): Promise<Json> => wait(`${run} ended`, () => { const now = it.store.get("run", run); return ["done", "failed", "stopped"].includes(now.state) && now; }),
     fetch: (result: string, offset = 0): Promise<Json> => it.fetch({ type: "core.fetch", id: "f", result, offset }),
+    /** What a step of a run printed or changed. Without `step`, what all of its commands printed. */
+    read: (run: string, step?: string, offset = 0): Promise<Json> => it.fetch({ type: "core.fetch", id: "f", run, ...(step && { step }), offset }),
     project: (repo: Json = {}): string => change({ op: "project.create", project: { name: "App", repos: [{ repo: "owner/app", default_branch: "main", checks: [test], ...repo }] } }).made,
     thread: (project: string, text: string, more: Json = {}): string => change({ op: "thread.create", project, runner: RUNNER, title: "Fix the sum", text, ...more }).made,
   };

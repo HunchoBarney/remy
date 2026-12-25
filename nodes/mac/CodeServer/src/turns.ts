@@ -58,7 +58,8 @@ interface Question {
   readonly freeText: boolean;
 }
 
-const step = (text: string) => {
+/** What a step says: the first line of it, and no more than fits. */
+export const firstLine = (text: string) => {
   const line = text.replaceAll("**", "").split("\n").find((part) => part.trim())?.trim() ?? "";
   return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS - 1)}…` : line;
 };
@@ -126,6 +127,7 @@ export class Turn {
 
   private readonly emit: Emit;
   private readonly whole: ((id: string, text: string) => void) | undefined;
+  private readonly acted: ((item: OrchestrationV2TurnItem) => void) | undefined;
   private readonly nextApprovalId: () => string;
   private readonly readOnly: boolean;
   private readonly decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
@@ -152,6 +154,8 @@ export class Turn {
     decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
     /** Told each message the agent has finished. */
     whole?: (id: string, text: string) => void;
+    /** Told each thing the agent does, as it begins, goes on and ends, ahead of its `turn.step`. */
+    acted?: (item: OrchestrationV2TurnItem) => void;
   }) {
     this.turnId = input.turnId;
     this.threadId = input.threadId;
@@ -163,6 +167,7 @@ export class Turn {
     this.harness = input.harness;
     this.decline = input.decline;
     this.whole = input.whole;
+    this.acted = input.acted;
     this.finished = new Promise((resolve) => (this.resolveFinished = resolve));
     this.begun = new Promise((resolve) => (this.resolveBegun = resolve));
   }
@@ -286,13 +291,14 @@ export class Turn {
   }
 
   private stepOnce(key: string, text: string) {
-    const label = step(text);
+    const label = firstLine(text);
     if (!label || this.stepped.has(key)) return;
     this.stepped.add(key);
     this.send("turn.step", { ...(this.harness ? { id: key } : {}), text: label });
   }
 
   private onTurnItem(item: OrchestrationV2TurnItem) {
+    if (this.outcome === undefined) this.acted?.(item);
     switch (item.type) {
       case "assistant_message":
         // While Codex still writes, only this has the text; the message comes once it is whole.

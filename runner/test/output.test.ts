@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { clip, KEPT, Mask, plain, Printed } from "../src/output.ts";
+import { bare, clip, KEPT, Mask, plain, Printed } from "../src/output.ts";
 import type { RunEvent } from "../src/protocol.ts";
 import type { Brain } from "./brain.ts";
 import { env, fix, git, node, setUp, spec } from "./harness.ts";
@@ -28,6 +28,14 @@ test("a known secret is taken out wherever it is split", () => {
   const letters = new Mask([SECRET]);
   assert.equal([...text].map((letter) => letters.add(letter)).join("") + letters.end(), clean);
   assert.equal(new Mask(["short"]).add("a short word"), "a short word");
+});
+
+test("a command is shown without the shell it was given to", () => {
+  assert.equal(bare("/bin/zsh -lc 'npm test'"), "npm test");
+  assert.equal(bare("bash -lc ls"), "ls");
+  assert.equal(bare(String.raw`/bin/zsh -lc "echo \"\$HOME\" "'$i; '"'x'"`), String.raw`echo "$HOME" $i; 'x'`);
+  assert.equal(bare(`/bin/bash -lc '${"x".repeat(200_000)}'`).length, 200_000);
+  for (const same of ["npm test", "bash -c 'ls' extra", "sh -c 'open", "bash run.sh"]) assert.equal(bare(same), same);
 });
 
 test("long output keeps its start and its end, and says how much is missing", () => {

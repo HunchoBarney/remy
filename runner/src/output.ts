@@ -65,6 +65,21 @@ function join(first: string, last: string, length: number): string {
   return out > 0 ? `${first}\n… ${out.toLocaleString("en-US")} characters left out …\n${last}` : first + last;
 }
 
+/** The command itself, when an engine says which shell it gave it to: `/bin/zsh -lc 'npm test'`. */
+export function bare(command: string): string {
+  const quoted = /^(?:\/\S*\/)?(?:ba|z|da)?sh -l?c (.+)$/s.exec(command)?.[1];
+  if (quoted === undefined) return command;
+  const part = /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|([^\s'"\\]+)/sy;
+  let word = "";
+  while (part.lastIndex < quoted.length) {
+    const found = part.exec(quoted);
+    // More than one word: the rest are arguments, so what it is given isn't all of it.
+    if (!found) return command;
+    word += found[1] ?? found[2]?.replace(/\\([$`"\\\n])/g, (_, one: string) => (one === "\n" ? "" : one)) ?? found[3] ?? found[4];
+  }
+  return word;
+}
+
 // Colors, cursor moves, window titles, and every control character but the tab, the line end and the return.
 const CODES = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[P_^X][^\x1b]*\x1b\\|[\x1b\x9b][[()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
 const CONTROLS = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
