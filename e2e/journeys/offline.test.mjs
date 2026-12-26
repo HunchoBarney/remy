@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -32,6 +33,7 @@ const openIssue = async () => {
 }
 
 before(async () => {
+  setClock()
   rig = await startRig({ next: true, connected: ["gmail", "googlecalendar"] })
   me = await person(rig)
   page = me.page

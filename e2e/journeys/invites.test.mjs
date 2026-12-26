@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, before, beforeEach, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -8,6 +9,7 @@ const DAY = 86_400_000
 const DANA = "dana@acme.co"
 let rig, me, other
 before(async () => {
+  setClock()
   rig = await startRig({ connected: ["gmail", "googlecalendar"], next: true })
   const { world, calendars } = rig.services
   const noon = new Date(new Date().toLocaleDateString("en-US", { timeZone: "America/Los_Angeles" }) + " 11:00:00 GMT-0800").getTime()
