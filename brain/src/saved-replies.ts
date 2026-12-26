@@ -108,13 +108,13 @@ export class SavedReplies {
     return row && String(row.message);
   }
 
-  /** The drafts in a conversation that he began himself: none of Remy's or an agent's that he hasn't changed, none that is over, and not the reply kept here if he `picked` that one. */
+  /** The drafts in a conversation that he began himself: none of Remy's or an agent's that he hasn't changed, none that is over, and not the reply kept here if he `picked` that one. One Gmail gave no words for can't be told from another by them. */
   his(mailbox: string | undefined, thread: string, drafts: UnsentDraft[], picked = false): UnsentDraft[] {
     const row = mailbox === undefined ? undefined : this.find(mailbox, thread), over = mailbox === undefined ? [] : this.over(mailbox, thread);
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const message = this.messageIn(known?.draft);
     return drafts.filter(({ id, text }) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys > 0", id).toArray().length
-      && !(known && (id === message || known.copies.some((copy) => unchanged(text, copy)))) && !over.some((one) => isOver(one, undefined, text)));
+      && !(known && id === message) && !(text.trim() && (known?.copies.some((copy) => unchanged(text, copy)) || over.some((one) => isOver(one, undefined, text)))));
   }
 
   any(mailbox: string): boolean {

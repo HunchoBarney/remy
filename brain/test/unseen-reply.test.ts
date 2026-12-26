@@ -422,6 +422,20 @@ test("Home: a draft whose words Gmail gives only among its parts holds his reply
   assert.deepEqual(it.replies(), []);
 });
 
+test("Home: a draft Gmail gives no words for still holds his reply after he changed it there and picked Remy's", async (t) => {
+  const it = await kay(t);
+  const draft = (id: string, words: string) => answering(t, { messages: [{ messageId: "a1", threadId: "a", sender: DANA, labelIds: ["INBOX"], messageText: "Can you confirm?", messageTimestamp: new Date(Date.now() - HOUR).toISOString() },
+    { messageId: id, threadId: "a", sender: "kay@work.example", labelIds: ["DRAFT"], messageText: "", preview: { body: "" }, messageTimestamp: new Date().toISOString(),
+      payload: { mimeType: "multipart/alternative", parts: [{ mimeType: "text/plain", body: { data: Buffer.from(words).toString("base64url") } }] } }] });
+  draft("d1", "Not finished");
+  await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"] }] });
+  const [{ saved_reply: { version } }] = await it.rows();
+  draft("d2", "No, please wait");
+  const { failed } = await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], over: version }] });
+  assert.equal(failed[0].error, HIS);
+  assert.deepEqual(it.replies(), []);
+});
+
 test("Home: an agent's draft he never touched doesn't hold his reply five weeks later", async (t) => {
   const it = await kay(t);
   const desk = await it.inside.homeMailDesk();
