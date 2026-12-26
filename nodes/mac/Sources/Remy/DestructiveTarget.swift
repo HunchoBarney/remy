@@ -114,7 +114,8 @@ enum DestructiveTarget {
         let host = url.host()?.lowercased() ?? "", path = url.path()
         if host == "mail.google.com" {
             let parts = (url.fragment() ?? "").split(separator: "/")
-            return parts.count >= 2 && (parts.last?.count ?? 0) >= 16 && parts.last!.allSatisfy { $0.isLetter || $0.isNumber }
+            guard parts.count >= 2, let id = parts.last, id.count >= 16 else { return false }
+            return id.allSatisfy { $0.isLetter || $0.isNumber }
         }
         if host.hasPrefix("outlook.") { return path.range(of: #"/id/[^/]{16,}"#, options: .regularExpression) != nil }
         if host == "docs.google.com" { return path.range(of: #"^/(document|spreadsheets|presentation)/d/[^/]{16,}"#, options: .regularExpression) != nil }

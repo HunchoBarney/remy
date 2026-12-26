@@ -71,7 +71,10 @@ enum GazeHarness {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let check = GazeCheck(dir: dir, distanceCm: distance)
+        guard let check = GazeCheck(dir: dir, distanceCm: distance) else {
+            print("Couldn't open the gaze check's settings.")
+            exit(2)
+        }
         Task { await check.run() }
         app.run()
         exit(0)
@@ -199,7 +202,7 @@ final class GazeCheckWindow: NSWindow {
 final class GazeCheck {
     private let dir: URL
     private let distanceCm: Double
-    private let defaults = UserDefaults(suiteName: "com.karanvirkang.remy.gazecheck")!
+    private let defaults: UserDefaults
     private lazy var eyes = Eyes(defaults: defaults, file: dir.appending(path: "calibration.json"))
     private let model = GazeCheckModel()
     private var window: GazeCheckWindow?
@@ -208,7 +211,9 @@ final class GazeCheck {
     private var trials: [[String: Any]] = []
     private var key: CheckedContinuation<UInt16, Never>?
 
-    init(dir: URL, distanceCm: Double) {
+    init?(dir: URL, distanceCm: Double) {
+        guard let defaults = UserDefaults(suiteName: "com.karanvirkang.remy.gazecheck") else { return nil }
+        self.defaults = defaults
         self.dir = dir
         self.distanceCm = distanceCm
     }

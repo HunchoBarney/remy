@@ -30,7 +30,8 @@ enum ReleaseCheck {
 
     private static func report(_ name: String, _ ok: Bool?, _ detail: String) {
         if ok == false { failed = true }
-        print("\(ok == nil ? "skip" : ok! ? "ok  " : "FAIL") \(name): \(detail)")
+        let status = ok.map { $0 ? "ok  " : "FAIL" } ?? "skip"
+        print("\(status) \(name): \(detail)")
         fflush(stdout)
     }
 

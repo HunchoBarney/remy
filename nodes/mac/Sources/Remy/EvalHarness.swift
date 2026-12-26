@@ -48,7 +48,10 @@ enum EvalHarness {
         if !FileManager.default.fileExists(atPath: commandsURL.path) {
             FileManager.default.createFile(atPath: commandsURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
-        let events = FileHandle(forWritingAtPath: eventsURL.path)!
+        guard let events = FileHandle(forWritingAtPath: eventsURL.path) else {
+            print("Can't write \(eventsURL.path).")
+            exit(2)
+        }
         func emit(_ fields: [String: Any]) {
             var line = fields
             line["at"] = Int(Date().timeIntervalSince1970 * 1000)

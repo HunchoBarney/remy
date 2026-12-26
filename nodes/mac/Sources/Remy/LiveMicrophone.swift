@@ -1,4 +1,5 @@
 #if canImport(LiveKitWebRTC)
+import AudioToolbox
 import AVFoundation
 import Foundation
 import LiveKitWebRTC
@@ -11,12 +12,13 @@ import os
 /// `relay`, which holds the request said in the same breath as the wake word.
 final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked Sendable {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "live")
-    static let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+    private static let sampleRate = 48_000.0
+    static let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)
 
     /// 10 s of backlog: wake (about 1.4 s), a pause, up to about 5 s of
     /// request and the settle still end before the relay's limit, so a long
     /// request is heard on the Mac rather than handed to Live unfinished.
-    let relay = LiveInputRelay(sampleRate: LiveMicrophone.format.sampleRate, maxBehind: 10)
+    let relay = LiveInputRelay(sampleRate: LiveMicrophone.sampleRate, maxBehind: 10)
     /// Every input buffer, on the audio thread, for the wake word.
     var onInput: (@Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void)?
     /// L7's copy of what the session heard, as 24 kHz PCM16.
@@ -70,18 +72,19 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
     /// doesn't convert, so a mic that isn't 48 kHz (AirPods, many USB mics)
     /// is resampled for the relay; the wake word converts on its own.
     private lazy var tap = AVAudioSinkNode { [weak self] timestamp, frames, list in
-        guard let self, frames > 0 else { return noErr }
+        guard let self, frames > 0, let heardFormat = self.heardFormat else { return noErr }
         let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
         guard let data = buffers.first?.mData else { return noErr }
         var mono = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1,
                                    mDataByteSize: frames * UInt32(MemoryLayout<Float>.size), mData: data))
-        guard let heard = AVAudioPCMBuffer(pcmFormat: self.heardFormat, bufferListNoCopy: &mono, deallocator: nil)
+        guard let heard = AVAudioPCMBuffer(pcmFormat: heardFormat, bufferListNoCopy: &mono, deallocator: nil)
         else { return noErr }
         let host = timestamp.pointee.mHostTime
         let end = AVAudioTime.seconds(forHostTime: host) + Double(frames) / heard.format.sampleRate
         self.channelMeter.withLock { $0.add(buffers, frames: Int(frames)) }
         let relayed = self.resampler.map { Self.resample(heard, with: $0.converter, into: $0.out) } ?? heard
-        if self.relay.write(UnsafeBufferPointer(start: relayed.floatChannelData![0], count: Int(relayed.frameLength)), endingAt: end) {
+        guard let channel = relayed.floatChannelData?[0] else { return noErr }
+        if self.relay.write(UnsafeBufferPointer(start: channel, count: Int(relayed.frameLength)), endingAt: end) {
             self.onInput?(heard, AVAudioTime(hostTime: host))
         }
         return noErr
@@ -100,17 +103,20 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
         }
         return out
     }
-    private lazy var feed = AVAudioSourceNode(format: Self.format) { [weak self] _, _, frames, list in
-        let buffers = UnsafeMutableAudioBufferListPointer(list)
-        for buffer in buffers {
-            guard let data = buffer.mData else { continue }
-            let out = UnsafeMutableBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(frames))
-            guard let self else { out.update(repeating: 0); continue }
-            if self.relay.read(into: out), let recentSpeech = self.recentSpeech {
-                recentSpeech.append(Self.pcm16At24k(out))
+
+    private lazy var feed = Self.format.map { format in
+        AVAudioSourceNode(format: format) { [weak self] _, _, frames, list in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            for buffer in buffers {
+                guard let data = buffer.mData else { continue }
+                let out = UnsafeMutableBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: Int(frames))
+                guard let self else { out.update(repeating: 0); continue }
+                if self.relay.read(into: out), let recentSpeech = self.recentSpeech {
+                    recentSpeech.append(Self.pcm16At24k(out))
+                }
             }
+            return noErr
         }
-        return noErr
     }
 
     /// The session's input. WebRTC pulls its destination only through the
@@ -200,6 +206,7 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
         guard !MicrophoneTestGuard.blocksRealMicrophone else {
             throw VoiceError("Unit tests don't open the microphone. Set JARVIS_LIVE_MIC=1 for a live test.")
         }
+        guard Self.format != nil else { throw VoiceError("Couldn't create the microphone audio format.") }
         module.observer = self
         module.duckingLevel = .min
         applyInput()
@@ -231,6 +238,7 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
                            isPlayoutEnabled: Bool, isRecordingEnabled: Bool) -> Int { 0 }
 
     func audioDeviceModule(_ module: LKRTCAudioDeviceModule, willReleaseEngine engine: AVAudioEngine) -> Int {
+        guard let feed else { return 0 }
         for node in [tap, feed, sendMix] as [AVAudioNode] where node.engine === engine { engine.detach(node) }
         return 0
     }
@@ -238,14 +246,17 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
     func audioDeviceModule(_ module: LKRTCAudioDeviceModule, engine: AVAudioEngine,
                            configureInputFromSource source: AVAudioNode?, toDestination destination: AVAudioNode,
                            format: AVAudioFormat, context: [AnyHashable: Any]) -> Int {
-        for node in [tap, feed, sendMix] as [AVAudioNode] where node.engine == nil { engine.attach(node) }
         let input = source?.outputFormat(forBus: 0)
-        let rate = input?.sampleRate ?? Self.format.sampleRate
-        heardFormat = AVAudioFormat(standardFormatWithSampleRate: rate > 0 ? rate : Self.format.sampleRate, channels: 1)!
+        let rate = input?.sampleRate ?? Self.sampleRate
+        guard let relayFormat = Self.format, let feed,
+              let heardFormat = AVAudioFormat(standardFormatWithSampleRate: rate > 0 ? rate : Self.sampleRate, channels: 1)
+        else { return Int(kAudioUnitErr_FormatNotSupported) }
+        for node in [tap, feed, sendMix] as [AVAudioNode] where node.engine == nil { engine.attach(node) }
+        self.heardFormat = heardFormat
         resampler = nil
-        if heardFormat.sampleRate != Self.format.sampleRate,
-           let converter = AVAudioConverter(from: heardFormat, to: Self.format),
-           let out = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: 16_384) {
+        if heardFormat.sampleRate != relayFormat.sampleRate,
+           let converter = AVAudioConverter(from: heardFormat, to: relayFormat),
+           let out = AVAudioPCMBuffer(pcmFormat: relayFormat, frameCapacity: 16_384) {
             resampler = (converter, out)
         }
         if let source {
@@ -253,7 +264,7 @@ final class LiveMicrophone: NSObject, LKRTCAudioDeviceModuleDelegate, @unchecked
                            fromBus: 0, format: input)
             (source as? AVAudioMixing)?.destination(forMixer: sendMix, bus: 0)?.volume = 0
         }
-        engine.connect(feed, to: sendMix, fromBus: 0, toBus: 1, format: Self.format)
+        engine.connect(feed, to: sendMix, fromBus: 0, toBus: 1, format: relayFormat)
         engine.connect(sendMix, to: destination, format: format)
         Self.log.notice("live_microphone_configured input=\(source != nil, privacy: .public) rate=\(format.sampleRate, privacy: .public) inputRate=\(input?.sampleRate ?? 0, privacy: .public) channels=\(input?.channelCount ?? 0, privacy: .public)")
         return 0

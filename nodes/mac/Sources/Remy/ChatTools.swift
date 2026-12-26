@@ -60,8 +60,9 @@ final class ChatTools {
         let approval = args.removeValue(forKey: "approval")?.string
         for key in ["agent", "private", "approved"] { args[key] = nil }
         let until = ContinuousClock.now + budget
-        let ask = { [unowned self] (question: String, step: Any) in
-            self.confirm(question, step: "\(tool)|\(NodeTools.digest(step))", approval: approval, run: run)
+        let ask = { [weak self] (question: String, step: Any) -> NodeResult? in
+            guard let self else { return .failed(Self.stopped) }
+            return self.confirm(question, step: "\(tool)|\(NodeTools.digest(step))", approval: approval, run: run)
         }
         if MailTool.names.contains(tool) { return await mail(tool, args, until: until, ask: ask) }
         if tool == "messages_read" { return await messages(args) }

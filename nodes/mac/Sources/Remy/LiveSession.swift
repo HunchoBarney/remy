@@ -83,8 +83,11 @@ final class LiveSession: LiveSessionSending {
     /// later `start` only creates the session, which is what bills.
     func prepare() {
         guard phase == .idle, offering == nil else { return }
-        let transport = transport
-        offering = Task { try await transport.offer() }
+        offering = makeOffer()
+    }
+
+    private func makeOffer() -> Task<String, Error> {
+        return Task { [transport] in try await transport.offer() }
     }
 
     /// Connects and returns once session.started arrives.
@@ -102,8 +105,7 @@ final class LiveSession: LiveSessionSending {
             startSteps.append((name, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18))
         }
         do {
-            let transport = transport
-            let offer = try await (offering ?? Task { try await transport.offer() }).value
+            let offer = try await (offering ?? makeOffer()).value
             offering = nil
             try stillConnecting()
             step("offer")

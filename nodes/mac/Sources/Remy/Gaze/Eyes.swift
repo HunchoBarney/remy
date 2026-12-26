@@ -51,6 +51,13 @@ final class Eyes {
     private var choice: (targets: [GazeTarget], current: Int?, json: [String: Any], at: TimeInterval)?
     /// Answers already given, by request id, since a request can arrive twice.
     private var answered: [String: GazeReply] = [:]
+    #if DEBUG
+    private var cameraObservers: [NSObjectProtocol] = []
+
+    isolated deinit {
+        for observer in cameraObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+    #endif
 
     init(defaults: UserDefaults = .standard,
          file: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Remy/gaze-calibration.json")) {
@@ -58,9 +65,10 @@ final class Eyes {
         self.file = file
         #if DEBUG
         for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            let observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.cameraChanged() }
             }
+            cameraObservers.append(observer)
         }
         #endif
         if let data = try? Data(contentsOf: file) {
@@ -277,7 +285,7 @@ final class Eyes {
     func reply(id: String, text: String) -> GazeReply? {
         if let done = answered[id] { return done }
         guard var choice else { return nil }
-        let answer = GazeSnapper.answer(text) ?? (choice.current != nil && GazeSnapper.pointsAlone(text) ? .number(choice.current! + 1) : nil)
+        let answer = GazeSnapper.answer(text) ?? choice.current.flatMap { GazeSnapper.pointsAlone(text) ? .number($0 + 1) : nil }
         if answered.count > 20 { answered.removeAll() }
         switch answer {
         case .next?:

@@ -234,14 +234,14 @@ final class TVPairing {
                 case nil: break
                 case .refused?:
                     guard ContinuousClock.now < giveUp else {
-                        if !Task.isCancelled { self?.state = .failed(tv, TVError.adbOff(tv.host).errorDescription!) }
+                        if !Task.isCancelled { self?.state = .failed(tv, TVError.adbOff(tv.host).localizedDescription) }
                         return
                     }
                     if !Task.isCancelled { self?.state = .needsDebugging(tv) }
                     try? await Task.sleep(for: every)
                     continue
                 case let error?:
-                    if !Task.isCancelled { self?.state = .failed(tv, TVError(error, host: tv.host).errorDescription!) }
+                    if !Task.isCancelled { self?.state = .failed(tv, TVError(error, host: tv.host).localizedDescription) }
                     return
                 }
                 do {
@@ -260,9 +260,9 @@ final class TVPairing {
                     try? await Task.sleep(for: every)
                     continue
                 } catch let error as TVError {
-                    if !Task.isCancelled { self?.state = .failed(tv, error.errorDescription!) }
+                    if !Task.isCancelled { self?.state = .failed(tv, error.localizedDescription) }
                 } catch {
-                    if !Task.isCancelled { self?.state = .failed(tv, TVError.lost.errorDescription!) }
+                    if !Task.isCancelled { self?.state = .failed(tv, TVError.lost.localizedDescription) }
                 }
                 return
             }
@@ -282,9 +282,9 @@ final class TVPairing {
                     try? await Task.sleep(for: every)
                     continue
                 } catch let error as TVError {
-                    if !Task.isCancelled { self?.state = .failed(tv, error.errorDescription!) }
+                    if !Task.isCancelled { self?.state = .failed(tv, error.localizedDescription) }
                 } catch {
-                    if !Task.isCancelled { self?.state = .failed(tv, TVError.lost.errorDescription!) }
+                    if !Task.isCancelled { self?.state = .failed(tv, TVError.lost.localizedDescription) }
                 }
                 return
             }

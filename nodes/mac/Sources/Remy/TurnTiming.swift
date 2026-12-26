@@ -311,7 +311,12 @@ struct TurnLog {
     var acknowledged: Bool { turn.acked != nil }
 
     private mutating func update(_ id: String, _ change: (inout TurnTiming) -> Void) {
-        if turn.delegation?.id == id { change(&turn) } else if pending[id] != nil { change(&pending[id]!) }
+        if turn.delegation?.id == id {
+            change(&turn)
+        } else if var timing = pending[id] {
+            change(&timing)
+            pending[id] = timing
+        }
     }
 
     mutating func decidedOnMac(at now: TimeInterval) {
