@@ -120,10 +120,13 @@ export class SavedReplies {
     return row && String(row.message);
   }
 
-  tracked(row: SavedReply | OverReply, draft: UnsentDraft): boolean {
+  private sameRevision(row: SavedReply | OverReply, draft: UnsentDraft): boolean {
     const message = "state" in row ? row.revisions?.[0]?.id : row.message;
-    return !!message && message === draft.id && message === this.messageIn(row.draft) && (!draft.draft || draft.draft === row.draft)
-      && row.copies.some((copy) => unchanged(draft.text, copy));
+    return !!message && message === draft.id && message === this.messageIn(row.draft) && (!draft.draft || draft.draft === row.draft);
+  }
+
+  tracked(row: SavedReply | OverReply, draft: UnsentDraft): boolean {
+    return this.sameRevision(row, draft) && row.copies.some((copy) => unchanged(draft.text, copy));
   }
 
   active(mailbox: string | undefined, thread: string, drafts: UnsentDraft[]): UnsentDraft[] {
@@ -139,7 +142,8 @@ export class SavedReplies {
     const beside = picked && known?.revisions?.[0]?.beside;
     return his.filter((draft) => {
       if (beside && draft.id === beside.id && draft.text === beside.text && (!draft.draft || draft.draft === beside.draft)) return false;
-      return !known || !this.tracked(known, draft);
+      if (!known || !this.sameRevision(known, draft)) return true;
+      return !known.copies.some((copy) => unchanged(draft.text, copy) || (draft.signature && draft.text.slice(0, -draft.signature.length) === copy));
     });
   }
 
@@ -197,7 +201,7 @@ export class SavedReplies {
     const drafts = all.filter((draft) => !over.some((one) => isOver(one, draft)));
     for (const one of over) if (one.at < since - LISTED_MS && !all.some((draft) => isOver(one, draft))) this.settled(one.id);
     const saved = row?.revisions?.[0]?.id;
-    const changed = (row?.state === "saved" || row?.state === "failed") && (saved || row.draft) && drafts.length && drafts.every((draft) => draft.id && !this.tracked(row, draft));
+    const changed = (row?.state === "saved" || row?.state === "failed") && (saved || row.draft) && drafts.length && drafts.every((draft) => draft.id && !this.sameRevision(row, draft));
     if (row && (row.state === "saving" || (!changed && (row.state !== "native" || !drafts.length) && row.version > since - LISTED_MS))) return;
     if (!drafts.length) return row?.state === "failed" && row.version > since - LOST_MS ? undefined : this.gone(mailbox, thread);
     if (row && (row.state === "native" ? sameNative(row, drafts) : !changed && (!row.copies.length || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy)))))) return;

@@ -498,6 +498,16 @@ async function savedYes(t: TestContext) {
   return { ...it, compose, draft, original, version, send };
 }
 
+for (const kind of ["same", "replaced", "other words"]) test(`Home: a name after a signature separator cannot authorize cleanup or a new revision (${kind})`, async (t) => {
+  const it = await savedYes(t);
+  const body = `${YES}\n--\n${kind === "other words" ? "Wait a moment" : it.mine.name}`;
+  if (kind === "replaced") it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: it.draft, body });
+  else it.mine.get(it.original)!.text = body;
+  const revision = it.mine.drafts.get(it.draft);
+  await it.send();
+  assert.deepEqual([it.replies(), it.mine.drafts.get(it.draft), it.composio.of("GMAIL_DELETE_DRAFT").length], [kind === "same" ? [YES] : [], revision, 0]);
+});
+
 for (const [below, holds] of [["", false], ["\n\nAnd one more thing.", true]] as const) test(`Home: his reply with the email it answers quoted under it is still his reply${holds ? ", but not with words below that" : ""}`, async (t) => {
   const it = await savedYes(t);
   if (holds) it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: it.draft, body: quoted + below });

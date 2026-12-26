@@ -461,12 +461,13 @@ export interface HisReply {
   asked?: number;
 }
 /** An unsent draft in a conversation. Gmail gives it a new `id` whenever its words change. */
-export interface UnsentDraft { id: string; text: string; draft?: string; plainTo?: string }
+export interface UnsentDraft { id: string; text: string; draft?: string; plainTo?: string; signature?: string }
 export function unsentDraft(raw: Raw): UnsentDraft {
   const id = messageId(raw) ?? "", copy = text(raw.messageText ?? raw.preview?.body);
   const body = message(raw, false), to = body?.to[0]?.email.toLowerCase();
   const plain = to && body?.text === copy && !body.html && !body.clipped && onlyTo(raw, to);
-  return { id, text: copy, ...(plain ? { plainTo: to } : {}) };
+  const signature = plain && /\r?\n-- ?\r?\n([^\r\n]+)$/.exec(copy);
+  return { id, text: copy, ...(plain ? { plainTo: to } : {}), ...(signature && signature[1] === body?.from.name ? { signature: signature[0] } : {}) };
 }
 /** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
