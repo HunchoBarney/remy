@@ -32,6 +32,7 @@ const boxes = (selector: string) => [...document.querySelectorAll(selector)].fil
 /**
  * Keeps notices off everything marked `data-clear`, which is what he is asked, a card or dialog he opened, and his day, and then off the boxes he types in too.
  * They always keep off `data-box`, a message box with its buttons and what waits above it.
+ * A list marked `data-above-notices` ends above them while they are up.
  * They move beside it, or right above a message box. With no room there they fold into one pile, and the page ends above it until they go or its width changes. True while folded.
  */
 export function useNoticePlace(notices: RefObject<HTMLElement | null>) {
@@ -53,6 +54,7 @@ export function useNoticePlace(notices: RefObject<HTMLElement | null>) {
         setFolded(false)
         set("--notice-middle")
         set("--notice-edge")
+        set("--notice-under")
         return set("--notice-room")
       }
       // What he scrolls or opens under them moves without a word, so they look again while they are up.
@@ -70,6 +72,7 @@ export function useNoticePlace(notices: RefObject<HTMLElement | null>) {
         setFolded(clear === undefined)
         set("--notice-middle", clear && clear.left + width / 2)
         set("--notice-edge", clear && clear.edge > EDGE ? clear.edge : undefined)
+        set("--notice-under", clear && page ? clear.edge + height + GAP : undefined)
         if (clear !== undefined) return set("--notice-room")
       }
       room = Math.max(room, EDGE + Math.max(...heights) + 2 * BEHIND + GAP)

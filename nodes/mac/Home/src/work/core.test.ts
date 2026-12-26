@@ -1596,6 +1596,44 @@ it("starts his last edit once it is saved, and once however often he presses", a
   await vi.waitFor(() => expect(h.shown(id).state).toBe("started"))
 })
 
+it("says nothing stopped when he changes a plan while Remy writes its last line, and says so when he stops that", async () => {
+  const h = await planned()
+  const wrote = async (goal: string) => {
+    const { id } = (await h.store.run({ ...h.make, goal, key: goal }))!, thread = h.saved(id!).thread!, run = h.runOf(thread)
+    h.source.open(thread)
+    h.core.change((work) => { work.moveRun(run.id, "running"); work.plans.drafted(id!, h.pieces) })
+    h.core.change(() => h.core.store.append(thread, { type: "step", step: "draft", title: "Wrote the plan", tool: "draft_plan", state: "done" }, run.id))
+    await vi.waitFor(() => expect(h.shown(id!).pieces).toHaveLength(3))
+    await new Promise((next) => setTimeout(next, 5))
+    return { id: id!, thread, run: run.id }
+  }
+  const ends = (run: string, thread: string) => h.core.change((work) => { work.say(thread, "Here is the", "agent", h.core.store.need("run", run)); work.moveRun(run, "stopped") })
+  const shows = (thread: string) => h.source.entries(thread)!.flatMap((e) => (e.kind === "notice" || (e.kind === "say" && e.text) ? [e.text] : []))
+
+  const changed = await wrote("Launch it")
+  await h.store.run({ type: "plan.update", plan: changed.id, pieces: h.pieces.slice(0, 1), was: h.pieces })
+  expect(h.core.store.need("run", changed.run).stopping).toBe(true)
+  ends(changed.run, changed.thread)
+  await vi.waitFor(() => expect(shows(changed.thread)).toEqual(["Here is the"]))
+  await settle()
+  expect(shows(changed.thread)).toEqual(["Here is the"])
+
+  const stopped = await wrote("Launch it again")
+  ends(stopped.run, stopped.thread)
+  await vi.waitFor(() => expect(shows(stopped.thread)).toEqual(["Here is the", "Stopped"]))
+
+  const pressed = await wrote("Launch it at last")
+  const press = h.store.run({ type: "stop", thread: pressed.thread })
+  await vi.waitFor(() => expect(h.core.store.need("run", pressed.run).stopping).toBe(true))
+  await settle()
+  ends(pressed.run, pressed.thread)
+  await press
+  await new Promise((next) => setTimeout(next, 5))
+  await h.store.run({ type: "plan.rename", plan: pressed.id, title: "Launch day", was: "Launch it at last" })
+  await settle()
+  expect(shows(pressed.thread)).toEqual(["Here is the", "Stopped"])
+})
+
 it("asks a new connection for nothing until that connection says it has the core", async () => {
   const h = await open()
   await h.connect()

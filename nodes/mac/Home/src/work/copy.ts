@@ -3,6 +3,8 @@ import type { CoreChange, CoreEvent, CoreKind, CoreObjects, CoreQuery } from "..
 type Held = { revision: number; object?: CoreObjects[CoreKind] }
 /** One conversation's or issue's events, without gaps from the first one held. */
 export interface Log { events: CoreEvent[]; more: boolean }
+export interface CopySnapshotEntry { kind: CoreKind; id: string; revision: number; object?: CoreObjects[CoreKind] }
+export interface CopySnapshot { entries: CopySnapshotEntry[]; logs: Record<string, Log> }
 
 /** This window's copy of the shared record. The newer revision of anything wins, whatever order the answers land in. */
 export class Copy {
@@ -76,5 +78,41 @@ export class Copy {
     const log = this.logs.get(id)
     const first = log?.events[0]?.seq ?? Infinity
     this.logs.set(id, { events: [...events.filter((e) => e.seq < first), ...(log?.events ?? [])], more })
+  }
+
+  /** Serializes all held objects (with tombstones and revisions) and logs, optionally bounded. */
+  exportSnapshot(options?: { logIds?: Iterable<string>; maxEvents?: number }): CopySnapshot {
+    const entries: CopySnapshotEntry[] = []
+    for (const [kind, map] of this.held) {
+      for (const [id, { revision, object }] of map) {
+        entries.push(object ? { kind, id, revision, object } : { kind, id, revision })
+      }
+    }
+    const logs: Record<string, Log> = {}
+    const ids = options?.logIds ? [...options.logIds] : [...this.logs.keys()]
+    const max = options?.maxEvents
+    for (const id of ids) {
+      const log = this.logs.get(id)
+      if (!log) continue
+      const clipped = max !== undefined && log.events.length > max
+      logs[id] = clipped ? { events: log.events.slice(-max), more: true } : { events: [...log.events], more: log.more }
+    }
+    return { entries, logs }
+  }
+
+  /** Hydrates from a local snapshot without overwriting newer revisions or already-loaded logs. */
+  hydrate(snapshot: CopySnapshot) {
+    for (const { kind, id, revision, object } of snapshot.entries) {
+      let map = this.held.get(kind)
+      if (!map) this.held.set(kind, map = new Map())
+      const now = map.get(id)
+      if (!now || revision > now.revision) map.set(id, { revision, object })
+    }
+    for (const [id, log] of Object.entries(snapshot.logs)) {
+      if (this.logs.has(id)) continue
+      const copy: Log = { events: [...log.events], more: log.more }
+      if (this.early.has(id)) this.begin(id, copy)
+      else this.logs.set(id, copy)
+    }
   }
 }

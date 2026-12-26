@@ -1,6 +1,5 @@
 import { toast } from "sonner"
-import { calendarEventKey, eventDeletion } from "@/lib/calendar-adapt"
-import { SAVE_WAIT_MS } from "@/lib/event-edit"
+import { calendarEventKey, eventDeletion, SAVE_WAIT_MS } from "@/lib/calendar-adapt"
 import type { RemyClient, RemyState } from "./client"
 import type { CalEvent } from "./types"
 

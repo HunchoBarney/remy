@@ -1,0 +1,231 @@
+import type { ActivityItem } from "../apps.ts";
+import { type Ask, type Calendar, type GoogleCalendarRoute, madeEvent, Refusal, REMY_DELETE_EVENT, type Undos } from "../calendar.ts";
+import { deletePressed, type PressedDelete } from "../calendar-delete.ts";
+import { readYear } from "../calendar-year.ts";
+import { type Errand, errand, taskNote, taskRequest } from "../errand.ts";
+import type { EventAsk } from "../event-contract.ts";
+import type { Execute, Related } from "../feed.ts";
+import { type Budget, keysClient } from "../keys.ts";
+import { RANK, type Rank } from "../line.ts";
+import { requestLocation } from "../location.ts";
+import { madeTask, REMY_DELETE_TASK, type Tasks } from "../tasks.ts";
+import type { Place } from "../weather.ts";
+import { ERRAND_KEEP_MS } from "./constants.ts";
+import { attached, windowTask } from "./helpers.ts";
+import type { Env } from "./env.ts";
+import type { PendingConfirm, Rsvp, SavedCleanup } from "./types.ts";
+import type { WindowContext, WindowInputMessage } from "./window-shared.ts";
+
+type CalendarWindowMessage = Extract<
+  WindowInputMessage,
+  { type: "calendar.get" | "calendar.find" | "calendar.create" | "calendar.update" | "calendar.delete" | "event.rsvp" | "event.open" | "event.save" | "event.delete" | "calendar.show" | "tasks.get" | "tasks.create" | "tasks.update" | "tasks.complete" | "task.errand" | "task.help" }
+>;
+
+interface WindowCalendarHost {
+  readonly homeCtx: DurableObjectState;
+  readonly homeEnv: Env;
+  readonly calendar: Calendar;
+  readonly tasks: Tasks;
+  readonly undos: Undos;
+  readonly eventSearches: WeakMap<WebSocket, AbortController>;
+  errandsLooking: Map<string, Promise<Errand>>;
+  readonly coreOn: boolean;
+  wiped: boolean;
+  cloud(home: string | undefined, canDispatch?: () => boolean, signal?: AbortSignal): Promise<{ apps: string[]; run?: Execute }>;
+  cloudReads(home: string | undefined, checkCalendar?: boolean, canDispatch?: () => boolean, signal?: AbortSignal): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute; calendarUnavailable?: boolean }>;
+  pushToSocket(ws: WebSocket, frame: string): boolean;
+  findEvents(home: string | undefined, query: string, timeZone: string, superseded: AbortSignal): Promise<{ events: unknown[]; failed: boolean }>;
+  calendarNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>>;
+  didWrite(message: { type: string; id: string }, item: ActivityItem): void;
+  ask(ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: PendingConfirm, run?: SavedCleanup["run"]): void;
+  answerShown(ws: WebSocket, home: string | undefined, message: Rsvp, timeZone: string, live?: () => boolean): Promise<void>;
+  inviteRoute(home: string | undefined, id: string, timeZone: string): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute }>;
+  inviteAnswered(home: string | undefined, answered: string | string[], hideMs?: number): Promise<void>;
+  eventEdited(ws: WebSocket, home: string | undefined, message: EventAsk, timeZone: string, live?: () => boolean): Promise<void>;
+  tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>>;
+  errandFor(key: string): Promise<Errand | undefined>;
+  budget(home: string | undefined): Budget | undefined;
+  inLine(install: string | undefined, rank: Rank | (() => Rank)): Parameters<typeof keysClient>[6];
+  answer(ws: WebSocket, id: string, text: string, apps: string[], via?: "voice" | "typed", lookingAt?: unknown, aside?: string, speechTrusted?: boolean, devicePlace?: { place: unknown; timeZone: unknown }, confirmId?: string, work?: undefined, speechFinal?: boolean, task?: string): Promise<unknown>;
+}
+
+async function handleCalendarWrite(
+  host: WindowCalendarHost,
+  ctx: WindowContext,
+  message: Extract<CalendarWindowMessage, { type: "calendar.create" | "calendar.update" | "calendar.delete" }>,
+): Promise<void> {
+  const { send, home, timeZone } = ctx;
+  const card = message.type === "calendar.create" && message.dedupe === true;
+  const manual = card && message.recheck === true && typeof message.manual_key === "string" && message.manual_key.startsWith("manual:")
+    ? message.manual_key.slice(0, 200) : undefined;
+  const key = manual ?? (card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined);
+  const recheck = key && message.recheck === true;
+  const prior = key ? host.undos.receipt(key) : undefined;
+  if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your calendar before adding it again.");
+  if (prior && !recheck) return send({ type: "calendar", id: message.id, ...(await host.calendarNow(home, timeZone)), made: prior });
+  if (prior && prior.verified !== true) throw new Refusal("Not confirmed. Check your calendar before adding it again.");
+  const claim = key && recheck ? () => {
+    const current = host.undos.receipt(key);
+    if (current === "pending" || current?.activity !== prior?.activity) throw new Refusal("Another request is adding this event. Check your calendar.");
+    host.undos.claim(key);
+  } : undefined;
+  if (key && !recheck) host.undos.claim(key);
+  const { apps, run, google } = await host.cloudReads(home);
+  const item = message.type === "calendar.create"
+    ? await host.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim)
+    : await host.calendar.update(apps, run, message.event, timeZone, google);
+  const action = host.undos.peek(item.id);
+  const row = card && action?.tool === REMY_DELETE_EVENT ? host.calendar.ownRow(String(action.arguments.id)) : undefined;
+  const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
+  if (card && undo) host.undos.card(item.id, { ...madeEvent(message.event), row });
+  const made = { activity: item.id, ...(item.existing ? { existing: true as const } : {}), verified: item.verified === true, undo };
+  if (key) host.undos.keepReceipt(key, made);
+  host.didWrite(message, item);
+  send({ type: "calendar", id: message.id, ...(await host.calendarNow(home, timeZone)), ...(message.type === "calendar.create" ? { made: recheck ? { ...made, request: message.id } : made } : {}) });
+  return send({ type: "activity", item });
+}
+
+async function handleTaskErrand(
+  host: WindowCalendarHost,
+  ctx: WindowContext,
+  message: Extract<CalendarWindowMessage, { type: "task.errand" }>,
+): Promise<void> {
+  const { ws, send, home, timeZone } = ctx;
+  const task = windowTask(message.task);
+  if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
+  if (host.homeEnv.WEB_SEARCH_SOURCES !== "on") return send({ type: "error", id: message.id, error: "Remy can't look this up yet." });
+  const kept = await host.errandFor(task.key);
+  if (kept) return send({ type: "errand", id: message.id, task: task.id, ...kept });
+  let looking = host.errandsLooking.get(task.key);
+  if (!looking) {
+    const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
+    looking = (async () => {
+      const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await host.homeCtx.storage.get<Place>("placeSet"), locationTimeZone);
+      const { verificationFailed, ...value } = await errand(keysClient(host.homeEnv, install, undefined, undefined, host.budget(home), undefined, host.inLine(install, RANK.first)), host.homeEnv.MODEL, task, Date.now(), timeZone, place);
+      if (verificationFailed) throw new Refusal("I couldn't verify an answer for this task. Try again.");
+      if (!value.facts.length && !value.options.length) return value;
+      const saved = await host.homeCtx.storage.get<Record<string, Errand>>("errands") ?? {};
+      if (host.wiped) return value;
+      for (const [key, one] of Object.entries(saved)) if (Date.now() - one.checked_at >= ERRAND_KEEP_MS) delete saved[key];
+      await host.homeCtx.storage.put("errands", { ...saved, [task.key]: value });
+      return value;
+    })().finally(() => host.errandsLooking.delete(task.key));
+    host.errandsLooking.set(task.key, looking);
+  }
+  return send({ type: "errand", id: message.id, task: task.id, ...(await looking) });
+}
+
+export async function handleCalendarWindow(host: WindowCalendarHost, ctx: WindowContext, message: CalendarWindowMessage): Promise<void> {
+  const { ws, send, home, timeZone, admission } = ctx;
+  switch (message.type) {
+    case "calendar.get":
+      return host.calendar.cache.settled(async (current) => {
+        const { apps, run, google, calendarUnavailable } = await host.cloudReads(home);
+        current();
+        if (calendarUnavailable) throw new Refusal("Couldn't check Google Calendar on this connection. Try again.");
+        const from = Number(message.from);
+        const to = Number(message.to);
+        if (message.year === true) {
+          const year = await readYear(host.calendar, { apps, run, google }, from, to, timeZone, message.retry === true);
+          return send({ type: "calendar", id: message.id, from, to, ...year });
+        }
+        const checkToday = message.check_today === true;
+        const { also } = message;
+        const both = checkToday && also ? await host.calendar.get(apps, run, Number(also.from), Number(also.to), timeZone, true, google, undefined, true).then(() => true, () => false) : false;
+        const check = both ? "just_read" : checkToday && message.open === true ? "days" : checkToday;
+        let searching: Promise<Map<string, Related[]>> | undefined;
+        const calendar = await host.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true, message.prep === "later" ? (prep) => {
+          prep.catch(() => {});
+          searching = prep;
+        } : undefined);
+        if (!checkToday) await host.homeCtx.storage.put("calendarRange", { from, to });
+        current();
+        if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));
+        send({ type: "calendar", id: message.id, from, to, ...calendar, ...(both ? { also_read: true } : {}) });
+        if (searching) {
+          host.homeCtx.waitUntil(searching.then((found) => {
+            const prep = Object.fromEntries([...found].filter(([, rows]) => rows.length));
+            if (Object.keys(prep).length && !host.wiped && attached(ws).home === home) host.pushToSocket(ws, JSON.stringify({ type: "calendar.prep", prep }));
+          }).catch(() => {}));
+        }
+      });
+    case "calendar.find": {
+      if (!host.coreOn || !attached(ws).core) throw new Refusal("Calendar search isn't on.");
+      host.eventSearches.get(ws)?.abort();
+      const search = new AbortController();
+      host.eventSearches.set(ws, search);
+      const query = String(message.query ?? "").trim().slice(0, 200);
+      const found = query ? await host.findEvents(home, query, timeZone, search.signal) : { events: [], failed: false };
+      return send({ type: "calendar.found", id: message.id, ...found, failed: found.failed || undefined });
+    }
+    case "calendar.create":
+    case "calendar.update":
+      return handleCalendarWrite(host, ctx, message);
+    case "calendar.delete": {
+      const googleTarget = String(message.event?.calendar ?? "").startsWith("googlecalendar:");
+      const { google, run } = googleTarget || message.seen ? await host.cloudReads(home) : {};
+      if (ws.readyState >= 2) return;
+      if (admission?.live() === false) throw new Refusal("Stopped before deleting the event.");
+      if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
+      const asked = host.calendar.remove(message.event, timeZone, google);
+      const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(host.calendar, asked, message as unknown as PressedDelete, run, timeZone, () => ws.readyState >= 2 || admission?.live() === false) : asked;
+      if ("prompt" in done) host.ask(ws, done);
+      else host.didWrite(message, done);
+      send({ type: "calendar", id: message.id, ...(await host.calendarNow(home, timeZone)), ...("prompt" in done ? {} : { deleted: true }) });
+      if (!("prompt" in done)) send({ type: "activity", item: done });
+      return;
+    }
+    case "event.rsvp": {
+      if (message.shown !== undefined) return host.answerShown(ws, home, message, timeZone, admission?.live);
+      const id = String(message.event ?? "");
+      const { apps, run, google } = await host.inviteRoute(home, id, timeZone);
+      const item = await host.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
+      host.didWrite(message, item);
+      const [calendar] = await Promise.all([host.calendarNow(home, timeZone), host.inviteAnswered(home, id)]);
+      send({ type: "calendar", id: message.id, ...calendar });
+      return send({ type: "activity", item });
+    }
+    case "event.open":
+    case "event.save":
+    case "event.delete":
+      return host.eventEdited(ws, home, message, timeZone, admission?.live);
+    case "calendar.show":
+      host.calendar.show(String(message.calendar ?? ""), message.shown !== false);
+      return send({ type: "calendar", id: message.id, ...(await host.calendarNow(home, timeZone)) });
+    case "tasks.get":
+      return send({ type: "tasks", id: message.id, ...(await host.tasksNow(home, timeZone)) });
+    case "tasks.create":
+    case "tasks.update":
+    case "tasks.complete": {
+      const card = message.type === "tasks.create" && message.dedupe === true;
+      const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
+      const prior = key ? host.undos.receipt(key) : undefined;
+      if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your list before adding it again.");
+      if (prior) return send({ type: "tasks", id: message.id, ...(await host.tasksNow(home, timeZone)), made: prior });
+      if (key) host.undos.claim(key);
+      const { apps, run } = await host.cloud(home);
+      const item = message.type === "tasks.complete" ? await host.tasks.complete(apps, run, message.task, message.done !== false, timeZone)
+        : message.type === "tasks.create" ? await host.tasks.create(apps, run, message.task, timeZone, card) : await host.tasks.update(apps, run, message.task, timeZone);
+      const action = host.undos.peek(item.id);
+      const row = card && action?.tool === REMY_DELETE_TASK ? host.tasks.ownRow(String(action.arguments.id)) : undefined;
+      const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
+      if (card && undo) host.undos.card(item.id, { ...madeTask(message.task), row });
+      const made = { activity: item.id, ...(item.existing ? { existing: true as const } : {}), verified: item.verified === true, undo };
+      if (key) host.undos.keepReceipt(key, made);
+      host.didWrite(message, item);
+      send({ type: "tasks", id: message.id, ...(await host.tasksNow(home, timeZone)), ...(message.type === "tasks.create" ? { made } : {}) });
+      return send({ type: "activity", item });
+    }
+    case "task.errand":
+      return handleTaskErrand(host, ctx, message);
+    case "task.help": {
+      const task = windowTask(message.task);
+      if (!task) return send({ type: "error", id: message.id, error: "That task has gone." });
+      const found = await host.errandFor(task.key);
+      const request = taskRequest(message.step === true, found);
+      if (!request) return send({ type: "error", id: message.id, error: "That lookup has expired. Open the task again." });
+      send({ type: "ok", id: message.id });
+      return void await host.answer(ws, message.id, request, [], "typed", undefined, "", false, undefined, undefined, undefined, false, taskNote(task, timeZone, found));
+    }
+  }
+}

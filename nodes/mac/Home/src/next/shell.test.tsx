@@ -243,6 +243,23 @@ it("keeps Ask Remy pressed from Home while opening on Home's box, and sends the 
   expect(sent()).toEqual([expect.objectContaining({ type: "thread.start", text: "what is due this week" })])
 }, 30_000)
 
+it("keeps a pending Home question out of a cached chat while syncing", async () => {
+  const { el, route, source, button, pass } = await open()
+  const run = vi.spyOn(source, "run")
+  expect(latestChat(source.read())).toBeDefined()
+  await act(async () => source["set"]({ syncing: true }))
+  const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+  await type(box, "what is due this week")
+  await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  await act(async () => button(/Ask Remy$/).click())
+  expect(route.read()).toEqual({ area: "home" })
+  expect(document.activeElement).toBe(box)
+  expect(run).not.toHaveBeenCalled()
+  await act(async () => source["set"]({ syncing: false }))
+  await pass(500)
+  expect(run.mock.calls.map(([command]) => command)).toEqual([expect.objectContaining({ type: "thread.start", text: "what is due this week" })])
+})
+
 it("waits for him to send an early Enter once he has left its box", async () => {
   const { el, pass, press, ready, enter, sent } = await opening()
   const home = () => el.querySelector<HTMLTextAreaElement>('main textarea[aria-label="Ask Remy"]')!

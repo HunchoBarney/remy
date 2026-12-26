@@ -102,7 +102,7 @@ function NeedsPage({ route }: { route: Route }) {
     return () => clearTimeout(timer)
   }, [reading, late])
   return (
-    <div className="h-full overflow-y-auto">
+    <div data-above-notices className="h-full overflow-y-auto">
       <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.filter((r) => !r.closed).length + waiting + due.length} decisions={phone || cards || reading || due.length ? <><Reminders due={due} />{phone && <PhoneCards onGone={() => setPhone(false)} />}{reading && <div className="shared-row p-3.5">{late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-9 rounded-row" />}</div>}{cards}</> : undefined} />
     </div>
   )

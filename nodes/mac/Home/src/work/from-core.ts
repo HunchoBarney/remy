@@ -1,9 +1,13 @@
+import type { RemyState } from "@/bridge/client"
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
 import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreFile, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import { doneRows } from "@/lib/did"
 import { dueAt } from "@/lib/format"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, FileInfo, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told } from "./model"
+import type { Copy } from "./copy"
+import { CONTACTS, DELETE, FILES, PLAN, TELL } from "./features"
+import type { Agent, Coder, Computer, Connection, Did, Entry, FileInfo, Invite, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, SavedContact, Spent, Step, Thread, Told, Work } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -104,7 +108,7 @@ function mergeOf(t: CoreThread, pull: Result | undefined, all: Run[], last: Run 
 export const asking = (requests: CoreRequest[]) => new Set(requests.flatMap((r) => (r.state === "open" && r.run && r.id.startsWith(r.run + ":start") ? [r.run] : [])))
 
 /** `whole`: `all` are all it has. `asked`: the runs that wait for his yes to start, which the core still calls queued. */
-export function thread(t: CoreThread, every: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean, whole: boolean, asked?: ReadonlySet<string>): Thread {
+export function thread(t: CoreThread, every: Run[], results: Result[], live: ReadonlyMap<string, Live>, from: Lookup, unread: boolean, whole: boolean, asked?: ReadonlySet<string>): Thread {
   // Words he took back before they were read say nothing about the work, unless there was no other.
   const began = every.filter((r) => r.merge || r.state !== "stopped" || r.started_at), all = began.some((r) => !r.merge) ? began : every
   // One that merges is no part of the work, but while it goes on or once it failed, that is what is to say.
@@ -210,8 +214,21 @@ export function commands(events: CoreEvent[], from: Lookup): Step[] {
   return [...ran.values()]
 }
 
-/** A log as a conversation: his words, theirs, and the work between them folded into one line. */
-export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>): Entry[] {
+/** The runs he stopped from this window. `every` keeps them once they have ended, so their chats go on saying so. */
+export class Stops extends Map<string, number> {
+  readonly every = new Set<string>()
+  override set(run: string, revision: number) {
+    this.every.add(run)
+    return super.set(run, revision)
+  }
+  keep(runs: string[]) {
+    for (const run of runs) this.every.add(run)
+    return runs
+  }
+}
+
+/** A log as a conversation: his words, theirs, and the work between them folded into one line. `changed` is when the plan written there last changed, `halted` the runs he stopped himself. */
+export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>, changed = 0, halted?: ReadonlySet<string>): Entry[] {
   const out: Entry[] = []
   const steps = new Map<string, { entry: Extract<Entry, { kind: "steps" }>; at: number }>()
   const results = new Map<string, Result>()
@@ -226,6 +243,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
   let loose: Extract<Entry, { kind: "you" }> | undefined, begun = false
   /** His words for a run that was stopped only just now. The brain may queue the same work again in the same moment. */
   let back: { words: Extract<Entry, { kind: "you" }>; run: string; at: number } | undefined
+  /** The run whose last step wrote the plan, and when. */
+  let wrote: { run?: string; at: number } | undefined
   for (const { log, seq, at, run, body } of events) {
     const id = log + ":" + seq
     const by = from.get("run", run)?.agent ?? agentName
@@ -241,6 +260,7 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         } else out.push(body.from === "other" ? { id, at, kind: "other", name: body.name ?? "Someone else", text: body.text } : { id, at, kind: "say", agent: body.agent ?? by, text: body.text })
         break
       case "step": {
+        wrote = body.tool === "draft_plan" && body.state === "done" ? { run, at } : undefined
         const key = run + ":" + body.step
         const seen = steps.get(key)
         const item = stepOf({ log, seq, at, run, body }, from, seen?.entry.items[seen.at])
@@ -283,6 +303,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         begun = true
         if (run && body.state !== "queued") asked.delete(run)
         if (run && words && body.state === "stopped") { words.unsent = true; back = { words, run, at }; break }
+        // When he changes the plan, the brain stops whoever wrote it. He stopped nothing then.
+        if (run && run === wrote?.run && body.state === "stopped" && !body.reason && changed > wrote.at && !halted?.has(run)) break
         if (body.state === "failed" || body.state === "stopped") out.push({ id, at, kind: "notice", text: body.reason ?? (body.state === "failed" ? "It couldn’t finish" : "Stopped") })
         break
       }
@@ -297,4 +319,72 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
   }
   for (const [run, { text, at }] of live) if (text) out.push({ id: "live:" + run, at, kind: "say", agent: from.get("run", run)?.agent ?? agentName, text })
   return out
+}
+
+export interface WorkProjectionInput {
+  copy: Copy
+  state: RemyState
+  syncing: boolean
+  ended: ReadonlyMap<string, number>
+  lives: ReadonlyMap<string, Live>
+  shown: ReadonlyMap<string, number>
+  unread: (id: string, lastAt: number) => boolean
+  whole: (thread: CoreThread) => boolean
+  body: (issue: CoreIssue) => string | undefined
+  adds: Work["adds"]
+  invite?: Invite
+  joined?: string
+  reminds: boolean
+  people: boolean
+  contacts: () => SavedContact[]
+}
+
+/** Projects a Copy + client state into the reactive Work snapshot consumed by Home views. */
+export function projectWork({ copy, state, syncing, ended, lives, shown, unread, whole, body, adds, invite, joined, reminds, people, contacts }: WorkProjectionInput): Work {
+  const group = <T extends { thread: string }>(rows: T[]) => {
+    const by = new Map<string, T[]>()
+    for (const row of rows) { const held = by.get(row.thread); if (held) held.push(row); else by.set(row.thread, [row]) }
+    return by
+  }
+  const runs = group(copy.all("run").map((run) => (ended.has(run.id) ? { ...run, state: "stopped" as const, reason: undefined, stopping: undefined, lost: undefined } : run)))
+  const results = group(copy.all("result")), asked = asking(copy.all("request"))
+  const over = new Map([...ended.keys()].map((id) => copy.get("run", id)!).map(({ thread: id }) => [id, runs.get(id)!.find(active)?.state ?? "stopped" as const]))
+  const sent = new Map<string, CoreFile[]>()
+  for (const file of copy.all("file").sort((a, b) => a.created_at - b.created_at)) sent.set(file.parent, [...(sent.get(file.parent) ?? []), file])
+  const agents = copy.all("agent").sort((a, b) => Number(b.kind === "remy") - Number(a.kind === "remy") || a.created_at - b.created_at)
+  const named = agents.map((a) => agent(a, copy))
+  return {
+    agents: named.filter((a) => !a.deleted),
+    gone: named.filter((a) => a.deleted),
+    projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(project),
+    threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)
+      .map((t) => thread({ ...t, state: over.get(t.id) ?? t.state }, runs.get(t.id) ?? [], results.get(t.id) ?? [], lives, copy, !shown.has(t.id) && !t.active && unread(t.id, t.last_at), whole(t), asked)),
+    archived: copy.all("thread").filter((t) => t.archived).sort((a, b) => b.last_at - a.last_at).map((t) => thread(t, [], [], lives, copy, false, false)),
+    requests: copy.all("request").filter((r) => r.state === "open" && !(r.run && ended.has(r.run))).sort((a, b) => b.created_at - a.created_at).map((r) => request(r, copy)),
+    closed: copy.all("request").filter((r) => r.state !== "open" && (r.mail?.edit || r.unsent)).map((r) => request(r, copy)),
+    issues: [
+      ...copy.all("issue").sort((a, b) => b.updated_at - a.updated_at).map((i) => issue(i, body(i), copy.logs.get(i.id)?.events)),
+      ...(state.tasks?.tasks.map((t) => task(t, state.tasks!.lists)) ?? []),
+    ],
+    connections: connections(state.apps, agents.filter((a) => !a.deleted)),
+    did: doneRows(state.did, state.activity, state.features, false).map((row) => ("did" in row ? record(row.did, agents, copy) : did(row.item))),
+    moreDid: state.did?.more,
+    didError: state.errors["earlier-did"] ?? state.errors["load-did"],
+    computers: computers(copy.all("runner")),
+    coders: coders(copy.all("runner")),
+    adds,
+    invite,
+    joined,
+    tells: state.features.includes(TELL),
+    deletes: state.features.includes(DELETE),
+    reminds,
+    contacts: state.features.includes(CONTACTS) && people ? contacts() : undefined,
+    told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(told),
+    plans: state.features.includes(PLAN) ? copy.all("plan").sort((a, b) => b.created_at - a.created_at)
+      .map((p) => plan({ ...p, pieces: p.pieces.map((piece) => (piece.state === "going" && over.get(piece.thread ?? "") === "stopped" ? { ...piece, state: "stopped" } : piece)) }, sent.get(p.id))) : undefined,
+    files: state.features.includes(FILES),
+    parallel: Object.fromEntries(copy.all("runner").map((r) => [r.id, r.parallel])),
+    offline: state.connection !== "online",
+    syncing,
+  }
 }

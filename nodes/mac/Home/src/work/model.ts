@@ -307,6 +307,7 @@ export interface Work {
   /** How many tasks each computer does at once. */
   parallel?: Record<string, number>
   offline?: boolean
+  syncing?: boolean
   /** Nothing has arrived yet, so empty lists say nothing. */
   loading?: boolean
 }

@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react"
+import { memo, useCallback, useEffect, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { CircleDot, GitPullRequest, Laptop, Plus, Search, X, type LucideIcon } from "lucide-react"
@@ -44,34 +44,47 @@ function Team({ goal, agent, route }: { goal: Goal; agent?: string; route: Route
 const folds = keptChoice<string[]>("remy.create.folded", [], (v): v is string[] => Array.isArray(v) && v.every((id) => typeof id === "string"))
 const quietRow = "h-[30px] w-full rounded-lg px-2.5 text-left text-small text-sidebar-foreground/55 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
 
-/** What he put away. It is asked for only when he looks. */
-function Archived({ words }: { words: string }) {
+/** What he put away. It is asked for only when he looks, there or for a goal by name. With `none`, no other goal matches his `words`, as far as `found` says yet. */
+function Archived({ words, none, found }: { words: string; none: boolean; found: "loading" | "failed" | "here" }) {
   const work = useWork()
   const run = useRun()
   const { source } = useStore()
-  const [state, setState] = useState<"loading" | "failed">()
+  const [state, setState] = useState<"loading" | "failed" | "here">()
   const [open, setOpen] = useState(false)
+  const [coming, setComing] = useState(0)
+  const finding = Boolean(words)
+  const load = useCallback(() => {
+    if (!source.away) return setState("here")
+    setState("loading")
+    source.away().then(() => setState("here"), () => setState("failed"))
+  }, [source])
+  useEffect(() => { if (finding) load() }, [finding, load])
   const look = () => {
     setOpen(!open)
-    if (open || !source.away) return
-    setState("loading")
-    source.away().then(() => setState(undefined), () => setState("failed"))
+    if (!open) load()
   }
   const all = work.archived ?? [], ids = new Set(all.map((t) => t.id))
   const top = all.filter((t) => t.project && !(t.parent && !t.detached && ids.has(t.parent)) && t.title.toLowerCase().includes(words))
   const whole = (t: Thread): string[] => [t.id, ...all.filter((c) => c.parent === t.id && !c.detached).flatMap(whole)]
+  const bring = async (t: Thread) => {
+    setComing((n) => n + 1)
+    await run({ type: "thread.archive", threads: whole(t), away: false })
+    setComing((n) => n - 1)
+  }
+  const states = [state ?? "loading", ...(finding ? [found, coming ? "loading" : "here"] : [])]
   return <>
-    <button aria-expanded={open} onClick={look} className={cn(quietRow, "mt-3")}>{open ? "Hide archived" : "Archived"}</button>
-    {open && (top.length ? (
+    {finding ? top.length > 0 && <h3 className="mt-4 px-2.5 py-1 text-small text-sidebar-foreground/55">Archived</h3>
+      : <button aria-expanded={open} onClick={look} className={cn(quietRow, "mt-3")}>{open ? "Hide archived" : "Archived"}</button>}
+    {(finding ? none || top.length > 0 : open) && (top.length ? (
       <ul aria-label="Archived">
         {top.map((t) => (
           <li key={t.id} title={t.title} className="flex h-[30px] items-center gap-2 pr-1 pl-2.5 text-body text-sidebar-foreground/60">
             <span className="min-w-0 flex-1 truncate">{t.title}</span>
-            <button disabled={work.offline || state === "loading"} onClick={() => void run({ type: "thread.archive", threads: whole(t), away: false })} className="shrink-0 rounded-md px-1.5 text-small text-sidebar-foreground/70 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50">Bring back</button>
+            <button disabled={work.offline || state === "loading"} onClick={() => void bring(t)} className="shrink-0 rounded-md px-1.5 text-small text-sidebar-foreground/70 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50">Bring back</button>
           </li>
         ))}
       </ul>
-    ) : <p role="status" className="px-2.5 py-1 text-small text-sidebar-foreground/55">{state === "loading" ? "Loading…" : state === "failed" ? "Couldn’t load what you archived." : words ? "Nothing archived matches" : "Nothing archived"}</p>)}
+    ) : <p role="status" className={cn("px-2.5 py-1 text-small text-sidebar-foreground/55", finding && "mt-3")}>{states.includes("loading") ? "Loading…" : states.includes("failed") ? finding ? "Couldn’t look through all your goals." : "Couldn’t load what you archived." : finding ? "No goal matches" : "Nothing archived"}</p>)}
   </>
 }
 
@@ -84,11 +97,15 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
   const folded = folds.use()
   const [typed, setTyped] = useState<string>()
   const words = (typed ?? "").trim().toLowerCase()
+  /** The words the brain was last asked for, and whether it answered. */
+  const [asked, setAsked] = useState<{ words: string; state: "failed" | "here" }>()
   // Those that aren't here yet come from the brain once he stops typing.
   useEffect(() => {
     if (!words) return
-    const wait = setTimeout(() => void source.find?.(words).catch(() => undefined), 250)
-    return () => clearTimeout(wait)
+    let left = false
+    const say = (state: "failed" | "here") => () => { if (!left) setAsked({ words, state }) }
+    const wait = setTimeout(() => void source.find?.(words).then(say("here"), say("failed")), 250)
+    return () => { left = true; clearTimeout(wait) }
   }, [source, words])
   const names = new Map(work.projects.map((p) => [p.id, p.name.toLowerCase()]))
   const found = !words ? goals : goals.filter((g) => [g.title, ...g.team.map((t) => t.title)].some((name) => name.toLowerCase().includes(words)) || names.get(g.project)?.includes(words))
@@ -123,9 +140,8 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
           {shown.map(row)}
         </SideGroup>
       })}
-      {words && !found.length && <p role="status" className="mt-4 px-2.5 text-small text-sidebar-foreground/55">No goal matches</p>}
       {!words && <Older />}
-      {work.projects.length > 0 && <Archived words={words} />}
+      {(words || work.projects.length > 0) && <Archived words={words} none={!found.length} found={!source.find ? "here" : asked?.words === words ? asked.state : "loading"} />}
     </Side>
   )
 }

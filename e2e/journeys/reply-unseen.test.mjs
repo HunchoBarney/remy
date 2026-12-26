@@ -28,18 +28,31 @@ test("a reply he approves after someone wrote again isn't sent, keeps his words,
   rig.services.deliver({ from: JORDAN, subject: "Re: Dinner Saturday?", body: NEW, thread })
   const wanted = { tool: "apps", args: { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: thread, recipient_email: "jordan.lee@gmail.com", message_body: HIS } } }
   let again = false
-  rig.model.override = (body) => {
+  const opened = Promise.withResolvers()
+  rig.model.override = async (body) => {
     const input = JSON.stringify(body.input)
     if (again || !Array.isArray(body.input) || !input.includes("nothing was sent")) return
     if (!input.includes("PELICAN")) return { tool: "apps", args: { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: thread } } }
     again = true
+    await opened.promise
     return wanted
   }
+  // Long enough for the card to close before the send is held, so he opens it again before Remy asks again.
+  rig.fault("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { delay: 1500 })
   await button("Send", first).click()
   const why = "Jordan Lee wrote after you were asked, so nothing was sent"
   const held = me.page.getByRole("main").getByRole("article").filter({ hasText: why })
   await Promise.race([held.waitFor(), until("nothing was said and nothing went", () => rig.services.outbox.length)])
   assert.deepEqual(rig.services.outbox, [])
+  await held.getByRole("button").first().click()
+  const open = me.page.getByRole("dialog").getByRole("article")
+  await open.getByText(why).waitFor()
+  assert.equal(await button("Send", open).count(), 0, "Send is offered before Remy asks again")
+  opened.resolve()
+  await button("Send", open).waitFor()
+  assert.equal(await open.getByRole("textbox", { name: "Message" }).inputValue(), HIS, "the card he has open doesn't ask again with his words")
+  await me.page.keyboard.press("Escape")
+  await held.waitFor()
   assert.match(await held.innerText(), new RegExp(HIS))
 
   assert.equal(await held.count(), 1)
