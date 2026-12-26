@@ -210,7 +210,11 @@ export const agentTools = async (scratch) => {
   await send("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
   return {
     list: async () => (await send("tools/list", {})).result.tools.map((tool) => tool.name),
-    call: (name, args) => send("tools/call", { name, arguments: args }),
+    call: async (name, args) => {
+      const reply = await send("tools/call", { name, arguments: args });
+      assert.ok(!reply.result?.isError, reply.result?.content?.[0]?.text ?? name);
+      return reply;
+    },
   };
 };
 

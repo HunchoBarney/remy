@@ -135,7 +135,10 @@ test("a message and its answer are saved together, however it is taken", async (
     });
     const { state } = adapter.harness;
     adapter.harness.folder = () => root;
-    adapter.modelSelection = async () => ({ instanceId: "codex", model: "m", options: [] });
+    adapter.codex = async () => ({
+      driver: "codex", instanceId: "codex", installed: true, enabled: true, status: "ready",
+      auth: { status: "authenticated", type: "chatgpt", subscriptionSharing: true }, models: [{ slug: "m" }],
+    });
     adapter.launch = () => new Promise(() => {});
     adapter.greeted = true;
     state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "m", launched: true, outcome: "completed" });

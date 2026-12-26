@@ -9,7 +9,9 @@ globalThis.fetch = async (input, init) => {
     slug,
     display_name: slug,
     visibility: "list",
-    default_reasoning_level: "medium",
-    supported_reasoning_levels: ["low", "medium", "high"].map((effort) => ({ effort })),
+    ...(slug === "replay-small" ? {
+      default_reasoning_level: "medium",
+      supported_reasoning_levels: ["low", "medium", "high"].map((effort) => ({ effort })),
+    } : {}),
   })) });
 };
