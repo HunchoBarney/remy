@@ -253,7 +253,11 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "issue.delete": work.deleteIssue(command.issue, command.expect); return {};
     case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }).id };
     case "agent.create": return { made: work.createAgent(command.agent).id };
-    case "agent.update": return { made: work.updateAgent(command.agent, command.set, command.expect).id };
+    case "agent.update": {
+      const updated = work.updateAgent(command.agent, command.set, command.expect);
+      if (updated.kind === "bot" && ("runner" in command.set || command.set.schedule || command.set.paused === null)) work.requireBot(updated);
+      return { made: updated.id };
+    }
     case "agent.delete": work.deleteAgent(command.agent); return {};
     case "agent.run": return { made: runNow(work, command.agent) };
     case "project.create": return { made: work.createProject(command.project).id };

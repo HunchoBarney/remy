@@ -95,12 +95,13 @@ function Say({ goal, tell, alone: only, stop }: { goal: Goal; tell: ReturnType<t
     if (typing.current && tell.to === "lead") { typing.current = false; focusAsk(place) }
   }, [tell.to, place])
   if (plan && drafted(goal)) {
+    if (work.subscription) return <p role="status" className="px-4 py-2 text-small text-muted-foreground">ChatGPT can run coding tasks on your Mac, but can’t draft team plans. Start a new goal with one coding agent.</p>
     const writing = plan.state === "drafting"
     return <Box place={place} label="Change the plan" placeholder={writing ? "Remy is writing the plan" : plan.state === "failed" ? "Say it another way" : "Ask for a different plan"} disabled={writing || work.offline} send={(text) => run({ type: "plan.draft", plan: plan.id, text, was: plan.pieces.map(draftOf) })} />
   }
   const to = <To goal={goal} tell={tell} open={picking} setOpen={setPicking} />
   if (tell.to === "lead" && lead) return <Ask place={place} thread={lead.id} extra={() => to} bar={<Where thread={lead} tokens={alone(goal)} />} running={live(lead.state)} stopping={!work.offline && lead.stopping} onStop={only ? stop : undefined} placeholder={(live(lead.state) ? "Message " : "Reply to ") + (agentOf(work, lead.agent)?.name ?? "Remy")} />
-  const none = !tell.can || (!tell.count && !tell.again)
+  const none = Boolean(work.subscription?.problem) || !tell.can || (!tell.count && !tell.again)
   const empty = plan && !tell.able.length && !tell.beside.length ? "No one is at work here now" : "Pick who gets it"
   return (
     <>

@@ -4,6 +4,7 @@ import { may } from "./grants.ts";
 import { CoreError } from "./store.ts";
 import { firstLine } from "./line.ts";
 import { BRAIN_RUNNER } from "./states.ts";
+import { DEVICE_ONLY, deviceProblem } from "./subscription.ts";
 import type { Work } from "./work.ts";
 
 export const MAX_GOAL = 4000;
@@ -57,6 +58,7 @@ export class Plans {
   /** Has Remy write it. Whatever runs in this thread gets only the tools for that (tools/plan.ts). */
   private ask(plan: Plan, text: string, files?: readonly CoreFile[]): Plan {
     const { store, work } = this;
+    if (work.billing) throw new CoreError("refused", DEVICE_ONLY);
     if (store.need("project", plan.project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
     const thread = plan.thread ?? work.createThread({ title: writing(plan.title), project: plan.project, runner: BRAIN_RUNNER, read_only: true }).id;
     const asked = store.set("plan", plan, { state: "drafting", reason: undefined, thread });
@@ -227,6 +229,10 @@ export class Plans {
     if (!who || who.deleted) return `${who?.name ?? "Its agent"} was deleted.`;
     if (who.paused) return `${who.name} is paused.`;
     if (!where) return "Its computer isn't connected to Remy any more.";
+    if (this.work.billing) {
+      const why = runner === BRAIN_RUNNER ? DEVICE_ONLY : deviceProblem(where);
+      if (why) return why;
+    }
     if (runner !== BRAIN_RUNNER && !may(who, "code")) return `${who.name} can't work on code, so it can't use ${where.name}.`;
     // Remy is told of one it can't open, because he may have meant it for the others.
     if (runner !== BRAIN_RUNNER) return this.work.files.unfit(runner, this.work.files.all(files));

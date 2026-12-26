@@ -4,6 +4,7 @@ import { signInLink } from "./signInLink.ts";
 import type { T3Client } from "./t3client.ts";
 import { authFrom, tagOf, unchecked } from "./t3results.ts";
 import { within } from "./within.ts";
+import type { CodexPlan } from "./plan.ts";
 
 const SIGN_IN_URL_WAIT_MS = 30_000;
 const SIGN_IN_HOLD_MS = 10 * 60_000;
@@ -21,6 +22,7 @@ interface SignInHold {
 }
 
 interface Context {
+  plan?: CodexPlan;
   call<A>(run: (client: T3Client) => Promise<A>, message: string): Promise<A>;
   log(message: string): void;
   changed(auth: AuthState, first: boolean): void;
@@ -60,6 +62,7 @@ export class Auth {
       for (const end = Date.now() + AUTH_LOOK_MS; unchecked(read) && Date.now() < end; read = await known()) await new Promise((resolve) => setTimeout(resolve, 100));
       return read;
     }, "Could not read the sign-in state.");
+    this.context.plan?.observe(providers.find((provider) => provider.instanceId === CODEX));
     return authFrom(providers);
   }
 
@@ -74,7 +77,7 @@ export class Auth {
   private refreshAuth() {
     this.authRefresh ??= this.readAuth()
       .then((auth) => this.noteAuth(auth))
-      .catch(() => {})
+      .catch(() => this.context.plan?.observe())
       .finally(() => (this.authRefresh = undefined));
   }
 

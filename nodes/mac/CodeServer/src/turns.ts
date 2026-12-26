@@ -87,7 +87,8 @@ const outcomeOf = (run: OrchestrationV2Run, failure: OrchestrationV2TurnItem | u
     default: {
       if (failure?.type !== "error") return "failed";
       const { class: kind, message, code } = failure.failure;
-      if (kind === "usage_limit") return "limitReached";
+      if (kind === "usage_limit" || code?.endsWith("usage_limit_exceeded")) return "limitReached";
+      if (code?.startsWith("subscription_sharing_") || code?.startsWith("chatpass_")) return "authenticationRequired";
       if (/sign in|signed out|authenticat|unauthori[sz]ed|401/i.test(`${message} ${code ?? ""}`)) {
         return "authenticationRequired";
       }

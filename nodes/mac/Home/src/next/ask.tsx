@@ -6,7 +6,7 @@ import { useGrow } from "@/hooks/use-grow"
 import { cn } from "@/lib/utils"
 import type { RemyClient } from "@/bridge/client"
 import { useClient, useRemyState } from "@/state"
-import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
+import { available, coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
 import type { FileInfo } from "@/work/files"
 import { unfit, unfitGoal } from "@/work/unfit"
@@ -195,20 +195,26 @@ function useAskComposer({
   const project = work.projects.find((p) => p.id === shown.project) ?? (shown.project === undefined ? work.projects.find((p) => p.id === (work.agents.find((a) => a.id === (shown.agent ?? given))?.project ?? home)) : undefined)
   const agent = work.agents.find((a) => a.id === (shown.agent ?? given)) ?? taker(work, project?.id)
   const issue = work.issues.find((i) => i.id === shown.issue)
-  const splits = Boolean(team && work.plans && project && !issue && !shown.agent)
+  const splits = Boolean(team && work.plans && !work.subscription && project && !issue && !shown.agent)
   const codes = splits ? false : sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
   const on = (id: string) => ({ id, project: project?.id, agent: agent?.id })
   const picked = codes && (sent || shown.runner?.project === project?.id && shown.runner?.agent === agent?.id) ? shown.runner : undefined
   // One he picked that is gone since is his to replace.
-  const coder = picked ? work.coders.find((c) => c.id === picked.id) : codes ? coderFor(work.coders, project, agent) : undefined
-  const cannot = !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
+  const devices = available(work)
+  const coder = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
+  const here = thread ? work.threads.find((t) => t.id === thread) : undefined
+  const needsPlan = thread ? here && (here.project || here.runner_id || here.agent !== "remy") : team || place.startsWith("bot:") || project || issue || codes || agent && agent.id !== "remy"
+  const cannot = work.subscription && needsPlan
+    ? work.subscription.problem ?? (draft.sent?.type === "plan.create" ? "Edit this goal to send it to one coding agent."
+      : thread ? here?.runner_id && work.subscription.macs.includes(here.runner_id) ? undefined : "Start a new coding task in Create on your connected Mac."
+      : codes ? refusal(coder, project) : "Choose a coding agent and a project with a folder or repository on your Mac.")
+    : !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
   const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, pressed: undefined, ...patch }))
   /** Picking what is already there leaves the press as it was. */
   const pick = (patch: Partial<Kept>, same: boolean) => (same ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
   /** An issue brings its own project, so it doesn't stay in another. */
   const into = (id: string | null): Partial<Kept> => ({ project: id && onProject ? undefined : id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
 
-  const here = thread ? work.threads.find((t) => t.id === thread) : undefined
   const { files = noFiles } = draft, ready = Boolean(text.trim() || files.length), opening = work.loading || work.syncing
   const attach = useFiles({ files, on: Boolean(work.files && (team || bar)), change: (next) => { const now = next(kept.get(place).files ?? []); edit({ files: now.length ? now : undefined }) } })
   const where = thread ? here?.runner_id : codes ? coder?.id : undefined, there = work.coders.find((c) => c.id === where)
@@ -282,7 +288,7 @@ function AskOptions({ props, composer, buttons }: {
     <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
       {attach.button}
       {!given && (
-        <Pick label="Who takes it" value={splits ? "" : agent?.id} choices={[...(team && work.plans ? [{ value: "", label: "A team", icon: <Users className="size-4" />, hint: "Splits it into tasks" }] : []), ...agentChoices(work, false, project?.id)]} onPick={(id) => pick(id ? { agent: id } : { agent: undefined, issue: undefined }, id === (splits ? "" : agent?.id))}>
+        <Pick label="Who takes it" value={splits ? "" : agent?.id} choices={[...(team && work.plans && !work.subscription ? [{ value: "", label: "A team", icon: <Users className="size-4" />, hint: "Splits it into tasks" }] : []), ...agentChoices(work, false, project?.id)]} onPick={(id) => pick(id ? { agent: id } : { agent: undefined, issue: undefined }, id === (splits ? "" : agent?.id))}>
           <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal">{splits ? <><Users className="ml-1" /> A team</> : <><Face agent={agent} size={16} /> {agent?.name}</>}</Button>
         </Pick>
       )}
@@ -290,8 +296,8 @@ function AskOptions({ props, composer, buttons }: {
         <Button variant="ghost" size="xs" className={cn("rounded-full font-normal", !project && "text-muted-foreground")}><Folder /> {project?.name ?? "Project"}</Button>
       </Pick>
       {extra?.(project)}
-      {codes && work.coders.length > 0 && (
-        <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
+      {codes && available(work).length > 0 && (
+        <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={available(work).map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
           <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
             {coder?.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder?.name ?? "Choose a computer"}</span>{coder && !coder.online && <span className="text-muted-foreground">Offline</span>}
           </Button>
@@ -329,12 +335,12 @@ export function Ask(props: AskProps) {
   const buttons = <>
     {thread && extra?.()}
     {!silent && <TalkButton />}
-    {bar && running && ready && !draft.sent && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title={(waits ? "Send to the work that is going" : "Send once this work is done") + " (⌥↩)"} disabled={sending || attach.adding || Boolean(no) || work.offline} onClick={() => void send(!waits)}>{waits ? "Send now" : "When done"}</Button>}
+    {bar && running && ready && !draft.sent && <Button variant="ghost" size="sm" className="rounded-full px-2.5 text-small font-normal" title={(waits ? "Send to the work that is going" : "Send once this work is done") + " (⌥↩)"} disabled={sending || attach.adding || Boolean(no || cannot) || work.offline} onClick={() => void send(!waits)}>{waits ? "Send now" : "When done"}</Button>}
     {bar && running && ready && onStop && <Button size="icon-sm" variant="ghost" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>}
     {/* It takes the place of Send as his words leave, so the second click of a double one doesn't stop what he just wrote to. */}
     {running && !ready && onStop
       ? <Button variant="primary" size="icon-sm" aria-label="Stop" title="Stop (⌘.)" disabled={stopping} onClick={(e) => { if (e.detail < 2) onStop() }} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-      : waits && ready ? <Button variant="primary" size="sm" title="Send once this work is done (↩)" disabled={sending || attach.adding || Boolean(no) || work.offline} onClick={() => void send()} className="rounded-full text-small"><Clock /> When done</Button>
+      : waits && ready ? <Button variant="primary" size="sm" title="Send once this work is done (↩)" disabled={sending || attach.adding || Boolean(no || cannot) || work.offline} onClick={() => void send()} className="rounded-full text-small"><Clock /> When done</Button>
       : <Button variant="primary" size="icon-sm" aria-label="Send" disabled={!ready || sending || attach.adding || work.offline || Boolean(codes && !coder || cannot || no)} onClick={() => void send()} className="rounded-full"><ArrowUp /></Button>}
   </>
 
@@ -344,6 +350,7 @@ export function Ask(props: AskProps) {
       {sending && draft.going?.files && <Going files={draft.going.files} />}
       <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         {attach.list}
+        {thread && cannot && <p role="status" className="px-4 pt-2 text-small text-muted-foreground">{cannot}</p>}
         {no && <p role="status" className="px-4 pt-2 text-small text-coral">{no}</p>}
         <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
           <textarea

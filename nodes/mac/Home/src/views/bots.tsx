@@ -69,7 +69,7 @@ function Followups({ disabled }: { disabled: boolean }) {
 
 function RunRow({ bot, run, disabled }: { bot: Bot; run: BotRun; disabled: boolean }) {
   const client = useClient()
-  const { paused, connection, writing, errors } = useRemyState()
+  const { paused, connection, writing, errors, features } = useRemyState()
   const stopping = writing[`bot-stop-${run.id}`]
   return <div className="space-y-1.5 py-3 wrap-anywhere">
     <p className="text-small text-muted-foreground">{time(run.at)} · {run.state === "waiting" ? "Needs you" : run.state === "running" ? "Working" : run.state}</p>
@@ -82,7 +82,7 @@ function RunRow({ bot, run, disabled }: { bot: Bot; run: BotRun; disabled: boole
     {run.state === "waiting" && <BotAccessSummary bot={bot} />}
     {run.elsewhere && <p className="text-small text-muted-foreground">Asked on your other Mac. Allow it there, or decline it here.</p>}
     {active(run) && <div className="flex gap-2">
-      {run.state === "waiting" && !run.elsewhere && <Button size="sm" disabled={disabled || paused || stopping} onClick={() => client.bots({ op: "approve", run: run.id })}>Allow once</Button>}
+      {run.state === "waiting" && !run.elsewhere && !features.includes("bots.device-only") && <Button size="sm" disabled={disabled || paused || stopping} onClick={() => client.bots({ op: "approve", run: run.id })}>Allow once</Button>}
       <Button size="sm" variant="ghost" disabled={connection !== "online" || stopping} onClick={() => client.bots({ op: "stop", run: run.id })}>{run.state === "waiting" ? "Decline" : <><Square className="fill-current" /> Stop</>}</Button>
     </div>}
     {active(run) && errors[`bot-stop-${run.id}`] && <p role="alert">{errors[`bot-stop-${run.id}`]}</p>}
@@ -99,12 +99,13 @@ function Specialist({ bot, disabled, edit, recent, draft, update }: {
   draft?: Draft; update: (next?: Draft) => void
 }) {
   const client = useClient()
-  const { bots, paused, writing, errors, connection } = useRemyState()
+  const { bots, paused, writing, errors, connection, features } = useRemyState()
+  const readOnly = features.includes("bots.device-only")
   const request = draft?.text ?? ""
   const runs = bots?.history.filter((r) => r.bot === bot.id) ?? []
   const selected = runs.find((r) => r.id === recent)
   const busy = runs.some(r => active(r) || r.usage === "pending")
-  const blocked = connection !== "online" || writing[`bot-run-${bot.id}`] || paused || bot.paused || busy
+  const blocked = readOnly || connection !== "online" || writing[`bot-run-${bot.id}`] || paused || bot.paused || busy
   const run = async (message?: string) => {
     if (blocked || (message !== undefined && !message.trim())) return
     const reply = await client.bots({ op: "run", bot: bot.id, version: bot.version, request: message?.trim() })
@@ -130,12 +131,12 @@ function Specialist({ bot, disabled, edit, recent, draft, update }: {
       </TabsContent>
       <TabsContent value="access" className="min-h-0 space-y-3 overflow-y-auto py-3">
         <BotAccessSummary bot={bot} />
-        <Button size="sm" variant="pill" onClick={edit} disabled={disabled || paused || busy}>Edit bot</Button>
+        <Button size="sm" variant="pill" onClick={edit} disabled={disabled || readOnly || paused || busy}>Edit bot</Button>
       </TabsContent>
     </Tabs>
     {errors[`bot-run-${bot.id}`] && <p role="alert" className="text-small text-destructive">{errors[`bot-run-${bot.id}`]}</p>}
     <form className="mt-3 flex items-center gap-2 rounded-full border bg-card p-1 pl-4 shadow-xs focus-within:ring-2 focus-within:ring-ring/40" onSubmit={(e) => { e.preventDefault(); void run(request) }}>
-      <input maxLength={2000} aria-label={`Ask ${bot.name}`} placeholder={`Ask ${bot.name}`} className="min-w-0 flex-1 outline-none" value={request} onChange={(e) => update({ text: e.target.value })} />
+      <input readOnly={readOnly} maxLength={2000} aria-label={`Ask ${bot.name}`} placeholder={`Ask ${bot.name}`} className="min-w-0 flex-1 outline-none" value={request} onChange={(e) => update({ text: e.target.value })} />
       <Button variant="primary" size="icon-sm" className="rounded-full" disabled={blocked || !request.trim()} aria-label="Send to bot"><ArrowUp /></Button>
     </form>
   </>
@@ -176,6 +177,7 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
     }
   }, [bots])
   const disabled = !online || writing["bots-change"]
+  const readOnly = features.includes("bots.device-only")
   const members = [
     { id: "remy", name: "Remy", subtitle: "Personal assistant", avatar: -1 },
     { id: "followups", name: "Follow-ups", subtitle: bots?.tracking ? `Watching ${waitingOn?.length ?? 0} threads` : "Tracking off", avatar: 0 },
@@ -211,7 +213,8 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
           <span className="min-w-0"><span className="block truncate font-medium" title={m.name}>{m.name}</span><span className="block truncate text-small text-muted-foreground">{m.subtitle}</span></span>
         </button>
       </div>)}
-      <Button variant="pill" size="sm" className="mt-3 w-full rounded-full" onClick={() => edit("new")} disabled={disabled || !bots || paused}><Plus /> New bot</Button>
+      {readOnly ? <p role="status" className="mt-3 px-2 text-small text-muted-foreground">Server bots can’t use a subscription. In the latest Mac app, open Create and connect ChatGPT to run coding tasks.</p>
+        : <Button variant="pill" size="sm" className="mt-3 w-full rounded-full" onClick={() => edit("new")} disabled={disabled || !bots || paused}><Plus /> New bot</Button>}
       {!query && !!bots?.history.length && <>
         <h2 className={cn(heading, "mt-6 px-2")}>Recent work</h2>
         {bots.history.slice(0, 4).map((run) => <button key={run.id} onClick={() => choose(run.bot, run.id)} className="flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-muted/70">
@@ -230,8 +233,8 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
         </div>
         {id === "followups" && bots && <Button size="sm" variant="pill" disabled={disabled || paused} onClick={() => client.bots({ op: "tracking", enabled: !bots.tracking, revision: bots.revision })}>{bots.tracking ? <><Pause />Pause</> : <><Play />Track email</>}</Button>}
         {bot && <>
-          <Button variant="pill" size="sm" disabled={disabled || paused} onClick={() => client.bots({ op: "pause", bot: bot.id, paused: !bot.paused, version: bot.version })}>{bot.paused ? <><Play />Resume</> : <><Pause />Pause</>}</Button>
-          <Button size="icon-sm" variant="ghost" aria-label="Edit bot settings" disabled={disabled || paused || bots?.history.some((r) => r.bot === id && (active(r) || r.usage === "pending"))} onClick={() => edit(bot)}><Settings2 /></Button>
+          <Button variant="pill" size="sm" disabled={disabled || paused || (readOnly && bot.paused)} onClick={() => client.bots({ op: "pause", bot: bot.id, paused: !bot.paused, version: bot.version })}>{bot.paused ? <><Play />Resume</> : <><Pause />Pause</>}</Button>
+          <Button size="icon-sm" variant="ghost" aria-label="Edit bot settings" disabled={disabled || readOnly || paused || bots?.history.some((r) => r.bot === id && (active(r) || r.usage === "pending"))} onClick={() => edit(bot)}><Settings2 /></Button>
         </>}
       </header>
       {notice && <div role="alert" className="mb-2 flex items-center gap-3 text-small text-destructive">{notice}<Button size="xs" variant="ghost" disabled={!online} onClick={() => { client.clearError("bots-change"); void client.bots() }}>Refresh</Button></div>}

@@ -4,6 +4,7 @@ import type { MergeOffer } from "../harness/merge.ts";
 import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
+import type { CodexRoute } from "../plan.ts";
 import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
 import { readAll, readOne } from "./printed.ts";
 import { Run, messageOf, type Found } from "./run.ts";
@@ -93,6 +94,10 @@ export class CoreRuns {
 
   disconnect() {
     this.link.disconnect();
+  }
+
+  planChanged(route: CodexRoute) {
+    this.link.planChanged(route);
   }
 
   get files() {

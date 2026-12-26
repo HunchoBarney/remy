@@ -147,9 +147,13 @@ He can send agents pictures and files. A client offers it when `features.types` 
 
 A device that executes runs, such as the Mac's coding helper, adds `runner.v1` to `capabilities` and uses the same socket. The brain keeps the record, decides what starts and when, and owns the queue. The device keeps the work, so nothing stops when the link drops.
 
+Create and Bots need a supported device route. On Mac, `runner.hello.codex` is `managed` after the managed ChatGPT provider reports token sharing and a ready, non-retained model catalog. `refused`, `limited`, an omitted field, or a disconnected runner does not admit work. Only the named Mac gets the task; this is never authority to use the Brain's API. The helper checks the provider again before dispatch. The catalog cannot promise remaining usage or turn acceptance. After a usage limit, check Usage in ChatGPT and reconnect when it resets.
+
+Roll out the Brain guard first. Earlier helpers cannot start new work until updated. Existing history and Stop stay available. Team drafting, server bots and other runners have no subscription route; ordinary personal Chat is unchanged.
+
 | Runner sends | Meaning |
 |---|---|
-| `runner.hello {name, engines, parallel, folders, merges?, files?, runs}` | On every connection, and when its folders or engines change. `merges: true`: it takes `merge`, which only counts from a Mac. `files: true`: it takes files and `forget`. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
+| `runner.hello {name, engines, parallel, folders, merges?, files?, codex?, runs}` | On every connection, and when its folders, engines or managed route change. `merges: true`: it takes `merge`, which only counts from a Mac. `files: true`: it takes files and `forget`. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
 | `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
 | `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run. `waiting {reason?}` says what a queued run waits for there. A `stopped` with `cut: true` was cut off because the device closed: it stays stopped until he goes on with it |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |

@@ -34,6 +34,7 @@ export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean;
 
 /** What the home lends the agents it runs: a model, their tools, and the actions he said yes to. */
 export interface Body {
+  billing?: "api";
   /** One model call. `waiting` hears when it has to wait for a place, and when it gets one. */
   think(job: Job, input: unknown[], signal: AbortSignal, waiting: (on: boolean) => void): Promise<Reply>;
   /** Runs one tool call. It checks what this agent may use, now. */
@@ -87,7 +88,7 @@ function fire(work: Work, agent: Agent, text: string, yes: boolean): void {
   const unanswered = queued.filter((run) => store.body(run.id) === SCHEDULED && work.startRequest(run)?.state === "open");
   work.stopRuns(unanswered.map((run) => run.id));
   const run = queued.find((run) => !unanswered.includes(run))
-    ?? work.startRun(id, { title: text === RUN_NOW ? "Run now" : agent.name, text, scheduled: text === SCHEDULED || undefined });
+    ?? work.startRun(id, { title: text === RUN_NOW ? "Run now" : agent.name, text, scheduled: text === SCHEDULED || undefined, runner: agent.runner });
   if (yes) work.agreed(run, agent);
 }
 
@@ -101,6 +102,7 @@ function askToRun(work: Work, agent: Agent, at: string): string {
 export function runNow(work: Work, name: string): string {
   const agent = work.agent(name);
   if (agent.kind !== "bot") throw new CoreError("refused", "Only bots can be run this way.");
+  work.requireBot(agent);
   if (agent.paused) throw new CoreError("refused", `${agent.name} is paused. Resume it first.`);
   const thread = scheduleThread(work.store, name);
   // One he put away would hide the run he asked for, or the question still waiting for it.
@@ -196,6 +198,11 @@ export class Agents {
         this.going.delete(id);
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
       }
+      const reason = this.hub.work.blocked(run);
+      if (reason) {
+        this.going.delete(id);
+        return void this.hub.change((work) => { this.close(id); work.moveRun(id, "failed", { reason }); });
+      }
       if (!this.notes(id)) this.takeIn(this.job(id));
       if (await this.carryOutAll(id, signal)) continue;
       const job = this.job(id);
@@ -271,6 +278,7 @@ export class Agents {
   private async think(job: Job, notes: Notes, signal: AbortSignal): Promise<boolean> {
     const { run } = job;
     for (let attempt = 0; ; attempt++) {
+      if (this.hub.work.blocked(run)) return true;
       try {
         const said = fit([developer(this.body.guide(job)), ...this.items(run.id)]);
         const reply = await this.body.think(job, this.hub.work.files.shown(said, Math.max(MAX_READ_TEXT, MAX_INPUT - JSON.stringify(said).length)), signal, (on) => this.waits(run, on));
@@ -483,7 +491,7 @@ export class Agents {
       if (due === undefined || due <= store.fired(agent.id, agent.created_at)) continue;
       this.hub.change((work) => {
         store.setFired(agent.id, due);
-        if (now - due > CATCHUP_MS) return;
+        if (now - due > CATCHUP_MS || work.botProblem(agent)) return;
         this.body.due(agent, due);
         if (!agent.ask_first || agent.ask_always) return void this.scheduled(work, agent);
         for (const old of asksToRun(store, agent.id)) work.withdraw(old.id);
@@ -511,7 +519,7 @@ export class Agents {
   private begin(request: Request): void {
     const { store } = this.hub;
     const agent = store.get("agent", request.agent ?? "");
-    if (!agent || agent.paused) return;
+    if (!agent || agent.paused || !this.body.schedules || this.hub.work.botProblem(agent)) return;
     this.hub.change((work) => {
       // A yes counts for the bot as he was shown it, so a changed one is asked about again.
       if (store.body(request.id) !== work.reach(agent)) return void askToRun(work, agent, String(store.now));

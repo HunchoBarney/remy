@@ -9,6 +9,7 @@ import { firstLine } from "./line.ts";
 import { lastEnd } from "./last-end.ts";
 import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
+import { botProblem, requireRoute, routeProblem, subscriptionWork } from "./subscription.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
 
 export * from "./states.ts";
@@ -92,7 +93,19 @@ export class Work {
   readonly plans: Plans;
   readonly files: Files;
 
-  constructor(readonly store: CoreStore) { this.plans = new Plans(this); this.files = new Files(store); }
+  constructor(readonly store: CoreStore, readonly billing?: "api") { this.plans = new Plans(this); this.files = new Files(store); }
+
+  blocked(run: Run): string | undefined {
+    return this.billing && routeProblem(this.store, this.store.need("thread", run.thread), run);
+  }
+
+  botProblem(bot: Partial<AgentDraft>): string | undefined {
+    return this.billing && botProblem(this.store, bot);
+  }
+
+  requireBot(bot: Partial<AgentDraft>): void {
+    requireRoute(this.botProblem(bot));
+  }
 
   /** Remy and the Brain itself, which every home has. */
   seed(): void {
@@ -149,6 +162,7 @@ export class Work {
   updateThread(name: string, set: Cleared<Pick<Thread, "title" | "agent" | "project" | "issue" | "runner" | "base" | "read_only" | "model" | "effort" | "pinned" | "archived">>, expect?: number): Thread {
     const thread = this.current("thread", name, expect);
     const changed = cleared<Thread>(set);
+    if (this.billing && subscriptionWork(thread)) changed.subscription_only = true;
     if ("agent" in changed) this.agent((changed.agent ??= REMY_AGENT));
     if ("title" in changed) changed.title ||= "New thread";
     if (changed.project) this.store.need("project", changed.project);
@@ -233,6 +247,7 @@ export class Work {
     if (access === "write" && who.read_only) throw new CoreError("refused", `${who.name} may not change anything.`);
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
+    if (this.billing && !owed) requireRoute(routeProblem(store, thread, { agent: who.id, runner: where, parent, scheduled, issue }));
     const on = issue ?? thread.issue;
     if (on && !owed) expectCoder(this.store, on, who.id);
     // What it would merge may change now, so a merge he hasn't said yes to is taken back.
@@ -296,6 +311,8 @@ export class Work {
   /** Hands a queued run to its device. */
   dispatch(run: Run): void {
     const { store } = this;
+    const reason = this.blocked(run);
+    if (reason) return void this.moveRun(run.id, "failed", { reason });
     const thread = store.need("thread", run.thread);
     const agent = store.need("agent", run.agent);
     const project = thread.project ? store.get("project", thread.project) : undefined;
@@ -366,6 +383,7 @@ export class Work {
 
   /** What he adds to a run that is going, as the message `said` in its thread, and the command that takes it there. One nothing has started takes it with the rest of its text. */
   steer(run: Run, text: string, said: number, sent: readonly CoreFile[] = []): string | undefined {
+    requireRoute(this.blocked(run));
     const files = sent.length ? { files: this.files.refs(sent.map(({ id }) => id)) } : {};
     if (run.issue) expectCoder(this.store, run.issue, run.agent);
     let command: string | undefined;
@@ -386,7 +404,7 @@ export class Work {
       const now = store.get("run", run);
       if (!now) return { run, title: "", state: "missed", reason: "That task is gone." };
       const { title } = store.need("thread", now.thread);
-      const reason = this.untellable(now, project);
+      const reason = this.blocked(now) ?? this.untellable(now, project);
       if (reason) return { run, thread: now.thread, title, state: "missed", reason };
       this.order(now, { op: "message", text: now.runner === BRAIN_RUNNER ? text : TO_SEVERAL + text, instruction: name });
       return { run, thread: now.thread, title, state: "waiting" };
@@ -691,6 +709,10 @@ export class Work {
     }
     if (("yes" in answer) !== (request.kind === "approval")) throw new CoreError("invalid", "That doesn't answer this question.");
     const run = request.run ? this.store.get("run", request.run) : undefined;
+    if (!("yes" in answer) || answer.yes) {
+      if (run && !run.merge) requireRoute(this.blocked(run));
+      if (!run && request.agent && request.id.startsWith(START)) this.requireBot(this.agent(request.agent));
+    }
     const tell = (answer: { yes: boolean } | { answers: Record<string, string[]> }) => { if (run) this.order(run, { op: "answer", request: request.id.slice(run.id.length + 1), ...answer }); };
     if ("yes" in answer) {
       const { yes, text } = answer;
@@ -887,7 +909,7 @@ export class Work {
       store.setBlockers(held, blocked_by, blocked.blocked_by);
       this.ready(store.set("issue", blocked, { blocked_by }));
     }
-    for (const thread of store.all("thread", { issue: name })) store.set("thread", thread, { issue: undefined });
+    for (const thread of store.all("thread", { issue: name })) store.set("thread", thread, { issue: undefined, subscription_only: this.billing ? true : thread.subscription_only });
     for (const child of store.all("issue", { parent: name })) store.set("issue", child, { parent: undefined });
     store.setBody(name, "");
     store.dropLog(name);
@@ -924,6 +946,7 @@ export class Work {
   }
 
   createAgent(draft: AgentDraft, old_bot?: string): Agent {
+    if (!old_bot) this.requireBot(draft);
     this.checkAgent(draft);
     return this.store.add("agent", { avatar: 0, tools: [], connections: [], ...draft, id: id("agt"), kind: "bot", old_bot });
   }

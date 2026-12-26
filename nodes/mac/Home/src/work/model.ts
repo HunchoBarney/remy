@@ -284,6 +284,7 @@ export interface Work {
   computers: Computer[]
   /** Every computer that can code, the newest first. */
   coders: Coder[]
+  subscription?: { macs: string[]; problem?: string }
   /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
   adds?: "soon" | "now"
   /** The last code, until a computer used it. */

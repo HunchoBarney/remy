@@ -3,6 +3,7 @@ import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder } from "../../../../../runner/src/protocol.ts";
 import { SentFiles } from "./files.ts";
 import type { Host } from "./host.ts";
+import type { CodexRoute } from "../plan.ts";
 import { messageOf, type Run } from "./run.ts";
 
 const ENGINE = "codex";
@@ -35,6 +36,7 @@ export class RunLink {
   linked = false;
   /** The Brain has answered hello, so reports may go. */
   private welcomed = false;
+  private codex: CodexRoute;
   /** The Brain puts live words where they belong. An older one would add all of a message each time it is sent again. */
   private places = false;
   readonly sent = new Map<string, number>();
@@ -70,6 +72,11 @@ export class RunLink {
     this.linked = false;
     this.welcomed = false;
     clearTimeout(this.timer);
+  }
+
+  planChanged(route: CodexRoute) {
+    this.codex = route;
+    this.hello();
   }
 
   live(runId: string, part: { readonly from: number; readonly text: string }) {
@@ -138,7 +145,7 @@ export class RunLink {
     const { name, folders } = this.info;
     const runs = [...this.context.runs.values()].flatMap(({ journal }) => (journal.live ? [{ runId: journal.runId, state: journal.saved.state, seq: journal.seq, seen: journal.saved.seen }] : []));
     const runner = { id: "", kind: "mac" as const, name, os: "", arch: "", cpus: 0, memoryMb: 0, parallel: this.context.host.parallel, engines: [ENGINE] };
-    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send(said);
+    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send({ ...said, codex: this.codex });
     this.arm();
   }
 

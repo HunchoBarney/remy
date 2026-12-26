@@ -1,0 +1,75 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { mountCode, type Mounted } from "@/views/code/harness-mount"
+import { subscription } from "@/work/from-core"
+import { MockWork } from "@/work/mock"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { Bots } from "./bots"
+import { Create } from "./code/goal/page"
+import { CodeHere } from "./code/here"
+import { Route } from "./route"
+
+delete (Element.prototype as Partial<Element>).animate
+Element.prototype.scrollIntoView = () => {}
+let view: Mounted, source: MockWork
+afterEach(() => { view?.unmount(); source?.dispose(); localStorage.clear() })
+
+const mac = { id: "dev_mac", name: "Mac", kind: "mac" as const, engines: ["codex"], parallel: 1, folders: [], online: true, created_at: 1, updated_at: 1, revision: 1 }
+
+function open(area: "code" | "bots") {
+  source = new MockWork("live")
+  const work = { ...source.read(), threads: [], projects: source.read().projects.filter((p) => p.id === "remy"), subscription: subscription([mac], true) }
+  let tell = () => {}
+  let shown = work
+  source.subscribe = (fn) => { tell = fn; return () => {} }
+  source.read = () => shown
+  const run = vi.spyOn(source, "run").mockResolvedValue({ id: "result" })
+  const store = new WorkStore(source)
+  const route = new Route(area === "bots" ? { area, page: "new" } : { area })
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  view = mountCode((code) => <TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><CodeHere value={code}>
+    {area === "code" ? <Create route={route} /> : <Bots route={route} container={null} />}
+  </CodeHere></WorkProvider></RemyProvider></TooltipProvider>, { codex: "signedOut" })
+  const change = (codex: "managed" | "limited" | "refused") => act(async () => {
+    shown = { ...work, subscription: subscription([{ ...mac, codex }], true) }
+    tell()
+  })
+  return { change, run }
+}
+
+it.each(["code", "bots"] as const)("locks %s even on a deep link and opens real ChatGPT sign-in", async (area) => {
+  const { run } = open(area)
+  expect(view.field("Message")).toBeNull()
+  expect(view.field("What should it do?")).toBeNull()
+  await view.click("Connect ChatGPT")
+  expect(view.asked()).toContainEqual({ type: "connect" })
+  await act(async () => view.push({ codex: "ready", codexAccount: "Example" }))
+  expect(view.field("Message")).toBeNull()
+  expect(view.field("What should it do?")).toBeNull()
+  expect(run).not.toHaveBeenCalled()
+})
+
+it("uses one supported Mac, not a team plan; closes again when access is lost", async () => {
+  const { run, change } = open("code")
+  await change("managed")
+  await view.type("Message", "Check this build")
+  await change("limited")
+  expect(view.text()).toContain("limit resets")
+  expect(view.field("Message")).toBeNull()
+  await change("refused")
+  expect(view.text()).toContain("couldn’t be verified")
+  expect(run).not.toHaveBeenCalled()
+  await change("managed")
+  await view.click("Send")
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({ type: "thread.start", runner: mac.id, text: "Check this build" }))
+})
+
+it("does not offer an offline, unverified or non-Mac runner", () => {
+  const managed = { ...mac, codex: "managed" as const }
+  expect(subscription([managed], false).macs).toEqual([])
+  expect(subscription([mac, { ...managed, online: false }, { ...managed, kind: "pc" }, { ...managed, engines: ["other"] }], true).macs).toEqual([])
+})

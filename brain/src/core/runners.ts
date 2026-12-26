@@ -45,6 +45,7 @@ const inbound = z.discriminatedUnion("type", [
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
     merges: on.optional(),
+    codex: z.enum(["managed", "refused", "limited"]).optional(),
     files: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
   }),
@@ -101,6 +102,10 @@ export class Runners {
   /** After a restart: a device whose socket is gone is offline, and one still connected says what it holds. */
   restore(): void {
     const online = new Set(this.hub.devices.online());
+    const remembered = this.devices().filter((runner) => runner.codex);
+    if (remembered.length) this.hub.store.change(() => {
+      for (const runner of remembered) this.hub.store.set("runner", runner, { codex: undefined });
+    });
     for (const { id } of this.devices()) if (online.has(id)) this.hub.devices.send(id, { type: "runner.ask" }); else this.gone(id);
   }
 
@@ -141,18 +146,23 @@ export class Runners {
     }
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, merges, files, runs }: Extract<Sent, { type: "runner.hello" }>): void {
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, merges, files, runs, codex }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
-      const about = { kind, name, engines, parallel, folders, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now };
+      const about = { kind, name, engines, parallel, folders, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now, codex: kind === "mac" && engines.includes("codex") ? codex : undefined };
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
       for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
+        if (!run.merge && !run.stopping && work.blocked(run) && store.ordersFor(run.id).some((order) =>
+          order.op === "start" || order.op === "message" || order.op === "answer" && ("answers" in order || order.yes))) {
+          work.stopRuns([run.id]);
+          continue;
+        }
         if (held.has(run.id)) {
           if (run.lost) store.set("run", run, { lost: undefined });
           continue;
@@ -195,7 +205,7 @@ export class Runners {
     const known = store.get("runner", runner);
     if (!known?.online) return;
     this.hub.change((work) => {
-      store.set("runner", known, { online: false, seen_at: store.now });
+      store.set("runner", known, { online: false, seen_at: store.now, codex: undefined });
       for (const run of work.activeRuns()) if (run.runner === runner && run.sent && !run.lost) {
         store.setBody(wordsOf(run.id), this.hub.unfinished(run.id) ?? "");
         store.set("run", run, { lost: true });
@@ -386,6 +396,8 @@ export class Runners {
 
   /** Why `run` may not be handed over, going by the schedules switch, its bot and his yes as they are now. */
   private barred(run: Run): { off?: true; wait: string; ask?: boolean } | undefined {
+    const problem = this.hub.work.blocked(run);
+    if (problem) return { off: true, wait: problem };
     if (run.scheduled && !this.hub.agents!.schedules) return { off: true, wait: "Bot schedules are off, so this didn't start." };
     const agent = this.hub.store.need("agent", run.agent);
     if (agent.paused) return { wait: `${agent.name} is paused.` };

@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { RunContext } from "@openai/agents";
+import type { CoreCommand, Runner } from "../src/core-contract.ts";
+import { workTools } from "../src/tools/work.ts";
+import { lab, say } from "./agent-lab.ts";
+import { RunnerStandIn } from "./runner-standin.ts";
+
+async function setup(t: TestContext) {
+  const h = lab(t, () => say("Ordinary answer"), { BOT_SCHEDULES: "on" });
+  await h.open();
+  const mac = new RunnerStandIn("Mac", 1);
+  const runner = await h.mac(mac);
+  const project = h.list("project").find((p) => p.folders.some((f) => f.runner === runner))!.id;
+  const hello = mac.link!;
+  const plan = async (codex?: Runner["codex"]) => {
+    mac.link = (message) => hello({ ...message, codex });
+    mac.hello();
+    await h.until(() => h.object("runner", runner).codex === codex);
+    mac.link = hello;
+  };
+  const refused = (command: CoreCommand, reason = /ChatGPT|subscription|coding bot/i) => {
+    const result = h.core.handle({ type: "core.change", id: crypto.randomUUID(), key: crypto.randomUUID(), command }, "test");
+    assert.equal(result.code, "refused", JSON.stringify(result));
+    assert.match(result.error, reason);
+  };
+  const invoke = (name: string, args: object) => {
+    const tool = workTools(h.core, { agent: h.object("agent", "remy") }, () => assert.fail("unsupported work asked for approval")).find((tool: any) => tool.name === name) as any;
+    return tool.invoke(new RunContext(), JSON.stringify(args));
+  };
+  const bot = { name: "Builder", instructions: "Check the build.", tools: ["code"] as ["code"], runner, project };
+  return { h, mac, runner, project, plan, refused, invoke, bot };
+}
+
+test("Create, Bots and Chat delegation fail closed without a route; ordinary Chat still answers", async (t) => {
+  const { h, runner, project, refused, invoke, bot } = await setup(t);
+  refused({ op: "thread.create", project, runner, text: "Build" });
+  refused({ op: "thread.create", project, text: "Build" });
+  refused({ op: "plan.create", project, goal: "Split this" });
+  refused({ op: "agent.create", agent: bot });
+  refused({ op: "agent.create", agent: { name: "Other", instructions: "Run a bot" } });
+  assert.throws(() => h.home.bots.change({ op: "run", bot: "writer", version: 1 }, {}), /subscription/);
+  assert.equal(h.home.bots.nextDue(Date.now(), "UTC"), undefined);
+  for (const code of [false, true]) assert.match(await invoke("start_work", { work: [{ title: "Job", text: "Build", code, project }] }), /Not done:.*(subscription|ChatGPT)/);
+  assert.match(await invoke("manage", { change: { op: "agent.create", agent: bot } }), /Not done:.*ChatGPT/);
+  assert.equal(h.list("run").length, 0);
+  assert.equal(h.asks.length, 0);
+  const { made } = await h.change({ op: "thread.create", text: "Hello" });
+  await h.ended(made);
+  assert.deepEqual(h.said(made), ["Ordinary answer"]);
+  assert.match(await invoke("tell_work", { thread: made, text: "Build" }), /Not done:.*subscription/);
+  assert.equal(h.asks.length, 1);
+});
+
+test("a managed Mac only unlocks that device; revocation stops queued starts and keeps Stop and history", async (t) => {
+  const { h, mac, runner, project, plan, refused, invoke, bot } = await setup(t);
+  await plan("managed");
+  refused({ op: "plan.create", project, goal: "Split this" });
+  refused({ op: "thread.create", project, text: "Do it on the server" });
+  refused({ op: "agent.create", agent: { ...bot, tools: [] } });
+  const { made: agent } = await h.change({ op: "agent.create", agent: bot });
+  const { made: thread } = await h.change({ op: "agent.run", agent });
+  await h.until(() => h.object("thread", thread).state === "running");
+  assert.equal(mac.started[0].agent.id, agent);
+  assert.match(await invoke("start_work", { work: [{ title: "Check", text: "Check", code: true, project }] }), /Started/);
+  const queued = h.list("run").find((run) => !run.sent)!;
+  assert.equal(queued.runner, runner);
+  await plan("limited");
+  await h.until(() => h.object("run", queued.id).state === "stopped");
+  assert.match(h.object("run", queued.id).reason!, /limit/);
+  refused({ op: "thread.send", thread, text: "Continue" }, /limit/);
+  await h.change({ op: "run.stop", thread });
+  await h.ended(thread);
+  assert.ok(h.log(thread).length);
+  await plan("refused");
+  refused({ op: "agent.run", agent }, /declined/);
+  await plan();
+  refused({ op: "thread.send", thread, text: "Continue" });
+  assert.equal(mac.started.length, 1);
+  assert.equal(h.asks.length, 0);
+});
+
+test("a previously dispatched API project run cannot resume after an upgrade", async (t) => {
+  const { h, project } = await setup(t);
+  const { made: thread } = await h.change({ op: "thread.create", title: "Before upgrade", project });
+  const id = `run_${crypto.randomUUID()}`;
+  h.core.store.change(() => {
+    h.core.store.add("run", { id, root: id, thread, agent: "remy", title: "Old work", runner: "brain", state: "running", sent: true, access: "read", depth: 0 });
+    h.core.store.setBody(id, "Continue");
+  });
+  h.restart();
+  await h.until(() => h.object("run", id).state === "failed");
+  assert.match(h.object("run", id).reason!, /subscription/);
+  assert.equal(h.asks.length, 0);
+});
+
+test("old API work, due schedules and pending bot approvals cannot escape after loss or restart", async (t) => {
+  const { h, mac, project, plan, refused, bot } = await setup(t);
+  await plan("managed");
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const { made: agent } = await h.change({ op: "agent.create", agent: { ...bot, schedule, ask_first: true } });
+  h.core.change(() => h.core.store.setFired(agent, 0));
+  await h.home.alarm();
+  const [ask] = await h.asked();
+  await plan();
+  refused({ op: "request.answer", request: ask.id, yes: true });
+  await h.change({ op: "request.answer", request: ask.id, yes: false });
+  const { made: thread } = await h.change({ op: "thread.create", project, title: "History" });
+  await h.change({ op: "thread.update", thread, set: { project: null } });
+  refused({ op: "thread.send", thread, text: "Resume" });
+  h.core.change(() => h.core.store.setFired(agent, 0));
+  h.restart();
+  await h.home.alarm();
+  assert.equal(h.list("request", { state: ["open"] }).length, 0);
+  assert.equal(h.list("run").length, 0);
+  assert.equal(mac.started.length, 0);
+  assert.equal(h.asks.length, 0);
+});

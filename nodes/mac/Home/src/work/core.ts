@@ -195,7 +195,7 @@ export class CoreSource implements WorkSource {
   read = (): Work => {
     if (this.made) return this.made
     const { copy, client: { state } } = this
-    if (!this.synced && this.revision === undefined) return this.made = { ...emptyWork, adds: this.adds(), offline: state.connection === "offline", loading: true, pendingCount: this.outbox?.count }
+    if (!this.synced && this.revision === undefined) return this.made = { ...emptyWork, subscription: { macs: [], problem: "Checking your ChatGPT plan…" }, adds: this.adds(), offline: state.connection === "offline", loading: true, pendingCount: this.outbox?.count }
     const base = from.projectWork({
       copy, state: this.features === state.features ? state : { ...state, features: this.features },
       syncing: !this.synced && state.connection !== "offline", ended: this.ended, lives: this.lives, shown: this.shown,

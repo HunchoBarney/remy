@@ -37,6 +37,23 @@ export const takes = (coder: Coder, project?: Project) => Boolean(project?.repo 
 export const NO_REPO = "That computer needs a repository for this project. Add one in Create."
 /** Why coding work can't start on this computer, if it can't. */
 export const refusal = (coder?: Coder, project?: Project) => (!coder ? NO_CODER : takes(coder, project) ? undefined : NO_REPO)
+
+export function subscription(runners: Runner[], online: boolean): NonNullable<Work["subscription"]> {
+  if (!online) return { macs: [], problem: "Reconnect to Remy to check your ChatGPT plan." }
+  const connected = runners.filter((r) => r.kind === "mac" && r.online && r.engines.includes("codex"))
+  const macs = connected.filter((r) => r.codex === "managed").map((r) => r.id)
+  if (macs.length) return { macs }
+  if (connected.some((r) => r.codex === "limited")) return { macs, problem: "Check Usage in ChatGPT. When your limit resets, disconnect and reconnect below." }
+  if (connected.some((r) => r.codex === "refused")) return { macs, problem: "Codex access couldn’t be verified. Disconnect and reconnect with token sharing enabled." }
+  return { macs, problem: "Connect a ChatGPT plan with Codex access on your Mac and allow token sharing." }
+}
+
+export const available = ({ coders, subscription }: Work) => subscription ? coders.filter((c) => subscription.macs.includes(c.id)) : coders
+
+export function botMac(work: Work, project?: string) {
+  const at = work.projects.find((p) => p.id === project)
+  return coderFor(available(work).filter((c) => takes(c, at)), at)?.id
+}
 /** Where coding work goes until he picks: the bot's own computer, else one that has the project, else one that's online. After the bot's own, this is the order of `device()` in the brain, so Chat picks the same one. */
 export function coderFor(coders: Coder[], project?: Project, agent?: Agent): Coder | undefined {
   const has = (c: Coder) => Number(project?.folders?.some((f) => f.runner === c.id) ?? false)
@@ -372,6 +389,7 @@ export function projectWork({ copy, state, syncing, ended, lives, shown, unread,
     didError: state.errors["earlier-did"] ?? state.errors["load-did"],
     computers: computers(copy.all("runner")),
     coders: coders(copy.all("runner")),
+    subscription: subscription(copy.all("runner"), !syncing && state.connection === "online"),
     adds,
     invite,
     joined,

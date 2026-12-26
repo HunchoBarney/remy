@@ -57,6 +57,7 @@ export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | 
 
 /** One conversation. With a project and a workspace it is a coding thread, which is not a different kind of thing. */
 export interface Thread extends Row {
+  subscription_only?: true;
   title: string;
   agent: string;
   project?: string;
@@ -270,6 +271,7 @@ export interface ShortlistOption {
 }
 
 export interface Runner extends Row {
+  codex?: "managed" | "refused" | "limited";
   kind: "brain" | "mac" | "pc" | "cloud";
   name: string;
   /** Coding engines it can start, such as codex. */
@@ -624,7 +626,7 @@ export type RunnerReport =
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; merges?: true; files?: true; runs: { run: string; active: boolean; begun?: string }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; merges?: true; files?: true; codex?: Runner["codex"]; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; waiting?: string; error?: string }
   /**

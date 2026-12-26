@@ -165,6 +165,7 @@ export function body(home: Home): Body {
   const never = (): never => { throw new Error("needs consent"); };
 
   return {
+    billing: "api",
     async think(job, input, signal, waiting): Promise<Reply> {
       const { run, agent } = job;
       const facts = may(agent, "memory") ? await (keptFor(job).facts ??= home.memory(job).catch(() => "")) : "";

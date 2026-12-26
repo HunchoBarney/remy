@@ -1,0 +1,14 @@
+const original = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  if (url !== "https://api.openai.com/v1/models") return original(input, init);
+  const request = new Request(input, init);
+  if (request.method !== "GET" || request.headers.get("authorization") !== "Bearer synthetic-replay-access-token-not-a-secret") return new Response(null, { status: 401 });
+  return Response.json({ models: [{
+    slug: "replay-small",
+    display_name: "Replay",
+    visibility: "list",
+    default_reasoning_level: "medium",
+    supported_reasoning_levels: ["low", "medium", "high"].map((effort) => ({ effort })),
+  }] });
+};

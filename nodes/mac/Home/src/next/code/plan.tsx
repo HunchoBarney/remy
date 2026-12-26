@@ -148,7 +148,8 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
   }
   /** Words he meant for the plan come before Start: a task not added yet, or a change not asked for. */
   const adding = pieces.length < MAX_PIECES && Boolean(more.trim()), waits = Boolean(asking.trim())
-  const wrong = pieces.some((p) => misplaced(work, p, plan.project) || unread(work, p, plan.files))
+  const unsupported = work.subscription && pieces.some((p) => !work.subscription!.macs.includes(p.runner))
+  const wrong = unsupported || pieces.some((p) => misplaced(work, p, plan.project) || unread(work, p, plan.files))
   const unused = drafting ? [] : (plan.files ?? []).filter(({ id }) => !pieces.some((p) => p.files?.includes(id)))
   const notes = waits ? [SEND_FIRST] : [...outlook(work, pieces), ...(unused.length ? [`No task gets ${unused.length === 1 ? unused[0].name : countFiles(unused)}`] : [])]
   const project = work.projects.find((p) => p.id === plan.project)
@@ -160,7 +161,8 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {remove}
       </header>
       {plan.reason && !drafting && <p className={cn("flex items-start gap-1.5 px-4 pb-2 text-small", warn)}><CircleAlert className="mt-px size-3.5 shrink-0" />{plan.reason}</p>}
-      {plan.state === "failed" && <div className="space-y-2 px-4 pb-3">{waits && <p className="text-small text-muted-foreground">{SEND_FIRST}</p>}<Button size="sm" variant="pill" className="rounded-full" disabled={work.offline || waits} onClick={() => void run({ type: "plan.draft", plan: plan.id, was: pieces })}><RotateCw />Try again</Button></div>}
+      {unsupported && <p role="status" className="px-4 pb-2 text-small text-muted-foreground">{work.subscription?.problem ?? "Choose a Mac with ChatGPT connected for every task."}</p>}
+      {!work.subscription && plan.state === "failed" && <div className="space-y-2 px-4 pb-3">{waits && <p className="text-small text-muted-foreground">{SEND_FIRST}</p>}<Button size="sm" variant="pill" className="rounded-full" disabled={work.offline || waits} onClick={() => void run({ type: "plan.draft", plan: plan.id, was: pieces })}><RotateCw />Try again</Button></div>}
       {pieces.length > 0 && <>
         <div className="min-h-0 flex-1 overflow-y-auto pb-2">
         {stepsOf(pieces).map((step, n) => (
