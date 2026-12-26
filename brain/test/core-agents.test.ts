@@ -815,6 +815,24 @@ test("a bot he runs himself doesn't wait for other work to finish", async (t) =>
   assert.deepEqual([it.said(thread), it.list("run", { state: ["queued"] }).length], [["Done."], 1]);
 });
 
+test("what he asks in a conversation he has open doesn't wait for other work to finish", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("chore") ? new Promise<Item>(() => {}) : say("Done."));
+  const ws = await it.open();
+  const watch = (...logs: string[]) => it.home.webSocketMessage(ws, JSON.stringify({ type: "core.watch", id: crypto.randomUUID(), logs }));
+  const open = (await it.change({ op: "thread.create", text: "Hello" })).made;
+  await it.ended(open);
+  await watch(open);
+  for (let i = 0; i < 17; i++) await it.change({ op: "thread.create", text: `chore ${i}` });
+  await it.until(() => it.list("run", { state: ["running"] }).length === 16);
+  await it.change({ op: "thread.send", thread: open, text: "Plan tomorrow" });
+  await it.ended(open);
+  const next = (await it.change({ op: "thread.create", text: "And the day after" })).made;
+  assert.equal(it.object("thread", next).state, "queued");
+  await watch(next);
+  await it.ended(next);
+  assert.deepEqual([it.said(open), it.said(next), it.list("run", { state: ["queued"] }).length], [["Done.", "Done."], ["Done."], 1]);
+});
+
 test("the first call of a bot he runs himself takes the place other work leaves him", async (t) => {
   const reply = (text: string) => Response.json({ id: "r", object: "response", status: "completed", output: [say(text)], usage: { input_tokens: 1, output_tokens: 1 } }, { headers: { "x-remy-places": "2", "x-remy-per-minute": "1000" } });
   const it = lab(t, (ask) => ask.all.includes("chore") ? new Promise<Item>(() => {}) : reply("Done."));
