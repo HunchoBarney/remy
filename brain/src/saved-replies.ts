@@ -114,7 +114,7 @@ export class SavedReplies {
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const message = this.messageIn(known?.draft);
     return drafts.filter(({ id, text }) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys > 0", id).toArray().length
-      && !(known && id === message) && !(text.trim() && (known?.copies.some((copy) => unchanged(text, copy)) || over.some((one) => isOver(one, undefined, text)))));
+      && !(known && id === message) && (unchanged(text, "") || !(known?.copies.some((copy) => unchanged(text, copy)) || over.some((one) => isOver(one, undefined, text)))));
   }
 
   any(mailbox: string): boolean {
