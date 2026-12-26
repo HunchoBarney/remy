@@ -151,12 +151,15 @@ export async function startPool({
 
   const browserPromise = (async () => {
     const t0 = performance.now()
+    const useDejaVu = process.platform === "linux" && existsSync("/usr/share/fonts/truetype/dejavu")
     const browser = engine === "webkit"
       ? await webkit.launch({ headless })
       : await chromium.launch({
           headless,
           executablePath: CHROMES.find((path) => path && existsSync(path)),
+          env: useDejaVu ? { ...process.env, FONTCONFIG_FILE: join(import.meta.dirname, "fontconfig.conf") } : undefined,
           args: [
+            ...(useDejaVu ? ["--font-render-hinting=none"] : []),
             "--host-resolver-rules=MAP api.prod.whoop.com ~NOTFOUND",
             "--no-sandbox",
             "--disable-dev-shm-usage",

@@ -53,7 +53,7 @@ Every `checkState(session, name)` call runs `lib/visual.mjs`:
 
 CI runs `node e2e/flow-runner.mjs --visual-check --concurrency 5` on the same inputs as `journeys`, independently of cached journey results. A missing baseline, a different image size, or more than 1% of pixels differing by over 12 in any channel fails `checks`. Download `flow-failures` to inspect the screenshots. The clock starts on the same Tuesday in Node, workerd and Chromium. Screenshots hide transient toasts after the layout audit and mask the randomly generated pairing code and QR.
 
-For intentional visual changes, regenerate only the affected flows on Ubuntu 24.04 with Chrome, `fonts-inter` and `fonts-noto-color-emoji` installed. For example, run `node e2e/flow-runner.mjs --filter calendar-interactions --update-baselines`, review the changed PNGs, then run `node e2e/flow-runner.mjs --no-build --visual-check` before committing them.
+For intentional visual changes, regenerate only the affected flows on Ubuntu 24.04 with Chrome, `fonts-dejavu-core` and `fonts-dejavu-mono` installed. The Linux pool runs Chromium with `lib/fontconfig.conf` so host fonts cannot change the screenshots. For example, run `node e2e/flow-runner.mjs --filter calendar-interactions --update-baselines`, review the changed PNGs, then run `node e2e/flow-runner.mjs --no-build --visual-check` before committing them.
 
 ## Testing your branch
 
