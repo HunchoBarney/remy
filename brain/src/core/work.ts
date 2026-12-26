@@ -8,7 +8,7 @@ import { Files } from "./files.ts";
 import { firstLine } from "./line.ts";
 import { lastEnd } from "./last-end.ts";
 import { Plans } from "./plans.ts";
-import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
 import { botProblem, requireRoute, routeProblem, subscriptionWork } from "./subscription.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
 
@@ -73,6 +73,7 @@ const named = ({ name, company, emails, phones }: Pick<Contact, "name" | "compan
 
 /** `text`: what it is asked to do. */
 export interface NewRun { agent?: string; title?: string; text?: string; parent?: string; issue?: string; runner?: string;
+  callRecord?: true;
   /** The run its runner already began by itself. */
   begun?: string;
   /** What he chose on the device where he started it. */
@@ -237,7 +238,7 @@ export class Work {
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
-  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, scheduled, said, owed }: NewRun = {}): Run {
+  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, scheduled, said, owed, callRecord }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
     const who = this.agent(agent ?? thread.agent);
@@ -247,7 +248,8 @@ export class Work {
     if (access === "write" && who.read_only) throw new CoreError("refused", `${who.name} may not change anything.`);
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
-    if (this.billing && !owed) requireRoute(routeProblem(store, thread, { agent: who.id, runner: where, parent, scheduled, issue }));
+    const recording = callRecord && isCallThread(name) && !begun && where === BRAIN_RUNNER;
+    if (this.billing && !owed) requireRoute(routeProblem(store, thread, { agent: who.id, runner: where, parent: recording ? undefined : parent, scheduled, issue }));
     const on = issue ?? thread.issue;
     if (on && !owed) expectCoder(this.store, on, who.id);
     // What it would merge may change now, so a merge he hasn't said yes to is taken back.
@@ -710,7 +712,7 @@ export class Work {
     if (("yes" in answer) !== (request.kind === "approval")) throw new CoreError("invalid", "That doesn't answer this question.");
     const run = request.run ? this.store.get("run", request.run) : undefined;
     if (!("yes" in answer) || answer.yes) {
-      if (run && !run.merge) requireRoute(this.blocked(run));
+      if (run && !run.merge && (run.sent || !isCallThread(run.thread))) requireRoute(this.blocked(run));
       if (!run && request.agent && request.id.startsWith(START)) this.requireBot(this.agent(request.agent));
     }
     const tell = (answer: { yes: boolean } | { answers: Record<string, string[]> }) => { if (run) this.order(run, { op: "answer", request: request.id.slice(run.id.length + 1), ...answer }); };

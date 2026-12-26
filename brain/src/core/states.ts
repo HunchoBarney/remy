@@ -2,6 +2,9 @@ import type { Issue, IssueState, Run, RunState } from "../core-contract.ts";
 
 export const REMY_AGENT = "remy";
 export const BRAIN_RUNNER = "brain";
+const CALL_THREAD = "thr_call_";
+export const callThread = (call: string) => CALL_THREAD + call;
+export const isCallThread = (thread: string) => thread.startsWith(CALL_THREAD);
 export const ACTIVE = ["queued", "running", "needs_you"] as const satisfies RunState[];
 export const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
 export const isActive = (run: Run) => (ACTIVE as readonly RunState[]).includes(run.state);

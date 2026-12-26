@@ -41,29 +41,35 @@ function open(area: "code" | "bots") {
   return { change, run }
 }
 
+function locked() {
+  expect(view.el.querySelector('textarea[aria-label^="Ask "]')).toBeNull()
+  expect(view.field("Goal")).toBeNull()
+  expect(view.field("What should it do?")).toBeNull()
+}
+
 it.each(["code", "bots"] as const)("locks %s even on a deep link and opens real ChatGPT sign-in", async (area) => {
   const { run } = open(area)
-  expect(view.field("Message")).toBeNull()
-  expect(view.field("What should it do?")).toBeNull()
+  locked()
   await view.click("Connect ChatGPT")
   expect(view.asked()).toContainEqual({ type: "connect" })
   await act(async () => view.push({ codex: "ready", codexAccount: "Example" }))
-  expect(view.field("Message")).toBeNull()
-  expect(view.field("What should it do?")).toBeNull()
+  locked()
   expect(run).not.toHaveBeenCalled()
 })
 
 it("uses one supported Mac, not a team plan; closes again when access is lost", async () => {
   const { run, change } = open("code")
   await change("managed")
-  await view.type("Message", "Check this build")
+  await view.type("Ask Patch", "Check this build")
   await change("limited")
   expect(view.text()).toContain("limit resets")
-  expect(view.field("Message")).toBeNull()
+  locked()
   await change("refused")
   expect(view.text()).toContain("couldn’t be verified")
+  locked()
   expect(run).not.toHaveBeenCalled()
   await change("managed")
+  expect(view.field("Ask Patch").value).toBe("Check this build")
   await view.click("Send")
   expect(run).toHaveBeenCalledWith(expect.objectContaining({ type: "thread.start", runner: mac.id, text: "Check this build" }))
 })

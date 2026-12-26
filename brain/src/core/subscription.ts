@@ -1,5 +1,5 @@
 import type { AgentDraft, Run, Runner, Thread } from "../core-contract.ts";
-import { BRAIN_RUNNER, REMY_AGENT } from "./states.ts";
+import { BRAIN_RUNNER, isCallThread, REMY_AGENT } from "./states.ts";
 import { CoreError, type CoreStore } from "./store.ts";
 
 export const CONNECT = "Open Create on your Mac and connect ChatGPT with Codex access.";
@@ -22,7 +22,7 @@ export function botProblem(store: CoreStore, bot: Partial<AgentDraft>): string |
 }
 
 export const subscriptionWork = (thread: Thread) => Boolean(thread.agent !== REMY_AGENT || thread.runner || thread.workspace ||
-  thread.project || thread.issue || thread.plan || thread.parent || thread.base || thread.include_uncommitted || thread.subscription_only);
+  thread.project || thread.issue || thread.plan || (thread.parent && !isCallThread(thread.id)) || thread.base || thread.include_uncommitted || thread.subscription_only);
 
 export function routeProblem(store: CoreStore, thread: Thread, run: Pick<Run, "runner" | "agent" | "parent" | "scheduled" | "issue">): string | undefined {
   if (run.runner !== BRAIN_RUNNER) {

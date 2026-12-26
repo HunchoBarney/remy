@@ -80,6 +80,30 @@ test("a managed Mac only unlocks that device; revocation stops queued starts and
   assert.equal(h.asks.length, 0);
 });
 
+test("on Brain wake queued work waits for a fresh Mac hello, not the stored route", async (t) => {
+  const { h, mac, runner, project, plan, refused } = await setup(t);
+  await plan("managed");
+  const start = { op: "thread.create", project, runner, text: "Build" } as const;
+  const { made: first } = await h.change(start);
+  await h.until(() => h.object("thread", first).state === "running");
+  const { made: next } = await h.change(start);
+  const link = mac.link!;
+  let checking = false;
+  mac.link = (message) => { if ("type" in message && message.type === "runner.hello") checking = true; };
+  h.restart();
+  assert.equal(h.object("runner", runner).codex, undefined);
+  refused(start);
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await h.until(() => checking);
+  assert.equal(h.object("thread", next).state, "queued");
+  assert.equal(mac.started.length, 1);
+  mac.link = link;
+  await plan("managed");
+  await h.until(() => h.object("thread", next).state === "running");
+  assert.equal(mac.started.length, 2);
+  assert.equal(h.asks.length, 0);
+});
+
 test("a previously dispatched API project run cannot resume after an upgrade", async (t) => {
   const { h, project } = await setup(t);
   const { made: thread } = await h.change({ op: "thread.create", title: "Before upgrade", project });

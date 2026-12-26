@@ -93,6 +93,7 @@ interface Hub {
 export class Runners {
   /** The last command sent to each device on its present connection. */
   private readonly sent = new Map<string, number>();
+  private readonly checking = new Set<string>();
   /** Runs each device began while it was away and hasn't told us about yet, with their threads: nothing else starts there. */
   private readonly began = new Map<string, Map<string, string>>();
   private readonly fetches = new Map<string, { runner: string; done(part: Part): void }>();
@@ -103,7 +104,8 @@ export class Runners {
   restore(): void {
     const online = new Set(this.hub.devices.online());
     const remembered = this.devices().filter((runner) => runner.codex);
-    if (remembered.length) this.hub.store.change(() => {
+    for (const runner of remembered) if (online.has(runner.id)) this.checking.add(runner.id);
+    if (remembered.length) this.hub.change(() => {
       for (const runner of remembered) this.hub.store.set("runner", runner, { codex: undefined });
     });
     for (const { id } of this.devices()) if (online.has(id)) this.hub.devices.send(id, { type: "runner.ask" }); else this.gone(id);
@@ -148,6 +150,7 @@ export class Runners {
 
   private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, merges, files, runs, codex }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
+    this.checking.delete(runner);
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
@@ -199,6 +202,7 @@ export class Runners {
   /** A device's connection ended. Its work goes on there, so its runs keep their state and are marked `lost`. */
   gone(runner: string): void {
     const { store } = this.hub;
+    this.checking.delete(runner);
     this.sent.delete(runner);
     this.began.delete(runner);
     for (const fetch of this.fetches.values()) if (fetch.runner === runner) fetch.done({ error: "That device went offline." });
@@ -396,6 +400,7 @@ export class Runners {
 
   /** Why `run` may not be handed over, going by the schedules switch, its bot and his yes as they are now. */
   private barred(run: Run): { off?: true; wait: string; ask?: boolean } | undefined {
+    if (run.runner && this.checking.has(run.runner)) return { wait: "Checking ChatGPT access on your Mac." };
     const problem = this.hub.work.blocked(run);
     if (problem) return { off: true, wait: problem };
     if (run.scheduled && !this.hub.agents!.schedules) return { off: true, wait: "Bot schedules are off, so this didn't start." };
