@@ -27,6 +27,7 @@ export async function run({ createSession, checkState }) {
   // Cold open: wait for real Home Calendar + Mail scan to settle
   await session.sees("Design review", 15_000)
   await session.sees("Re: Q4 deck", 15_000)
+  await session.sees("Thanks Jordan. Let me check")
   await checkState(session, "light-home-today", { expectArea: "home" })
 
   // Home subviews: To-dos and What Remy did
@@ -41,10 +42,18 @@ export async function run({ createSession, checkState }) {
   // Traverse all 9 areas in light mode
   for (const { label, attr } of AREAS) {
     await session.area(label)
-    if (label === "Mail") await session.sees("Dinner Saturday?", 15_000)
-    else if (label === "Calendar") await session.sees("Lunch with Jordan", 15_000)
-    else if (label === "People") await page.getByRole("button", { name: "New contact" }).waitFor({ state: "visible" })
-    else if (label === "Bots") await page.getByText("New bot").first().waitFor({ state: "visible" })
+    if (label === "Mail") {
+      await session.sees("Dinner Saturday?", 15_000)
+      await session.sees("Can you send me the corrected version")
+    } else if (label === "Calendar") {
+      await session.sees("Lunch with Jordan", 15_000)
+      await session.sees("Vendor demo")
+    } else if (label === "People") {
+      await page.getByRole("button", { name: "New contact" }).waitFor({ state: "visible" })
+      const details = page.getByRole("region", { name: "Contact details" })
+      await details.getByRole("region", { name: "Coming up" }).waitFor()
+      await session.waitForContactMail("events@acme.co")
+    } else if (label === "Bots") await page.getByText("New bot").first().waitFor({ state: "visible" })
     else if (label === "Notes") await page.getByRole("tab", { name: "Notes" }).waitFor({ state: "visible" })
     await checkState(session, `light-${attr}`, { expectArea: attr })
   }
