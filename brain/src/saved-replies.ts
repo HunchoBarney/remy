@@ -120,6 +120,12 @@ export class SavedReplies {
     return row && String(row.message);
   }
 
+  tracked(row: SavedReply | OverReply, draft: UnsentDraft): boolean {
+    const message = "state" in row ? row.revisions?.[0]?.id : row.message;
+    return !!message && message === draft.id && message === this.messageIn(row.draft) && (!draft.draft || draft.draft === row.draft)
+      && row.copies.some((copy) => unchanged(draft.text, copy));
+  }
+
   active(mailbox: string | undefined, thread: string, drafts: UnsentDraft[]): UnsentDraft[] {
     const over = mailbox === undefined ? [] : this.over(mailbox, thread);
     return drafts.filter((draft) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys > 0", draft.id).toArray().length && !over.some((one) => isOver(one, draft)));
@@ -130,11 +136,10 @@ export class SavedReplies {
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const his = this.active(mailbox, thread, drafts);
     if (row?.state === "native") return picked && his.length === 1 && sameNative(row, his) ? [] : his;
-    const made = this.messageIn(known?.draft), message = known?.revisions?.[0]?.id;
     const beside = picked && known?.revisions?.[0]?.beside;
     return his.filter((draft) => {
       if (beside && draft.id === beside.id && draft.text === beside.text && (!draft.draft || draft.draft === beside.draft)) return false;
-      return draft.id !== message || (made !== message && !known?.copies.some((copy) => unchanged(draft.text, copy)));
+      return !known || !this.tracked(known, draft);
     });
   }
 
@@ -192,7 +197,7 @@ export class SavedReplies {
     const drafts = all.filter((draft) => !over.some((one) => isOver(one, draft)));
     for (const one of over) if (one.at < since - LISTED_MS && !all.some((draft) => isOver(one, draft))) this.settled(one.id);
     const saved = row?.revisions?.[0]?.id;
-    const changed = (row?.state === "saved" || row?.state === "failed") && (saved || row.draft) && drafts.length && drafts.every(({ id }) => id && id !== saved);
+    const changed = (row?.state === "saved" || row?.state === "failed") && (saved || row.draft) && drafts.length && drafts.every((draft) => draft.id && !this.tracked(row, draft));
     if (row && (row.state === "saving" || (!changed && (row.state !== "native" || !drafts.length) && row.version > since - LISTED_MS))) return;
     if (!drafts.length) return row?.state === "failed" && row.version > since - LOST_MS ? undefined : this.gone(mailbox, thread);
     if (row && (row.state === "native" ? sameNative(row, drafts) : !changed && (!row.copies.length || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy)))))) return;

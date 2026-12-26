@@ -377,7 +377,7 @@ export class MailDesk {
           const its = drafts.filter(({ id }) => id === one.draft);
           let how: "gone" | "changed" | "filed" = "gone";
           for (const { id, raw, text } of its) {
-            const same = one.message && one.message === messageId(raw) && one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
+            const same = typeof text === "string" && this.replies.tracked(one, { id: messageId(raw) ?? "", draft: id, text }) && (!one.to || onlyTo(raw, one.to));
             if (same && !carries(raw)) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");
           }
@@ -482,7 +482,7 @@ export class MailDesk {
     const current = this.replies.active(mailbox, thread, drafts.map(unsentDraft));
     const first = other.revisions?.[0];
     const raw = drafts.find((one) => messageId(one) === first?.id);
-    if (!first?.id || !raw || (other.state === "native" && !sameNative(other, current))) return current;
+    if (!first?.id || !raw || (other.state === "native" ? !sameNative(other, current) : !this.replies.tracked(other, unsentDraft(raw)))) return current;
     if (other.state === "native" && !given.draft && (current.length !== 1 || given.to.length !== 1 || !onlyTo(raw, given.to[0].toLowerCase()))) return;
     const ids = await draftIds(run).catch(() => { throw check; });
     const draft = ids.get(first.id);
