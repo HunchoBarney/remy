@@ -1,6 +1,6 @@
 import { ChartNoAxesColumn } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import type { Spent, Thread } from "@/work/model"
+import type { Plan, Spent, Thread } from "@/work/model"
 import { short, spentOn } from "./goals"
 
 const number = (n?: number) => n == null ? "Not reported" : n.toLocaleString()
@@ -38,24 +38,26 @@ function Tasks({ threads }: { threads: Thread[] }) {
   </div>
 }
 
-export function Usage({ threads }: { threads: Thread[] }) {
-  const sum = spentOn(threads)
-  if (!threads.length) return null
-  const label = sum.reported ? count(sum.tokens, sum.more) : "Usage"
+export function Usage({ threads, plan }: { threads: Thread[]; plan?: Plan }) {
+  const sum = spentOn(threads, plan)
+  if (!threads.length && !sum.missing) return null
+  const label = sum.reported ? count(sum.tokens, sum.more) : sum.missing ? "Partial usage" : "Usage"
   return (
     <Popover>
-      <PopoverTrigger className="ml-auto flex h-6 shrink-0 items-center gap-1 rounded-md px-1 tabular hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset" aria-label={sum.reported ? `Token usage: ${label}` : "Token usage"} title="Token usage">
+      <PopoverTrigger className="ml-auto flex h-6 shrink-0 items-center gap-1 rounded-md px-1 tabular hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset" aria-label={sum.reported ? `Token usage: ${label}` : sum.missing ? "Partial token usage" : "Token usage"} title="Token usage">
         <ChartNoAxesColumn aria-hidden className="size-3.5" />
         <span className="@max-[190px]/facts:hidden">{label}</span>
       </PopoverTrigger>
       <PopoverContent aria-label="Token usage" align="end" collisionPadding={8} className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto p-3 tabular [overflow-wrap:anywhere]">
         <h2 className="flex flex-wrap justify-between gap-x-2 font-medium">Reported tokens{sum.reported > 0 && <span>{number(sum.tokens)}</span>}</h2>
-        {threads.length === 1 ? <Breakdown spent={threads[0].spent} /> : <>
-          <p className="text-muted-foreground">{sum.counting ? "Still counting some tasks…" : coverage(sum)}</p>
+        {threads.length === 1 && !sum.missing ? <Breakdown spent={threads[0].spent} /> : <>
+          <p className="text-muted-foreground">{sum.missing
+            ? `Partial usage: ${number(sum.missing)} ${sum.missing === 1 ? "task isn’t" : "tasks aren’t"} loaded.`
+            : sum.counting ? "Still counting some tasks…" : coverage(sum)}</p>
           <Tasks threads={threads} />
         </>}
         <div className="space-y-1 border-t pt-2 text-muted-foreground">
-          {sum.more && sum.reported > 0 && <p>+ means the count is partial.</p>}
+          {sum.more && !sum.missing && sum.reported > 0 && <p>+ means the count is partial.</p>}
           <p>A conversation’s running total counts once, even across retries. Reports can change as work continues.</p>
           <p>These counts don’t tell us whether a subscription covered the work or it was billed separately.</p>
         </div>

@@ -194,14 +194,16 @@ export function conversation(entries: Entry[], goal: Goal, told: Told[] = []): S
   }, [])
 }
 
-export function spentOn(threads: Thread[]) {
+export function spentOn(threads: Thread[], plan?: Plan) {
+  const missing = new Set(plan?.pieces.flatMap((piece) => piece.thread ?? []))
   let tokens = 0, runs = 0, reported = 0, counting = false
-  for (const { spent } of threads) {
+  for (const { id, spent } of threads) {
+    missing.delete(id)
     if (!spent) { counting = true; continue }
     tokens += spent.tokens
     runs += spent.runs
     reported += spent.reported
   }
-  return { tokens, runs, reported, counting, more: counting || reported < runs }
+  return { tokens, runs, reported, counting, missing: missing.size, more: missing.size > 0 || counting || reported < runs }
 }
 export const short = (n: number) => (n < 1000 ? String(n) : n < 999_500 ? Math.round(n / 1000) + "k" : (n / 1_000_000).toFixed(1) + "M")

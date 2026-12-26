@@ -181,7 +181,7 @@ export function Work({ goal, agent, tab: pane = "live", route }: { goal: Goal; a
       <header className="flex h-9 shrink-0 items-center gap-2 pr-5 pl-2">
         <Tabs label="Team" on={tab} pick={setTab} tabs={[{ tab: "agents", label: "Agents", count: rows.length }, { tab: "tasks", label: "Tasks", held: goal.plan?.pieces.some((p) => p.state === "blocked" && !live(goal.team.find((t) => t.id === p.thread)?.state)), count: goal.plan?.pieces.length ?? workers(goal).length }, { tab: "changes", label: "Changes", count: changed(goal).length }]} />
         <div className="ml-auto flex shrink-0 items-center gap-1.5 text-small whitespace-nowrap text-foreground/65 tabular">
-          <Usage threads={goal.team} />
+          <Usage threads={goal.team} plan={goal.plan} />
           {goal.since && <span className="goal-time"><Since from={goal.since} /></span>}
         </div>
       </header>
