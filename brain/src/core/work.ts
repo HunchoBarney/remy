@@ -9,15 +9,15 @@ import { firstLine } from "./line.ts";
 import { lastEnd } from "./last-end.ts";
 import { Plans } from "./plans.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
+import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
 
 export * from "./states.ts";
 export { firstLine };
 export { speaker } from "./issue-text.ts";
+export { MAX_FOLDERS } from "./project-settings.ts";
 
 /** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
 export const BRAIN_PARALLEL = 16;
-/** What an issue with no project's key starts with. */
-const PERSONAL = "TODO";
 const MAX_BLOCKERS = 50;
 /** Why a run that ended didn't get what he told it. */
 const ENDED: Partial<Record<RunState, string>> = { done: "It had already finished.", failed: "It had already failed.", stopped: "It was stopped." };
@@ -46,8 +46,6 @@ export const START = "start:";
 /** The open questions whether a bot may run at all, which no run waits behind. */
 export const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
 
-/** The most folders one project has. */
-export const MAX_FOLDERS = 50;
 /** The longest message, and what a longer one from another app is split into: whole characters, two units each at most. */
 export const MAX_WORDS = 32_000;
 /** Put before what he tells several runs at once, for a device: it may ask for his yes before it reads this. The Brain's own runs know. */
@@ -55,7 +53,6 @@ const TO_SEVERAL = "[He sent this to several agents at once. It isn't a yes to a
 /** The most runs he tells one thing at once. */
 export const MAX_TOLD = 24;
 const LONG_WORDS = /[^]{1,16000}/gu;
-const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 /** A pull request that is still to be merged: the issue follows that instead. */
 const underReview = (issue: Issue) => issue.links.some((link) => link.kind === "pull_request" && (link.state === "open" || link.state === "draft"));
@@ -130,11 +127,8 @@ export class Work {
     return object;
   }
 
-  /** Refuses when work in `project` would start in another repository than the one he was shown. */
   expectRepo(repo: string, project?: string): void {
-    const object = project ? this.store.need("project", project) : undefined;
-    if (object?.repos[0]?.repo.toLowerCase() === repo.toLowerCase()) return;
-    throw new CoreError("conflict", `${object?.name ?? "This"} no longer starts in ${repo}. Check its repositories and try again.`, object && { kind: "project", object });
+    expectRepo(this.store, repo, project);
   }
 
   createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "plan" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
@@ -240,7 +234,7 @@ export class Work {
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
     const on = issue ?? thread.issue;
-    if (on && !owed) this.expectCoder(on, who.id);
+    if (on && !owed) expectCoder(this.store, on, who.id);
     // What it would merge may change now, so a merge he hasn't said yes to is taken back.
     this.stopRuns(this.activeRuns(name).flatMap((run) => (run.merge && !this.approved(run) ? [run.id] : [])));
     const last = store.all("run", { thread: name }).find((run) => !run.merge && !neverBegan(run));
@@ -295,29 +289,6 @@ export class Work {
 
   brief(issue: Issue): string { return issueBrief(this.store, issue); }
 
-  /** Refuses to put an agent that can't change code on an issue of a project that has some. */
-  private expectCoder(issue: string, agent: string): void {
-    const why = this.noCoder(issue, agent);
-    if (why) throw new CoreError("refused", why);
-  }
-
-  private noCoder(issue: string, agent: string): string | undefined {
-    const { project: at } = this.store.need("issue", issue);
-    const project = at ? this.store.need("project", at) : undefined;
-    if (!project?.repos.length && !project?.folders.length) return;
-    const who = this.store.need("agent", agent);
-    if (who.read_only || (who.tools !== "all" && !who.tools.includes("code"))) return `${who.name} can't write code, so it can't take ${issue}. Give it to Remy or a coding bot.`;
-  }
-
-  /** Where `project` is on `runner`: a folder it lists now, or else one it had, which it can say is gone. Never one that is known to have another repository than `repo`. */
-  private folderOn(runner: string, project?: Project, repo?: string): string | undefined {
-    const listed = new Map(this.store.need("runner", runner).folders?.map((one) => [one.folder, one]));
-    const at = ({ folder, repo }: Project["folders"][number]) => (listed.get(folder)?.repo ?? repo)?.toLowerCase();
-    const here = project?.folders.filter((folder) => folder.runner === runner && (!repo || !at(folder) || at(folder) === repo.toLowerCase())) ?? [];
-    const rank = (folder: Project["folders"][number]) => (listed.has(folder.folder) ? 2 : 0) + (repo && at(folder) ? 1 : 0);
-    return here.sort((a, b) => rank(b) - rank(a))[0]?.folder;
-  }
-
   private mayWrite(thread: Thread, { read_only, tools }: Agent): boolean {
     return !thread.read_only && !read_only && (tools === "all" || tools.includes("code"));
   }
@@ -331,11 +302,11 @@ export class Work {
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const settled = thread.workspace?.runner === run.runner;
     const repo = settled ? thread.workspace!.repo : run.repo;
-    const folder = this.folderOn(run.runner!, project, repo);
+    const folder = folderOn(store, run.runner!, project, repo);
     const asked = project?.repos.find(({ repo }) => repo.toLowerCase() === run.repo?.toLowerCase());
     if (run.repo && !asked && !folder && !settled) return void this.moveRun(run.id, "failed", { reason: `${run.repo} is no longer in ${project?.name ?? "its project"}, so this didn't start.` });
     // The agent or the issue may have changed while this waited.
-    const no = issue && this.noCoder(issue.id, run.agent);
+    const no = issue && noCoder(store, issue.id, run.agent);
     if (no) return void this.moveRun(run.id, "failed", { reason: no });
     const repos = asked ? [asked, ...project!.repos.filter((one) => one !== asked)] : project?.repos;
     // What he asked for himself follows what he allows by now. What an agent asked for never gets more than that agent had.
@@ -396,7 +367,7 @@ export class Work {
   /** What he adds to a run that is going, as the message `said` in its thread, and the command that takes it there. One nothing has started takes it with the rest of its text. */
   steer(run: Run, text: string, said: number, sent: readonly CoreFile[] = []): string | undefined {
     const files = sent.length ? { files: this.files.refs(sent.map(({ id }) => id)) } : {};
-    if (run.issue) this.expectCoder(run.issue, run.agent);
+    if (run.issue) expectCoder(this.store, run.issue, run.agent);
     let command: string | undefined;
     if (run.state === "queued" && !run.sent) this.add(run, text);
     // A phone call takes no messages, so Remy goes on with it when the call ends.
@@ -432,7 +403,7 @@ export class Work {
     if (run.stopping) return "It's being stopped.";
     if (run.state === "needs_you" || this.store.all("request", { state: ["open"], thread: run.thread }).some((request) => request.run === run.id)) return "It's waiting for your answer.";
     if (!run.sent) return run.state === "queued" ? "It hasn't started yet." : "It's on a phone call.";
-    return run.issue && this.noCoder(run.issue, run.agent);
+    return run.issue && noCoder(this.store, run.issue, run.agent);
   }
 
   /** `run` has what he told several at once, so it is in its thread from here on. */
@@ -1000,49 +971,26 @@ export class Work {
     store.set("agent", agent, { deleted: true, schedule: undefined, project: undefined });
   }
 
-  /** A folder `runner` lists for the first time joins the project with its repository, or gets a project of its own. */
-  placeFolder(runner: string, { folder, name, repo }: { folder: string; name: string; repo?: string }): void {
-    const projects = this.store.all("project");
-    if (projects.some(({ folders }) => folders.some((known) => known.runner === runner && known.folder === folder))) return;
-    const at = repo && REPO.test(repo) ? repo : undefined;
-    const place = { runner, folder, name, ...(at ? { repo: at } : {}) };
-    const same = (one: string, other: string) => one.toLowerCase() === other.toLowerCase();
-    const found = projects.filter(({ repos }) => at && repos.some(({ repo }) => same(repo, at))).sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)))[0];
-    if (found && found.folders.length >= MAX_FOLDERS) return;
-    if (found) this.store.set("project", found, { folders: [...found.folders, place] });
-    else this.createProject({ name: name.slice(0, 80), repos: at ? [{ repo: at }] : [], folders: [place] });
+  placeFolder(runner: string, place: { folder: string; name: string; repo?: string }): void {
+    placeFolder(this.store, (draft) => this.createProject(draft), runner, place);
   }
 
-  /** `runner` is gone for good, and its folders with it. */
   dropFolders(runner: string): void {
-    this.store.forgetFolders(runner);
-    for (const project of this.store.all("project")) {
-      const left = project.folders.filter((folder) => folder.runner !== runner);
-      if (left.length < project.folders.length) this.store.set("project", project, { folders: left });
-    }
-  }
-
-  /** He decides where these folders are from now on. A folder is in one project: putting it in another takes it out of the one before. */
-  private moveFolders(to: string | undefined, folders: Project["folders"]): void {
-    for (const { runner, folder } of folders) this.store.firstSeen(runner, folder);
-    for (const project of folders.length ? this.store.all("project") : []) {
-      const left = project.folders.filter((known) => !folders.some(({ runner, folder }) => runner === known.runner && folder === known.folder));
-      if (project.id !== to && left.length < project.folders.length) this.store.set("project", project, { folders: left });
-    }
+    dropFolders(this.store, runner);
   }
 
   createProject({ name, prefix, repos = [], folders = [] }: ProjectDraft): Project {
-    this.moveFolders(undefined, folders);
-    return this.store.add("project", { id: id("prj"), name, prefix: this.prefix(prefix ?? name, prefix !== undefined), repos, folders });
+    moveFolders(this.store, undefined, folders);
+    return this.store.add("project", { id: id("prj"), name, prefix: projectPrefix(this.store, prefix ?? name, prefix !== undefined), repos, folders });
   }
 
   updateProject(name: string, set: Cleared<ProjectDraft & { archived: true }>, expect?: number): Project {
     const project = this.current("project", name, expect);
     const changed = listed(cleared<Project>(set), "repos", "folders");
     if ("name" in changed && !changed.name) delete changed.name;
-    if (changed.prefix && changed.prefix !== project.prefix) changed.prefix = this.prefix(changed.prefix, true);
+    if (changed.prefix && changed.prefix !== project.prefix) changed.prefix = projectPrefix(this.store, changed.prefix, true);
     else delete changed.prefix;
-    this.moveFolders(name, changed.folders ?? []);
+    moveFolders(this.store, name, changed.folders ?? []);
     if (changed.folders) for (const { runner, folder } of project.folders) this.store.firstSeen(runner, folder);
     return this.store.set("project", project, changed);
   }
@@ -1082,20 +1030,5 @@ export class Work {
     if (here) return here;
     if (!this.store.removed("contact", name)) throw new CoreError("not_found", "That contact is gone.");
     return this.saveContact(name, was);
-  }
-
-  /** The key prefix he chose, or one made from the name, with a number added while another project has it. */
-  private prefix(from: string, chosen: boolean): string {
-    const taken = new Set([PERSONAL, ...this.store.all("project").map((project) => project.prefix)]);
-    if (chosen) {
-      if (taken.has(from)) throw new CoreError("invalid", `Another project already uses ${from}.`);
-      return from;
-    }
-    const letters = (from.normalize("NFKD").toUpperCase().match(/[A-Z][A-Z0-9]+/)?.[0] ?? "").slice(0, 5);
-    const base = letters.length > 1 ? letters : "WORK";
-    for (let n = 1; ; n++) {
-      const prefix = n === 1 ? base : `${base}${n}`;
-      if (!taken.has(prefix)) return prefix;
-    }
   }
 }

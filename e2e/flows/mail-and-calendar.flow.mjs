@@ -14,10 +14,13 @@ export async function run({ createSession, checkState }) {
   const { page } = session
 
   // 1. Open Mail and inspect real Inbox threads
+  await session.sees("Thanks Jordan. Let me check")
   await session.area("Mail")
   const list = page.getByRole("region", { name: "Conversations" })
   const dinnerRow = list.getByRole("button", { name: /Dinner Saturday\?/ }).first()
   await dinnerRow.waitFor({ state: "visible", timeout: 15_000 })
+  await list.getByRole("button", { name: /Re: Q4 deck/ }).click()
+  await session.sees("Can you send me the corrected version")
   await checkState(session, "mail-inbox", { expectArea: "mail" })
 
   // Open thread and verify message content
@@ -50,6 +53,11 @@ export async function run({ createSession, checkState }) {
     session.services.outbox.some((m) => m.body.includes("count both of us in")),
     "Mail reply never reached outbox"
   )
+  const sent = page.locator("[data-sonner-toast]").getByText("Sent", { exact: true })
+  await sent.waitFor()
+  await page.getByText("Yes, count both of us in for Saturday at 7!", { exact: true }).waitFor()
+  await page.getByRole("button", { name: "Reply", exact: true }).waitFor()
+  await sent.waitFor({ state: "detached" })
   await checkState(session, "mail-reply-sent", { expectArea: "mail" })
 
   // 2. Open Calendar and navigate across Week -> Day -> Month -> Year -> Week
@@ -57,6 +65,7 @@ export async function run({ createSession, checkState }) {
   const calGrid = page.getByRole("region", { name: "Calendar grid" })
   await calGrid.waitFor({ state: "visible" })
   await session.sees("Lunch with Jordan", 15_000)
+  await session.sees("Vendor demo")
   await checkState(session, "calendar-week", { expectArea: "calendar" })
 
   await calGrid.focus()
@@ -67,12 +76,14 @@ export async function run({ createSession, checkState }) {
   await calGrid.focus()
   await page.keyboard.press("m")
   await page.getByRole("button", { name: /^Next month$/i }).first().waitFor({ state: "visible", timeout: 6_000 })
+  await calGrid.getByText("Loading events…").waitFor({ state: "hidden" })
   await checkState(session, "calendar-month", { expectArea: "calendar" })
 
   await calGrid.focus()
   await page.keyboard.press("y")
   const year = new Date().getFullYear()
   await page.getByRole("grid", { name: "July " + year }).waitFor({ state: "visible", timeout: 10_000 })
+  await calGrid.getByText("Loading events…").waitFor({ state: "hidden" })
   await checkState(session, "calendar-year", { expectArea: "calendar" })
 
   await calGrid.focus()
@@ -83,21 +94,14 @@ export async function run({ createSession, checkState }) {
   await page.getByRole("button", { name: "New event" }).first().click()
   const dialog = page.getByRole("dialog", { name: "New event" })
   await dialog.waitFor({ state: "visible" })
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hour12: false, weekday: "short" }).formatToParts(new Date())
-  const nowHour = Number(parts.find((p) => p.type === "hour")?.value ?? 12) % 24
-  const isSat = parts.find((p) => p.type === "weekday")?.value === "Sat"
-  const useTomorrow = nowHour >= 22
-  const futureHour = nowHour + 2
-  const hourStr = futureHour > 12 ? `${futureHour - 12}pm` : futureHour === 12 ? "12pm" : `${futureHour}am`
-  const when = useTomorrow ? "tomorrow at 10am" : `today at ${hourStr}`
   const titleInput = dialog.getByRole("textbox", { name: "Event title and time" })
-  await titleInput.fill(`Dentist checkup ${when}`)
+  await titleInput.fill("Dentist checkup today at 1pm")
   await checkState(session, "calendar-quick-add-dialog", { expectArea: "calendar" })
 
   await dialog.getByRole("button", { name: "Add event" }).click()
   await dialog.waitFor({ state: "hidden", timeout: 10_000 })
-  if (useTomorrow && isSat) await page.getByRole("button", { name: /^Next week$/i }).first().click()
-  const addedBtn = page.locator("[data-remy-calendar]").getByRole("button", { name: /Dentist checkup/ }).first()
+  const inGrid = (name) => session.page.locator("[data-remy-calendar] > :not(aside)").getByRole("button", { name })
+  const addedBtn = inGrid(/Dentist checkup,/)
   await addedBtn.waitFor({ state: "visible", timeout: 10_000 })
   await checkState(session, "calendar-event-added", { expectArea: "calendar" })
 
@@ -111,13 +115,13 @@ export async function run({ createSession, checkState }) {
   await editDialog.getByLabel("Title").fill("Dentist cleaning")
   await editDialog.getByRole("button", { name: "Save" }).click()
   await editDialog.waitFor({ state: "detached", timeout: 10_000 })
-  await page.locator("[data-remy-calendar]").getByRole("button", { name: /Dentist cleaning/ }).first().waitFor({ state: "visible", timeout: 10_000 })
+  await inGrid(/Dentist cleaning,/).waitFor({ state: "visible", timeout: 10_000 })
   await checkState(session, "calendar-event-edited", { expectArea: "calendar" })
 
   // 5. Reload window and verify edited Calendar event persists from the real Brain/Services state
   await session.reopen()
   await session.area("Calendar")
-  if (useTomorrow && isSat) await session.page.getByRole("button", { name: /^Next week$/i }).first().click()
-  await session.page.locator("[data-remy-calendar]").getByRole("button", { name: /Dentist cleaning/ }).first().waitFor({ state: "visible", timeout: 15_000 })
+  await inGrid(/Dentist cleaning,/).waitFor({ state: "visible", timeout: 15_000 })
+  await session.sees("Vendor demo")
   await checkState(session, "calendar-after-reload", { expectArea: "calendar" })
 }

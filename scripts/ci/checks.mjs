@@ -9,7 +9,7 @@ const npm = { run: "npm ci --no-audit --no-fund" }
 // Home's tests load the Brain's real core, and these are the files outside brain/src/core/ that it loads. check.test.mjs says when one is missing.
 const loadedByCore = [
   "app-results", "approval-keys", "apps", "bots", "bulk", "calendar", "calendar-behind", "calendar-marks", "calendar-prep", "calendar-store",
-  "contacts", "device-keys", "devices", "feed", "feed-core", "feed-sources", "gmail-metadata",
+  "connection-removals", "contacts", "device-keys", "devices", "feed", "feed-core", "feed-sources", "gmail-metadata",
   "homes", "itinerary", "mail-contract", "mail-facts", "mail-judge", "mail-kind", "mail-read", "mail-scan", "mail-source",
   "outlook-grants", "outlook-mail", "phone/audio", "plans", "promises", "recent-mail", "remote-approval", "run-language", "runs", "saved-replies", "triage", "untrusted"
 ].map((name) => `brain/src/${name}.ts`)

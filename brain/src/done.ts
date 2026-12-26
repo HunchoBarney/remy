@@ -171,7 +171,7 @@ function intendedPresses(batch: Record<string, unknown>, reads: Outline[], origi
   return { scope, remaining, consumed: new Set() };
 }
 
-/** Cua 0.38.0's Markdown and the Mac node's 20,000-character projection; a diff or partial tree isn't a full read. */
+/** The subset of Cua 0.86.0 Markdown we recognize in the Mac node's 20,000-character projection; a diff or partial tree isn't a full read. */
 function snapshot(text: string, header: RegExpExecArray | null): Snapshot | undefined {
   if (!header || header.index !== 0 || text.length >= 20_000
     || /^(?:Tree truncated|(?:⚠️ )?PARTIAL TREE|reindexed:|this read stops at row|This browser window is on another Space\.|no change since|[+~-] \[[0-9]+\].* -> )/m.test(text)) return undefined;
@@ -182,7 +182,7 @@ function snapshot(text: string, header: RegExpExecArray | null): Snapshot | unde
   return { ...scope, rows: unique };
 }
 
-/** The 0.38.0 native AXValue path compares the exact string unless it parses as a Rust f64. */
+/** Cua 0.86.0's native AXValue path compares the exact string unless the trimmed target parses as a Rust f64. */
 function exactNativeValue(write: MacWrite, result: NodeResult): boolean {
   const { element_token, value } = write.args;
   const token = tokenParts(element_token);
