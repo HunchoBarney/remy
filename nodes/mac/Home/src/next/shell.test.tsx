@@ -82,6 +82,30 @@ it("starts coding from Home and keeps it going while he is somewhere else", asyn
   expect(route.read()).toEqual(place)
 })
 
+it.each(["Today", "New chat"])("keeps the next draft on %s when an earlier Home question starts", async (where) => {
+  const { el, source, route, pass, button } = await open()
+  const box = () => el.querySelector<HTMLTextAreaElement>("main textarea")!
+  await type(box(), "When is the workshop?")
+  await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  if (where === "New chat") await act(async () => button("New chat").click())
+  await type(box(), "Who is bringing the materials?")
+  await pass(500)
+  expect(source.read().threads.filter((t) => t.title === "When is the workshop?")).toHaveLength(1)
+  expect(route.read()).toEqual(where === "New chat" ? newChat : { area: "home" })
+  expect(box().value).toBe("Who is bringing the materials?")
+})
+
+it("doesn't leave Devices when a question from New chat starts", async () => {
+  const { el, route, pass, press } = await open()
+  await press("n")
+  const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+  await type(box, "When is the workshop?")
+  await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  await press("8")
+  await pass(500)
+  expect(route.read()).toEqual({ area: "devices" })
+})
+
 it("goes on with his latest chat from Ask Remy, and adds no second box where one is in front of him", async () => {
   const { el, source, route, pass, button, press } = await open()
   const latest = latestChat(source.read())!
