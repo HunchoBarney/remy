@@ -451,7 +451,9 @@ export async function handleMailWindow(host: WindowMailHost, ctx: WindowContext,
       if (ids.length > DRAFTS_AT_ONCE) throw new Refusal(`Draft up to ${DRAFTS_AT_ONCE} replies at a time.`);
       const items = ids.map((id) => host.answerable(String(id)))
         .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
-      await host.draftFeed(ws, items, RANK.first, message.explicit === true);
+      // Home says when he pressed for a draft, and otherwise asks by itself. The iPhone only asks when he presses.
+      const pressed = message.explicit === true || attached(ws).kind === "ios";
+      await host.draftFeed(ws, items, pressed ? RANK.first : RANK.later, message.explicit === true);
       return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
     }
     case "feed.find": {

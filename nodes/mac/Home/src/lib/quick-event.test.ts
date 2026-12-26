@@ -267,6 +267,7 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
     ["Walk Friday 3pm Central Park", "Walk Central Park", dec(25, 15), dec(25, 15, 30)],
     ["Meet Friday 3pm central library", "Meet central library", dec(25, 15), dec(25, 15, 30)],
     ["Friday 3pm family time", "Family time", dec(25, 15), dec(25, 15, 30)],
+    ["Physio Monday 9am, 6 weeks", "Physio 6 weeks", dec(28, 9), dec(28, 9, 30)],
   ] as [string, string, number, number, string?][])("reads %j", (line, title, start, end, place) => {
     expect(parseQuickEvent(line, now)).toEqual({ title, start, end, ...(place && { place }) })
   })
@@ -279,6 +280,10 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
     ["Trip Mon-Wed", "Trip", 28, 30],
     ["Trip Monday through Wednesday", "Trip", 28, 30],
     ["Trip Friday for 3 days", "Trip", 25, 27],
+    ["Trip Saturday 9am, 2 days", "Trip", 26, 27],
+    ["Trip Saturday 9am for 2 days", "Trip", 26, 27],
+    ["Trip Saturday, 2 days", "Trip", 26, 27],
+    ["Trip Saturday (two days)", "Trip", 26, 27],
     ["Offsite Friday all day", "Offsite", 25, 25],
     ["Offsite all day Friday", "Offsite", 25, 25],
     ["PTO Friday", "PTO", 25, 25],
@@ -297,6 +302,12 @@ describe("ordinary event lines, read on Thursday, December 24, 2026 at 9 in the 
     ["Meet Friday 5pm at 8", ["time"], { title: "Meet", day: dec(25) }],
     ["Dentist Friday at 3 PST", ["time"], { title: "Dentist", day: dec(25) }],
     ["Conference Jan 5 to 7 at 9am", ["time", "end"], { title: "Conference", day: dec(36) }],
+    ["Hike Saturday 2 day trail", ["time"], { title: "Hike 2 day trail", day: dec(26) }],
+    ["Trip 9am, 2 days", ["day"], { title: "Trip", time: 540, all_day: true, days: 2 }],
+    ["Trip today 8am for 2 days", ["day"], { title: "Trip", time: 480, all_day: true, days: 2 }],
+    ["Trip Saturday night, 2 days", ["time"], { title: "Trip", day: dec(26), all_day: true, days: 2 }],
+    ["Physio Monday 9am for 6 weeks", ["end"], { title: "Physio", day: dec(28), time: 540 }],
+    ["Standup every Monday 9am, 2 weeks", ["repeat"], { title: "Standup 2 weeks", day: dec(28), time: 540 }],
     ["Dinner at 7", ["day"], { title: "Dinner", time: 1140 }],
     ["Practice February 30 at 3pm", ["day"], { title: "Practice", time: 900 }],
     ["Lunch Friday Dec 26 1pm", ["day"], { title: "Lunch", time: 780 }],

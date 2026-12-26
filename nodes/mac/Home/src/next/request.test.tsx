@@ -74,3 +74,23 @@ it("puts a card that asks again where the one before it was, never both", async 
     expect(Number(row.style.opacity)).toBe(1)
   }
 })
+
+it("keeps the card he has open when it asks again, and a press meant for the one before doesn't answer the new one", async () => {
+  const mail = new MockWork("live").read().requests.find((r) => r.id === "r-mike")!
+  function List({ route }: { route: Route }) {
+    const [requests, setRequests] = useState<Request[]>([{ ...mail, id: "first", edited: "See you then.", closed: "Mike wrote after you were asked, so nothing was sent" }])
+    const cards = useRequestRows(requests, route)
+    return <><button onClick={() => setRequests([{ ...mail, id: "second", replaces: "first", before: "Mike wrote after you were asked, so nothing was sent" }])}>Again</button>{cards}</>
+  }
+  const { el, press } = await show((route) => <List route={route} />)
+  await act(async () => el.querySelector<HTMLElement>("[data-press-row]")!.click())
+  const card = () => document.querySelector("[role=dialog][data-state=open]")
+  const button = (name: string) => [...card()!.querySelectorAll("button")].find((b) => b.textContent === name)
+  expect(button("Dismiss")).toBeDefined()
+  expect(button("Send")).toBeUndefined()
+  await press("Again")
+  expect(card()?.querySelector("textarea")).toBeTruthy()
+  expect(button("Send")!.closest("[inert]")).not.toBeNull()
+  await act(async () => { await new Promise((done) => setTimeout(done, 700)) })
+  expect(button("Send")!.closest("[inert]")).toBeNull()
+})

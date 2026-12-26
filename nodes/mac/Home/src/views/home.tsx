@@ -382,7 +382,7 @@ export function Home({ go, preview, ask, clear, decisions, decided, working, don
     </aside>
   )
   const work = (
-    <div ref={workList} className="group/home day-work">
+    <div ref={workList} data-above-notices className="group/home day-work">
       <div className="day-ask">
         {ask ?? <><Composer />
         <AnswerPeek go={go} />

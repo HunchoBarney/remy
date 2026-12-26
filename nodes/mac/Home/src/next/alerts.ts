@@ -4,7 +4,9 @@ import type { RemyClient } from "@/bridge/client"
 import type { Work } from "@/work/model"
 import { NO_CODER } from "@/work/from-core"
 import { useStore } from "@/work/store"
+import { isAwake } from "@/hooks/use-awake"
 import { nameOf } from "./bits"
+import { goalsOf, openAt, started } from "./code/goal/goals"
 import { addDevice, threadPlace, type Place, type Route } from "./route"
 import { inDock } from "./talk"
 
@@ -32,6 +34,21 @@ export function news(before: Work, after: Work): Alert[] {
   return alerts
 }
 
+/** Whether he is looking at it: the window is in front, and the page or the Dock shows it. A goal shows its whole team, an agent itself and its helpers, and Needs you every request. */
+function inFront(work: Work, here: Place, { id, place }: Alert): boolean {
+  if (!isAwake()) return false
+  const asks = id.startsWith("request:")
+  if (asks && here.area === "home" && here.page === "needs") return true
+  if (place.page !== "chat" || !place.id) return false
+  // A conversation can be on screen in Bots, wherever its alert would open it.
+  if (inDock(place.id) || (here.page === "chat" && here.id === place.id)) return true
+  const { goal, agent } = here.area === "code" ? openAt(goalsOf(work), here) : {}
+  if (!goal) return false
+  // What the one that wrote the plan asks isn't on the goal's page.
+  const shown = agent && agent !== goal.lead ? [agent, ...started(goal, agent.id)] : asks ? goal.team : [goal.lead, ...goal.team]
+  return shown.some((t) => t?.id === place.id)
+}
+
 /** The one alert path: once per event, never for what is already on screen. It compares all the work on every change, so it is a component of its own, where a redraw costs nothing. */
 export function Alerts({ route }: { route: Route }) {
   const { subscribe, read } = useStore()
@@ -43,9 +60,7 @@ export function Alerts({ route }: { route: Route }) {
     if (before === next || !before.agents.length) return
     const here = route.read()
     for (const alert of news(before, next)) {
-      // A conversation can be on screen in Bots, wherever its alert would open it.
-      if ((here.area === alert.place.area || here.page === "chat") && here.page === alert.place.page && here.id === alert.place.id) continue
-      if (alert.place.page === "chat" && alert.place.id && inDock(alert.place.id)) continue
+      if (inFront(next, here, alert)) continue
       toast(alert.title, { id: alert.id, description: alert.detail, action: { label: "Open", onClick: () => route.go(alert.place) } })
     }
   })

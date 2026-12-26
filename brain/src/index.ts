@@ -1889,7 +1889,7 @@ export class Home extends DurableObject<Env> implements HomeRPC {
     };
     const client: AgentHome["client"] = async ({ run, scheduled, his }, waiting) => {
       const { home, install } = await this.coreSeat();
-      const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
+      const watched = () => this.core().shown(run.thread);
       return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
         { ...this.inLine(install, () => (his || watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
     };
@@ -2295,6 +2295,7 @@ export class Home extends DurableObject<Env> implements HomeRPC {
     if (message.type === "core.watch" && reply.type === "core") {
       ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
       for (const line of this.lines.values()) line.look();
+      this.core().runners.settle();
     }
     const ms = Date.now() - started;
     if (ms > 100) console.warn(JSON.stringify({ event: "core_slow", type: message.type, ms }));

@@ -189,7 +189,7 @@ export function makeModel({ file, thinks = 900 } = {}) {
     requests.push({ at: now, body })
     if (file) appendFileSync(file, JSON.stringify(body) + "\n")
     await new Promise((done) => setTimeout(done, model.thinks))
-    const own = model.override?.(body)
+    const own = await model.override?.(body)
     if (own) return typeof own === "string" ? say(own)(body) : Array.isArray(own) ? calls(own)(body) : own.tool ? call(own.tool, own.args)(body) : say(own.text, own.sources)(body)
     const form = body.text?.format?.name
     const input = typeof body.input === "string" ? body.input : JSON.stringify(body.input)
