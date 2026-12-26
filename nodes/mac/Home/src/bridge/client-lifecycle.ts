@@ -99,7 +99,8 @@ export function watchCalendar(host: ClientHost) {
   if (!parts.length || (expired.includes("brain") && macFresh.calendar)) delete stale.calendar
   host.set({
     stale, macFresh,
-    calendar: parts.length ? { ...calendar, calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events) } : null,
+    calendar: parts.length ? { ...calendar, calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events) }
+      : client.state.connection === "online" && session.todayRead ? { from: calendar.from, to: calendar.to, calendars: [], events: [], loading: false } : null,
   })
   host.save()
 }

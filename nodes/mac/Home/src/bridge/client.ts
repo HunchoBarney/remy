@@ -871,7 +871,7 @@ export class RemyClient {
       delete this.session.freshAt.calendar
       this.session.waitingForMac.delete("calendar")
     }
-    if (!quiet) this.set({ calendar: { from, to, calendars: changed ? [] : c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
+    if (!quiet || changed) this.set({ calendar: { from, to, calendars: changed ? [] : c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
     this.cancelReads("load-calendar")
     const id = "calendar-load-" + nextId()
     this.session.todayRead = new TodayRead(id, !!quiet, this.session.todayRead?.gap)

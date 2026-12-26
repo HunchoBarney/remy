@@ -217,6 +217,41 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(open().client.state.calendar).toBeNull()
   })
 
+  it.each([true, false])("does not turn borrowed days into saved grid reads on a partial answer (split: %s)", split => {
+    const start = Date.now()
+    firstOpen()
+    vi.setSystemTime(start + 3_599_000)
+    const { client, sent, push } = open()
+    push({ type: "connection", state: "online" })
+    const from = today(), to = from + 7 * 86_400_000
+    client.browseCalendar(from, to, true, true)
+    const titles = () => client.state.calendarGrid?.events.map(e => e.title)
+    expect(titles()).toEqual(["Standup"])
+    const read = sent.filter(m => m.type === "calendar.get").at(-1)!
+    if (split) push({ ...read, type: "calendar", part: "mac", events: [], calendars: [] })
+    push({ ...read, type: "calendar", part: split ? "brain" : undefined, incomplete: ["Google Calendar"],
+      calendars: [{ id: "other", source: "remy", name: "Other", shown: true }],
+      events: [{ id: "new", calendar: "other", title: "New result", start: from, end: to }] })
+    vi.advanceTimersByTime(1000)
+    expect(titles()).toEqual(["New result"])
+    client.closeCalendarGrid()
+    push({ type: "connection", state: "offline" })
+    client.browseCalendar(from, to)
+    expect(titles()).toEqual(["New result"])
+  })
+
+  it("uses the original check time if an older calendar answer has no age", () => {
+    const { client, push } = open()
+    const from = today(), to = from + 3 * 86_400_000
+    push({ type: "calendar", from, to, calendars: [], checks: [{ slug: "googlecalendar", status: "ok", checked_at: Date.now() - 3_599_000 }],
+      events: [{ id: "old", calendar: "c", title: "Early read", start: from, end: to }] })
+    vi.advanceTimersByTime(999)
+    expect(client.state.calendar?.events).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar).toBeNull()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Early read")
+  })
+
   it("uses the age the calendar reported, including on a refresh and a later save", () => {
     const { client, push } = open()
     const range = { type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [] }

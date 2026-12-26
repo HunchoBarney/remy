@@ -95,7 +95,10 @@ function finishInboundFrame(host: ClientHost, message: Inbound, id: string | und
   if (message.type === "error" && id) host.retireAttempt(id)
   markFresh(host, message)
   if (message.type === "calendar" && (wholeMacPart(message, client.state.calendar) || freshParts(message, client.state.calendar).length)) {
-    session.calendarAt[message.part ?? "brain"] = Date.now() - Math.max(0, message.age ?? 0)
+    const now = Date.now()
+    session.calendarAt[message.part ?? "brain"] = message.age === undefined
+      ? Math.min(now, ...(message.checks ?? []).map(check => check.checked_at))
+      : now - Math.max(0, message.age)
     watchCalendar(host)
   }
   if (refresh) client.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
@@ -210,7 +213,7 @@ export function routeInboundFrame(host: ClientHost, raw: Inbound) {
   const refresh = Boolean(message.type === "calendar" && !id && client.state.connection === "online" &&
     (client.state.calendarGrid || client.state.calendarYear || client.state.calendar?.checkedAt || (client.state.calendar && (message.from !== client.state.calendar.from || message.to !== client.state.calendar.to))))
   if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(client.state.settings, message.settings)) ||
-      (message.type === "home.key" && isNative() && client.words.key && client.words.key !== message.key)) host.forgetSaved()
+      (message.type === "home.key" && typeof window !== "undefined" && isNative() && client.words.key && client.words.key !== message.key)) host.forgetSaved()
   if (message.type === "apps") {
     if (!listed(message)) {
       const removed = message.removed
