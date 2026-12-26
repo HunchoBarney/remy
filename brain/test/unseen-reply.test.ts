@@ -257,6 +257,25 @@ test("Home: a draft he changes after he chose to send over it holds that reply",
   assert.deepEqual(it.replies(), []);
 });
 
+for (const kind of ["attachment", "quote"]) test(`Home: changing only the ${kind} in Gmail invalidates the choice on the held card`, async (t) => {
+  const it = await kay(t);
+  const content = (name: string) => kind === "attachment"
+    ? { body: "", attachment: { name: `${name}.pdf`, s3key: name, mimetype: "application/pdf" } }
+    : { body: `\nOn Dec 25, 2026 Dana wrote:\n> ${name}` };
+  const { id } = it.mine.run("GMAIL_CREATE_EMAIL_DRAFT", { ...TO, ...content("First") }) as { id: string };
+  assert.equal((await it.card(["a1"])).failed[0].error, HIS);
+  const [{ saved_reply: { version } }] = await it.rows();
+  assert.ok(version);
+  it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: id, ...content("Second") });
+  const held = await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], over: version }] });
+  assert.deepEqual(it.replies(), []);
+  assert.equal(held.failed[0].error, HIS);
+  assert.ok(it.mine.drafts.has(id));
+  it.mine.run("GMAIL_DELETE_DRAFT", { draft_id: id });
+  await it.card(["a1"]);
+  assert.deepEqual(it.replies(), [YES]);
+});
+
 test("Home: a draft Remy wrote from Chat doesn't hold his reply until he changes it", async (t) => {
   for (const change of [undefined, "remy", "him"]) {
     const it = await kay(t);

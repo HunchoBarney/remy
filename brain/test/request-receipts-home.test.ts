@@ -2241,6 +2241,24 @@ async function replying(t: TestContext, call: Record<string, unknown>, first?: {
 }
 const HI = { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18a", recipient_email: "ada@example.test", message_body: "Hi" } };
 
+for (const kind of ["attachment", "quote"]) test(`Chat: changing only the ${kind} in a held Gmail draft needs a fresh Send`, async (t) => {
+  const { cards, yes, wrote, sent, threads } = await replying(t, HI);
+  const draft = (id: string) => wrote("18a", id, "Kay <kay@example.test>", kind === "quote" ? `\nOn Dec 25, 2026 Ada wrote:\n> ${id}` : "", {
+    labelIds: ["DRAFT"], preview: { body: "" },
+    attachmentList: kind === "attachment" ? [{ attachmentId: id, filename: `${id}.pdf`, mimeType: "application/pdf" }] : [],
+  });
+  draft("18d1");
+  await yes("tap");
+  assert.deepEqual([sent, cards().length], [[], 2]);
+  threads["18a"]!.pop();
+  draft("18d2");
+  await yes("tap");
+  assert.deepEqual([sent, cards().length], [[], 3]);
+  assert.match(cards()[2].prompt, /If you send this, that draft stays/);
+  await yes("tap");
+  assert.deepEqual([sent, cards().length], [["ada@example.test"], 3]);
+});
+
 const CARA: Parameters<typeof replying>[2] = { read: { action: "run", tool: READ, arguments: { thread_id: "18a" } },
   then: (wrote) => wrote("18a", "18a2", "Cara <cara@example.test>", "Please hold off.", { messageTimestamp: new Date(Date.now() - 20_000).toISOString() }) };
 
