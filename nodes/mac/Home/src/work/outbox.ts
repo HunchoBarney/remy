@@ -6,13 +6,19 @@ import { ahead } from "./store"
 export const OUTBOX_STORE = "outbox"
 export type Mutation = Omit<Extract<CoreInbound, { type: "core.change" }>, "id">
 
-const edits = new Set<Mutation["command"]["op"]>([
-  "issue.update", "issue.remind", "issue.delete",
-  "thread.update", "thread.delete", "project.update",
-  "contact.update", "contact.delete", "contact.restore", "agent.update",
+const edits = new Map<Command["type"], Mutation["command"]["op"]>([
+  ["issue.update", "issue.update"],
+  ["issue.remind", "issue.remind"],
+  ["thread.set", "thread.update"],
+  ["thread.archive", "thread.update"],
+  ["project.repo", "project.update"],
+  ["contact.update", "contact.update"],
+  ["contact.restore", "contact.restore"],
+  ["agent.update", "agent.update"],
+  ["connection.allow", "agent.update"],
 ])
 
-export const canQueue = (command: Mutation["command"]) => edits.has(command.op)
+export const canQueue = (intent: Command, command: Mutation["command"]) => edits.get(intent.type) === command.op
 
 export interface OutboxEntry {
   id: string
@@ -42,7 +48,7 @@ export function indexedOutbox(open: () => Promise<IDBDatabase>): OutboxStorage {
         read.onsuccess = () => {
           if (Array.isArray(read.result)) entries = read.result.filter((entry: OutboxEntry) =>
             entry?.homeKey === key && entry.op?.type === "core.change" && entry.id === entry.op.key &&
-            entry.op.command && canQueue(entry.op.command) && typeof entry.intent?.type === "string")
+            typeof entry.op.command?.op === "string" && entry.intent && canQueue(entry.intent, entry.op.command))
           if (!edit) return
           entries = edit(entries)
           if (entries.length) store.put(entries, key)
@@ -110,10 +116,9 @@ export class Outbox {
   }
 
   async enqueue(op: Mutation, intent: Command, failure?: Error) {
-    if (!canQueue(op.command)) throw new Refused(OFFLINE, "unsent")
-    const command = "undone" in intent ? { ...intent, undone: undefined } : intent
+    if (!canQueue(intent, op.command)) throw new Refused(OFFLINE, "unsent")
     const entry: OutboxEntry = {
-      id: op.key, homeKey: this.key, op, createdAt: Date.now(), intent: structuredClone(command),
+      id: op.key, homeKey: this.key, op, createdAt: Date.now(), intent: structuredClone(intent),
       attempts: failure ? 1 : 0, lastError: failure?.message,
     }
     try {

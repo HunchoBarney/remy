@@ -104,7 +104,14 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   }
   const drop = () => push({ type: "connection", state: "offline" })
   const change = (title: string) => store.run({ type: "issue.update", issue: issue.id, patch: { title } })
-  return { cache, mac, source, store, connect, drop, change, close, accept, push, error, changes, queries }
+  const shop = () => {
+    const row = { revision: 2, created_at: 1, updated_at: 2 }
+    push({ type: "core.changed", revision: 2, events: [], changes: [
+      { kind: "thread", object: { ...row, id: "thr_1", title: "Shelves", agent: "remy", state: "done", active: 0, last_at: 2 } },
+      { kind: "project", object: { ...row, id: "p", name: "Shop", prefix: "SHOP", folders: [], repos: [] } },
+    ] })
+  }
+  return { cache, mac, source, store, connect, drop, change, close, accept, push, error, changes, queries, shop }
 }
 
 describe("Home mutation outbox", () => {
@@ -324,26 +331,73 @@ describe("Home mutation outbox", () => {
     first.drop()
     await first.store.run({ type: "issue.update", issue: "REM-1", patch: { state: "done", priority: 3 } })
     await first.store.run({ type: "thread.set", thread: "thr_1", pinned: true })
-    await first.store.run({ type: "thread.rename", thread: "thr_1", title: "After", was: "Before" })
     await first.store.run({ type: "thread.archive", threads: ["thr_2"], away: true })
-    await first.store.run({ type: "project.rename", project: "p", name: "Two", was: "One" })
-    const removed = await first.store.run({ type: "contact.delete", contact: "con_1" })
-    expect(first.store.read().contacts).toEqual([])
-    await first.store.run(removed!.undo!)
+    await first.store.run({ type: "project.repo", project: "p", repo: "team/garden" })
+    await first.store.run({ type: "contact.update", contact: "con_1", set: { title: "Dentist" }, was: {} })
+    await first.store.run({ type: "contact.restore", contact: "con_2", was: { name: "Jordan" } })
     expect(first.error).not.toHaveBeenCalled()
     const ops = db.pending().map(entry => entry.op)
     expect(ops.map(op => op.command.op)).toEqual([
-      "issue.update", "thread.update", "thread.update", "thread.update", "project.update", "contact.delete", "contact.restore",
+      "issue.update", "thread.update", "thread.update", "project.update", "contact.update", "contact.restore",
     ])
     first.close()
     const second = open(db)
     await vi.waitFor(() => expect(second.store.read()).toMatchObject({
-      issues: [{ state: "done", priority: 3 }], threads: [{ title: "After", pinned: true }],
-      projects: [{ name: "Two" }], contacts: [{ name: "Lee" }], pendingCount: 7,
+      issues: [{ state: "done", priority: 3 }], threads: [{ title: "Before", pinned: true }],
+      projects: [{ name: "One", repo: "team/garden" }], contacts: [{ name: "Lee", title: "Dentist" }, { name: "Jordan" }], pendingCount: 6,
     }))
     await second.connect(features)
     await vi.waitFor(() => expect(db.pending()).toEqual([]))
     expect(second.changes).toMatchObject(ops)
+  })
+
+  it("rejects rename and delete offline, even when a chat's undo window began online", async () => {
+    const db = database(), h = open(db)
+    const features = [CORE, DELETE, CONTACTS, PLAN]
+    await h.connect(features)
+    h.shop()
+    let finish!: (undone: boolean) => void
+    const undone = new Promise<boolean>(resolve => { finish = resolve })
+    const deleting = h.store.run({ type: "thread.delete", thread: "thr_1", undone })
+    expect(h.store.read().threads).toEqual([])
+    h.drop()
+    finish(false)
+    expect(await deleting).toBeUndefined()
+    expect(h.error).toHaveBeenLastCalledWith(OFFLINE)
+    expect(h.store.read().threads).toMatchObject([{ title: "Shelves" }])
+    const liveOnly: Command[] = [
+      { type: "thread.rename", thread: "thr_1", was: "Shelves", title: "Aisles" },
+      { type: "project.rename", project: "p", was: "Shop", name: "Store" },
+      { type: "plan.rename", plan: "pln_1", was: "Before", title: "After" },
+      { type: "thread.delete", thread: "thr_1" },
+      { type: "issue.delete", issue: "REM-1" },
+      { type: "plan.delete", plan: "pln_1" },
+      { type: "project.delete", project: "p" },
+      { type: "contact.delete", contact: "con_1" },
+      { type: "agent.delete", agent: "bot" },
+    ]
+    for (const command of liveOnly) {
+      expect(await h.store.run(command)).toBeUndefined()
+      expect(h.store.failure(command)).toBe("unsent")
+      expect(h.error).toHaveBeenLastCalledWith(OFFLINE)
+    }
+    expect(db.pending()).toEqual([])
+    await h.connect(features)
+    await vi.waitFor(() => expect(h.store.read().syncing).toBe(false))
+    expect(h.changes).toEqual([])
+    expect(h.store.read()).toMatchObject({ threads: [{ title: "Shelves" }], projects: [{ name: "Shop" }], issues: [{ title: "Original" }] })
+  })
+
+  it("never queues a rename on transport failure even though it shares an update operation with edits", async () => {
+    const db = database(), h = open(db)
+    await h.connect()
+    h.shop()
+    h.mac.send = ({ id }) => h.push({ type: "error", id, error: "offline" })
+    expect(await h.store.run({ type: "thread.rename", thread: "thr_1", was: "Shelves", title: "Aisles" })).toBeUndefined()
+    expect(await h.store.run({ type: "project.rename", project: "p", was: "Shop", name: "Store" })).toBeUndefined()
+    expect(await h.store.run({ type: "issue.delete", issue: "REM-1" })).toBeUndefined()
+    expect(h.changes.map(c => c.command.op)).toEqual(["thread.update", "project.update", "issue.delete"])
+    expect(db.pending()).toEqual([])
   })
 
   it("isolates homes and removes queued edits on key switch and clearSnapshot even without a key change", async () => {

@@ -423,7 +423,8 @@ export class CoreSource implements WorkSource {
   }
 
   run = (command: Command): Promise<Answer> => {
-    if (!this.synced && ["issue.create", "issue.comment", "thread.start", "thread.say", "plan.create", "tell"].includes(command.type)) {
+    if (!this.synced && (command.type.endsWith(".rename") || command.type.endsWith(".delete") ||
+      ["issue.create", "issue.comment", "thread.start", "thread.say", "plan.create", "tell"].includes(command.type))) {
       return Promise.reject(new Refused(OFFLINE, "unsent"))
     }
     const { copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, features, outbox } = this
@@ -744,7 +745,7 @@ export class CoreSource implements WorkSource {
   private get = (query: CoreQuery) => this.ask({ type: "core.get", query })
   private async change(command: CoreCommand, key: string = uuid(), limit?: number, intent?: Command): Promise<Reply> {
     const op: Mutation = { type: "core.change", key, command: JSON.parse(JSON.stringify(command)) as CoreCommand }
-    const outbox = intent && canQueue(command) && this.outbox?.active ? this.outbox : undefined
+    const outbox = intent && canQueue(intent, command) && this.outbox?.active ? this.outbox : undefined
     let failure: Error | undefined
     if (this.synced && !outbox?.count) {
       try {
