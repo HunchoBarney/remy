@@ -827,11 +827,10 @@ final class BrainLink {
         switch message["type"]?.string {
         case "ready":
             guard !connected else { return }
-            backoff = 1
             connected = true
-            scheduleReceiptTimer(.seconds(5)) { [weak self, drops] in
+            scheduleReceiptTimer(.seconds(min(8 * backoff, 60))) { [weak self, drops] in
                 guard let self, running, self.drops == drops, connected, !negotiated else { return }
-                restart()
+                restart(afterFailure: true)
             }
             sendOwedStops()
             connections.connected()
@@ -873,6 +872,7 @@ final class BrainLink {
             }
         case "features":
             guard connected, let types = message["types"]?.foundation as? [String] else { return }
+            backoff = 1
             negotiated = true
             acknowledgedAppOnly = connected && types.contains("app-only.v1")
             appVoice = offerVoice && acknowledgedAppOnly && types.contains(AppVoice.capability)

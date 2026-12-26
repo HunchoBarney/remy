@@ -66,25 +66,68 @@ struct HomeHandshakeTests {
         }
     }
 
-    @Test func missingFeaturesReplaceOnlyThatConnectionAndReleaseHeldWordsOnce() {
+    @Test(.timeLimit(.minutes(1))) func missingFeaturesReplaceOnlyThatConnectionAndReleaseHeldWordsOnce() async {
         let rig = Rig()
+        rig.link.dial = { [weak rig] in
+            rig?.ready()
+            try await Task.sleep(for: .seconds(60))
+        }
         rig.link.start()
         defer { rig.link.stop() }
-        rig.ready()
+        while !rig.link.connected { await Task.yield() }
         rig.ask("one")
         rig.link.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1"), .null])]))
         #expect(rig.sent.isEmpty)
         #expect(!rig.page.contains("online"))
-        #expect(rig.timer.fire(after: .seconds(5)) == 1)
+        #expect(rig.timer.fire(after: .seconds(8)) == 1)
         #expect(!rig.link.connected)
-        rig.ready()
+        while !rig.link.retry.waiting { await Task.yield() }
+        rig.link.retry.now()
+        while !rig.link.connected { await Task.yield() }
         rig.features(["app-only.v1"])
         rig.features(["app-only.v1", "core.v1"])
-        #expect(rig.timer.fire(after: .seconds(5)) == 1)
+        #expect(rig.timer.fire(after: .seconds(16)) == 1)
         #expect(rig.timer.fire(after: .seconds(10)) == 1)
         #expect(rig.link.connected)
         #expect(rig.sent == ["Question one"])
         #expect(rig.home.sessionChat.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func incompleteHandshakesBackOffUntilASlowListArrives() async throws {
+        var deadlines: [(Duration, BrainLink.ReceiptTimeout)] = []
+        let link = BrainLink(scheduleReceiptTimer: { deadlines.append(($0, $1)) },
+                             requiresReceipts: false, connections: ConnectionLog(write: { _, _ in }))
+        var waits: [Double] = []
+        link.onRetry = { date in
+            let delay = date.timeIntervalSinceNow.rounded()
+            if delay > 0 { waits.append(delay) }
+        }
+        link.dial = { [weak link] in
+            link?.handle(.object(["type": .string("ready")]))
+            try await Task.sleep(for: .seconds(60))
+        }
+        link.start()
+        defer { link.stop() }
+        for seconds in [8, 16, 32, 60, 60, 60] {
+            while !link.connected { await Task.yield() }
+            let (deadline, expire) = try #require(deadlines.last)
+            #expect(deadline == .seconds(seconds))
+            expire()
+            #expect(!link.connected)
+            while !link.retry.waiting { await Task.yield() }
+            link.retry.now()
+        }
+        #expect(waits == [1, 2, 4, 8, 16, 30])
+        while !link.connected { await Task.yield() }
+        let (deadline, expire) = try #require(deadlines.last)
+        #expect(deadline > .seconds(32))
+        link.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
+        expire()
+        #expect(link.connected)
+        #expect(link.backoff == 1)
+        link.disconnect(message: "lost", reconnecting: true)
+        link.handle(.object(["type": .string("ready")]))
+        #expect(deadlines.last?.0 == .seconds(8))
     }
 
     @Test func anOldHandshakeDeadlineCannotInterruptTheNextNegotiation() {
