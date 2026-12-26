@@ -501,6 +501,10 @@ final class BrainLink {
         return receipt.dropped ? Self.disconnectedMessage : "Remy couldn’t confirm whether that request ran. Check what happened before trying again."
     }
 
+    private func holdLimit(_ message: [String: Any]) -> Duration {
+        message["receipt"] as? Bool == true ? min(holdFor, .seconds(10)) : holdFor
+    }
+
     private func hold(_ id: String, _ message: [String: Any]) {
         held[id] = message
         if !connected {
@@ -508,7 +512,7 @@ final class BrainLink {
             retry.now()
         }
         let startedAt = sentAt[id]
-        scheduleReceiptTimer(holdFor) { [weak self] in
+        scheduleReceiptTimer(holdLimit(message)) { [weak self] in
             guard let self, held[id] != nil, sentAt[id] == startedAt else { return }
             settle(id, Self.notSentMessage)
         }
@@ -602,6 +606,10 @@ final class BrainLink {
         }
         for (id, message) in held.sorted(by: { (sentAt[$0.key] ?? now) < (sentAt[$1.key] ?? now) }) {
             held[id] = nil
+            guard let started = sentAt[id], ContinuousClock.now - started < holdLimit(message) else {
+                settle(id, Self.notSentMessage)
+                continue
+            }
             submit(id, message)
         }
     }
@@ -818,8 +826,12 @@ final class BrainLink {
         connections.heard(message)
         switch message["type"]?.string {
         case "ready":
-            backoff = 1
+            guard !connected else { return }
             connected = true
+            scheduleReceiptTimer(.seconds(min(8 * backoff, 60))) { [weak self, drops] in
+                guard let self, running, self.drops == drops, connected, !negotiated else { return }
+                restart(afterFailure: true)
+            }
             sendOwedStops()
             connections.connected()
             readsUnsure = message["reads_unsure"]?.bool == true
@@ -859,7 +871,8 @@ final class BrainLink {
                 }
             }
         case "features":
-            let types = (message["types"]?.array ?? []).compactMap(\.string)
+            guard connected, let types = message["types"]?.foundation as? [String] else { return }
+            backoff = 1
             negotiated = true
             acknowledgedAppOnly = connected && types.contains("app-only.v1")
             appVoice = offerVoice && acknowledgedAppOnly && types.contains(AppVoice.capability)
