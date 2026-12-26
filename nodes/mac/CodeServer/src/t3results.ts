@@ -64,6 +64,10 @@ export const usedBy = async (
     const projection = await read(id);
     if (!projection) return undefined;
     const { providerTurns, subagents } = projection;
+    if (child?.native) {
+      const ordinals = new Set<number>(providerTurns.map(({ ordinal }) => ordinal));
+      if (providerTurns.some(({ providerThreadId }, index) => providerThreadId !== child.provider || !ordinals.has(index + 1))) return undefined;
+    }
     const nativeParents = new Set<string>();
     for (const agent of subagents) {
       const { childThreadId, providerThreadId, status } = agent;

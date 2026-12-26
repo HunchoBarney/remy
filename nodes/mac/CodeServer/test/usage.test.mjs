@@ -155,6 +155,12 @@ test("a reopened helper's current link replaces its first one, but the original 
   tree.root.subagents = [child("again", "worker")];
   const { forkedFrom } = tree.worker.providerThreads[0];
   assert.deepEqual(await count(tree), { input: 142, cached: 54, output: 19 });
+  const [first, second] = tree.worker.providerTurns;
+  tree.worker.providerTurns = [second, first];
+  assert.deepEqual(await count(tree), { input: 142, cached: 54, output: 19 });
+  tree.worker.providerTurns = [{ ...second, ordinal: 3 }, first];
+  assert.equal(await count(tree), undefined);
+  tree.worker.providerTurns = [first, second];
   forkedFrom.providerTurnId = "other";
   assert.equal(await count(tree), undefined);
   forkedFrom.providerTurnId = "a";
@@ -172,12 +178,27 @@ test("a native worker can message its root without spawning another worker", asy
   });
   const inventory = [member("root", null), member("worker", "root")];
   assert.deepEqual(await count(tree, ["worker"], inventory), { input: 120, cached: 48, output: 15 });
+  const [first, second] = tree.worker.providerTurns;
+  tree.worker.providerTurns = [second, first];
+  assert.deepEqual(await count(tree, ["worker"], inventory), { input: 120, cached: 48, output: 15 });
+  tree.worker.providerTurns = [first, { ...second, ordinal: 3 }];
+  assert.equal(await count(tree, ["worker"], inventory), undefined);
+  tree.worker.providerTurns = [first, second];
   assert.equal(await count(tree, ["worker"]), undefined);
   assert.equal(await count(tree, ["worker", "lost"], inventory), undefined);
   assert.equal(await count(tree, ["worker"], [...inventory, member("lost", "worker")]), undefined);
   assert.equal(await count(tree, ["worker"], [inventory[0]]), undefined);
   assert.equal(await count(tree, ["worker"], [inventory[0], member("worker", "unknown")]), undefined);
   assert.equal(await count(tree, ["worker"], [inventory[0], { ...inventory[1], activeRunId: "running" }]), undefined);
+});
+
+test("native worker ordinals must be distinct and start at one", async () => {
+  const tree = family();
+  const [first, second] = tree.worker.providerTurns;
+  tree.worker.providerTurns = [first, { ...second, ordinal: 1 }];
+  assert.equal(await count(tree), undefined);
+  tree.worker.providerTurns = [second, { ...first, ordinal: 3 }];
+  assert.equal(await count(tree), undefined);
 });
 
 test("a delegated thread counts even without Codex's native helper flag", async () => {
