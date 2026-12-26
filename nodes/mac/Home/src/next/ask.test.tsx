@@ -65,6 +65,19 @@ it("sends an Enter pressed while the app was opening, once, when it is ready", a
   expect(run.mock.calls.map(([command]) => command)).toEqual([expect.objectContaining({ type: "thread.start", text: "What's on today?" })])
 })
 
+it("keeps an early Enter through cache hydration and sends it once the record catches up", async () => {
+  const { agents } = source.read()
+  const { run, now, type, enter } = await open({}, { loading: true, agents: [] })
+  await type("What's due this week?")
+  await enter()
+  await now({ loading: false, syncing: true, agents })
+  await enter()
+  expect(run).not.toHaveBeenCalled()
+  await now({ syncing: false })
+  await now({ syncing: false })
+  expect(run.mock.calls.map(([command]) => command)).toEqual([expect.objectContaining({ type: "thread.start", text: "What's due this week?" })])
+})
+
 it("doesn't send words he changed after pressing Enter too early", async () => {
   const { agents } = source.read()
   const { run, now, type, enter } = await open({}, { loading: true, agents: [] })

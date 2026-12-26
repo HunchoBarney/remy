@@ -179,15 +179,15 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const panel = dock && !ownBox(work, place)
   /** Goes to the page's own box, and from Today to his latest chat with what he had typed there. False where there is none. */
   const toBox = useCallback(() => {
-    let box = ownBox(store.read(), route.read())
+    const current = store.read(), box = ownBox(current, route.read())
     if (!box) return false
-    const chat = box === "home" ? latestChat(store.read()) : undefined
+    const chat = box === "home" && !current.syncing ? latestChat(current) : undefined
+    const target = chat ? "thread:" + chat.id : box
     if (chat) {
-      carry(client, box, "thread:" + chat.id)
+      carry(client, box, target)
       route.go(threadPlace(chat))
-      box = "thread:" + chat.id
     }
-    focusAsk(box)
+    focusAsk(target)
     return true
   }, [client, route, store])
   const beside = useRef<HTMLElement>(null)

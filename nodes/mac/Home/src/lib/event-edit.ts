@@ -5,9 +5,7 @@ import { addDays, daysBetween, firstDay, isDay, movedTo, nthAt, nthOf, type Repe
 
 export { addDays, isDay, sayRepeat, WEEK, weekdayOf, type Repeat, type Weekday } from "../../../../../brain/src/repeats"
 export type { EventDetails, EventGuest, Guest, Scope } from "../../../../../brain/src/event-contract"
-
-/** Longer than the brain takes to read an event, save it and check, so Save isn't offered again while Google may still take the first. */
-export const SAVE_WAIT_MS = 65_000
+export { SAVE_WAIT_MS } from "@/lib/calendar-adapt"
 
 /** What he has changed in the Edit event window and hasn't saved: a day and a time as their fields hold them, the rest as typed. */
 export interface EventWords {
