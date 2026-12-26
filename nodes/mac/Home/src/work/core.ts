@@ -129,7 +129,7 @@ export class CoreSource implements WorkSource {
   start(): () => void {
     const { connection, features } = this.client.state
     this.offered = connection === "online" && features.includes(CORE)
-    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() }), onShown((shown) => { if (shown && this.late) this.changed() }), this.cache.watchClear()]
+    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() }), onShown((shown) => { if (shown && this.late) this.changed() }), this.cache.watchLifecycle()]
     this.hydrating = this.cache.available && this.cacheKey && this.revision === undefined ? this.hydrate(this.home) : undefined
     this.follow()
     return () => {
@@ -154,11 +154,11 @@ export class CoreSource implements WorkSource {
     this.changed()
   }
 
-  private persist() {
+  private persist(changes?: Reply["changes"]) {
     if (!this.synced || this.cacheKey !== this.cache.currentKey()) return
     this.cache.persist(this.revision, () => this.revision ? {
       lastRevision: this.revision, snapshot: this.copy.exportSnapshot({ logIds: [] }), more: Boolean(this.past), people: this.people,
-    } : null)
+    } : null, changes?.some((change) => "gone" in change))
   }
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
@@ -168,7 +168,7 @@ export class CoreSource implements WorkSource {
     const { copy, client: { state } } = this
     if (!this.synced && this.revision === undefined) return this.made = { ...emptyWork, adds: this.adds(), offline: state.connection === "offline", loading: true }
     return this.made = this.was = share(this.was, from.projectWork({
-      copy, state, ended: this.ended, lives: this.lives, shown: this.shown,
+      copy, state, syncing: !this.synced && state.connection !== "offline", ended: this.ended, lives: this.lives, shown: this.shown,
       unread: (id, lastAt) => this.seen.unread(id, lastAt), whole: this.whole, body: (issue) => this.body(issue),
       adds: this.adds(), invite: this.code, joined: this.joined, reminds: this.reminds, people: this.people, contacts: () => this.contacts(),
     }))
@@ -869,7 +869,7 @@ export class CoreSource implements WorkSource {
       for (const late of this.early.splice(0)) this.receive(late as unknown as Inbound)
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
-      this.persist()
+      this.persist(reply.changes)
       void this.count()
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
@@ -911,7 +911,7 @@ export class CoreSource implements WorkSource {
     if (query.op === "list" && query.kind === "run") history.since = cursor ? (changes!.at(-1) as { object: Run }).object.created_at : 0
     this.copy.apply(changes)
     this.changed()
-    this.persist()
+    this.persist(changes)
     return cursor
   }
 
@@ -981,7 +981,7 @@ export class CoreSource implements WorkSource {
       if (this.shown.has(log) && !this.copy.logs.has(log)) for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
       this.cache.touchLog(log, this.copy.logs.get(log))
       this.changed()
-      this.persist()
+      this.persist(reply.changes)
       void this.count()
       if (read && this.shown.has(log) && this.copy.get("issue", log)!.body_at > read.body_at) void this.load(log)
     } catch { /* The next connection loads what is on screen again. */ }
@@ -1024,7 +1024,7 @@ export class CoreSource implements WorkSource {
     for (const log of behind) void this.catchUp(log).catch(() => undefined)
     for (const log of new Set(events.map((e) => e.log))) { if (this.shown.has(log)) this.look(log); this.cache.touchLog(log, this.copy.logs.get(log)) }
     this.changed()
-    this.persist()
+    this.persist(changes)
     void this.count()
   }
 

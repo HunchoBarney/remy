@@ -201,7 +201,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const into = (id: string | null): Partial<Kept> => ({ project: id && onProject ? undefined : id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
 
   const here = thread ? work.threads.find((t) => t.id === thread) : undefined
-  const { files = noFiles } = draft, ready = Boolean(text.trim() || files.length)
+  const { files = noFiles } = draft, ready = Boolean(text.trim() || files.length), opening = work.loading || work.syncing
   const attach = useFiles({ files, on: Boolean(work.files && (team || bar)), change: (next) => { const now = next(kept.get(place).files ?? []); edit({ files: now.length ? now : undefined }) } })
   const where = thread ? here?.runner_id : codes ? coder?.id : undefined, there = work.coders.find((c) => c.id === where)
   // The brain knows better about a computer that isn't here.
@@ -226,7 +226,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     const words = text.trim()
     if (!ready || sending || attach.adding || no) return
     // The app is still opening: this goes once it is ready, unless he changes it first.
-    if (work.loading) return setDraft((d) => ({ ...d, pressed: true }))
+    if (opening) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID(), sends = files.length ? { files } : {}
     const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, ...sends, ...(held && { held: true as const }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
@@ -248,10 +248,10 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
 
   useEffect(() => {
     // Read again, so it goes once even when this runs twice.
-    if (work.loading || !kept.get(place).pressed) return
+    if (opening || !kept.get(place).pressed) return
     setDraft((d) => ({ ...d, pressed: undefined }))
     void send()
-  }, [work.loading, draft.pressed])
+  }, [opening, draft.pressed])
 
   const gone = thread ? agentOf(work, here?.agent) : undefined
   if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>

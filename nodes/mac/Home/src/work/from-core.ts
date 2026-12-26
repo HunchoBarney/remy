@@ -306,6 +306,7 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
 export interface WorkProjectionInput {
   copy: Copy
   state: RemyState
+  syncing: boolean
   ended: ReadonlyMap<string, number>
   lives: ReadonlyMap<string, Live>
   shown: ReadonlyMap<string, number>
@@ -321,7 +322,7 @@ export interface WorkProjectionInput {
 }
 
 /** Projects a Copy + client state into the reactive Work snapshot consumed by Home views. */
-export function projectWork({ copy, state, ended, lives, shown, unread, whole, body, adds, invite, joined, reminds, people, contacts }: WorkProjectionInput): Work {
+export function projectWork({ copy, state, syncing, ended, lives, shown, unread, whole, body, adds, invite, joined, reminds, people, contacts }: WorkProjectionInput): Work {
   const group = <T extends { thread: string }>(rows: T[]) => {
     const by = new Map<string, T[]>()
     for (const row of rows) { const held = by.get(row.thread); if (held) held.push(row); else by.set(row.thread, [row]) }
@@ -366,5 +367,6 @@ export function projectWork({ copy, state, ended, lives, shown, unread, whole, b
     files: state.features.includes(FILES),
     parallel: Object.fromEntries(copy.all("runner").map((r) => [r.id, r.parallel])),
     offline: state.connection !== "online",
+    syncing,
   }
 }

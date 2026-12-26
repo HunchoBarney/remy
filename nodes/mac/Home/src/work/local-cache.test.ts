@@ -479,6 +479,23 @@ describe("CoreSource local-first hydration, delta sync, reset fallback, and sign
     await vi.waitFor(() => expect(mem.map.has("home-a")).toBe(false))
   })
 
+  it("persists a confirmed deletion before the debounce elapses, even for an offline reopen", async () => {
+    const brain = await createBrain()
+    const { storage, map } = createMemoryStorage()
+    const options = { storage, keyOf: () => "home-delete", debounceMs: 60_000 }
+    const first = attachWindow(brain, options)
+    await first.connect()
+    const { value: thread } = brain.core.change((work) => work.createThread({ title: "Shelves" }))
+    await first.cache.flush()
+    const cached = () => map.get("home-delete")!.entries.find((entry) => entry.id === thread.id)
+    expect(cached()?.object).toBeDefined()
+    await first.store.run({ type: "thread.delete", thread: thread.id })
+    expect(cached()).toEqual({ kind: "thread", id: thread.id, revision: expect.any(Number) })
+    const second = attachWindow(brain, options)
+    await vi.waitFor(() => expect(second.read().loading).toBeFalsy())
+    expect(second.read().threads).toHaveLength(0)
+  })
+
   it("wipes cache on homeGeneration switch (snapshot.clear frame) and prunes deleted thread logs", async () => {
     const brain = await createBrain()
     const mem = createMemoryStorage()

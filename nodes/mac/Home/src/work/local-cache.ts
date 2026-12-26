@@ -162,21 +162,28 @@ export class WorkLocalCache {
   currentKey() { return this.keyOf() }
 
   /** Subscribes to clearSnapshot() so sign-out or home switch wipes the cached home. */
-  watchClear(): () => void {
+  watchLifecycle(): () => void {
     const run = () => {
       const next = this.keyOf()
       if (this.activeKey && next !== this.activeKey) void this.wipe()
     }
+    const save = () => { void this.flush() }
     clearing.add(run)
-    return () => { clearing.delete(run) }
+    globalThis.addEventListener?.("pagehide", save)
+    return () => {
+      clearing.delete(run)
+      globalThis.removeEventListener?.("pagehide", save)
+    }
   }
 
   /** Debounces persisting a Copy snapshot under the current homeKey(), wiping any prior home on switch. */
-  persist(revision: number | undefined, build: () => WorkCachePayload | null) {
+  persist(revision: number | undefined, build: () => WorkCachePayload | null, immediate = false) {
     if (!revision || !this.storage.available) return
     const key = this.keyOf()
     if (this.activeKey && this.activeKey !== key) return void this.wipe()
-    if (key) this.scheduleSave(key, build)
+    if (!key) return
+    this.scheduleSave(key, build)
+    if (immediate) void this.flush()
   }
 
   /** Records a thread log as most recently viewed and enforces the bounded LRU. */
