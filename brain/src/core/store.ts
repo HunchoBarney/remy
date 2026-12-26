@@ -131,10 +131,26 @@ export interface Filter {
 export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean }
 type New<K extends CoreKind> = Omit<CoreObjects[K], "revision" | "created_at" | "updated_at">;
 
+interface IndexedRow {
+  created_at: number;
+  updated_at: number;
+  last_at?: number;
+  assignee?: CoreObjects["issue"]["assignee"];
+  title?: string;
+  name?: string;
+  state?: string;
+  project?: string;
+  agent?: string;
+  thread?: string;
+  parent?: string;
+  issue?: string;
+}
+
 /** The columns a row is found by, taken from its object. */
-function columns(kind: CoreKind, object: any): (string | number | null)[] {
-  const at = kind === "thread" ? object.last_at : kind === "issue" ? object.updated_at : object.created_at;
-  const agent = kind === "issue" ? object.assignee?.agent : kind === "agent" ? undefined : object.agent;
+function columns(kind: CoreKind, object: IndexedRow): (string | number | null)[] {
+  const at = kind === "thread" ? object.last_at! : kind === "issue" ? object.updated_at : object.created_at;
+  const assigned = object.assignee === "me" ? undefined : object.assignee?.agent;
+  const agent = kind === "issue" ? assigned : kind === "agent" ? undefined : object.agent;
   return [at, object.title ?? object.name ?? null, object.state ?? null, object.project ?? null, agent ?? null,
     object.thread ?? null, object.parent ?? null, object.issue ?? null];
 }
@@ -421,7 +437,7 @@ export class CoreStore {
   }
 
   /** The answer a press already got. */
-  answered(key: string): { op: string; answer: any } | undefined {
+  answered<T = unknown>(key: string): { op: string; answer: T } | undefined {
     const [row] = this.sql.exec("SELECT op, answer FROM core_keys WHERE key = ?", key).toArray();
     return row && { op: String(row.op), answer: JSON.parse(String(row.answer)) };
   }

@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { object } from "./agent.ts";
+import type { Tool } from "@openai/agents";
+import { jsonTool as tool, object } from "./tools/shared.ts";
 import { KIND, type Kind } from "./devices.ts";
 
 /**
@@ -222,9 +222,9 @@ export function screensTool(ops: ScreenOps): Tool {
       session: { type: "string", description: "Only when two screens are showing and he said which." },
     }, ["action"]),
     strict: false,
-    execute: async (args: any) => {
-      const size = args?.size === "small" || args?.size === "full" ? (args.size as Size) : undefined;
-      const corner = CORNERS.includes(args?.corner) ? (args.corner as Corner) : undefined;
+    execute: async (args: Record<string, unknown>) => {
+      const size = args?.size === "small" || args?.size === "full" ? args.size : undefined;
+      const corner = CORNERS.find((choice) => choice === args?.corner);
       switch (args?.action) {
         case "show": return ops.show({ source: args.source, on: args.on, size });
         case "resize": return size ? ops.layout({ size, session: args.session }) : "Say small or full.";

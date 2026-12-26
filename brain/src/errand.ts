@@ -35,7 +35,7 @@ function parseLookup(text: string): {
     if (Array.isArray(value?.facts) && value.facts.every((row: unknown) => fields(row, "label", "text", "url"))
       && Array.isArray(value.options) && value.options.every((row: unknown) => fields(row, "name", "price", "why", "url"))
       && fields(value.next, "kind", "form", "url")) return value;
-  } catch {}
+  } catch { return undefined; }
 }
 
 /** The task as data: what the window says it is, never his words. */
@@ -49,7 +49,7 @@ export const taskData = (task: ErrandTask, timeZone: string) => JSON.stringify({
  * A reply cut short or not in the asked shape throws, so the window offers a retry and nothing is kept.
  */
 export async function errand(client: OpenAI, model: string, task: ErrandTask, now: number, timeZone: string, location?: { city?: string; region?: string; country?: string }): Promise<Errand & { verificationFailed?: true }> {
-  const reply = await client.responses.create({
+  const request: OpenAI.Responses.ResponseCreateParamsNonStreaming & { max_tool_calls: number } = {
     model, reasoning: { effort: "low" }, max_output_tokens: MAX_OUTPUT_TOKENS, max_tool_calls: MAX_SEARCHES, include: [SEARCH_SOURCES_INCLUDE],
     tools: [{ type: "web_search", search_context_size: "low", user_location: { type: "approximate", timezone: timeZone, ...(location?.city ? { city: location.city } : {}),
       ...(location?.region ? { region: location.region } : {}), ...(location?.country && /^[A-Z]{2}$/.test(location.country) ? { country: location.country } : {}) } }],
@@ -74,7 +74,8 @@ export async function errand(client: OpenAI, model: string, task: ErrandTask, no
           properties: { kind: { type: "string", enum: ["none", "fill_form", "save_note"] }, form: { type: "string" }, url: { type: "string" } } },
       },
     } } },
-  } as any).catch((error: unknown) => {
+  };
+  const reply = await client.responses.create(request).catch((error: unknown) => {
     console.log(JSON.stringify({ event: "errand_looked", status: "request_failed" }));
     throw error;
   });

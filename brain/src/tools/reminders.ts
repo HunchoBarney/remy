@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { type Direct, FINAL, object, type Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { type Direct, FINAL, object, type Turn, jsonTool } from "./shared.ts";
 import { narrowed } from "../app-tools.ts";
 
 const ACTIONS = { list: "reminders", add: "add_reminder", complete: "complete_reminder", set_timer: "set_timer", timers: "timers", cancel_timer: "cancel_timer" };
@@ -15,7 +15,7 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
     "timers: the running timers with time left and an id.",
     "cancel_timer: timer id, or \"all\".",
   ], offered);
-  return tool({
+  return jsonTool({
     name: "reminders",
     description,
     parameters: object({
@@ -24,7 +24,7 @@ export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly st
       seconds: { type: "integer" }, label: { type: "string" }, final: FINAL,
     }, ["action"]),
     strict: false,
-    execute: async ({ action, ...args }: any) => {
+    execute: async ({ action, ...args }) => {
       if (turn?.mailScope && action !== "list") {
         if (action !== "add" || (turn.mailScope.kind !== "reminder" && turn.mailScope.kind !== "check_in_reminder")) return "That change isn't available from an email offer.";
         const { title, list } = args;

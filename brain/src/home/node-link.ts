@@ -17,7 +17,7 @@ import {
 import type { Directory } from "./directory.ts";
 import {
   attached, finishApproval, legacyCuaUnknown, macSendIdentity, remoteText, resolvingSend, retireAttempt,
-  retireBusyProposal, sendPress, sendWork, toolsKey,
+  retireBusyProposal, sendPress, sendWork, toolsKey, trySend,
 } from "./helpers.ts";
 import type { Env } from "./env.ts";
 import type { Attachment, CallEntry, MacProposal, PendingConfirm, RemoteHold, RemoteOutcome, Run, SendApproval } from "./types.ts";
@@ -394,7 +394,7 @@ function dispatchNodeCall(session: LinkSession, tool: string, args: Record<strin
       home.remoteHolds.delete(held.step.confirm);
       if (outcome === "yes") home.approvedCards.add(held.step.confirm);
       if (outcome !== "yes" && held.checks.size) closing = held.checks;
-      try { origin && origin.send(JSON.stringify({ type: "confirm.cleared", id: confirm, outcome })); } catch {}
+      trySend(origin, { type: "confirm.cleared", id: confirm, outcome });
     };
     const settle = (result: NodeResult) => {
       if (going && proposal) settleProposal(home, id, going, proposal, resolveProposal, tool, args, role, result);
@@ -413,7 +413,7 @@ function dispatchNodeCall(session: LinkSession, tool: string, args: Record<strin
     };
     const cancel = (result: NodeResult) => {
       if (!home.calls.has(call)) return;
-      try { if (attachment.cancels) ws.send(JSON.stringify({ type: "cancel", id: call })); } catch {}
+      if (attachment.cancels) trySend(ws, { type: "cancel", id: call });
       settle(result);
     };
     const stopped = () => {

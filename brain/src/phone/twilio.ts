@@ -73,6 +73,8 @@ export const connect = (stream: string, ticket: string, after: string) =>
 
 export interface PlacedCall { to: string; twiml: string; status: string; seconds: number; ringSeconds?: number }
 export type TwilioCall = { sid: string; status: string; direction: string; from: string; to: string };
+type CallReply = Partial<Record<keyof TwilioCall, unknown>>;
+type Lookup = { valid?: unknown; country_code?: unknown; line_type_intelligence?: { type?: unknown } };
 
 /** An answer from Twilio that wasn't a success, by its own code and never its text, which can hold a number. */
 export class TwilioError extends Error {
@@ -94,11 +96,11 @@ export class Twilio {
     this.send = send;
   }
 
-  private async request(path: string, body?: Record<string, string | string[]>): Promise<any> {
-    return this.ask(`${this.account.api}/2010-04-01/Accounts/${this.account.sid}${path}`, body);
+  private async request(path: string, body?: Record<string, string | string[]>): Promise<CallReply | undefined> {
+    return this.ask<CallReply>(`${this.account.api}/2010-04-01/Accounts/${this.account.sid}${path}`, body);
   }
 
-  private async ask(url: string, body?: Record<string, string | string[]>): Promise<any> {
+  private async ask<T>(url: string, body?: Record<string, string | string[]>): Promise<T | undefined> {
     const { sid, authToken, key } = this.account;
     const form = new URLSearchParams();
     for (const [name, value] of Object.entries(body ?? {})) for (const one of [value].flat()) form.append(name, one);
@@ -108,7 +110,7 @@ export class Twilio {
       ...(body ? { body: form.toString() } : {}),
       signal: AbortSignal.timeout(API_MS),
     });
-    const parsed = await reply.json().catch(() => undefined) as any;
+    const parsed = await reply.json<T & { code?: unknown }>().catch(() => undefined);
     if (!reply.ok) throw new TwilioError(reply.status, typeof parsed?.code === "number" ? parsed.code : undefined);
     return parsed;
   }
@@ -125,7 +127,7 @@ export class Twilio {
 
   async call(sid: string): Promise<TwilioCall | undefined> {
     try {
-      const found = await this.request(`/Calls/${sid}.json`);
+      const found = (await this.request(`/Calls/${sid}.json`))!;
       return { sid: String(found.sid), status: String(found.status), direction: String(found.direction), from: String(found.from), to: String(found.to) };
     } catch (error) {
       if (error instanceof TwilioError && error.status === 404) return undefined;
@@ -135,7 +137,7 @@ export class Twilio {
 
   /** What kind of line this is, such as landline or mobile, when it's a US number Twilio knows. Costs under a cent. */
   async lineType(number: string): Promise<string | undefined> {
-    const found = await this.ask(`https://lookups.twilio.com/v2/PhoneNumbers/${encodeURIComponent(number)}?Fields=line_type_intelligence`);
+    const found = await this.ask<Lookup>(`https://lookups.twilio.com/v2/PhoneNumbers/${encodeURIComponent(number)}?Fields=line_type_intelligence`);
     const type = found?.line_type_intelligence?.type;
     return found?.valid === true && found.country_code === "US" && typeof type === "string" ? type : undefined;
   }

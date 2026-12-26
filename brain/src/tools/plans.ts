@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { type Direct, FINAL, type Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { type Direct, FINAL, jsonTool as tool, object, type Turn } from "./shared.ts";
 import { type ActivityItem, type Calendar, CALENDAR_APPS, type GoogleCalendarRoute, googleScope, instant, localDay, MAX_RANGE, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
 import { unknownOutcome } from "../apps.ts";
 import type { Execute } from "../feed.ts";
@@ -45,13 +45,18 @@ const local = (ms: number, timeZone: string, allDay?: boolean) => {
   return `${year}-${month}-${day}T${hour}:${minute}:00${timeZoneName.slice(3) || "+00:00"}`;
 };
 
-/**
- * to_dos and agenda: what is on his lists and calendars, Remy's own and the connected ones, read together. They tick off and
- * change to-dos anywhere, but only events on Remy's own calendar: a change to any other goes through apps, which knows its guests.
- * `readOnly` leaves only the reading. `glance` leaves the titles and times of what is open and what is on until the end of tomorrow.
- */
-export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = false): Tool[] {
-  const guarded = (step: string, work: (args: any) => Promise<string>) => async (args: any) => {
+interface ToDoArgs { action?: string; id?: string; title?: string; due?: string | null; notes?: string }
+type AgendaArgs = Parameters<typeof changeShared>[2] & {
+  from?: string; to?: string; id?: string; start?: string; end?: string; add_guests?: unknown[];
+};
+interface AddEventArgs {
+  title: string; start: string; end?: string; calendar?: string; place?: string; notes?: string; final?: boolean;
+  guests?: unknown[]; repeat?: unknown; email_guests?: boolean;
+}
+interface AddTaskArgs { title: string; due?: string; list?: string; notes?: string; final?: boolean }
+
+function reader(plans: Plans, turn: Turn) {
+  const guarded = <Args extends object>(step: string, work: (args: Args) => Promise<string>) => async (args: Args) => {
     try {
       turn.abort.signal.throwIfAborted();
       turn.onTool?.(step, false);
@@ -84,29 +89,69 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
     const missed = found.checks?.some(({ status }) => status !== "ok") || apps.some((app) => CALENDAR_APPS[app] && !found.calendars.some(({ source }) => source === app));
     return { ...found, missed };
   };
-  if (glance) {
-    const none = { type: "object", properties: {}, required: [], additionalProperties: false } as any;
-    const some = (rows: object[]) => [rows.slice(0, GLANCE), rows.length > GLANCE ? `${rows.length - GLANCE} more aren't shown.` : ""] as const;
-    return [
-      tool({
-        name: "to_dos", description: "The titles and due times of the person's open to-dos.", parameters: none, strict: false,
-        execute: guarded("to_dos", async () => {
-          const { tasks, missed } = await toDos();
-          const [rows, more] = some(tasks.filter((task) => !task.done).map(({ title, due, due_all_day }) => ({ title, ...(due === undefined ? {} : { due: local(due, timeZone, due_all_day) }) })));
-          return shown("to-dos", rows, [more, missed ? "One of their task apps couldn't be read, so some may be missing. Say so." : ""].filter(Boolean).join("\n"));
-        }),
+  return { plans, turn, timeZone, guarded, done, shown, toDos, events };
+}
+type Reader = ReturnType<typeof reader>;
+
+function glanceTools({ guarded, shown, toDos, events, timeZone }: Reader): Tool[] {
+  const none = object({});
+  const some = (rows: object[]) => [rows.slice(0, GLANCE), rows.length > GLANCE ? `${rows.length - GLANCE} more aren't shown.` : ""] as const;
+  return [
+    tool({
+      name: "to_dos", description: "The titles and due times of the person's open to-dos.", parameters: none, strict: false,
+      execute: guarded("to_dos", async () => {
+        const { tasks, missed } = await toDos();
+        const [rows, more] = some(tasks.filter((task) => !task.done).map(({ title, due, due_all_day }) => ({ title, ...(due === undefined ? {} : { due: local(due, timeZone, due_all_day) }) })));
+        return shown("to-dos", rows, [more, missed ? "One of their task apps couldn't be read, so some may be missing. Say so." : ""].filter(Boolean).join("\n"));
       }),
-      tool({
-        name: "agenda", description: "The titles and times of what is on the person's calendar from now until the end of tomorrow.", parameters: none, strict: false,
-        execute: guarded("agenda", async () => {
-          const now = Date.now();
-          const { events: found, missed } = await events(now, startOfDay(nextDay(localDay(now, timeZone), 2), timeZone));
-          const [rows, more] = some(found.map(({ title, start, end, all_day }) => ({ title, start: local(start, timeZone, all_day), end: local(all_day ? end - 1 : end, timeZone, all_day) })));
-          return shown("events", rows, [more, missed ? "One of their calendars couldn't be read, so some may be missing. Say so." : ""].filter(Boolean).join("\n"));
-        }),
+    }),
+    tool({
+      name: "agenda", description: "The titles and times of what is on the person's calendar from now until the end of tomorrow.", parameters: none, strict: false,
+      execute: guarded("agenda", async () => {
+        const now = Date.now();
+        const { events: found, missed } = await events(now, startOfDay(nextDay(localDay(now, timeZone), 2), timeZone));
+        const [rows, more] = some(found.map(({ title, start, end, all_day }) => ({ title, start: local(start, timeZone, all_day), end: local(all_day ? end - 1 : end, timeZone, all_day) })));
+        return shown("events", rows, [more, missed ? "One of their calendars couldn't be read, so some may be missing. Say so." : ""].filter(Boolean).join("\n"));
       }),
-    ];
-  }
+    }),
+  ];
+}
+
+const change = (readOnly: boolean, allowed: string[]) => ({ type: "string", enum: ["list", ...(readOnly ? [] : allowed)] });
+
+function toDosTool({ plans, turn, timeZone, guarded, done, shown, toDos }: Reader, readOnly: boolean): Tool {
+  return tool({
+    name: "to_dos",
+    description: `The person's to-dos, on Remy's own list and in their connected task apps. list: the open ones and what they finished today.${readOnly ? "" : " done and reopen: tick one off, or back on. change: its title, due day or notes. Take id from list. add_task adds one."}`,
+    parameters: object({
+      action: change(readOnly, ["done", "reopen", "change"]),
+      ...(readOnly ? {} : { id: { type: "string" }, title: { type: "string" }, due: { type: ["string", "null"], description: `${WHEN.description} null clears it.` }, notes: { type: "string" } }),
+    }, ["action"]),
+    strict: false,
+    execute: guarded<ToDoArgs>("to_dos", async ({ action, id, title, due, notes }) => {
+      const { apps, run, lists, tasks, missed } = await toDos();
+      if (action === "list" || readOnly) {
+        const names = new Map(lists.map((list) => [list.id, list.name]));
+        return shown("to-dos", tasks.map((task) => ({ id: task.id, title: task.title, list: names.get(task.list), ...(task.due === undefined ? {} : { due: local(task.due, timeZone, task.due_all_day) }),
+          ...(task.done ? { done: true } : {}), ...(task.notes ? { notes: task.notes.slice(0, 200) } : {}) })), missed ? "One of their task apps couldn't be read, so some may be missing. Say so." : "");
+      }
+      const task = tasks.find((one) => one.id === id);
+      if (!task) throw new Refusal("There's no to-do with that id. List them first.");
+      turn.abort.signal.throwIfAborted();
+      if (turn.canDispatch?.() === false) return "Stopped before changing it.";
+      const next = action === "change" ? { ...task, ...(title ? { title } : {}), ...(notes === undefined ? {} : { notes }),
+        ...(due === undefined ? {} : due === null ? { due: null, due_all_day: false } : { due: instant(due, timeZone), due_all_day: BARE.test(String(due)) }) } : task;
+      const told = (error: unknown): never => {
+        if (!turn.abort.signal.aborted && !(error instanceof Refusal)) plans.failed?.("tasks", next, unknownOutcome(error), action === "done" ? "complete" : action === "reopen" ? "reopen" : "update");
+        throw error;
+      };
+      if (action === "done" || action === "reopen") return done(await plans.tasks.complete(apps, run, task, action === "done", timeZone).catch(told), "tasks", next);
+      return done(await plans.tasks.update(apps, run, next, timeZone).catch(told), "tasks", next);
+    }),
+  });
+}
+
+function agendaTool({ plans, turn, timeZone, guarded, done, shown, events }: Reader, readOnly: boolean, shared?: Events): Tool {
   /** An event's new times as the tool was given them: it keeps its length, or lasts an hour or a day when it changes kind. */
   const retimed = (event: { start: number; end: number; all_day?: boolean }, start?: string, end?: string) => {
     const allDay = start ? BARE.test(String(start)) : event.all_day === true;
@@ -116,84 +161,60 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
       : allDay ? startOfDay(nextDay(localDay(begins, timeZone), Math.round((event.end - event.start) / DAY)), timeZone) : begins + event.end - event.start;
     return { start: begins, end: ends, all_day: allDay };
   };
-  const shared = readOnly ? undefined : plans.events;
-  const change = (allowed: string[]) => ({ type: "string", enum: ["list", ...(readOnly ? [] : allowed)] });
-  return [
-    tool({
-      name: "to_dos",
-      description: `The person's to-dos, on Remy's own list and in their connected task apps. list: the open ones and what they finished today.${readOnly ? "" : " done and reopen: tick one off, or back on. change: its title, due day or notes. Take id from list. add_task adds one."}`,
-      parameters: {
-        type: "object",
-        properties: { action: change(["done", "reopen", "change"]), ...(readOnly ? {} : { id: { type: "string" }, title: { type: "string" }, due: { type: ["string", "null"], description: `${WHEN.description} null clears it.` }, notes: { type: "string" } }) },
-        required: ["action"], additionalProperties: false,
-      } as any,
-      strict: false,
-      execute: guarded("to_dos", async ({ action, id, title, due, notes }) => {
-        const { apps, run, lists, tasks, missed } = await toDos();
-        if (action === "list" || readOnly) {
-          const names = new Map(lists.map((list) => [list.id, list.name]));
-          return shown("to-dos", tasks.map((task) => ({ id: task.id, title: task.title, list: names.get(task.list), ...(task.due === undefined ? {} : { due: local(task.due, timeZone, task.due_all_day) }),
-            ...(task.done ? { done: true } : {}), ...(task.notes ? { notes: task.notes.slice(0, 200) } : {}) })), missed ? "One of their task apps couldn't be read, so some may be missing. Say so." : "");
-        }
-        const task = tasks.find((one) => one.id === id);
-        if (!task) throw new Refusal("There's no to-do with that id. List them first.");
+  return tool({
+    name: "agenda",
+    description: `What is on the person's calendars between two times, Remy's own and the connected ones together. list: the events.${readOnly ? "" : ` ${shared ? CHANGE_GUIDE : "change and delete: an event on Remy's own calendar, with its id from list. Use apps to change one on another calendar."} add_event adds one.`}`,
+    parameters: object({
+      action: change(readOnly, [...(shared ? ["open"] : []), "change", "delete"]), from: { ...WHEN, description: `${WHEN.description} Today when left off.` }, to: { ...WHEN, description: `${WHEN.description} The day of from when left off.` },
+      ...(readOnly ? {} : { id: { type: "string" }, title: { type: "string" }, start: WHEN, end: WHEN, place: { type: "string" }, notes: { type: "string" } }), ...(shared ? CHANGE_FIELDS : {}),
+    }, ["action"]),
+    strict: false,
+    execute: guarded<AgendaArgs>("agenda", async (args) => {
+      const { action, from, to, id, title, start, end, place, notes } = args;
+      if (action === "list" || readOnly) {
+        const first = from ? instant(from, timeZone) : startOfDay(localDay(Date.now(), timeZone), timeZone);
+        const last = !to ? startOfDay(nextDay(localDay(first, timeZone)), timeZone) : BARE.test(String(to)) ? startOfDay(nextDay(String(to)), timeZone) : instant(to, timeZone);
+        const { calendars, events: found, missed } = await events(first, last);
+        const names = new Map(calendars.map((calendar) => [calendar.id, calendar.source === REMY ? "Remy's own" : calendar.name]));
+        return shown("events", found.map((event) => ({ id: event.id, title: event.title, start: local(event.start, timeZone, event.all_day), end: local(event.all_day ? event.end - 1 : event.end, timeZone, event.all_day),
+          calendar: names.get(event.calendar), ...(event.place ? { place: event.place } : {}), ...(event.attendees?.length ? { with: event.attendees.filter(({ you }) => !you).slice(0, 10).map(({ name }) => name) } : {}),
+          ...(event.notes ? { notes: event.notes.slice(0, 200) } : {}) })), [missed ? "One of their calendars couldn't be read, so some may be missing. Say so." : "",
+          last - first > MAX_RANGE ? `This covers only the days before ${localDay(first + MAX_RANGE, timeZone)}. List from there for the rest.` : ""].filter(Boolean).join("\n"));
+      }
+      const event = plans.calendar.ownEvent(String(id ?? ""));
+      if (event && shared && (action === "open" || args.repeat || args.add_guests?.length)) throw new Refusal("That's on Remy's own calendar, which has no guests or repeats. Only his Google Calendar does.");
+      const his = !event && shared && await onHisGoogle(plans.calendar, await plans.cloud(true), String(id ?? ""));
+      if (his && action === "open") {
+        const { title, start, end, all_day, guests, everyone, says, repeat, scopes, odd, can, place, notes } = await openEvent(shared, his, timeZone);
+        return untrusted("event", JSON.stringify({ title, start: local(start, timeZone, all_day), end: local(all_day ? end - 1 : end, timeZone, all_day), place, notes, guests, guests_on_any_date: everyone, can: can === "invite" ? "add guests" : can, repeats: says, repeat, dates: scopes, changed_later_dates: odd }));
+      }
+      if (his) {
         turn.abort.signal.throwIfAborted();
-        if (turn.canDispatch?.() === false) return "Stopped before changing it.";
-        const next = action === "change" ? { ...task, ...(title ? { title } : {}), ...(notes === undefined ? {} : { notes }),
-          ...(due === undefined ? {} : due === null ? { due: null, due_all_day: false } : { due: instant(due, timeZone), due_all_day: BARE.test(String(due)) }) } : task;
-        const told = (error: unknown): never => {
-          if (!turn.abort.signal.aborted && !(error instanceof Refusal)) plans.failed?.("tasks", next, unknownOutcome(error), action === "done" ? "complete" : action === "reopen" ? "reopen" : "update");
-          throw error;
-        };
-        if (action === "done" || action === "reopen") return done(await plans.tasks.complete(apps, run, task, action === "done", timeZone).catch(told), "tasks", next);
-        return done(await plans.tasks.update(apps, run, next, timeZone).catch(told), "tasks", next);
-      }),
+        return changeShared(shared, his, args, (now) => start || end ? retimed(now, start, end) : undefined, timeZone);
+      }
+      if (!event) throw new Refusal("That isn't on Remy's own calendar. Use apps for an event on another one.");
+      if (turn.canDispatch?.() === false) return "Stopped before changing it.";
+      if (action === "delete") {
+        const gone = plans.calendar.remove(event, timeZone);
+        if ("prompt" in gone) throw new Refusal("They added that event themselves, so only they can delete it, in Calendar.");
+        return done(gone, "calendar", event);
+      }
+      const next = { ...event, ...retimed(event, start, end), ...(title ? { title } : {}), ...(place === undefined ? {} : { place }), ...(notes === undefined ? {} : { notes }) };
+      return done(await plans.calendar.update([], undefined, next, timeZone), "calendar", next);
     }),
-    tool({
-      name: "agenda",
-      description: `What is on the person's calendars between two times, Remy's own and the connected ones together. list: the events.${readOnly ? "" : ` ${shared ? CHANGE_GUIDE : "change and delete: an event on Remy's own calendar, with its id from list. Use apps to change one on another calendar."} add_event adds one.`}`,
-      parameters: {
-        type: "object",
-        properties: { action: change([...(shared ? ["open"] : []), "change", "delete"]), from: { ...WHEN, description: `${WHEN.description} Today when left off.` }, to: { ...WHEN, description: `${WHEN.description} The day of from when left off.` },
-          ...(readOnly ? {} : { id: { type: "string" }, title: { type: "string" }, start: WHEN, end: WHEN, place: { type: "string" }, notes: { type: "string" } }), ...(shared ? CHANGE_FIELDS : {}) },
-        required: ["action"], additionalProperties: false,
-      } as any,
-      strict: false,
-      execute: guarded("agenda", async (args) => {
-        const { action, from, to, id, title, start, end, place, notes } = args;
-        if (action === "list" || readOnly) {
-          const first = from ? instant(from, timeZone) : startOfDay(localDay(Date.now(), timeZone), timeZone);
-          const last = !to ? startOfDay(nextDay(localDay(first, timeZone)), timeZone) : BARE.test(String(to)) ? startOfDay(nextDay(String(to)), timeZone) : instant(to, timeZone);
-          const { calendars, events: found, missed } = await events(first, last);
-          const names = new Map(calendars.map((calendar) => [calendar.id, calendar.source === REMY ? "Remy's own" : calendar.name]));
-          return shown("events", found.map((event) => ({ id: event.id, title: event.title, start: local(event.start, timeZone, event.all_day), end: local(event.all_day ? event.end - 1 : event.end, timeZone, event.all_day),
-            calendar: names.get(event.calendar), ...(event.place ? { place: event.place } : {}), ...(event.attendees?.length ? { with: event.attendees.filter(({ you }) => !you).slice(0, 10).map(({ name }) => name) } : {}),
-            ...(event.notes ? { notes: event.notes.slice(0, 200) } : {}) })), [missed ? "One of their calendars couldn't be read, so some may be missing. Say so." : "",
-            last - first > MAX_RANGE ? `This covers only the days before ${localDay(first + MAX_RANGE, timeZone)}. List from there for the rest.` : ""].filter(Boolean).join("\n"));
-        }
-        const event = plans.calendar.ownEvent(String(id ?? ""));
-        if (event && shared && (action === "open" || args.repeat || args.add_guests?.length)) throw new Refusal("That's on Remy's own calendar, which has no guests or repeats. Only his Google Calendar does.");
-        const his = !event && shared && await onHisGoogle(plans.calendar, await plans.cloud(true), String(id ?? ""));
-        if (his && action === "open") {
-          const { title, start, end, all_day, guests, everyone, says, repeat, scopes, odd, can, place, notes } = await openEvent(shared, his, timeZone);
-          return untrusted("event", JSON.stringify({ title, start: local(start, timeZone, all_day), end: local(all_day ? end - 1 : end, timeZone, all_day), place, notes, guests, guests_on_any_date: everyone, can: can === "invite" ? "add guests" : can, repeats: says, repeat, dates: scopes, changed_later_dates: odd }));
-        }
-        if (his) {
-          turn.abort.signal.throwIfAborted();
-          return changeShared(shared, his, args, (now) => start || end ? retimed(now, start, end) : undefined, timeZone);
-        }
-        if (!event) throw new Refusal("That isn't on Remy's own calendar. Use apps for an event on another one.");
-        if (turn.canDispatch?.() === false) return "Stopped before changing it.";
-        if (action === "delete") {
-          const gone = plans.calendar.remove(event, timeZone);
-          if ("prompt" in gone) throw new Refusal("They added that event themselves, so only they can delete it, in Calendar.");
-          return done(gone, "calendar", event);
-        }
-        const next = { ...event, ...retimed(event, start, end), ...(title ? { title } : {}), ...(place === undefined ? {} : { place }), ...(notes === undefined ? {} : { notes }) };
-        return done(await plans.calendar.update([], undefined, next, timeZone), "calendar", next);
-      }),
-    }),
-  ];
+  });
+}
+
+/**
+ * to_dos and agenda: what is on his lists and calendars, Remy's own and the connected ones, read together. They tick off and
+ * change to-dos anywhere, but only events on Remy's own calendar: a change to any other goes through apps, which knows its guests.
+ * `readOnly` leaves only the reading. `glance` leaves the titles and times of what is open and what is on until the end of tomorrow.
+ */
+export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = false): Tool[] {
+  const read = reader(plans, turn);
+  if (glance) return glanceTools(read);
+  const shared = readOnly ? undefined : plans.events;
+  return [toDosTool(read, readOnly), agendaTool(read, readOnly, shared)];
 }
 
 /**
@@ -227,20 +248,15 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
       description: turn.node.appOnly && !mac
         ? `Put an event on the person's connected Google or Outlook calendar, or else Remy's own calendar. ${shared ? ADD_GUIDE : "It never invites or notifies anyone."}`
         : "Put an event on the person's calendar: their connected Google or Outlook calendar, or else the Mac's Calendar (Remy's own calendar on a device without one). Use it for \"put X on my calendar\" unless they name the Mac's Calendar app or an iCloud calendar (then use calendar's add). It never invites or notifies anyone, and an event already there isn't added twice.",
-      parameters: {
-        type: "object",
-        properties: {
-          title: { type: "string" }, start: WHEN,
-          end: { type: "string", description: "ISO 8601 with offset; leave it off for an hour. For a whole-day event, the last day (YYYY-MM-DD)." },
-          place: { type: "string" }, notes: { type: "string" },
-          calendar: { type: "string", description: "Only when the person names a calendar, such as \"work\"." },
-          ...(shared ? ADD_FIELDS : {}), final: FINAL,
-        },
-        required: ["title", "start"],
-        additionalProperties: false,
-      } as any,
+      parameters: object({
+        title: { type: "string" }, start: WHEN,
+        end: { type: "string", description: "ISO 8601 with offset; leave it off for an hour. For a whole-day event, the last day (YYYY-MM-DD)." },
+        place: { type: "string" }, notes: { type: "string" },
+        calendar: { type: "string", description: "Only when the person names a calendar, such as \"work\"." },
+        ...(shared ? ADD_FIELDS : {}), final: FINAL,
+      }, ["title", "start"]),
       strict: false,
-      execute: (args: any) => write("add_event", "calendar", args, async (aim) => {
+      execute: (args: AddEventArgs) => write("add_event", "calendar", args, async (aim) => {
         const allDay = BARE.test(String(args.start ?? ""));
         const start = instant(args.start, plans.timeZone);
         const end = allDay ? startOfDay(nextDay(String(args.end || args.start).slice(0, 10)), plans.timeZone) : args.end ? instant(args.end, plans.timeZone) : start + HOUR;
@@ -265,18 +281,13 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
     tool({
       name: "add_task",
       description: "Add a to-do to the person's task list: their connected Todoist, Google Tasks or Asana, or Remy's own list when none is connected. Use it for \"add X to my to-do list\" or \"put X on my tasks\"; a reminder that should alert them at a time stays with reminders.",
-      parameters: {
-        type: "object",
-        properties: {
-          title: { type: "string" }, due: WHEN, notes: { type: "string" },
-          list: { type: "string", description: "Only when the person names a list, such as \"groceries\"." },
-          final: FINAL,
-        },
-        required: ["title"],
-        additionalProperties: false,
-      } as any,
+      parameters: object({
+        title: { type: "string" }, due: WHEN, notes: { type: "string" },
+        list: { type: "string", description: "Only when the person names a list, such as \"groceries\"." },
+        final: FINAL,
+      }, ["title"]),
       strict: false,
-      execute: (args: any) => write("add_task", "tasks", args, async (aim) => {
+      execute: (args: AddTaskArgs) => write("add_task", "tasks", args, async (aim) => {
         const { apps, run } = await plans.cloud();
         const list = await plans.tasks.target(apps, run, String(args.list ?? ""));
         turn.abort.signal.throwIfAborted();

@@ -456,7 +456,7 @@ async function finishRunSetup(
   const waited = () => !background && host.working().filter((other) => !BACKGROUND_TIER.test(other.request)).at(-1) === run;
   let cents = 0;
   const budget = host.budget(attachment.home, { waited, progress });
-  const callBudget: Budget | undefined = budget && { ...budget, charge: (spent, hold, checkedAt, premium) => { cents += spent; budget.charge(spent, hold, checkedAt, premium); } };
+  const callBudget: Budget | undefined = budget && { ...budget, charge: (spent, hold, checkedAt, premium) => { cents += spent; void budget.charge(spent, hold, checkedAt, premium); } };
   const partial = { text: "", at: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined };
   const shown = () => !turn.abort.signal.aborted && !turn.private && !turn.location && !turn.unverified && !turn.macProof.write && !turn.uncertain && !turn.openItem && turn.finalText === undefined && ws.readyState < 2;
   const words = via !== "typed" || !attached(ws).partials || mailScope || passportPrivate ? undefined : (chunk: string) => {

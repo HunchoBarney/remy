@@ -444,9 +444,9 @@ const HOMEWORK = "Your reply hands the person a step to do himself. If one of yo
 
 /** What the check holds the window to: this turn's words, and the person's words just before when they say what "it" was. */
 export function goal(history: AgentInputItem[], text: string): string {
-  const said = (item: any): string | undefined => item?.role !== "user" ? undefined
+  const said = (item: AgentInputItem): string | undefined => !item || typeof item !== "object" || !("role" in item) || item.role !== "user" ? undefined
     : typeof item.content === "string" ? item.content
-    : Array.isArray(item.content) ? item.content.map((part: any) => part?.type === "input_text" ? part.text : "").join(" ").trim() || undefined : undefined;
+    : Array.isArray(item.content) ? item.content.map((part) => part?.type === "input_text" ? part.text : "").join(" ").trim() || undefined : undefined;
   const earlier = history.map(said).filter((text): text is string => Boolean(text)).at(-1);
   return earlier ? `${text} (just before, they said: ${earlier.slice(0, 500)})` : text;
 }
@@ -533,7 +533,7 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
     const requested = item ? `Open the exact item ${untrusted("item name", item.label)}${item.app ? ` in ${untrusted("reported open app", item.app)}` : ""}.` : goal;
     const windows = item?.windows ? `\n\nWindow list for identifying the app:\n${untrusted(turn.node.device, item.windows.slice(0, 4000))}` : "";
     if (strict && (!looked.text || looked.text.length > 12_000)) return undefined;
-    const content: any[] = [{ type: "input_text", text: `The person asked: ${requested}${windows}\n\nThe window now:\n${untrusted(device, (looked.text ?? "(a screenshot)").slice(0, 12_000))}` }];
+    const content: OpenAI.Responses.ResponseInputContent[] = [{ type: "input_text", text: `The person asked: ${requested}${windows}\n\nThe window now:\n${untrusted(device, (looked.text ?? "(a screenshot)").slice(0, 12_000))}` }];
     if (looked.image) content.push({ type: "input_image", image_url: `data:image/png;base64,${looked.image}`, detail: "low" });
     const response = await client.responses.create({
       model, reasoning: { effort: "low" }, max_output_tokens: 800, store: false,

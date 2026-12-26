@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { FINAL, type ForgetTarget, object, type Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { FINAL, type ForgetTarget, object, type Turn, jsonTool } from "./shared.ts";
 import type { Ask } from "../core/agents.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
 import { untrusted } from "../untrusted.ts";
@@ -28,12 +28,12 @@ export const REMY_FORGET = "REMY_FORGET";
 
 /** Forgetting for an agent, whose yes comes from Needs you instead of his next words. */
 export function forgetTool(memory: Memory, ask: (ask: Ask) => never): Tool {
-  return tool({
+  return jsonTool({
     name: "forget",
     description: "Forget facts, by their ids from recall, when he asked for that. He sees each one and says yes first.",
     parameters: object({ ids: { type: "array", items: { type: "integer" }, minItems: 1 } }, ["ids"]),
     strict: false,
-    execute: async (args: any) => {
+    execute: async (args) => {
       const ids = new Set((Array.isArray(args.ids) ? args.ids : []).map(Number));
       const facts = (await memory.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => ids.has(fact.id));
       if (!facts.length) return "Nothing matched. Call recall to find the fact first.";
@@ -63,7 +63,7 @@ export async function forgetIn(turn: Turn, memory: Memory, target: ForgetTarget 
 /** remember, forget and recall over the home's memory. */
 export function memoryTools(memory: Memory, turn: Turn): Tool[] {
   return [
-    tool({
+    jsonTool({
       name: "remember",
       description: "Save one fact about the person for future conversations.",
       parameters: {
@@ -76,9 +76,9 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
         },
         required: ["fact", "kind"],
         additionalProperties: false,
-      } as any,
+      },
       strict: false,
-      execute: async (args: any) => {
+      execute: async (args: { fact: string; kind: FactKind; replaces?: number[]; final?: boolean }) => {
         if (SECRETS.test(args.fact)) return "Not saved: Remy doesn't remember secrets.";
         if (turn.passportPrivate || passportInput(turn.request) || passportInput(String(args.fact))) return "Not saved: ask the person to explicitly say “Remember my passport country is [country].” Never save the number.";
         if (turn.private) return "Not saved: nothing is remembered from a request that read his iPhone.";
@@ -93,7 +93,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
         return `Saved ${kinds(fact)}`;
       },
     }),
-    tool({
+    jsonTool({
       name: "forget",
       description: "Forget facts by id, what you know about a topic, or everything (every fact and the conversation so far) when the person asks to forget everything. Nothing is forgotten until the person confirms (\"yes, forget it\", or \"yes, forget everything\" for everything); the first call asks them.",
       parameters: {
@@ -105,9 +105,9 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           final: FINAL,
         },
         additionalProperties: false,
-      } as any,
+      },
       strict: false,
-      execute: async (args: any) => {
+      execute: async (args) => {
         const all = args.all === true;
         const request = turn.request ?? "";
         const confirmed = all ? turn.forgetAllAsked && FORGET_ALL_YES.test(request) : turn.forgetAsked !== undefined && FORGET_YES.test(request);
@@ -141,16 +141,16 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
         return `Forgot ${untrusted("memory", [...gone.map(kinds), ...about].join("; "))}`;
       },
     }),
-    tool({
+    jsonTool({
       name: "recall",
       description: "Look up what you remember: facts about a topic, or everything when the topic is empty.",
       parameters: {
         type: "object",
         properties: { about: { type: "string", description: "Leave empty for everything." } },
         additionalProperties: false,
-      } as any,
+      },
       strict: false,
-      execute: async (args: any) => {
+      execute: async (args) => {
         const facts = await memory.recall(String(args?.about ?? ""), 50);
         return facts.length ? untrusted("memory", facts.map(kinds).join("\n")) : "You don't remember anything about the person yet.";
       },

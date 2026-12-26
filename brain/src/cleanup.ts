@@ -1,7 +1,8 @@
 import { type Bulk, fmt, REMY_BULK, type ScanRead, type Scanned, SCAN_LIMITS, scanAll, WithdrawnRecipient } from "./bulk.ts";
 import { type AppAction, unknownOutcome } from "./apps.ts";
-import { type Execute, person } from "./feed.ts";
+import { type Execute, list as rows, person } from "./feed.ts";
 import { clutterCategories, gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
+import { fields } from "./json-fields.ts";
 import { listed } from "./runs.ts";
 import type { Sql } from "./memory.ts";
 
@@ -66,7 +67,7 @@ export interface Scan {
   phases?: { listMs: number; sendersMs: number; oldMs: number; calls: number };
 }
 
-const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
+type Message = Record<string, unknown>;
 const count = (value: unknown) => (Number.isFinite(Number(value)) && value !== null && value !== "" ? Number(value) : undefined);
 
 /** Mailboxes people own, as opposed to a company's domain. */
@@ -104,8 +105,11 @@ const empty = () => Object.fromEntries(KINDS.map((kind) => [kind, { ids: [], unr
 /** His sent mail, newest first: who he writes to and which threads he answered. */
 const SENT = {
   tool: "GMAIL_FETCH_EMAILS", args: { query: "in:sent", max_results: PAGE, include_payload: false, verbose: false }, cursor: "page_token",
-  items: (page: any) => list(page?.messages),
-  next: (page: any) => [page?.nextPageToken, page?.next_page_token].find((token) => typeof token === "string" && token) as string | undefined,
+  items: (page: unknown) => rows(fields(page).messages),
+  next: (page: unknown) => {
+    const { nextPageToken, next_page_token } = fields(page);
+    return [nextPageToken, next_page_token].find((token): token is string => typeof token === "string" && Boolean(token));
+  },
 };
 /** How much sent mail a cleanup reads to learn his people. */
 const SENT_LIMITS = { items: 2_000, ms: 60_000 };
@@ -191,9 +195,7 @@ export class WrittenTo {
 
 /** The inbox, newest first, a page of metadata (sender, labels, date) at a time. */
 const INBOX = {
-  tool: "GMAIL_FETCH_EMAILS", args: { query: "in:inbox", max_results: PAGE, include_payload: false, verbose: false }, cursor: "page_token",
-  items: (page: any) => list(page?.messages),
-  next: (page: any) => [page?.nextPageToken, page?.next_page_token].find((token) => typeof token === "string" && token) as string | undefined,
+  ...SENT, args: { ...SENT.args, query: "in:inbox" },
 };
 
 /**
@@ -230,12 +232,13 @@ export async function scanInbox(run: ScanRead, options: { scope?: InboxScope; si
   return scan;
 }
 
-const messageId = (message: Record<string, any>) => String(message.messageId ?? message.id ?? "") || undefined;
+const messageId = (message: Message) => String(message.messageId ?? message.id ?? "") || undefined;
 
 /** Gmail's own count for the inbox, or undefined when it doesn't give one. */
-const inboxLabel = (run: ScanRead, signal?: AbortSignal): Promise<Scan["inbox"]> => Promise.resolve(run("GMAIL_GET_LABEL", { id: "INBOX" }, signal)).then((label: any) => {
-  const total = count(label?.messagesTotal ?? label?.messages_total);
-  const unread = count(label?.messagesUnread ?? label?.messages_unread);
+const inboxLabel = (run: ScanRead, signal?: AbortSignal): Promise<Scan["inbox"]> => Promise.resolve(run("GMAIL_GET_LABEL", { id: "INBOX" }, signal)).then((result) => {
+  const label = fields(result);
+  const total = count(label.messagesTotal ?? label.messages_total);
+  const unread = count(label.messagesUnread ?? label.messages_unread);
   return total !== undefined && unread !== undefined ? { total, unread } : undefined;
 }).catch(() => undefined);
 
@@ -279,7 +282,10 @@ const CLUTTER = ["promotions", "social", "forums", "updates"] as const;
 export async function clutterEstimate(run: ScanRead, now = Date.now(), signal?: AbortSignal): Promise<{ total: number; month: number } | undefined> {
   const clutter = `in:inbox {${CLUTTER.map((kind) => `category:${kind}`).join(" ")}}`;
   const estimate = (query: string) => Promise.resolve(run("GMAIL_FETCH_EMAILS", { ...IDS, max_results: 1, query }, signal))
-    .then((page: any) => count(page?.resultSizeEstimate ?? page?.result_size_estimate));
+    .then((result) => {
+      const page = fields(result);
+      return count(page.resultSizeEstimate ?? page.result_size_estimate);
+    });
   const [total, month] = await Promise.all([estimate(clutter), estimate(`${clutter} after:${gmailDay(now - 30 * DAY)}`)]).catch(() => [undefined, undefined]);
   return total === undefined ? undefined : { total, month: month ?? 0 };
 }
@@ -313,8 +319,52 @@ function limited(run: ScanRead, n: number): (first?: boolean) => ScanRead {
 
 const search = (query: string, args: Record<string, unknown> = IDS) => ({ ...INBOX, args: { ...args, query } });
 const anyOf = (terms: string[]) => `{${terms.join(" ")}}`;
-const ids = (chains: Scanned<Record<string, any>>[]) => chains.flatMap((chain) => chain.items.map(messageId).filter((id): id is string => Boolean(id)));
+const ids = (chains: Scanned<Message>[]) => chains.flatMap((chain) => chain.items.map(messageId).filter((id): id is string => Boolean(id)));
 const stoppedOf = (chains: Scanned<unknown>[]) => (["error", "time", "limit"] as const).find((reason) => chains.some((chain) => chain.stopped === reason));
+
+type Offered = (id: string) => { kind: typeof CLUTTER[number]; window: number } | undefined;
+
+function topSenders(samples: Scanned<Message>[], perWindow: number[], offered: Offered) {
+  const sites = new Map<string, { hosts: Set<string>; names: Map<string, number>; weight: number; letters: number; samples: Map<typeof CLUTTER[number], { id: string; name: string }> }>();
+  samples.forEach((chain, window) => {
+    const found = chain.items.filter((message) => offered(messageId(message) ?? "")?.window === window);
+    for (const message of found) {
+      const from = person(message.sender);
+      const host = from?.handle?.split("@")[1]?.toLowerCase();
+      if (!host) continue;
+      const domain = site(from!.handle!);
+      const entry = sites.get(domain) ?? { hosts: new Set<string>(), names: new Map<string, number>(), weight: 0, letters: 0, samples: new Map() };
+      const { kind } = offered(messageId(message)!)!;
+      const name = spokenName(from!.name, domain);
+      if (!entry.samples.has(kind)) entry.samples.set(kind, { id: messageId(message)!, name });
+      entry.hosts.add(host);
+      entry.names.set(name, (entry.names.get(name) ?? 0) + 1);
+      entry.weight += perWindow[window] / found.length;
+      if (NEWSLETTERS.includes(kind)) entry.letters += perWindow[window] / found.length;
+      sites.set(domain, entry);
+    }
+  });
+  const ranked = (by: "weight" | "letters") => [...sites.entries()].filter(([, entry]) => entry[by] > 0).sort((a, b) => b[1][by] - a[1][by]);
+  return [...new Map([...ranked("weight").slice(0, TOP_SENDERS), ...ranked("letters").slice(0, UNSUBSCRIBE_TOP)])];
+}
+
+function countSenders(scan: Scan, top: ReturnType<typeof topSenders>, counts: Scanned<Message>[], offered: Offered): number {
+  let attributed = 0;
+  top.forEach(([domain, entry], i) => {
+    if (counts[i].stopped && counts[i].stopped !== "limit") return;
+    const per = new Map<typeof CLUTTER[number], number>();
+    for (const id of ids([counts[i]])) {
+      const at = offered(id);
+      if (at) per.set(at.kind, (per.get(at.kind) ?? 0) + 1);
+    }
+    for (const [kind, n] of per) {
+      const sample = entry.samples.get(kind);
+      scan.kinds[kind].senders.set(domain, { names: entry.names, count: n, ...(sample ? { sample } : {}) });
+      attributed += n;
+    }
+  });
+  return attributed;
+}
 
 async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress?: (step: string) => void; now?: number; limits?: typeof SCAN_LIMITS; clock?: () => number; old?: boolean; people?: Promise<string[] | undefined> }): Promise<Scan> {
   const now = options.now ?? Date.now();
@@ -358,7 +408,7 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
   ] as const;
   const timedOut = new Promise<"pending">((resolve) => deadline.addEventListener("abort", () => resolve("pending"), { once: true }));
   const writing = Promise.race([options.people ?? readWrittenTo(gmail, undefined, { signal: options.signal, deadline }).then((found) => found?.addresses), timedOut]);
-  const knownLists = writing.then((addresses): Promise<Scanned<Record<string, any>>[]> | undefined => !Array.isArray(addresses) ? undefined : Promise.all(Array.from({ length: Math.ceil(addresses.length / FROM_CHUNK) }, (_, i) =>
+  const knownLists = writing.then((addresses): Promise<Scanned<Message>[]> | undefined => !Array.isArray(addresses) ? undefined : Promise.all(Array.from({ length: Math.ceil(addresses.length / FROM_CHUNK) }, (_, i) =>
     list(`in:inbox ${anyOf(addresses.slice(i * FROM_CHUNK, (i + 1) * FROM_CHUNK).map((address) => `from:${address}`))}`))));
   const sampled = firstLook.then(() => Promise.all(spans.map((span) => sample(`in:inbox ${anyOf(CLUTTER.map((kind) => `category:${kind}`))} ${span}`, SAMPLE))));
   const [, categories, reads, marked, personal, oldPrimary, threads, addresses, knownFound, samples] = await Promise.all([
@@ -414,44 +464,10 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
   if (eligible) options.progress?.(`Found ${counted(eligible, "email")} to clear${inbox ? ` in ${fmt(inbox.total)}` : ""}; naming the biggest senders`);
 
   const naming = Date.now();
-  const sites = new Map<string, { hosts: Set<string>; names: Map<string, number>; weight: number; letters: number; samples: Map<typeof CLUTTER[number], { id: string; name: string }> }>();
-  samples.forEach((chain, window) => {
-    const found = chain.items.filter((message) => offered(messageId(message) ?? "")?.window === window);
-    for (const message of found) {
-      const from = person(message.sender);
-      const host = from?.handle?.split("@")[1]?.toLowerCase();
-      if (!host) continue;
-      const domain = site(from!.handle!);
-      const entry = sites.get(domain) ?? { hosts: new Set<string>(), names: new Map<string, number>(), weight: 0, letters: 0, samples: new Map() };
-      const { kind } = offered(messageId(message)!)!;
-      const name = spokenName(from!.name, domain);
-      if (!entry.samples.has(kind)) entry.samples.set(kind, { id: messageId(message)!, name });
-      entry.hosts.add(host);
-      entry.names.set(name, (entry.names.get(name) ?? 0) + 1);
-      entry.weight += perWindow[window] / found.length;
-      if (NEWSLETTERS.includes(kind)) entry.letters += perWindow[window] / found.length;
-      sites.set(domain, entry);
-    }
-  });
-  const ranked = (by: "weight" | "letters") => [...sites.entries()].filter(([, entry]) => entry[by] > 0).sort((a, b) => b[1][by] - a[1][by]);
-  const top = [...new Map([...ranked("weight").slice(0, TOP_SENDERS), ...ranked("letters").slice(0, UNSUBSCRIBE_TOP)])];
+  const top = topSenders(samples, perWindow, offered);
   const counts = await Promise.all(top.map(([, entry]) => list(`in:inbox ${anyOf([...entry.hosts].map((host) => `from:${host}`))}`)));
   options.signal?.throwIfAborted();
-  let attributed = 0;
-  top.forEach(([domain, entry], i) => {
-    if (counts[i].stopped && counts[i].stopped !== "limit") return;
-    const per = new Map<typeof CLUTTER[number], number>();
-    for (const id of ids([counts[i]])) {
-      const at = offered(id);
-      if (at) per.set(at.kind, (per.get(at.kind) ?? 0) + 1);
-    }
-    for (const [kind, n] of per) {
-      const sample = entry.samples.get(kind);
-      scan.kinds[kind].senders.set(domain, { names: entry.names, count: n, ...(sample ? { sample } : {}) });
-      attributed += n;
-    }
-  });
-  scan.sampled = attributed < eligible;
+  scan.sampled = countSenders(scan, top, counts, offered) < eligible;
   const sendersMs = Date.now() - naming;
 
   const checking = Date.now();
@@ -479,14 +495,14 @@ async function fullScan(run: ScanRead, options: { signal?: AbortSignal; progress
  * Whether a message is from a person, leaning towards yes, since a person's mail is never archived: someone he writes to,
  * a thread he answered, a personal mailbox that isn't a machine's, or Primary mail that isn't from a machine or is a reply.
  */
-function fromPerson(message: Record<string, any>, labels: Set<string>, handle: string | undefined, known: Set<string>, threads: Set<string>): boolean {
+function fromPerson(message: Message, labels: Set<string>, handle: string | undefined, known: Set<string>, threads: Set<string>): boolean {
   if (isPerson(handle, known) || threads.has(String(message.threadId ?? ""))) return true;
   const primary = labels.has("CATEGORY_PERSONAL") || ![...labels].some((label) => label.startsWith("CATEGORY_"));
   return primary && (!AUTOMATED.test((handle ?? "").split("@")[0]) || /^re:/i.test(String(message.subject ?? "")));
 }
 
 /** Puts one message in its kind's bucket, or counts it as left alone. */
-function sort(scan: Scan, message: Record<string, any>, id: string, known: Set<string>, threads: Set<string>, now: number): void {
+function sort(scan: Scan, message: Message, id: string, known: Set<string>, threads: Set<string>, now: number): void {
   const labels = gmailLabels(message);
   if (!labels.size) return;
   if (labels.has("STARRED") || labels.has("IMPORTANT")) { scan.marked++; return; }

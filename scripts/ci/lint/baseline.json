@@ -1,11 +1,6 @@
 {
   "files": {
-    "brain/src/agent.ts": 1063,
-    "brain/src/calendar.ts": 1078,
-    "brain/src/feed.ts": 1300,
-    "brain/src/index.ts": 3459,
-    "brain/src/phone/line.ts": 1239,
-    "brain/src/runs.ts": 1398,
+    "brain/src/index.ts": 1406,
     "nodes/mac/CodeServer/src/adapter.ts": 1665,
     "nodes/mac/CodeServer/src/core/runs.ts": 1137,
     "nodes/mac/CodeServer/src/harness/harness.ts": 1004,
@@ -22,16 +17,6 @@
     "nodes/mac/Sources/Remy/Voice.swift": 1033
   },
   "functions": {
-    "brain/src/agent.ts buildAgent": 385,
-    "brain/src/api.ts admin": 330,
-    "brain/src/api.ts api": 176,
-    "brain/src/cleanup.ts fullScan": 176,
-    "brain/src/core/body.ts body": 157,
-    "brain/src/keys.ts (unnamed)": 183,
-    "brain/src/keys.ts keysClient": 202,
-    "brain/src/tools/apps.ts appsTool": 328,
-    "brain/src/tools/plans.ts planReads": 160,
-    "brain/src/tools/work.ts workTools": 244,
     "nodes/mac/Home/src/bridge/mock-mail-desk.ts withMailDesk": 268,
     "nodes/mac/Home/src/bridge/mock-phone.ts withPhoneFixtures": 200,
     "nodes/mac/Home/src/bridge/mock.ts seed": 574,
@@ -101,14 +86,7 @@
     "nodes/mac/Sources/Remy/RemyApp.swift applicationDidFinishLaunching": 208
   },
   "problems": {
-    "brain": {
-      "array-callback-return": 1,
-      "await-thenable": 5,
-      "const-comparisons": 1,
-      "no-cycle": 35,
-      "no-empty": 31,
-      "no-explicit-any": 203
-    },
+    "brain": {},
     "home": {
       "await-thenable": 1,
       "exhaustive-deps": 24,

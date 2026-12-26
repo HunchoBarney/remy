@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { type Direct, FINAL, object, type NodeResult, type Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { type Direct, FINAL, object, type NodeResult, type Turn, jsonTool, screenshot } from "./shared.ts";
 
 export const TV_GUIDE = "His TV (Fire TV, Roku, Google TV, LG webOS or Samsung Tizen): the tv tool drives it from the Mac over his Wi-Fi, in its own run, so Mac work and TV work go on side by side. Use it whenever he says the TV, or names a streaming app to watch. "
   + "status: whether it's on, the app in front and what's playing. open: an app by name; with query, an app with a search page (YouTube) opens that search; with url, the app opens that title's page. To play a show or film, find its page with web_search (tv.apple.com, netflix.com/title, youtube.com/watch, disneyplus.com, primevideo.com, hulu.com) and open it in its app with url. "
@@ -40,7 +40,7 @@ export function tvCall({ action, ...args }: Record<string, unknown>): [string, R
 
 /** His TV on the Mac. A screenshot goes to the model only from look. */
 export function tvTool(turn: Turn, direct: Direct, report: (result: NodeResult) => string): Tool {
-  return tool({
+  return jsonTool({
     name: "tv",
     description: "His Fire TV, Roku, Google TV, LG webOS or Samsung Tizen: status, open (app, with query or url where supported), key, type, volume, power, look (Fire TV only), setup.",
     parameters: object({
@@ -61,13 +61,13 @@ export function tvTool(turn: Turn, direct: Direct, report: (result: NodeResult) 
       final: FINAL,
     }, ["action"]),
     strict: false,
-    execute: async (args: any) => {
+    execute: async (args) => {
       const [name, call, step] = tvCall(args ?? {});
       if (name !== "tv_look") return direct(name, { ...call, final: args?.final }, step);
       const result = await turn.call(name, call, step);
       const said = report(result);
       if (!result.ok || !result.image) return said;
-      return [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any;
+      return screenshot(said, result.image);
     },
   });
 }

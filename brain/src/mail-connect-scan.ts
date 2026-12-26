@@ -69,7 +69,7 @@ export class MailConnectScan {
       scan?.stop.abort();
       return scan;
     });
-    await Promise.allSettled(scans.map((scan) => scan?.work));
+    await Promise.allSettled(scans.map((scan) => scan?.work ?? Promise.resolve()));
   }
 
   async clear(source?: ConnectScanSource): Promise<void> {

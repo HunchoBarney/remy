@@ -1,12 +1,10 @@
-import { gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
+import { gmailHeaders, gmailLabels, isGmailRow } from "./gmail-metadata.ts";
 import type { MailSort, MailView } from "./mail-contract.ts";
 import { type Judged, settle } from "./mail-judge.ts";
 import { personLike } from "./mail-kind.ts";
-import { addresses, type MailRun, messageAt, messageId, sender, threadId } from "./mail-read.ts";
+import { addresses, type MailRun, messageAt, messageId, type Raw, sender, threadId } from "./mail-read.ts";
 import { endOfDay } from "./recent-mail.ts";
 import { triage, type TriageMail } from "./triage.ts";
-
-type Raw = Record<string, any>;
 
 const DAY_MS = 86_400_000;
 const SENT_DAYS = 30;
@@ -21,7 +19,7 @@ export interface MailSorting { sent?: MailSent; judged?: (message: string) => Ju
 export async function mailSent(run: MailRun, now: number, signal?: AbortSignal): Promise<MailSent> {
   const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent newer_than:${SENT_DAYS}d -in:chats`, max_results: 50, include_payload: false, verbose: false }, signal) as Raw | null;
   if (!Array.isArray(data?.messages) && (data?.resultSizeEstimate ?? data?.result_size_estimate) !== 0) throw new Error("Gmail did not return his sent mail");
-  const messages = ((data?.messages ?? []) as unknown[]).filter((one): one is Raw => !!one && typeof one === "object" && gmailLabels(one).has("SENT"));
+  const messages = ((data?.messages ?? []) as unknown[]).filter((one): one is Raw => isGmailRow(one) && gmailLabels(one).has("SENT"));
   const threads = new Map<string, number>();
   for (const raw of messages) {
     const thread = threadId(raw);

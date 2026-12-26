@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { object } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { object, jsonTool } from "./shared.ts";
 import { Refusal } from "../calendar.ts";
 import type { RequestMail } from "../core-contract.ts";
 import type { MailCompose, MailMessage } from "../mail-contract.ts";
@@ -69,6 +69,21 @@ const ASK_CHARS = 20_000;
 
 const words = (message: MailMessage) => mailWritten(message.text?.trim() ? message.text : message.html ? htmlText(message.html) : message.snippet);
 
+function conversationReport(subject: string, messages: MailMessage[]): string {
+  if (!messages.length) throw new Refusal("That conversation isn't there.");
+  let left = READ_CHARS;
+  const said = [];
+  for (const message of [...messages].reverse()) {
+    const whole = words(message);
+    const text = whole.slice(0, left);
+    left -= text.length;
+    said.unshift({ from: message.from.you ? "him" : `${message.from.name} <${message.from.email}>`, to: message.to.map((one) => one.email), at: new Date(message.at).toISOString(), text, ...(text.length < whole.length || message.clipped ? { cut: true } : {}),
+      ...(message.files.length ? { files: message.files.map((file) => file.name) } : {}), ...(message.draft !== undefined ? { unsent_draft: true } : {}) });
+    if (left <= 0) break;
+  }
+  return untrusted("Gmail", JSON.stringify({ subject, messages: said })) + (said.length < messages.length ? "\nOlder messages were left out." : "") + (said.some((one) => one.cut) ? "\nA message marked cut goes on after what is shown here." : "");
+}
+
 /**
  * His Gmail for Remy, a bot or a coding run: search it, read a conversation, and, where he allowed writing, leave a
  * draft or ask him to send. Nothing here sends by itself, or changes or deletes his mail. A conversation he handed over
@@ -116,18 +131,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
   const read = async ({ id }: { id?: string }) => {
     const { box, thread } = await conversation(id);
     const { subject, messages } = await mailWords(box.read, thread, signal);
-    if (!messages.length) throw new Refusal("That conversation isn't there.");
-    let left = READ_CHARS;
-    const said = [];
-    for (const message of [...messages].reverse()) {
-      const whole = words(message);
-      const text = whole.slice(0, left);
-      left -= text.length;
-      said.unshift({ from: message.from.you ? "him" : `${message.from.name} <${message.from.email}>`, to: message.to.map((one) => one.email), at: new Date(message.at).toISOString(), text, ...(text.length < whole.length || message.clipped ? { cut: true } : {}),
-        ...(message.files.length ? { files: message.files.map((file) => file.name) } : {}), ...(message.draft !== undefined ? { unsent_draft: true } : {}) });
-      if (left <= 0) break;
-    }
-    return untrusted("Gmail", JSON.stringify({ subject, messages: said })) + (said.length < messages.length ? "\nOlder messages were left out." : "") + (said.some((one) => one.cut) ? "\nA message marked cut goes on after what is shown here." : "");
+    return conversationReport(subject, messages);
   };
 
   interface Written { id?: string; to?: string; cc?: string; subject?: string; body?: string }
@@ -181,7 +185,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
     };
   };
 
-  return tool({
+  return jsonTool({
     name: "gmail",
     description: [
       searching ? "His Gmail, in every mailbox he allowed." : "Email he handed you. Nothing else in his mail can be read.",
@@ -197,7 +201,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
       ...(drafting ? { to: { type: "string" }, cc: { type: "string" }, subject: { type: "string" }, body: { type: "string" } } : {}),
     }, ["action"]),
     strict: false,
-    execute: async ({ action, ...args }: any) => {
+    execute: async ({ action, ...args }: Written & { action: string; query?: string; count?: number }) => {
       let asked: MailAsk;
       try {
         if (action === "search" && searching) return await search(args);

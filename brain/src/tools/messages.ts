@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { type Direct, FINAL, object } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { type Direct, FINAL, object, jsonTool } from "./shared.ts";
 import { narrowed } from "../app-tools.ts";
 
 const PRONOUN = /\b(him|her|them|this (?:person|guy|girl|dude|chat)|that (?:person|guy|girl|dude))\b/i;
@@ -50,7 +50,7 @@ export function messagesTool(direct: Direct, offered?: readonly string[]): Tool 
     "read: the chat's last messages (count, default 8), oldest first; read aloud only what they asked for.",
     "send: send text in that chat. Call this without asking first. The Mac asks once with the exact words and recipient.",
   ], offered);
-  return tool({
+  return jsonTool({
     name: "messages",
     description,
     parameters: object({
@@ -58,7 +58,7 @@ export function messagesTool(direct: Direct, offered?: readonly string[]): Tool 
       chat: { type: "string" }, group: { type: "boolean" }, text: { type: "string" }, count: { type: "integer" }, final: FINAL,
     }, ["action"]),
     strict: false,
-    execute: async (args: any) => {
+    execute: async (args) => {
       const report = await direct(...messagesCall(args));
       return report.startsWith("Failed: ") && /\?\s*<\/untrusted_data>$/.test(report)
         ? `Nothing was sent: the Mac needs his answer first. Ask him its question in your own short words (\"Alex Kim or Alex Rivera?\"): ${report.slice(8)}`
