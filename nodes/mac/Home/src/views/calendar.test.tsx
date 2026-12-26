@@ -1172,7 +1172,9 @@ describe("deleting an event", () => {
   const gym = { id: "googlecalendar:gym", calendar: work.id, title: "Gym", start: at(180), end: at(181) }
 
   it("only shows an event from the saved Home, which lacks its guests and notes, until the event itself comes", () => {
-    const { client, push, button, sent } = open([gym])
+    const { client, push, button, sent, reads, answer } = open([])
+    act(() => client.loadCalendar(at(0), at(14 * 24), true))
+    answer(reads().at(-1)!, [gym])
     client.state = { ...client.state, stale: { calendar: at(1) } }
     act(() => button("Next week")!.click())
     const details = () => provider.details as unknown as { requestDelete: (id: string) => void; refreshing: (id: string) => boolean }

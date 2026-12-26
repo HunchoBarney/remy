@@ -107,7 +107,7 @@ export class GridRead {
       // Until any days are read here, the ones Home already shows
       if (reached < to && (!online || !this.seen.spans.length)) {
         const key = (e: CalEvent) => e.calendar + "\n" + e.id, known = new Set(here.map(key))
-        here.push(...(calendar?.events ?? []).filter(e => within(e) && !known.has(key(e))))
+        if (calendar) here.push(...calendar.events.filter(e => within(e) && e.start < calendar.to && e.end > calendar.from && !known.has(key(e))))
         this.borrowed = new Set<Part>(["mac", "brain"])
         if (stale.calendar !== undefined) saved = macFresh.calendar ? ["brain"] : ["mac", "brain"]
       }
@@ -220,11 +220,12 @@ export class GridRead {
   /** Home's days came, so they replace those borrowed from it, and nothing he can change here is older than what Home shows. Other days he had seen stay. */
   lend(part: Part, { from, to, calendars, events }: Days & { from: number; to: number }) {
     const grid = this.home.state().calendarGrid
-    if (!grid || !this.borrowed.has(part)) return
-    const key = (e: CalEvent) => e.calendar + "\n" + e.id, now = new Set(events.map(key)), seen = new Set(this.seen.events.map(key))
+    if (!grid || !this.borrowed.has(part) || grid.to <= from || grid.from >= to) return
+    const borrowed = events.filter(e => e.start < to && e.end > from && e.start < grid.to && e.end > grid.from)
+    const key = (e: CalEvent) => e.calendar + "\n" + e.id, now = new Set(borrowed.map(key)), seen = new Set(this.seen.events.map(key))
     const rest = this.parts[part]?.events.filter(e => (e.end <= from || e.start >= to) && seen.has(key(e)) && !now.has(key(e))) ?? []
-    this.parts[part] = { calendars, events: [...rest, ...events.filter(e => e.start < grid.to && e.end > grid.from)] }
-    this.show({ saved: grid.saved?.filter(half => half !== part) })
+    this.parts[part] = { calendars, events: [...rest, ...borrowed] }
+    this.show({ saved: rest.length ? grid.saved : grid.saved?.filter(half => half !== part) })
   }
 
   /** The read failed. What shows stays. */

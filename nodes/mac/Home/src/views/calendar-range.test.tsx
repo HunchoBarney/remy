@@ -340,6 +340,34 @@ it("keeps a confirmed move from Home when neither the first grid read nor the de
   expect(client.shown.calendarGrid).toMatchObject({ loading: false, saved: ["brain"], events: [{ ...standup, start: at(28, 15), end: at(28, 16) }] })
 })
 
+it("doesn't borrow a contradicted move from outside Home's days while its refresh is pending", () => {
+  const { client, go, asked, push, titles } = home()
+  go(MONTH)
+  push({ type: "error", id: asked()[0].id, error: "Not available" })
+  expect(titles()).toEqual(["Standup"])
+  act(() => { client.edits.saved(standup, { start: at(28, 15), end: at(28, 16) }); client.refreshCalendar() })
+  const [today, month] = asked().slice(-2)
+  push({ ...month, type: "calendar", part: "brain", calendars: [work], events: [] })
+  go(NEXT)
+  expect(titles()).toEqual([])
+  push({ ...today, type: "calendar", calendars: [work], events: [] })
+  push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+  expect(titles()).toEqual([])
+})
+
+it.each([{ days: NEXT }, { days: MONTH }])("keeps a move read-only when Home refreshes only its original days ($days)", ({ days }) => {
+  const { client, go, asked, push } = home()
+  go(THIS)
+  push({ type: "error", id: asked()[0].id, error: "Not available" })
+  act(() => { client.edits.saved(standup, { start: at(28, 15), end: at(28, 16) }); client.refreshCalendar() })
+  const [today] = asked().slice(-2)
+  go(days)
+  const read = asked().at(-1)!
+  push({ ...today, type: "calendar", calendars: [work], events: [] })
+  push({ type: "error", id: read.id, error: "Not available" })
+  expect(client.shown.calendarGrid).toMatchObject({ loading: false, saved: ["brain"], events: [{ id: standup.id, start: at(28, 15) }] })
+})
+
 it("doesn't borrow an old move or unrelated events from an invalidated range", () => {
   const { client, go, answer, pass, titles } = home()
   go(NEXT)
