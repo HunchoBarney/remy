@@ -1,5 +1,6 @@
 import { clearing, homeKey } from "@/bridge/snapshot"
 import type { CopySnapshot, CopySnapshotEntry, Log } from "./copy"
+import { indexedOutbox, OUTBOX_STORE, type OutboxStorage } from "./outbox"
 
 export const WORK_CACHE_DB = "remy.work.cache"
 export const WORK_CACHE_STORE = "homes"
@@ -14,6 +15,7 @@ export interface WorkCacheRecord {
   savedAt: number
   more?: boolean
   people?: boolean
+  features?: string[]
   entries: CopySnapshotEntry[]
   logs: Record<string, Log>
   logOrder: string[]
@@ -24,11 +26,13 @@ export interface WorkCachePayload {
   snapshot: CopySnapshot
   more?: boolean
   people?: boolean
+  features?: string[]
 }
 
 /** Injectable async storage backend; defaults to IndexedDB with a graceful no-op fallback. */
 export interface WorkCacheStorage {
   readonly available: boolean
+  readonly outbox?: OutboxStorage
   get(key: string): Promise<WorkCacheRecord | null>
   put(key: string, record: WorkCacheRecord): Promise<void>
   delete(key: string): Promise<void>
@@ -86,7 +90,7 @@ export function createIndexedDbStorage(factory?: IDBFactory | null): WorkCacheSt
   let opened: Promise<IDBDatabase> | undefined
   const openDb = () => (opened ??= new Promise<IDBDatabase>((resolve, reject) => {
     try {
-      const request = idb.open(WORK_CACHE_DB, 1)
+      const request = idb.open(WORK_CACHE_DB, 2)
       request.onblocked = () => {
         request.onsuccess = () => request.result.close()
         reject(new Error("IndexedDB upgrade blocked"))
@@ -94,6 +98,7 @@ export function createIndexedDbStorage(factory?: IDBFactory | null): WorkCacheSt
       request.onupgradeneeded = () => {
         const db = request.result
         if (!db.objectStoreNames.contains(WORK_CACHE_STORE)) db.createObjectStore(WORK_CACHE_STORE)
+        if (!db.objectStoreNames.contains(OUTBOX_STORE)) db.createObjectStore(OUTBOX_STORE)
       }
       request.onerror = () => reject(request.error ?? new Error("IndexedDB open failed"))
       request.onsuccess = () => {
@@ -125,6 +130,7 @@ export function createIndexedDbStorage(factory?: IDBFactory | null): WorkCacheSt
 
   return {
     available: true,
+    outbox: indexedOutbox(openDb),
     get: async (key) => (await run<WorkCacheRecord>("readonly", (store) => store.get(key))) ?? null,
     put: async (key, record) => { await run("readwrite", (store) => store.put(record, key)) },
     delete: async (key) => { await run("readwrite", (store) => store.delete(key)) },
@@ -159,6 +165,7 @@ export class WorkLocalCache {
   }
 
   get available() { return this.storage.available }
+  get outbox() { return this.storage.outbox }
   currentKey() { return this.keyOf() }
 
   /** Subscribes to clearSnapshot() so sign-out or home switch wipes the cached home. */
@@ -287,7 +294,7 @@ export class WorkLocalCache {
     this.recentLogs.clear()
     this.activeKey = null
     if (!this.storage.available) return
-    await this.enqueue(() => this.storage.clear())
+    await this.enqueue(async () => { await Promise.all([this.storage.clear(), this.storage.outbox?.clear()]) })
   }
 
   private buildRecord(key: string, payload: WorkCachePayload): WorkCacheRecord {
@@ -328,6 +335,7 @@ export class WorkLocalCache {
       savedAt: Date.now(),
       ...(payload.more ? { more: true } : {}),
       ...(payload.people ? { people: true } : {}),
+      ...(payload.features && { features: payload.features }),
       entries: payload.snapshot.entries,
       logs,
       logOrder,

@@ -1,9 +1,6 @@
 {
   "files": {},
-  "functions": {
-    "nodes/mac/Home/src/work/mock.ts run": 241,
-    "nodes/mac/Home/src/work/mock.ts seed": 247
-  },
+  "functions": {},
   "problems": {
     "brain": {},
     "helper": {},

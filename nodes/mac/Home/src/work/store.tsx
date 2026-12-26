@@ -124,6 +124,11 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       return { ...c, ...Object.fromEntries(Object.entries(set).map(([key, value]) => [key, value ?? undefined])), name: set.name === undefined ? c.name : set.name ?? "", ...(photo === null && { photo: undefined }), emails: set.emails === undefined ? c.emails : set.emails ?? [], phones: set.phones === undefined ? c.phones : set.phones ?? [] }
     }) }
     case "contact.delete": return { ...work, contacts: work.contacts?.filter((c) => c.id !== command.contact) }
+    case "contact.restore": {
+      if (!work.contacts || work.contacts.some(c => c.id === command.contact)) return work
+      const { photo: _, emails = [], phones = [], ...card } = command.was
+      return { ...work, contacts: [...work.contacts, { ...card, id: command.contact, emails, phones }] }
+    }
     case "did.undo": return { ...work, did: work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) }
     default: return work
   }
