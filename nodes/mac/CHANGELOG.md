@@ -1,5 +1,25 @@
 # Remy for Mac changelog
 
+## 0.3.0 — 2026-12-25
+
+Remy for Mac 0.3.0 carries the redesigned app: Home, Mail, Calendar, People, Bots, Notes and Create share one look and one record on the Brain. It needs the Brain from the same release, and it shows the new app only when that Brain has the shared record switched on for the account. Until then it opens the app people already know.
+
+### What's new
+
+- **Create** turns a goal into a plan, gives its tasks to coding agents and shows each one's work, command output, questions and changes. Pictures and files can be attached. (#783, #788, #791, #793)
+- **Home and Mail** are redrawn with one clear action for each item, and open with what was saved last while they read again. (#784, #790)
+- **Calendar** keeps a dropped event where it was put, undoes a move while it is still saving, and adds an event with Enter. (#780, #786, #787)
+- **People** opens from names and addresses kept on this Mac for up to three days and deleted on sign-out. (#792)
+- **Approvals** go out as soon as they are given. If something changed first, the same card asks again. (#785, #797)
+- **Small fixes** to notices, search and all-day trips. (#794)
+
+### Known limits
+
+- The new app, its Mail and coding on this Mac each wait for a switch, and all are off by default.
+- Real Codex, real Gmail and Google accounts and a real microphone weren't part of this release's checks.
+- WHOOP, phone calls, bot schedules, hands-free voice and Mac control are off.
+- This build isn't notarized. macOS asks you to confirm before opening a downloaded copy the first time.
+
 ## 0.2.0 — 2026-12-21
 
 Remy for Mac 0.2.0 is the first App v2 build: Remy opens as one app window for your day, your notes and your code. Hands-free voice and Mac control are off in this build.
