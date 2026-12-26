@@ -166,7 +166,8 @@ export class CoreSource implements WorkSource {
   private openCache() {
     this.openOutbox()
     if (this.cache.available && this.cacheKey) {
-      this.hydrating = Promise.all([this.outbox?.load(), this.revision === undefined && this.hydrate(this.home)]).then(() => undefined)
+      void this.outbox?.load()
+      this.hydrating = this.revision === undefined ? this.hydrate(this.home) : undefined
     }
   }
 
@@ -747,7 +748,7 @@ export class CoreSource implements WorkSource {
     const op: Mutation = { type: "core.change", key, command: JSON.parse(JSON.stringify(command)) as CoreCommand }
     const outbox = intent && canQueue(intent, command) && this.outbox?.active ? this.outbox : undefined
     let failure: Error | undefined
-    if (this.synced && !outbox?.count) {
+    if (this.synced && (!outbox || outbox.canSendDirectly)) {
       try {
         const reply = await this.ask(op, limit, Boolean(outbox))
         if (outbox && !outbox.active) throw new Refused("That was for another home.")
