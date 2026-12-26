@@ -21,6 +21,7 @@ test("a badge, CLI login, stale catalog or failed managed probe cannot start a t
     assert.equal(plan.require(provider, "model-a"), provider);
     assert.throws(() => plan.require({ ...provider, ...patch }), { code: "authRequired" });
     assert.notEqual(changes.at(-1), "managed");
+    assert.throws(() => plan.requireCurrent(), { code: "authRequired" });
   }
   assert.throws(() => plan.require(provider, "model-b"), { code: "unsupported" });
   assert.throws(() => plan.require(), { code: "authRequired" });
@@ -33,6 +34,7 @@ test("refusal and exhaustion survive catalog refresh until sign-out and a new pr
     const plan = new CodexPlan((value) => changes.push(value));
     plan.require(provider);
     plan.ended(outcome);
+    assert.throws(() => plan.requireCurrent(), { code });
     assert.throws(() => plan.require(provider), { code });
     plan.observe({ ...provider, auth: { status: "unauthenticated" } });
     plan.require(provider);

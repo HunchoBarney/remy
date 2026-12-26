@@ -36,10 +36,15 @@ export class CodexPlan {
     }
   }
 
+  requireCurrent() {
+    if (this.current === "limited") return fail("limitReached", "Check Usage in ChatGPT. Reconnect in Create once your limit resets.");
+    if (this.current !== "managed") return fail("authRequired", "Connect ChatGPT with Codex access in Create and enable token sharing.");
+  }
+
   require(provider?: Provider, model?: string): Provider {
     this.observe(provider);
-    if (this.current === "limited") return fail("limitReached", "Check Usage in ChatGPT. Reconnect in Create once your limit resets.");
-    if (this.current !== "managed" || !provider) return fail("authRequired", "Connect ChatGPT with Codex access in Create and enable token sharing.");
+    this.requireCurrent();
+    if (!provider) return fail("authRequired", "Connect ChatGPT in Create.");
     if (model && !provider.models.some(({ slug }) => slug === model)) return fail("unsupported", "This model isn't available with your ChatGPT plan.");
     return provider;
   }

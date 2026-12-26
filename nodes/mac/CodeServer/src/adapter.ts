@@ -666,8 +666,8 @@ export class Adapter extends TurnEngine {
       const task = harness.task(threadId) ?? fail("stale", "This task was stopped.");
       const active = this.activeByThread.get(threadId);
       if (active?.running) {
-        this.plan.require(await this.codex());
-        if (!active.running || active.stopRequested || !still()) return fail("stale", "This turn ended. Send your message again.");
+        this.plan.requireCurrent();
+        if (active.stopRequested || !still()) return fail("stale", "This turn ended. Send your message again.");
         if (delivery === "steer") return this.steer(harness, active, text, still, commandId);
         const message = { turnId: newTurnId(), text };
         harness.queue(threadId, message, commandId);

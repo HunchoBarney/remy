@@ -22,6 +22,10 @@ const until = async (what) => {
   assert.ok(what(), String(what));
 };
 const NOTHING = { runs: [], messages: [], turnItems: [], providerTurns: [] };
+const PROVIDER = {
+  driver: "codex", instanceId: "codex", installed: true, enabled: true, status: "ready",
+  auth: { status: "authenticated", type: "chatgpt", subscriptionSharing: true }, models: [{ slug: "m" }],
+};
 const SPEC = { engine: "codex", title: "A", access: "read", repo: "a/b", thread: "thread" };
 const noSpace = () => Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
 const word = (text, commandId, messageId = commandId) => ({ messageId, turnId: "one", text, commandId });
@@ -44,6 +48,7 @@ const open = async (root, { task, saved } = {}) => {
     diagnostics: { log: () => {}, redact: () => {} }, write: (line) => void ((one) => (one.id ? answers.set(one.id, one) : ({ "turn.finished": over, "turn.waits": back })[one.event]?.push(one.params?.turnId ?? one.turnId)))(JSON.parse(line)), exit: () => {},
   });
   adapter.greeted = true;
+  adapter.plan.observe(PROVIDER);
   adapter.harness.folder = () => root;
   adapter.offered = new Set(["p"]);
   const { core } = adapter;
@@ -267,8 +272,11 @@ test("words that a working run took aren't said again when only that couldn't be
     adapter.activeByThread.set("task", turn);
     adapter.turns.set("one", turn);
     Object.assign(turn, { runId: "run-one", begun: Promise.resolve(), sent: true });
-    const rpc = new Proxy({}, { get: () => (request) => request });
-    adapter.call = async (go) => go({ rpc, call: async ({ type, text }) => (type === "message.dispatch" ? void steered.push(text) : { runs: [] }) });
+    const rpc = new Proxy({}, { get: (_, method) => (request) => ({ ...request, method }) });
+    adapter.call = async (go) => go({ rpc, call: async ({ method, type, text }) => {
+      if (method === "server.refreshProviders") return { providers: [PROVIDER] };
+      return type === "message.dispatch" ? void steered.push(text) : { runs: [] };
+    } });
     const { journal } = mac.core.runs.get("run_x"), save = journal.save.bind(journal);
     let failed = false;
     journal.save = (change) => {

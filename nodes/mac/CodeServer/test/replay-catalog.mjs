@@ -5,11 +5,11 @@ globalThis.fetch = async (input, init) => {
   const request = new Request(input, init);
   if (request.method !== "GET" || request.headers.get("authorization") !== "Bearer synthetic-replay-access-token-not-a-secret") return new Response(null, { status: 401 });
   if (process.env.FAKE_CODEX_CATALOG === "refused") return new Response(null, { status: 403 });
-  return Response.json({ models: [{
-    slug: "replay-small",
-    display_name: "Replay",
+  return Response.json({ models: ["gpt-6.3-astra", "replay-small", "gpt-6-sol", "gpt-6-luna"].map((slug) => ({
+    slug,
+    display_name: slug,
     visibility: "list",
     default_reasoning_level: "medium",
     supported_reasoning_levels: ["low", "medium", "high"].map((effort) => ({ effort })),
-  }] });
+  })) });
 };
