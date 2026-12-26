@@ -3,15 +3,21 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { toast } from "sonner"
 import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { emptyWork, type Plan, type Request, type Thread, type Work } from "@/work/model"
-import { WorkProvider, WorkStore, type WorkSource } from "@/work/store"
+import { useWork, WorkProvider, WorkStore, type WorkSource } from "@/work/store"
 import { Alerts } from "./alerts"
+import { useRequestRows } from "./request-row"
 import { useBeside } from "./talk"
 import { Route, type Place } from "./route"
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+delete (Element.prototype as Partial<Element>).animate
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
+vi.mock("@/components/mail/open-link", () => ({ openInGmail: vi.fn() }))
 
 let root: Root
 afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); window.dispatchEvent(new Event("focus")); vi.mocked(toast).mockClear() })
@@ -36,6 +42,34 @@ it("says nothing of the chat he is reading in Ask Remy's panel, and still tells 
   expect(await told([{ threads: [{ ...chat, state: "done" }] }], "t1")).toEqual([])
   act(() => root.unmount())
   expect(await told([{ threads: [{ ...chat, state: "done" }] }], "t2")).toEqual(["Remy finished"])
+})
+
+it.each(["open", "closed", "away", "background"])("alerts only for unseen requests when a Today reply asks again (%s)", async (state) => {
+  const mail = seed.requests.find((r) => r.id === "r-mike")!
+  let now: Work = { ...seed, requests: [mail] }
+  const listeners = new Set<() => void>()
+  const source = { read: () => now, subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } } } as unknown as WorkSource
+  const push = (change: Partial<Work>) => act(async () => { now = { ...now, ...change }; listeners.forEach((l) => l()) })
+  const route = new Route()
+  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  const Cards = () => useRequestRows(useWork().requests, route)
+  const el = document.createElement("div")
+  root = createRoot(el)
+  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Alerts route={route} /><Cards /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => el.querySelector<HTMLElement>("[data-press-row]")!.click())
+  await push({ requests: [], closed: [{ ...mail, unsent: true, closed: "New reply" }] })
+  const card = () => document.querySelector("[role=dialog][data-state=open]")
+  expect(card()?.textContent).toContain("New reply")
+  if (state === "closed") await act(async () => card()!.querySelector<HTMLElement>("[aria-label=Close]")!.click())
+  if (state === "away") route.go({ area: "mail" })
+  if (state === "background") {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false)
+    window.dispatchEvent(new Event("blur"))
+  }
+  const again = { ...mail, id: "again", at: mail.at + 1, title: "Revised reply" }
+  await push({ requests: [again, { ...asks(mail.thread), title: "Another decision" }] })
+  if (state === "open") expect(card()?.textContent).toContain(again.title)
+  expect(vi.mocked(toast).mock.calls.map(([, options]) => options?.description)).toEqual(state === "open" ? ["Another decision"] : ["Revised reply", "Another decision"])
 })
 
 const task = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: "Task " + id, agent: "remy", at: 1, state: "running", project: "remy", ...more })
