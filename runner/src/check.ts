@@ -50,8 +50,8 @@ const FORBIDDEN = `
 
 async function apart(): Promise<void> {
   const { out } = await run("node", ["-e", FORBIDDEN], RUN);
-  let open = ["everything, because the test didn't run"];
-  try { ({ open } = JSON.parse(out)); } catch {}
+  let open: string[];
+  try { ({ open } = JSON.parse(out)); } catch { open = ["everything, because the test didn't run"]; }
   say(!open.length, "Agents can't reach the sign-ins or get past the gateway", `An agent could reach ${open.join(", ")}`);
   const server = await run("/opt/codex/bin/codex-exec-server", ["--listen", "ws://127.0.0.1:0"], RUN, {}, /ws:\/\/127/);
   say(/ws:\/\/127/.test(server.out), "Agents can run commands", `Codex can't run commands here. ${server.out.trim().slice(-300)}`);

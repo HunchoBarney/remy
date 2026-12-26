@@ -1,4 +1,6 @@
-import type { Journal } from "./journal.ts";
+import type { Journal, Unfinished } from "./journal.ts";
+
+export type { Unfinished };
 
 /** How long the words of a message are gathered before they go out together. */
 const EVERY_MS = 250;
@@ -9,12 +11,6 @@ const SHOWN_CHARS = 64_000;
 
 /** What was kept of a message goes by a name of its own, so the whole one can still be told. */
 const partOf = (id: string) => `${id}:part`;
-
-/** What there is of a message that isn't finished. */
-export interface Unfinished {
-  readonly id: string;
-  readonly text: string;
-}
 
 /**
  * The messages that a run's agent hasn't finished. The newest is shown while it is written, and all are on disk, both a few

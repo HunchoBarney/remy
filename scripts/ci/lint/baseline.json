@@ -6,9 +6,6 @@
     "brain/src/index.ts": 3459,
     "brain/src/phone/line.ts": 1239,
     "brain/src/runs.ts": 1398,
-    "nodes/mac/CodeServer/src/adapter.ts": 1665,
-    "nodes/mac/CodeServer/src/core/runs.ts": 1137,
-    "nodes/mac/CodeServer/src/harness/harness.ts": 1004,
     "nodes/mac/Sources/Remy/BrainLink.swift": 1124,
     "nodes/mac/Sources/Remy/HomeLink.swift": 1237,
     "nodes/mac/Sources/Remy/NodeTools.swift": 2780,
@@ -72,6 +69,7 @@
       "no-empty": 31,
       "no-explicit-any": 203
     },
+    "helper": {},
     "home": {
       "text-size": 74
     },
@@ -83,12 +81,6 @@
       "unhandled_throwing_task": 2,
       "unowned_variable_capture": 11,
       "weak_delegate": 1
-    },
-    "helper": {
-      "await-thenable": 1,
-      "no-empty": 9,
-      "no-explicit-any": 2,
-      "no-misused-promises": 1
     }
   }
 }

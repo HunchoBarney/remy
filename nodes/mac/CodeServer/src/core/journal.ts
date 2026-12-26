@@ -2,8 +2,13 @@ import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSyn
 import { join } from "node:path";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer } from "../harness/publish.ts";
-import type { Unfinished } from "./writing.ts";
 import { ENDED, checkRunId, type EventKind, type FileRef, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
+
+/** What there is of a message that isn't finished. */
+export interface Unfinished {
+  readonly id: string;
+  readonly text: string;
+}
 
 /** A pull request as GitHub has it. */
 export interface Pull {

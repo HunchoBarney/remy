@@ -2,10 +2,15 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import type { Seen } from "./pulls.ts";
 import type { SavedSetup } from "./setup.ts";
 
 export const newTurnId = () => `turn-${randomUUID()}`;
+
+/** A pull request by its address, which also names its repository. */
+export interface Seen {
+  readonly number: number;
+  readonly url: string;
+}
 
 export interface Task {
   readonly threadId: string;

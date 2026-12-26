@@ -42,7 +42,9 @@ export const suggestSetup = (root: string): Pick<Setup, "suggestedInstall" | "su
     let test: unknown;
     try {
       test = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts?: { test?: unknown } }).scripts?.test;
-    } catch {}
+    } catch {
+      return suggestion(install, undefined);
+    }
     const usable = typeof test === "string" && !test.includes("no test specified");
     return suggestion(install, usable ? `${runner} test` : undefined);
   }

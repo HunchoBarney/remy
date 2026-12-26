@@ -1,11 +1,15 @@
-import type { Command, Down, Folder, FolderSpec, QuestionPart, RunEvent, RunnerInfo, RunSpec, Up } from "./protocol.ts";
+import type { RunnerCommand, RunnerOutbound } from "../../brain/src/core-contract.ts";
+import type { Command, Commands, Down, Folder, FolderSpec, QuestionPart, RunEvent, RunnerInfo, RunSpec, Up } from "./protocol.ts";
 
 /**
  * The runner's messages as the Brain's core speaks them: `runner.v1`, in docs/core-protocol.md and the end of
  * brain/src/core-contract.ts. Only the messages change. Each event becomes exactly one report, so the two number a run
  * the same way and either side can pick up where it was.
  */
-type Json = Record<string, any>;
+type Json = Record<string, unknown>;
+type Start = Extract<RunnerCommand, { op: "start" }>;
+const isApproval = (answer: Extract<RunnerCommand, { op: "answer" }>): answer is Extract<RunnerCommand, { yes: boolean }> =>
+  "yes" in answer && typeof answer.yes === "boolean";
 
 export interface CoreWireOptions {
   /** The engine for a run, which the Brain doesn't name. */
@@ -63,10 +67,11 @@ export class CoreWire {
   }
 
   /** What the runner should do, and what to say at once. */
-  down(message: Json): { down: Down[]; up: Json[] } {
+  down(frame: Json): { down: Down[]; up: Json[] } {
+    const message = frame as RunnerOutbound;
     const down: Down[] = [];
     const up: Json[] = [];
-    const take = (command: Json): Command[] => {
+    const take = (command: RunnerCommand): Command[] => {
       const { made, error } = this.command(command);
       if (!made) up.push({ type: "runner.accept", command: command.command, error });
       return made ? [made] : [];
@@ -93,7 +98,7 @@ export class CoreWire {
     return { down, up };
   }
 
-  private command(command: Json): { made?: Command; error?: string } {
+  private command(command: RunnerCommand): { made?: Command; error?: string } {
     const { command: key, run: runId, op } = command;
     const accept = (error?: string) => [{ type: "runner.accept", command: key, ...(error && { error: error.slice(0, 500) }) }];
     /** Accepts it when it was done, and says `no` when the runner couldn't. */
@@ -109,9 +114,10 @@ export class CoreWire {
       case "merge": return send({ type: "command", key, method: "run.merge", params: { runId, workspace: command.workspace.id, url: command.url } }, () => undefined);
       case "message": return send({ type: "command", key, method: "run.say", params: { runId, text: command.text, ...(command.files?.length && { files: command.files }) } }, ({ accepted }) => (accepted ? undefined : "That work already ended."));
       case "answer": {
-        const { yes, answers } = command;
         // The parts went out numbered from 1.
-        const said = typeof yes === "boolean" ? { allow: yes } : { answers: Object.keys(answers).sort((a, b) => Number(a) - Number(b)).map((part) => answers[part] as string[]) };
+        const said = isApproval(command)
+          ? { allow: command.yes }
+          : { answers: Object.keys(command.answers).sort((a, b) => Number(a) - Number(b)).map((part) => command.answers[part]!) };
         // One that is no longer asked changes nothing, and its run has already said so.
         return send({ type: "command", key, method: "run.answer", params: { runId, requestId: `${runId}.${String(command.request).slice(1)}`, ...said } }, () => undefined);
       }
@@ -127,7 +133,7 @@ export class CoreWire {
       case "close": {
         this.replies.set(key, (reply) => {
           if ("error" in reply) return accept(reply.error.code === "unknown" ? undefined : reply.error.message);
-          const { closed, reason } = reply.result as Json;
+          const { closed, reason } = reply.result as Commands["run.close"]["result"];
           return accept(closed ? undefined : reason);
         });
         return { made: { type: "command", key, method: "run.close", params: { runId: command.workspace.id, place: true } } };
@@ -136,9 +142,9 @@ export class CoreWire {
     }
   }
 
-  private spec(start: Json): RunSpec | FolderSpec | string {
+  private spec(start: Start): RunSpec | FolderSpec | string {
     const { workspace } = start;
-    const repos: Json[] = start.project?.repos ?? [];
+    const repos = start.project?.repos ?? [];
     const folder = workspace ? undefined : this.folders?.find((one) => one.folder === start.folder);
     // The project's list may have changed since he sent it, so on his own computer it never says what the work is for.
     const repo: string | undefined = workspace?.repo ?? (this.folders ? (workspace ? undefined : start.repo ?? folder?.repo) : repos[0]?.repo);
@@ -175,7 +181,7 @@ export class CoreWire {
   }
 
   /** Why new work can't start in that folder. It never starts in a folder of another repository than the one he sent it for. */
-  private misplaced({ folder: id, repo }: Json, folder?: Folder): string | undefined {
+  private misplaced({ folder: id, repo }: Start, folder?: Folder): string | undefined {
     if (repo === undefined) return "Remy's server needs an update before it can start work on this computer.";
     if (!id) return repo ? `${repo} isn't one of the projects on this computer.` : "This work has no folder on this computer.";
     if (!folder) return "That folder isn't in Remy on this computer any more.";

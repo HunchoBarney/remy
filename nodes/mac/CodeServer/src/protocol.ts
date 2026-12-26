@@ -30,6 +30,12 @@ export const fail = (code: ErrorCode, message: string, extra?: Readonly<Record<s
   throw new ProtocolError(code, message, extra);
 };
 
+export const text = (value: unknown, name: string): string | undefined => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value.trim() === "" || value.includes("\0")) return fail("invalid", `${name} must be a string.`);
+  return value;
+};
+
 export interface Request {
   readonly id: number;
   readonly method: string;

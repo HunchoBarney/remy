@@ -140,7 +140,7 @@ export class Runner {
     this.link.close();
     for (const live of this.live.values()) live.abort.abort(new Stopped("exit"));
     await Promise.all([...this.live.values()].map((live) => live.finished));
-    await Promise.all(Object.values(this.options.engines).map((engine) => engine.close?.()));
+    await Promise.all(Object.values(this.options.engines).flatMap((engine) => engine.close ? [engine.close()] : []));
   }
 
   // The Brain's side
