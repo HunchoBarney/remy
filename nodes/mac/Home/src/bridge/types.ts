@@ -283,7 +283,7 @@ export type BrainOut =
   | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; /** Other days to read again with these. */ also?: { from: number; to: number }; /** These are the days open in Calendar. */ open?: true; /** Past email with today's guests may follow in `calendar.prep`. */ prep?: "later"; /** Only when each event is, for a year or a part of one. */ year?: true; retry?: true }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }
-  | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
+  | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list"> & { due: number | null; due_all_day: boolean } }
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
   | { type: "calendar.create"; id: string; event: NewEvent; dedupe?: true; epoch?: string; key?: string; recheck?: true; manual_key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }

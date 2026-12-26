@@ -836,6 +836,10 @@ export class RemyClient {
   snooze(item: string, until: number, said: string): boolean { return snoozeFeedItem(this.host, item, until, said) }
   private dropSnoozes() { dropActiveSnoozes(this.host) }
 
+  updateTaskDate(task: Extract<Outbound, { type: "tasks.update" }>["task"]) {
+    this.once({ type: "tasks.update", task }, `task-date-${task.id}`)
+  }
+
   completeTask(task: string, done: boolean) {
     const target = `task-complete-${task}`
     if (Array.from(this.session.pending.values()).includes(target)) return

@@ -2,6 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from "react"
 import { ArrowUpRight, Folder, Play, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
+import { TaskDate } from "@/components/task-date"
 import { Row, Rows } from "@/components/row"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,7 +14,7 @@ import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
-import { isTask } from "@/work/from-core"
+import { isTask, TASK } from "@/work/from-core"
 import { useRun, useStore, useWork } from "@/work/store"
 import { taker } from "../ask"
 import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, movesOf, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute, You } from "../bits"
@@ -27,6 +28,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const work = useWork()
   const run = useRun()
   const client = useClient()
+  const { tasks } = useRemyState()
   const now = useMinute()
   const [text, setText, sendText] = useLine("comment:" + id)
   const [sub, setSub, sendSub] = useLine("smaller:" + id)
@@ -46,8 +48,8 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const bot = agent && agent.id !== "remy" && !cantCode(project, agent) ? agent : taker(work, issue.project)
   const running = threads.some((t) => live(t.state))
   const idle = !closed(issue) && !running
-  /** A task from one of his to-do apps is changed there. Here it can only be ticked off. */
   const own = !isTask(issue)
+  const task = !own && tasks?.tasks.find((t) => TASK + t.id === issue.id)
   const noun = issue.key ? "issue" : "to-do"
   const from = issue.source === "remy" ? undefined : issue.source
   const rewrite = async (field: "title" | "body", text: string, was: string) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { [field]: text }, was: { [field]: was } }))
@@ -79,6 +81,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
           : issue.priority > 0 && <Group title="Priority"><span className="flex h-7 items-center gap-2 text-body"><Priority level={issue.priority} /> {priorities[issue.priority]}</span></Group>}
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
         {own ? <Group title="Due"><DueDate key={issue.id} place={"issue:" + issue.id + ":due"} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
+          : task ? <Group title="Due"><TaskDate key={task.id} task={task} list={tasks?.lists.find((l) => l.id === task.list)} now={now} /></Group>
           : issue.due && <Group title="Due"><span className="text-body">{taskDeadline(issue.due, !hasTime(issue.due), now)!.label}</span></Group>}
         {own && work.reminds && !closed(issue) && <Group title="Reminder"><DueDate key={issue.id} place={"issue:" + issue.id + ":remind"} remind due={issue.remind_at} from={issue.due} now={now} onSave={async (at) => Boolean(await run({ type: "issue.remind", issue: issue.id, at }))} />{issue.remind_at !== undefined && <NotificationsOff />}</Group>}
         {from && <Group title="From">{issue.url?.startsWith("https://")
