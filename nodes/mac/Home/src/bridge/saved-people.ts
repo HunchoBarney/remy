@@ -7,7 +7,7 @@ import { clearing, homeKey, PEOPLE_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 
 /** One person as People last drew them. `at` is when a source last had them, never when this was written. */
 interface SavedPerson { id: string; name: string; emails: string[]; at: number; recent?: true }
-interface Saved { v: 1; key: string; people: SavedPerson[] }
+interface Saved { v: 2; key: string; people: SavedPerson[] }
 /** Which sources have said everything they have, so whoever they left out is gone. */
 interface Heard { mac: boolean; saved: boolean; mail: boolean }
 
@@ -39,7 +39,7 @@ function readPeople(key: string | null, now: number): SavedPerson[] {
     const raw = localStorage.getItem(PEOPLE_KEY)
     if (!raw) return []
     const saved = JSON.parse(raw) as Saved
-    if (!key || saved.v !== 1 || saved.key !== key) throw new Error()
+    if (!key || saved.v !== 2 || saved.key !== key) throw new Error()
     const people = saved.people.filter(person => current(person, now))
     if (people.length < saved.people.length) writePeople(key, people)
     return people
@@ -52,7 +52,7 @@ function readPeople(key: string | null, now: number): SavedPerson[] {
 /** With nobody to keep, or no room for them, no older copy stays either. */
 function writePeople(key: string | null, people: SavedPerson[]) {
   try {
-    if (key && people.length) return localStorage.setItem(PEOPLE_KEY, JSON.stringify({ v: 1, key, people: people.slice(0, MOST) } satisfies Saved))
+    if (key && people.length) return localStorage.setItem(PEOPLE_KEY, JSON.stringify({ v: 2, key, people: people.slice(0, MOST) } satisfies Saved))
   } catch { /* full */ }
   try { localStorage.removeItem(PEOPLE_KEY) } catch { /* private mode */ }
 }
@@ -248,27 +248,31 @@ class SavedPeople {
     return shown
   }
 
-  /** When a source last had this person, or undefined when that can't be said. */
   private seenAt() {
     const { contacts } = this.client
     const work = new Set(contacts.snapshot().work)
     const { meetings, sent } = this.readAt
-    const least = Math.min(meetings ?? Infinity, sent ?? Infinity), read = least < Infinity ? least : 0
-    return (person: Contact) => {
-      const at = Math.max(person.mac ? contacts.readAt : 0, person.saved ? contacts.savedAt : 0, ...person.work.map(row => work.has(row) ? contacts.workAt.get(row.app) ?? 0 : read))
-      return at || undefined
+    const read = Math.min(meetings ?? Infinity, sent ?? Infinity)
+    return (person: Contact, previous?: SavedPerson) => {
+      const from = person.work.map(row => work.has(row) ? contacts.workAt.get(row.app) : Number.isFinite(read) ? read : undefined)
+      if (person.mac) from.push(contacts.readAt)
+      if (person.saved) from.push(contacts.savedAt)
+      return Math.min(...from.map(at => at ?? previous?.at ?? 0))
     }
   }
 
   private keep(people: Contact[], recent: Set<Contact>, saved: Map<Contact, SavedPerson>, now: number) {
     const seenAt = this.seenAt(), before = new Map(this.rows.map(row => [row.id, row]))
+    const sources = new Map(this.client.contacts.people(this.client.state.apps).all.map(person => [person.ids[0], person]))
     this.rows = people.flatMap(person => {
       const row = saved.get(person)
       if (row) return row
-      const { ids: [id], name, emails, phones } = person
+      const { ids: [id], name, emails, phones } = sources.get(person.ids[0]) ?? person
       // A number is no name or address he agreed to keep, and someone known only in a chat app has neither.
       if (phones.includes(name) || !(isCard(id) || id.startsWith("email:"))) return []
-      const next: SavedPerson = { id, name, emails, at: seenAt(person) ?? before.get(id)?.at ?? 0, ...(recent.has(person) && { recent: true as const }) }
+      const previous = before.get(id)
+      const same = previous?.name === name && emails.every(email => previous.emails.includes(email))
+      const next: SavedPerson = { id, name, emails, at: seenAt(person, same ? previous : undefined), ...(recent.has(person) && { recent: true as const }) }
       return current(next, now) ? next : []
     })
     clearTimeout(this.expiring)

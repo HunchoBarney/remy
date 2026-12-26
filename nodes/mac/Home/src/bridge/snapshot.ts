@@ -36,7 +36,7 @@ export type SnapshotPart = "feed" | "suggestions" | "tasks" | "calendar" | "apps
 type Halves<T> = Partial<Record<Part, T>>
 
 export interface Snapshot {
-  v: 2
+  v: 2 | 3
   key: string
   feed?: { at: number; items: FeedItem[]; mail?: MailRow[]; more?: true; partial: string[]; checks?: Check[] }
   suggestions?: { at: number; items: Suggestion[]; used: number }
@@ -69,16 +69,16 @@ export function readSnapshot(now: number, today: number, key: string | null): (S
     const raw = localStorage.getItem(SNAPSHOT_KEY)
     if (!raw) return null
     const saved = JSON.parse(raw) as Snapshot
-    if (!key || saved?.v !== 2 || saved.key !== key) {
+    if (!key || (saved?.v !== 2 && saved?.v !== 3) || saved.key !== key) {
       clearSnapshot()
       return null
     }
-    const kept: Snapshot = { v: 2, key }
+    const kept: Snapshot = { v: 3, key }
     let earlier: Snapshot["calendar"]
     for (const part of parts) {
       const value = saved[part]
       if (!value || typeof value.at !== "number" || now - value.at > SNAPSHOT_MAX_AGE_MS || value.at > now + 60_000) continue
-      if (part === "calendar" && !currentCalendar(value.at, now)) continue
+      if (part === "calendar" && (saved.v === 2 || !currentCalendar(value.at, now))) continue
       if (part === "calendar" && saved.calendar!.from !== today) {
         const { from, to, parts: halves } = saved.calendar!
         // With nothing left from today on, it can't say whether today is free

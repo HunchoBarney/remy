@@ -93,6 +93,42 @@ it("shows nobody after three days and deletes them, however often Remy was opene
   expect(disk()).toBeNull()
 })
 
+it("does not renew a card name or second address from mail to the first address", () => {
+  const home = open()
+  home.online()
+  home.readMac([mac("a", "Old name", ["a@example.com", "b@example.com"])])
+  vi.setSystemTime(START + 2 * DAY)
+  home.readMail([mail("", "a@example.com"), mail("Fresh", "fresh@example.com")])
+  close()
+  expect(disk()).toContain("b@example.com")
+  vi.setSystemTime(START + 3 * DAY + 3_600_000)
+  expect(open().names()).toEqual(["Fresh"])
+  expect(disk()).not.toContain("b@example.com")
+  expect(disk()).not.toContain("Old name")
+})
+
+it("does not save a display-only name under the address's read time", () => {
+  const home = open()
+  home.online()
+  home.client.contacts.update([mail("", "a@example.com")], [mail("Display only", "a@example.com")])
+  expect(home.names()).toEqual(["Display only"])
+  close()
+  expect(open().names()).toEqual(["a@example.com"])
+})
+
+it("does not trust a v1 joined card's latest timestamp or clear the rest of Home", () => {
+  vi.setSystemTime(START + 2 * DAY)
+  firstDay()
+  localStorage.setItem(PEOPLE_KEY, JSON.stringify({ v: 1, key: "home-a", people: [
+    { id: "mac:a", name: "Old name", emails: ["a@example.com", "b@example.com"], at: START + 2 * DAY },
+  ] }))
+  vi.setSystemTime(START + 3 * DAY + 3_600_000)
+  const home = open()
+  expect(home.names()).toEqual([])
+  expect(disk()).toBeNull()
+  expect(home.client.state.apps).toHaveLength(1)
+})
+
 it("counts three days for each person, from when a source last had them", () => {
   firstDay()
   vi.setSystemTime(START + 2 * DAY)

@@ -240,6 +240,39 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(titles()).toEqual(["New result"])
   })
 
+  it.each([0, 45_000])("uses the earlier of the source check and reported age (%i ms) on restart", age => {
+    const checked = today() + 10 * 3_600_000
+    vi.setSystemTime(checked + 20_000)
+    const { client, push } = open()
+    const from = today(), to = from + 3 * 86_400_000
+    push({ type: "feed", items: [item("keep")] })
+    push({ type: "calendar", from, to, age, calendars: [], checks: [{ slug: "googlecalendar", status: "ok", checked_at: checked }],
+      events: [{ id: "e", calendar: "c", title: "Delayed", start: from, end: to }] })
+    vi.advanceTimersByTime(1000)
+    client.dispose()
+    const raw = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)
+    expect(raw.calendar.at).toBe(Math.min(checked, checked + 20_000 - age))
+    vi.setSystemTime(checked + 3_610_000)
+    expect(open().client.state.calendar).toBeNull()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Delayed")
+  })
+
+  it("ignores a v2 calendar's shared receipt time without losing other Home rows", () => {
+    const from = today(), hour = 3_600_000
+    vi.setSystemTime(from + 10 * hour)
+    firstOpen()
+    const old = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)
+    old.v = 2
+    old.calendar.parts.mac = { calendars: [], events: [{ id: "mac:e", calendar: "mac:c", title: "Read at 09:30", start: from, end: from + hour }] }
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(old))
+    vi.setSystemTime(from + 10 * hour + 31 * 60_000)
+    const { client } = open()
+    expect(client.state.calendar).toBeNull()
+    expect(client.state.feed).toHaveLength(2)
+    expect(client.state.tasks?.tasks).toHaveLength(2)
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)).not.toHaveProperty("calendar")
+  })
+
   it("uses the original check time if an older calendar answer has no age", () => {
     const { client, push } = open()
     const from = today(), to = from + 3 * 86_400_000

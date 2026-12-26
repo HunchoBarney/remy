@@ -338,7 +338,7 @@ export function persistSnapshot(
   taskParts: TaskParts,
   calParts: CalParts,
 ) {
-  const snap: Snapshot = { v: 2, key }
+  const snap: Snapshot = { v: 3, key }
   if (freshAt.feed) snap.feed = { at: freshAt.feed, items: state.feed, ...(state.mail ? { mail: state.mail } : {}), ...(state.mailMore ? { more: true as const } : {}), partial: state.partial, checks: state.checks }
   if (freshAt.suggestions) snap.suggestions = { at: freshAt.suggestions, items: state.suggestions, used: state.suggestionsUsed }
   if (freshAt.tasks) snap.tasks = { at: freshAt.tasks, parts: taskParts }
