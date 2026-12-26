@@ -82,6 +82,8 @@ export function transient(error: unknown): error is Error {
 
 export class Outbox {
   private entries: OutboxEntry[] = []
+  private state: "unread" | "loaded" | "denied" = "unread"
+  private loading?: Promise<void>
   private flight?: Promise<void>
   private closed = false
 
@@ -89,6 +91,7 @@ export class Outbox {
 
   get active() { return !this.closed && this.key === this.keyOf() }
   get count() { return this.active ? this.entries.length : 0 }
+  get canSendDirectly() { return this.state !== "unread" && !this.count }
 
   project(base: Work): Work {
     if (!this.count) return { ...base, pendingCount: 0 }
@@ -105,14 +108,21 @@ export class Outbox {
 
   private async update(edit?: Edit) {
     if (!this.active) return
+    const initial = !edit && this.state !== "loaded"
     const entries = await this.storage.update(this.key, edit)
-    if (!this.active) return
+    if (!this.active || (initial && this.state === "loaded")) return
     this.entries = entries
+    this.state = "loaded"
     this.changed()
   }
 
-  async load() {
-    await this.update().catch(() => undefined)
+  load() {
+    if (this.state === "loaded" || !this.active) return
+    if (this.loading) return this.loading
+    this.state = "unread"
+    return this.loading = this.update().catch(error => {
+      if (error?.name === "SecurityError" && this.state !== "loaded") this.state = "denied"
+    }).finally(() => { this.loading = undefined })
   }
 
   async enqueue(op: Mutation, intent: Command, failure?: Error) {
