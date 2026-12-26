@@ -443,8 +443,14 @@ export class CoreRuns {
           continue;
         }
       }
+      let checkout;
+      if (spec.reportCheckout && at.outcome === "completed") {
+        checkout = await Promise.race([this.host.checkout(at.threadId).catch(() => undefined), new Promise<undefined>((resolve) => (run.letGo = () => resolve(undefined)))]);
+        run.letGo = undefined;
+        if (!this.mayGo(run) || run.fresh || !same(this.look(run), at) || waiting(run)) continue;
+      }
       this.tell(run, found, true);
-      if (at.outcome === "completed") return this.end(run, "done", undefined, true);
+      if (at.outcome === "completed") return this.end(run, "done", undefined, true, false, checkout);
       return this.end(run, "failed", failedOf(at.outcome, at.why, run.why), true);
     }
   }
@@ -824,7 +830,7 @@ export class CoreRuns {
   }
 
   /** `cut` tells the Brain that he can go on with it. */
-  private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false) {
+  private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false, checkout?: Awaited<ReturnType<Host["checkout"]>>) {
     run.writing.keep();
     run.journal.endSteps(state === "done");
     this.withdraw(run);
@@ -835,7 +841,7 @@ export class CoreRuns {
     if (publish?.state === "came") this.came(run, publish, reason);
     else if (publish?.state === "yes" && publish.sent) this.came(run, { state: "came", seq: publish.seq, why: UNSURE });
     if (counted) run.journal.save({ counted: true });
-    run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }) });
+    run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }), ...(checkout && { checkout: { ...checkout, workspace: run.work } }) });
     this.link.report(run);
     this.settle(run);
     // One that waited for its place.

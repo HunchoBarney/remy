@@ -373,6 +373,25 @@ test("a question can show several things and name its yes, and a pull request is
   assert.equal(report("step", { title: "Read a file" }).state, "done");
 });
 
+test("a pinned start requires an exact local commit in a new folder worktree", () => {
+  const wire = new CoreWire({ engine: "codex", spec: () => undefined });
+  const base = "d".repeat(40);
+  const start = (extra = {}) => wire.down({ type: "runner.command", command: {
+    command: "c", run: "run_1", op: "start", thread: "thr_1", title: "Test", text: "Test", access: "read",
+    folder: api.folder, repo: api.repo, project: { repos: [api] }, pinned: true, base, ...extra,
+  } });
+  assert.equal(start().down.length, 0);
+  const runner = { id: "x", kind: "mac", name: "Mac", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 2, engines: ["codex"] } as const;
+  assert.equal(wire.up({ type: "hello", protocol: 1, runner, folders: [api], runs: [] } as any)[0]!.pins, true);
+  for (const change of [{ base: "main" }, { base: base.slice(0, 12) }, { include_uncommitted: true }, { workspace: { id: "another" } }]) {
+    const result = start(change);
+    assert.equal(result.down.length, 0);
+    assert.match(String(result.up[0]!.error), /exact commit/);
+  }
+  const spec = (start().down[0] as any).params;
+  assert.deepEqual([spec.base, spec.pinned, spec.access, spec.workspace], [base, true, "read", undefined]);
+});
+
 test("a merge is a command of its own, and only a computer that may merge says so", () => {
   const wire = new CoreWire({ engine: "codex", spec: () => undefined });
   const runner = { id: "x", kind: "mac", name: "Mac", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 2, engines: ["codex"] } as const;

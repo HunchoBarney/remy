@@ -350,14 +350,14 @@ export class Adapter extends TurnEngine {
         };
       },
       had: (commandId) => harness.had(commandId),
-      begin: async ({ text, ...message }, { folder, title, repo, base, includeUncommitted }, listed) => {
+      begin: async ({ text, ...message }, { folder, title, repo, base, pinned, includeUncommitted }, listed) => {
         const [found] = await harness.offered([folder?.split(".")[0]]);
         if (!found) return fail("stale", "That folder isn't in Remy on this computer any more.");
         const { projectId, repository, folder: now } = found;
         if (repo !== undefined && (now.repo ?? listed) !== undefined && now.repo?.toLowerCase() !== repo.toLowerCase()) fail("stale", `This work is for ${repo}, but ${now.name} is ${now.repo ?? "another project"} now.`);
         // The same GitHub repository, cloned again, is the same project.
-        if (now.folder !== folder && (repo === undefined || now.repo?.toLowerCase() !== repo.toLowerCase())) fail("stale", `${now.name} is another project now, so this didn't start.`);
-        const started = await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId, repository, base, includeUncommitted } });
+        if (now.folder !== folder && (pinned || repo === undefined || now.repo?.toLowerCase() !== repo.toLowerCase())) fail("stale", `${now.name} is another project now, so this didn't start.`);
+        const started = await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId, repository, base, pinned, includeUncommitted } });
         // Swift didn't ask for it, so it hears of the task before anything the task does.
         const task = harness.state.task(String(started.result.threadId));
         if (task) this.emit("thread.started", this.named(harness.listed(task, this.liveStatus, this.childWorks)[0]!));
@@ -419,6 +419,7 @@ export class Adapter extends TurnEngine {
         return stopped === true;
       },
       changes: (threadId) => harness.changes(threadId),
+      checkout: (threadId) => harness.checkout(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),
       step: (threadId, id) => this.call((client) => readStep(client, threadId, id, (text) => this.diagnostics.hide(text)), "Remy couldn't read that on this computer."),
       hide: (text) => this.diagnostics.hide(text),

@@ -11,11 +11,19 @@ type Answer = (ask: Ask) => Item | Item[] | Response | Promise<Item | Item[] | R
 const drafting = (ask: Ask) => tools(ask).includes("draft_plan");
 const piece = (id: string, runner = "brain", after: string[] = [], extra: Partial<PlanDraftPiece> = {}): PlanDraftPiece => ({ id, title: id, text: `Do ${id}`, agent: "remy", runner, after, ...extra });
 
+function complete(mac: RunnerStandIn, run: string, head: string | null = "a".repeat(40)) {
+  const start = mac.started.find((one) => one.run === run)!;
+  if (!start.report_checkout) return mac.report(run, { type: "state", state: "done" });
+  const workspace = start.workspace?.id ?? run;
+  mac.report(run, { type: "workspace", id: workspace }, { type: "state", state: "done", checkout: { workspace, folder: "f1", head } });
+}
+
 /** A home with a Mac and a project, where Remy's draft is one piece and the rest is up to the test. */
 async function office(t: Parameters<typeof lab>[0], answer: Answer = () => new Promise(() => {}), parallel = 2) {
   const it = lab(t, (ask) => (drafting(ask) ? (last(ask.input).includes("He has the plan") ? say("I assumed nothing.") : use("draft_plan", { pieces: [{ title: "Look", text: "Look around" }] })) : answer(ask)));
   const window = await it.open();
   const mac = new RunnerStandIn("Studio Mac", parallel);
+  mac.pins = true;
   mac.act = (command) => { if (command.op === "start") mac.report(command.run, { type: "state", state: "running" }); };
   const device = await it.mac(mac);
   const project = (await it.change({ op: "project.create", project: { name: "Party", folders: [{ runner: device, folder: "f1", name: "party" }] } })).made;
@@ -40,7 +48,8 @@ async function office(t: Parameters<typeof lab>[0], answer: Answer = () => new P
   };
   const pieces = () => it.list("thread").filter((thread) => thread.plan).map(({ title }) => title).sort();
   const runOf = (title: string) => mac.started.find((start) => start.title === title)!.run;
-  const end = (title: string, state: "done" | "failed" | "stopped" = "done", ...before: Parameters<RunnerStandIn["report"]>[1][]) => mac.report(runOf(title), ...before, { type: "state", state });
+  const end = (title: string, state: "done" | "failed" | "stopped" = "done", ...before: Parameters<RunnerStandIn["report"]>[1][]) =>
+    state === "done" && !before.length ? complete(mac, runOf(title)) : mac.report(runOf(title), ...before, { type: "state", state });
   return { it, mac, device, project, plan, states, ready, press, begin, pieces, runOf, end };
 }
 
@@ -114,6 +123,67 @@ test("one press starts the copy he saw, once, and a piece starts when what it wa
   assert.equal(it.list("run").length, 4);
 });
 
+test("a local plan uses the worker's final commit, not the branch, words, or a later report", async (t) => {
+  const { it, mac, device, plan, begin, runOf, press } = await office(t);
+  const made = await begin(piece("build", device), piece("test", device, ["build"]));
+  await it.until(() => mac.started.length === 1);
+  const run = runOf("build"), head = "e".repeat(40);
+  mac.report(run, { type: "message", text: `Use ${"f".repeat(40)}` }, { type: "workspace", id: run, branch: "remy/moving" },
+    { type: "state", state: "done", checkout: { workspace: run, folder: "f1", head } });
+  await it.until(() => mac.started.length === 2);
+  const start = mac.started[1];
+  assert.deepEqual([start.folder, start.base, start.pinned, start.workspace, start.include_uncommitted], ["f1", head, true, undefined, undefined]);
+  assert.notEqual(start.thread, mac.started[0].thread);
+  mac.report(start.run, { type: "state", state: "failed", reason: "Restore the commit." });
+  await it.until(() => plan(made).pieces[1].state === "blocked");
+  assert.match(plan(made).pieces[1].reason!, /Restore the commit/);
+  mac.report(run, { type: "workspace", id: "later", branch: "main" });
+  await press({ op: "plan.go", plan: made, piece: "test" });
+  await it.until(() => mac.started.length === 3);
+  assert.equal(mac.started[2].base, head);
+});
+
+test("changing the project while the builder runs cannot retarget the tester", async (t) => {
+  const { it, mac, device, project, plan, begin, end } = await office(t);
+  const made = await begin(piece("build", device), piece("test", device, ["build"]));
+  await it.until(() => mac.started.length === 1);
+  await it.change({ op: "project.update", project, set: { repos: [{ repo: "other/project" }] } });
+  end("build");
+  await it.until(() => plan(made).pieces[1].state === "blocked");
+  assert.match(plan(made).pieces[1].reason!, /original folder/);
+  assert.equal(mac.started.length, 1);
+});
+
+test("research needs no checkout and agreeing local parents can share a revision", async (t) => {
+  const { it, mac, device, begin, end } = await office(t, () => say("Notes."));
+  await begin(piece("notes"), piece("a", device, ["notes"]), piece("b", device), piece("test", device, ["a", "b", "notes"]));
+  await it.until(() => mac.started.length === 2);
+  assert.equal(mac.started.find((one) => one.title === "a")!.base, undefined);
+  end("a");
+  end("b");
+  await it.until(() => mac.started.length === 3);
+  assert.equal(mac.started[2].base, "a".repeat(40));
+});
+
+test("missing, dirty, mismatched and incompatible checkouts never start the tester on the default branch", async (t) => {
+  const { it, mac, device, plan, begin, press } = await office(t);
+  for (const problem of ["missing", "dirty", "short", "workspace", "folder", "distinct"]) {
+    const count = mac.started.length;
+    const made = await begin(piece("a", device), piece("b", device), piece("test", device, ["a", "b"]));
+    await it.until(() => mac.started.length === count + 2);
+    const [{ run }, other] = mac.started.slice(count);
+    const checkout = { workspace: problem === "workspace" ? other.run : run, folder: problem === "folder" ? "f2" : "f1",
+      head: problem === "dirty" ? null : problem === "short" ? "ab12345" : "b".repeat(40) };
+    mac.report(run, { type: "workspace", id: run }, { type: "message", text: `Use ${"a".repeat(40)}` },
+      { type: "state", state: "done", ...(problem !== "missing" && { checkout }) });
+    complete(mac, other.run);
+    await it.until(() => plan(made).pieces[2].state === "blocked", problem);
+    assert.match(plan(made).pieces[2].reason!, problem === "distinct" ? /different revisions/ : problem === "dirty" ? /uncommitted/ : /verify/);
+    assert.equal((await press({ op: "plan.go", plan: made, piece: "test" })).code, "refused");
+    assert.equal(mac.started.length, count + 2);
+  }
+});
+
 test("a computer takes only as many pieces at once as it does of anything else, and the rest wait their turn", async (t) => {
   const { it, mac, device, begin, end } = await office(t);
   await begin(...["a", "b", "c", "d"].map((id) => piece(id, device)));
@@ -169,7 +239,7 @@ test("going on with a piece that the Mac's closing cut off gets the rest of the 
   await it.change({ op: "thread.send", thread: plan(made).pieces[0].thread!, text: "Go on." });
   assert.deepEqual(plan(made).pieces.map(({ state, reason }) => [state, reason]), [["going", undefined], ["waiting", undefined], ["waiting", undefined]]);
   await it.until(() => mac.started.length === 2);
-  mac.report(mac.started[1].run, { type: "state", state: "done" });
+  complete(mac, mac.started[1].run);
   await it.until(() => mac.started.length === 3);
   assert.deepEqual([states(made), mac.started[2].title], [["done", "going", "waiting"], "b"]);
 });
@@ -197,9 +267,10 @@ test("what he adds while a piece finishes is part of it, so what waits for it st
   end("a");
   await it.until(() => mac.started.length === 2);
   assert.deepEqual([mac.started[1].text, states(made)], ["And the footer", ["going", "waiting"]]);
-  mac.report(mac.started[1].run, { type: "state", state: "done" });
+  complete(mac, mac.started[1].run, "b".repeat(40));
   await it.until(() => mac.started.length === 3);
   assert.equal(mac.started[2].title, "b");
+  assert.equal(mac.started[2].base, "b".repeat(40));
 });
 
 test("words he takes back before their turn say nothing about how the work went, and Stop still holds the plan", async (t) => {
@@ -257,7 +328,7 @@ test("going on after a cut moves the plan though he took words back before it, a
   assert.deepEqual(states(made), ["going", "waiting"]);
   for (const { run } of others) mac.report(run, { type: "state", state: "done" });
   await it.until(() => mac.started.length === 4);
-  mac.report(mac.started[3].run, { type: "state", state: "done" });
+  complete(mac, mac.started[3].run);
   await it.until(() => mac.started.length === 5);
   assert.deepEqual([states(made), mac.started[4].title], [["done", "going"], "b"]);
 });

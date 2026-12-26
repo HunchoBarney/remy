@@ -53,7 +53,7 @@ export class CoreWire {
     this.unlisted = Object.fromEntries(runs.splice(0, Math.max(0, runs.length - HELD)).map(({ runId, seen }) => [runId, seen]));
     const { name, engines, parallel }: RunnerInfo = message.runner;
     this.folders = message.folders?.slice(0, FOLDERS).map(({ folder, name, repo, branch }) => ({ folder, name: line(name) || folder, ...(repo && { repo }), ...(branch && { branch: line(branch) }) }));
-    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(message.merges && { merges: true }), ...(message.files && { files: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
+    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
   }
 
   /** The Brain drops one with a field that doesn't fit, and with it everything the run reports, so each is made to fit. */
@@ -144,6 +144,7 @@ export class CoreWire {
 
   private spec(start: Start): RunSpec | FolderSpec | string {
     const { workspace } = start;
+    if (start.pinned && (!this.folders || workspace || start.include_uncommitted || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(start.base ?? ""))) return "This task needs the exact commit in its original folder.";
     const repos = start.project?.repos ?? [];
     const folder = workspace ? undefined : this.folders?.find((one) => one.folder === start.folder);
     // The project's list may have changed since he sent it, so on his own computer it never says what the work is for.
@@ -168,6 +169,7 @@ export class CoreWire {
         ...run, thread: start.thread, title: start.title,
         ...(!workspace && { folder: start.folder }), ...(repo && { repo }), ...(base && { base }), ...(workspace?.branch && { branch: workspace.branch }),
         ...(start.include_uncommitted && { includeUncommitted: true }),
+        ...(start.pinned && { pinned: true }), ...(start.report_checkout && { reportCheckout: true }),
       };
     }
     if (!repo) return "This work has no repository.";
@@ -204,7 +206,10 @@ export class CoreWire {
         }
         const why = line(reason ?? summary);
         // A request is what makes a run wait for him, so the run itself just carries on.
-        return { type: "state", state: state === "needs_you" ? "running" : state, ...(why && { reason: why }), ...(data.cut === true && { cut: true }) };
+        return {
+          type: "state", state: state === "needs_you" ? "running" : state, ...(why && { reason: why }), ...(data.cut === true && { cut: true }),
+          ...(state === "done" && data.checkout !== undefined && this.folders && { checkout: data.checkout }),
+        };
       }
       case "waiting": return { type: "waiting", ...(line(data.reason) && { reason: line(data.reason) }) };
       case "text": return String(data.text).trim() ? { type: "message", text: String(data.text).slice(0, WORDS), ...(data.from === "me" && { from: "me" }) } : step("Thinking");

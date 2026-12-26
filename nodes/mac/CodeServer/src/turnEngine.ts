@@ -439,6 +439,7 @@ export abstract class TurnEngine {
     try {
       await this.call(async (client) => {
         this.checkFolder(turn);
+        await harness.verifyPin(threadId, turnId);
         try {
           return await this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, withNote(note, text));
         } catch (error) {

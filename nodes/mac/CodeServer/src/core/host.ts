@@ -62,7 +62,7 @@ export interface Host {
   /** Whether this message is with its task already. */
   had(commandId: string): boolean;
   /** `listed` is the repository that the Brain was told its folder has. */
-  begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
+  begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "pinned" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
   /** A turn of its own in a task that has none now. */
   next(threadId: string, message: Message): Promise<Begun>;
   /** Adds to the turn that works now. */
@@ -77,6 +77,7 @@ export interface Host {
   /** Ends everything the task does. True once nothing of it runs. */
   stop(threadId: string): Promise<boolean>;
   changes(threadId: string): Promise<Changes | undefined>;
+  checkout(threadId: string): Promise<{ folder: string; head: string | null } | undefined>;
   diff(threadId: string): Promise<string>;
   /** What there is to see of one thing its agent did, so far if that still goes on. Undefined when the engine doesn't have it. */
   step(threadId: string, id: string): Promise<string | undefined>;

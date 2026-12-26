@@ -19,6 +19,7 @@ import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
 import { applyUncommitted, choosePlace, createWorktree, removeWorktree, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
+import { taskCheckout } from "./planCheckout.ts";
 
 export type { Plan };
 
@@ -341,6 +342,18 @@ export class Harness {
     return this.diffs.read(this.git, this.present(params), text(params.path, "path"), offset);
   }
 
+  async checkout(threadId: string) {
+    const task = this.state.task(threadId);
+    return task && taskCheckout(this.git, task);
+  }
+
+  async verifyPin(threadId: string, turnId: string) {
+    const task = this.state.task(threadId);
+    if (task?.pinned && task.firstTurnId === turnId && (await taskCheckout(this.git, task))?.head !== task.baseCommit) {
+      refuse("unknownBase", "This folder doesn't match the earlier task's commit. Restore the commit and try again.");
+    }
+  }
+
   /** What a task changed, for whoever its work is for. Undefined while its folder isn't there. */
   async changes(threadId: string) {
     const task = this.state.task(threadId);
@@ -647,7 +660,8 @@ export class Harness {
       mode: input.mode,
       model: input.model,
       launched: false,
-      installs: true,
+      installs: !plan.pinned,
+      ...(plan.pinned && { pinned: plan.pinned }),
       lfs: plan.lfs,
       ...(plan.includeUncommitted ? { includeUncommitted: true } : {}),
       ...(plan.fetch === undefined ? {} : { fetch: plan.fetch }),
@@ -663,6 +677,7 @@ export class Harness {
     return {
       ...{ projectId, root, commonDir, path, branch, base, baseCommit, title, lfs: task.lfs === true, includeUncommitted: task.includeUncommitted === true, again: true },
       ...(task.repository === undefined ? {} : { repository: task.repository }),
+      ...(task.pinned && { pinned: task.pinned }),
       ...(fetch === undefined ? {} : { fetch }),
       ...(task.copied === undefined ? {} : { copied: task.copied }),
     };
@@ -721,6 +736,7 @@ export class Harness {
       const task = this.state.tasks.find(({ path }) => path === plan.path) ?? fail("stale", "This task is gone.");
       if (commit !== task.baseCommit) this.state.saveTask({ ...task, baseCommit: commit });
       const incomplete = await createWorktree(this.git, { ...plan, threadId: task.threadId, commit, signal });
+      if (plan.pinned && incomplete) refuse("unknownBase", incomplete);
       this.checkRepository(plan);
       const stale = plan.fetch !== undefined && fresh === undefined ? "The remote couldn't be reached, so this started from the last copy fetched from it." : undefined;
       const notes = [stale, incomplete].filter((note) => note !== undefined).join(" ");

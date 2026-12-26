@@ -24,6 +24,7 @@ export interface Task {
   readonly branch: string;
   readonly base: string;
   readonly baseCommit: string;
+  readonly pinned?: true;
   readonly title: string;
   readonly createdAt: string;
   readonly commandId?: string;

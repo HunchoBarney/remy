@@ -68,6 +68,7 @@ export interface Thread extends Row {
   /** What he had open when he started it, so "this" means that. */
   about?: About;
   workspace?: Workspace;
+  pin?: { project: string; runner: string; folder: string; repo?: string; head: string };
   /** Where its runs execute, over its agent's own. */
   runner?: string;
   /** The branch a new workspace starts from; without it, the project's default. */
@@ -97,6 +98,7 @@ export interface About { kind: "mail" | "event" | "thread" | "issue" | "agent"; 
 
 /** A thread's own copy of a repo on a runner. Files, diffs and terminal output stay there and are fetched when viewed. */
 export interface Workspace { runner: string; id: string; repo?: string; branch?: string; base?: string }
+export interface FolderCheckout { workspace: string; folder: string; head: string | null }
 
 export type Effort = "low" | "medium" | "high";
 /**
@@ -115,6 +117,8 @@ export interface Run extends Row {
   runner?: string;
   /** The repository it was started for, so a change to the project's list while it waits can't send it to another. */
   repo?: string;
+  planPlace?: { folder: string; workspace: string };
+  checkout?: FolderCheckout;
   /** The run that started it, the top of that tree, and how deep it is (0 for one a person started). */
   parent?: string;
   root: string;
@@ -278,6 +282,7 @@ export interface Runner extends Row {
   parallel: number;
   /** The folders he chose there; `folder` is the runner's own id, never a path. */
   folders?: RunnerFolder[];
+  pins?: true;
   /** He may merge the pull requests of its tasks from Remy (`pull.merge`). */
   merges?: true;
   /** Its agents can be given files. */
@@ -369,7 +374,7 @@ export interface PlanDraftPiece {
  * `waiting`: for the pieces in `after`. `going`: it has a thread, whose runs say how far it is and what holds them up. `blocked`: it won't start by
  * itself, for `reason`. It has the state its thread's work ended in, and going on in that thread later changes nothing here.
  */
-export interface PlanPiece extends PlanDraftPiece { state?: "waiting" | "going" | "blocked" | "done" | "failed" | "stopped"; reason?: string; thread?: string }
+export interface PlanPiece extends PlanDraftPiece { state?: "waiting" | "going" | "blocked" | "done" | "failed" | "stopped"; reason?: string; thread?: string; finished?: string }
 
 export interface CoreObjects {
   project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; contact: Contact; plan: Plan; file: CoreFile;
@@ -586,6 +591,8 @@ export type RunnerCommand = { command: string; run: string } & (
       /** The thread's own copy to go on in, from an earlier run; otherwise a new one, from `base`. */
       workspace?: Workspace;
       base?: string;
+      pinned?: true;
+      report_checkout?: true;
       /** Copy his uncommitted changes into a new workspace. The runner refuses when `base` isn't what he has checked out. */
       include_uncommitted?: true;
       issue?: string; parent?: string;
@@ -608,7 +615,7 @@ export type RunnerCommand = { command: string; run: string } & (
 
 /** What happened in a run. `key` is the runner's own name for a request, a result or a step, up to 36 characters. */
 export type RunnerReport =
-  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string; cut?: true }
+  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string; cut?: true; checkout?: FolderCheckout }
   /** What a run that hasn't begun waits for on its device. Without `reason` it waits for nothing there any more. */
   | { type: "waiting"; reason?: string }
   /** With `from`, what he typed on the device itself to a run that is going. */
@@ -624,7 +631,7 @@ export type RunnerReport =
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; merges?: true; files?: true; runs: { run: string; active: boolean; begun?: string }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; waiting?: string; error?: string }
   /**

@@ -69,6 +69,8 @@ export interface FolderSpec extends Omit<RunSpec, "repo" | "base" | "branch"> {
   repo?: string;
   /** Left out, it starts from what he has checked out. */
   base?: string;
+  pinned?: true;
+  reportCheckout?: true;
   branch?: string;
   /** Copy his uncommitted changes in. Refuse when `base` isn't what he has checked out. */
   includeUncommitted?: true;
