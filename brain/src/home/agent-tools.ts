@@ -38,6 +38,7 @@ import { AGENT_CALL_MS, CONVERSATION_MS, STALE_ASK_MS } from "./constants.ts";
 import type { Seat } from "./types.ts";
 import type { AnswerHost } from "./answer-precheck.ts";
 import type { MailServices } from "./mail-services.ts";
+import { hisDrafts } from "./app-ops.ts";
 import { leftOf, wroteTo } from "./call-ops.ts";
 
 interface AgentHost extends Pick<AnswerHost,
@@ -73,7 +74,7 @@ function plansFor(host: AgentHost, state: AgentState, { connections }: CoreAgent
 export function agentHome(host: AgentHost, state: AgentState): AgentHome {
   const appsFor = async (job: Parameters<AgentHome["client"]>[0]) => {
     const apps = usesApps(job.agent) ? await host.apps((await state.coreSeat()).home) : undefined;
-    return apps && new GrantedApps(apps, job.agent, job.readOnly);
+    return apps && new GrantedApps(apps, job.agent, job.readOnly, (thread, account) => hisDrafts(host.feed, apps, thread, account));
   };
   const client: AgentHome["client"] = async ({ run, scheduled, his }, waiting) => {
     const { home, install } = await state.coreSeat();

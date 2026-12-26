@@ -35,7 +35,7 @@ import { isMailRule, MailActions, type MailScope } from "./mail-actions.ts";
 import { MailConnectScan, type MailScanFrame } from "./mail-connect-scan.ts";
 import type { SpokenLine } from "./app-voice.ts";
 import type { MailRequest } from "./mail-contract.ts";
-import { type Raw, unseen } from "./mail-read.ts";
+import { type HisDrafts, type Raw, unseen } from "./mail-read.ts";
 import { MailDesk, type Over } from "./mail-desk.ts";
 import type { SavedReply } from "./saved-replies.ts";
 import { MAIL_RETRY_MS, type MailSource } from "./mail-source.ts";
@@ -1340,8 +1340,8 @@ export class Home extends DurableObject<Env> implements HomeRPC {
   }
 
   /** Mail he hasn't been told of in a conversation he answers from Chat. Whoever tells him notes it as read, so it doesn't hold his next reply. */
-  unseenInChat(run: Parameters<typeof unseen>[0], thread: string, asked = Date.now(), seen?: string[], signal?: AbortSignal) {
-    return unseen(run, thread, seen, signal, { after: "you were asked", at: Math.min(asked, this.feed.newestInChat(thread) ?? asked), asked });
+  unseenInChat(run: Parameters<typeof unseen>[0], thread: string, drafts: HisDrafts, asked = Date.now(), seen?: string[], signal?: AbortSignal) {
+    return unseen(run, thread, seen, signal, { after: "you were asked", at: Math.min(asked, this.feed.newestInChat(thread) ?? asked), asked }, drafts);
   }
 
   heldReply(apps: ComposioApps, action: AppAction, signal?: AbortSignal): Promise<{ text: string; question: string; app: string; newer: Raw[] } | undefined> {

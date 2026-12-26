@@ -962,7 +962,7 @@ const later = (id: string, more: object = {}) => ({ ...FRIDAY.messages[0], messa
 
 for (const [way, call] of WAYS) test(`through ${way}, a yes to a reply sends nothing once the conversation has a message he wasn't shown, and the next yes sends once`, async (t) => {
   const key = await connectionKey("gmail", "ca_home");
-  const inbox = { messages: [...FRIDAY.messages, later("18d", { labelIds: ["DRAFT"] })] };
+  const inbox = { messages: [...FRIDAY.messages, later("18d", { labelIds: ["DRAFT", "TRASH"] })] };
   let asked = 0;
   const it = lab(t, (ask) => {
     if (/it's done/.test(last(ask.input))) return say("Sent.");
@@ -997,6 +997,7 @@ for (const [way, call] of WAYS) test(`through ${way}, a yes to a reply sends not
 
 for (const [way, call] of WAYS) for (const [when, change, why] of [
   ["he has answered it himself", (inbox: any) => inbox.messages.push(later("18s", { sender: "Me <me@home.com>", labelIds: ["SENT"] })), "You wrote after you were asked, so nothing was sent"],
+  ["he has begun a draft there", (inbox: any) => inbox.messages.push(later("18d", { sender: "Me <me@home.com>", labelIds: ["DRAFT"] })), "You have an unsent draft in that conversation, so nothing was sent. Finish or delete it in Gmail first"],
   ["the conversation can't be read", (inbox: any) => { inbox.messages = undefined; }, "That conversation couldn't be read, so nothing was sent"],
   ["there is more of the conversation than could be read", (inbox: any) => { inbox.nextPageToken = "more"; }, "That conversation couldn't be read, so nothing was sent"],
 ] as const) test(`through ${way}, an approved reply isn't sent when ${when}`, async (t) => {
