@@ -205,6 +205,102 @@ for (const explicit of [false, true]) test(`Keep this one: a Gmail edit before a
   assert.match(retry.error, /Gmail/);
 });
 
+for (const words of [OLD, NEW]) test(`Home Send leaves a newer save from another window with ${words === OLD ? "identical" : "different"} words`, async (t) => {
+  const { say, compose, item, mine, composio, replies, inside } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const hold = Promise.withResolvers<void>();
+  composio.delay = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? hold.promise : undefined;
+  const sending = say({ type: "feed.send", replies: [{ item, text: OLD, saved: first.version, key: "compose-1", seen: ["a1"] }] });
+  await until(() => replies().length === 1);
+  const second = await say({ type: "mail.draft.save", compose: compose(words, { key: "compose-2", draft: first.draft }), base: first.version });
+  const revised = mine.drafts.get(second.draft);
+  hold.resolve();
+  assert.deepEqual([(await sending).sent, replies()], [[item], [OLD]]);
+  assert.ok(revised && second.version > first.version);
+  assert.deepEqual([mine.drafts.get(second.draft), inside.feed.sql.exec("SELECT version FROM feed_saved").toArray()[0]?.version, composio.of("GMAIL_DELETE_DRAFT")], [revised, second.version, []]);
+});
+
+for (const kind of ["lost", "id only", "chat"]) test(`Home cannot reuse a saved version after a ${kind} mapping`, async (t) => {
+  const { say, compose, inside, mine, item, replies, composio, said } = await both(t);
+  const run = mine.run.bind(mine);
+  if (kind === "id only") mine.run = (tool, args) => {
+    const result = run(tool, args) as any;
+    return tool === "GMAIL_CREATE_EMAIL_DRAFT" ? { id: result.id } : result;
+  };
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const update = { draft_id: first.draft, thread_id: "a", recipient_email: "dana@acme.example", body: kind === "chat" ? NEW : OLD };
+  if (kind === "chat") {
+    const apps = await inside.apps("owner");
+    assert.ok((await apps.run({ tool: "GMAIL_UPDATE_DRAFT", account: { app: "gmail", id: "ca_work" }, arguments: update })).ok);
+  } else {
+    if (kind === "lost") inside.feed.sql.exec("DELETE FROM feed_made");
+    run("GMAIL_UPDATE_DRAFT", update);
+    mine.get(mine.drafts.get(first.draft)!)!.bytes = Buffer.from("Private changes");
+  }
+  const revised = mine.drafts.get(first.draft);
+  const calls = composio.of("GMAIL_UPDATE_DRAFT").length;
+  if (kind === "chat") await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-2" }), base: first.version });
+  await say({ type: "feed.send", replies: [{ item, text: OLD, saved: first.version, key: "compose-1", seen: ["a1"] }] });
+  assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, replies(), said("mail.replied"), composio.of("GMAIL_DELETE_DRAFT"), mine.drafts.get(first.draft)], [calls, [], [], [], revised]);
+});
+
+for (const delayed of [false, true]) test(`Keep this one: Mail's attachment-only draft holds Send ${delayed ? "after autosave" : "immediately"}`, async (t) => {
+  const { say, compose, item, mine, composio, replies, said } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose("", { files: [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 5 }] }), base: 0 });
+  const message = mine.drafts.get(first.draft);
+  assert.ok(message && mine.get(message)?.files?.length);
+  const key = "compose-2";
+  const save = delayed ? await say({ type: "mail.draft.save", compose: compose(NEW, { key }), base: first.version }) : undefined;
+  await say({ type: "feed.send", replies: [{ item, text: NEW, over: save?.version ?? first.version, key, seen: ["a1"] }] });
+  assert.deepEqual([replies(), said("mail.replied"), mine.drafts.size, mine.drafts.get(first.draft), composio.of("GMAIL_DELETE_DRAFT")], [[], [], 1, message, []]);
+});
+
+test("Keep this one: a same-preview Gmail change needs a fresh review, then the new choice works", async (t) => {
+  const { say, compose, item, mine, replies, later } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: first.draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  later();
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  assert.notEqual(thread.saved, first.version - 40000);
+  assert.equal(thread.saved_draft, first.draft);
+  const key = "compose-2";
+  const send = (over: number) => say({ type: "feed.send", replies: [{ item, text: NEW, over, key, seen: ["a1"] }] });
+  await send(first.version);
+  assert.deepEqual(replies(), []);
+  assert.deepEqual([(await send(thread.saved)).sent, replies(), mine.drafts.size], [[item], [NEW], 0]);
+});
+
+test("Keep this one cannot overwrite a plain native draft too long to show", async (t) => {
+  const { say, compose, mine, composio, replies, item } = await both(t);
+  const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: "x".repeat(10001) }) as { id: string };
+  const msg = mine.drafts.get(id);
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  await say({ type: "mail.draft.save", compose: compose(NEW, { draft: id }), base: thread.saved });
+  await say({ type: "feed.send", replies: [{ item, text: NEW, key: "compose-1", over: thread.saved, seen: ["a1"] }] });
+  assert.deepEqual([mine.drafts.get(id), composio.of("GMAIL_UPDATE_DRAFT"), replies()], [msg, [], []]);
+});
+
+for (const retry of ["implicit", "baseless"]) test(`A failed update cannot retry over a changed draft with a ${retry} target`, async (t) => {
+  const { say, compose, mine, composio } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  composio.fault = (tool) => tool === "GMAIL_UPDATE_DRAFT" ? { status: 400 } : undefined;
+  const refused = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: first.draft }), base: first.version });
+  assert.equal(refused.type, "error");
+  composio.fault = undefined;
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: first.draft, thread_id: "a", recipient_email: "dana@acme.example", body: "Not done" });
+  const revised = mine.drafts.get(first.draft);
+  await say({ type: "mail.draft.save", ...(retry === "implicit" ? { compose: compose(NEW), base: first.version } : { compose: compose(NEW, { draft: first.draft }) }) });
+  assert.deepEqual([mine.drafts.size, mine.drafts.get(first.draft), composio.of("GMAIL_UPDATE_DRAFT").length], [1, revised, 1]);
+});
+
+test("Mail can still edit an unchanged plain draft it just opened", async (t) => {
+  const { say, compose, mine } = await both(t);
+  const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD }) as { id: string };
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const edited = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: id }), base: thread.saved });
+  assert.deepEqual([edited.draft, draftsOf(mine)], [id, [NEW]]);
+});
+
 test("Keep this one: a saved draft without a revision cannot be overwritten or bypassed by matching words", async (t) => {
   const { mine, say, compose, composio, item, replies, inside } = await both(t);
   const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
