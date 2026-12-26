@@ -1,9 +1,6 @@
 {
   "files": {
     "brain/src/index.ts": 1406,
-    "nodes/mac/CodeServer/src/adapter.ts": 1665,
-    "nodes/mac/CodeServer/src/core/runs.ts": 1137,
-    "nodes/mac/CodeServer/src/harness/harness.ts": 1004,
     "nodes/mac/Home/src/bridge/mail.ts": 1482,
     "nodes/mac/Home/src/bridge/mock.ts": 1873,
     "nodes/mac/Home/src/components/calendar-event-item.tsx": 1010,
@@ -87,6 +84,7 @@
   },
   "problems": {
     "brain": {},
+    "helper": {},
     "home": {
       "await-thenable": 1,
       "exhaustive-deps": 24,
@@ -106,12 +104,6 @@
       "unhandled_throwing_task": 2,
       "unowned_variable_capture": 11,
       "weak_delegate": 1
-    },
-    "helper": {
-      "await-thenable": 1,
-      "no-empty": 9,
-      "no-explicit-any": 2,
-      "no-misused-promises": 1
     }
   }
 }

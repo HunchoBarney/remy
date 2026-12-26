@@ -84,7 +84,9 @@ kill -KILL "$watch"`;
 const signalGroup = (child: ChildProcess, signal: NodeJS.Signals) => {
   try {
     if (child.pid !== undefined) process.kill(-child.pid, signal);
-  } catch {}
+  } catch {
+    return;
+  }
 };
 
 const alive = (group: number): boolean => {

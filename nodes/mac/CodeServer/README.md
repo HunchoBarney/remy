@@ -5,13 +5,15 @@
 ## Layout
 
 - `src/main.ts`: stdio wiring, signals, and the entry point.
-- `src/adapter.ts`: requests, the T3 lifecycle, turns, auth, Stop, Forget, the in-flight limit and idle exit.
+- `src/adapter.ts`: requests, the in-flight limit, idle exit, task queues and the bridge to the Brain's runs.
+- `src/turnEngine.ts`: the T3 lifecycle, starting and following turns, approvals, Stop and Forget.
+- `src/auth.ts`: Codex sign-in, sign-out and provider status.
 - `src/workingThreads.ts`: which of T3's threads are working, from its thread list.
 - `src/turns.ts`: one turn, from T3's thread stream to `turn.*` events.
 - `src/t3server.ts`: starts and stops the T3 child (ephemeral loopback port, one-time bootstrap token on fd 3).
 - `src/t3client.ts`: the typed RPC socket.
-- `src/harness/`: the coding harness in [HARNESS.md](HARNESS.md), off without `--worktrees`. `harness.ts` is its front door, `projects.ts` opens repositories, `worktree.ts` makes and undoes a task's worktree, `state.ts` remembers tasks and commands across restarts, `git.ts` runs Git, and `tools.ts` finds the person's own tools without his shell.
-- `src/core/`: the runs that the Brain's core gives this Mac, in [HARNESS.md](HARNESS.md) under "The Brain's runs". `journal.ts` is a run on disk, `runs.ts` takes, drives and reports it, `host.ts` is what it asks of the helper, `files.ts` has the pictures and files he sent, and `diffs.ts` hands out long diffs in parts. The wire itself is `runner/src/core-wire.ts` and the files' store `runner/src/files.ts`, shared with the PC runner and bundled in.
+- `src/harness/`: the coding harness in [HARNESS.md](HARNESS.md), off without `--worktrees`. `harness.ts` is its front door, `projects.ts` inspects repositories, `openProjects.ts` remembers open projects and plans tasks, `worktree.ts` makes and undoes a task's worktree, `state.ts` remembers tasks and commands across restarts, `git.ts` runs Git, and `tools.ts` finds the person's own tools without his shell.
+- `src/core/`: the runs that the Brain's core gives this Mac, in [HARNESS.md](HARNESS.md) under "The Brain's runs". `journal.ts` is a run on disk, `run.ts` records its turn events and approvals, `runs.ts` drives the runs, and `runLink.ts` takes commands and sends reports. `host.ts` is what a run asks of the helper, `files.ts` has the pictures and files he sent, and `diffs.ts` hands out long diffs in parts. The wire itself is `runner/src/core-wire.ts` and the files' store `runner/src/files.ts`, shared with the PC runner and bundled in.
 - `src/signInLink.ts`: the only sign-in page Swift may open. `src/within.ts`: waiting for something no longer than so long.
 - `src/jsonl.ts`, `src/params.ts`, `src/paths.ts`, `src/args.ts`, `src/diagnostics.ts`, `src/protocol.ts`: framing, the 1 MiB limit, reading a request's parameters, `--allowed-root` checks, options, bounded stderr and the protocol's constants.
 - `test/`: unit tests, end-to-end tests, the idle measurement, `fake-codex/`, and `codex-turn.mjs`, which the build runs on the staged Codex.

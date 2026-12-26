@@ -272,7 +272,9 @@ const killGroup = (child: ChildProcess, signal: NodeJS.Signals) => {
   } catch {
     try {
       child.kill(signal);
-    } catch {}
+    } catch {
+      return;
+    }
   }
 };
 
