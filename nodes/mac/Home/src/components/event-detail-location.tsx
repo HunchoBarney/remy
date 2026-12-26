@@ -52,24 +52,12 @@ function getLocationHref(location: string): string {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location)}`;
 }
 
-/**
- * Where the event happens, as in Notion Calendar. Empty: a "Location"
- * field; typing lists the typed text first, then matching places (name
- * over address) from `CalendarProvider`'s `locationSuggestions`. Set: the
- * location, underlined, opening in Google Maps (or itself, for a link);
- * clicking the rest of the row, or its edit button, edits it, and clearing
- * the text removes it. Escape restores the location from before editing.
- */
-export function EventDetailLocation<
-  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
->({
-  event,
-  onEventChange,
-  onPreview,
-}: EventDetailSectionProps<TEvent> & {
+type LocationProps<TEvent extends DetailedCalendarEvent> = EventDetailSectionProps<TEvent> & {
   /** Set for a draft, which keeps each keystroke itself */
   onPreview?: (event: TEvent) => void;
-}) {
+};
+
+function useLocationField<TEvent extends DetailedCalendarEvent>({ event, onEventChange, onPreview }: LocationProps<TEvent>) {
   const { locationSuggestions } = useCalendarConfig();
   const location = event.location ?? "";
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -191,6 +179,44 @@ export function EventDetailLocation<
 
   const optionId = (index: number) => `${listId}-option-${index}`;
 
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const typed = e.target.value;
+    setText(typed);
+    setOpen(true);
+    if (onPreview) {
+      onPreview({ ...event, location: typed || undefined });
+    } else keep(typed === location ? undefined : typed);
+  };
+  const handleFocus = () => {
+    locationOnFocusRef.current = location;
+    setFocused(true);
+    setOpen(true);
+  };
+  return {
+    inputRef, boxRef, linkRef, resting, editing, setEditing, focused, unsaved, keep, commit,
+    text, handleChange, handleFocus, handleBlur, handleKeyDown,
+    listId, listOpen, options, optionId, activeIndex, setActiveIndex, pick, trimmed,
+  };
+}
+
+/**
+ * Where the event happens, as in Notion Calendar. Empty: a "Location"
+ * field; typing lists the typed text first, then matching places (name
+ * over address) from `CalendarProvider`'s `locationSuggestions`. Set: the
+ * location, underlined, opening in Google Maps (or itself, for a link);
+ * clicking the rest of the row, or its edit button, edits it, and clearing
+ * the text removes it. Escape restores the location from before editing.
+ */
+export function EventDetailLocation<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>(props: LocationProps<TEvent>) {
+  const { onEventChange } = props;
+  const {
+    inputRef, boxRef, linkRef, resting, editing, setEditing, focused, unsaved, keep, commit,
+    text, handleChange, handleFocus, handleBlur, handleKeyDown,
+    listId, listOpen, options, optionId, activeIndex, setActiveIndex, pick, trimmed,
+  } = useLocationField(props);
+
   const left = unsaved !== undefined && !editing && !focused && (
     <div className="px-4 pb-1.5">
       <Unsaved onSave={onEventChange && (() => commit(unsaved))} onDrop={() => keep(undefined)} />
@@ -273,19 +299,8 @@ export function EventDetailLocation<
             value={text}
             placeholder="Location"
             readOnly={!onEventChange}
-            onChange={(e) => {
-              const typed = e.target.value;
-              setText(typed);
-              setOpen(true);
-              if (onPreview) {
-                onPreview({ ...event, location: typed || undefined });
-              } else keep(typed === location ? undefined : typed);
-            }}
-            onFocus={() => {
-              locationOnFocusRef.current = location;
-              setFocused(true);
-              setOpen(true);
-            }}
+            onChange={handleChange}
+            onFocus={handleFocus}
             onBlur={handleBlur}
             onKeyDown={handleKeyDown}
             className={cn(

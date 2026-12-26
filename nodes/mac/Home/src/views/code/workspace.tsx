@@ -81,7 +81,7 @@ function sendInTurn(client: CodeClient, command: CodeCommand) {
   return mine
 }
 
-export function CodeWorkspace({ client }: { client: CodeClient }) {
+function useWorkspaceSession(client: CodeClient) {
   const state = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const [target, setTarget] = useState<Destination>(() => {
     if (client.handoff) return { folderId: client.handoff.folderId, handoff: client.handoff.nonce }
@@ -136,8 +136,6 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     }
   }, [client, kept])
   const [error, setError] = useState<string>()
-  const [pending, setPending] = useState<string[]>([])
-  const locks = useRef(new Set<string>())
   const navigation = useRef(0)
   const opened = useRef<number | undefined>(undefined)
   const thread = state.threads.find(t => t.id === target.threadId)
@@ -180,6 +178,27 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     client.consumeOpen()
   }, [client, state.open, state.folders, state.threads, target])
 
+  const select = (folderId: string, threadId?: string) => {
+    if (!threadId && client.handoff && (target.handoff != null || folderId === client.handoff.folderId)) {
+      if (target.folderId !== folderId) edit({ selection: "", attached: false })
+      navigate({ folderId, handoff: client.handoff.nonce })
+    } else navigate({ folderId, threadId })
+  }
+  return {
+    client, state, target, navigate, select, navigation, thread, folder, key, draft, edit,
+    panel, setPanel, back, panelTrigger, signingIn, setSigningIn, kept, setDrafts, alive, inFlight, error, setError,
+  }
+}
+
+type Session = ReturnType<typeof useWorkspaceSession>
+
+function useWorkspaceCommands(session: Session) {
+  const {
+    client, state, target, navigate, navigation, thread, folder, key, draft, edit,
+    setSigningIn, kept, setDrafts, alive, inFlight, error, setError,
+  } = session
+  const [pending, setPending] = useState<string[]>([])
+  const locks = useRef(new Set<string>())
   const unsent = (client.kept === kept && kept?.unsent) || {}
   const waiting = unsent[key]?.why === undefined ? unsent[key] : undefined
   const sending = pending.includes(key) || waiting !== undefined
@@ -281,12 +300,83 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     void client.wake?.()
     void run({ type: "refresh" }, "refresh")
   }
-  const select = (folderId: string, threadId?: string) => {
-    if (!threadId && client.handoff && (target.handoff != null || folderId === client.handoff.folderId)) {
-      if (target.folderId !== folderId) edit({ selection: "", attached: false })
-      navigate({ folderId, handoff: client.handoff.nonce })
-    } else navigate({ folderId, threadId })
+  return {
+    pending, waiting, sending, changing, stopping, busy, running, why, approval, unavailable, supported,
+    canSend, run, send, choose, refresh,
   }
+}
+
+type Commands = ReturnType<typeof useWorkspaceCommands>
+
+function TaskControls({ session, commands }: { session: Session; commands: Commands }) {
+  const { state, thread, folder, key, target, panelTrigger, setPanel, draft, edit, kept, signingIn } = session
+  const {
+    pending, waiting, sending, changing, stopping, busy, running, approval, unavailable, supported,
+    canSend, run, send, choose, refresh,
+  } = commands
+  return (
+    <div className="code-controls">
+      {busy && !running && <p role="status" className="mb-1 text-small">{sending ? state.codex === "starting" ? "Waiting for Codex" : "Sending…" : "Another task is active in this folder"}</p>}
+      {folder && !supported && <p role="status" className="mb-1 text-small">Permission unavailable</p>}
+      {thread && approval && <div key={JSON.stringify([thread.id, thread.turnId, approval.id, approval.kind, approval.detail])}
+        data-clear className="mb-2" role="group" aria-label="Permission request">
+        <h3 className="flex items-center gap-2 font-semibold"><ShieldQuestion className="size-5 text-event-yellow" />
+          {approval.kind === "question" ? "Codex asked a question" : approval.kind === "file" ? "Allow file change?" : "Allow command?"}
+        </h3>
+        <pre tabIndex={0} className="my-2 max-h-[15vh] overflow-auto font-mono text-small wrap-anywhere whitespace-pre-wrap">{approval.detail}</pre>
+        {approval.kind === "question" && <p className="mb-2 text-small text-muted-foreground">Remy can only decline questions for now.</p>}
+        <div className="flex gap-2">
+          {(approval.kind === "question" ? [false] : [false, true]).map(allow => (
+            <Button key={String(allow)} variant={allow ? "default" : "outline"}
+              disabled={sending || stopping || state.offline || !folder || (allow && (!supported || state.codex !== "ready"))}
+              onKeyDown={e => { if (e.repeat) e.preventDefault() }}
+              onClick={e => {
+                if (e.detail < 2) void run({ type: "answer", threadId: thread.id, approvalId: approval.id, allow })
+              }}>
+              {allow ? "Allow once" : approval.kind === "question" ? "Decline" : "Deny"}
+            </Button>
+          ))}
+        </div>
+      </div>}
+      {unavailable && !state.folders.length && <Button className="mb-3" disabled={state.offline || pending.includes("choose")}
+        onClick={choose}><FolderPlus /> Choose folder</Button>}
+      {draft.attached && <div className="flex items-center gap-1">
+        <Button variant="ghost" className="text-small" onClick={e => { panelTrigger.current = e.currentTarget; setPanel("Context") }}><Paperclip /> Attached once</Button>
+        <Button variant="ghost" size="icon" aria-label="Remove attachment" onClick={() => edit({ attached: false })}><X /></Button>
+      </div>}
+      {!running && (!unavailable || target.handoff != null) &&
+        <textarea aria-label="Task" className="code-input" rows={2} value={waiting?.text ?? draft.text} readOnly={sending}
+          placeholder={thread ? "Follow up…" : "What needs changing?"} onChange={e => {
+            if (kept?.unsent) delete kept.unsent[key]
+            edit({ text: e.target.value })
+          }}
+          onKeyDown={e => {
+            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+            e.preventDefault()
+            if (!e.repeat) send()
+          }} />}
+      <div className="flex flex-wrap items-center gap-1">
+        <Engine state={state} refresh={refresh} busy={pending.includes("refresh") || pending.includes("connect") || pending.includes("disconnect")}
+          connect={() => void run({ type: "connect" }, "connect")}
+          disconnect={() => void run({ type: "disconnect" }, "disconnect")}
+          signingIn={signingIn && state.codex === "signedOut"} working={state.threads.some(active)} />
+        {folder && <Permissions folder={folder} modes={state.modes} disabled={busy || sending || changing || !!state.offline}
+          change={mode => void run({ type: "mode", mode, folderId: folder.id }, `mode:${folder.id}`)} />}
+        {running && thread ?
+          <Button variant="destructive" className="ml-auto" disabled={stopping || thread.status === "stopping"}
+            onClick={e => { if (e.detail < 2) void run({ type: "stop", threadId: thread.id }, `stop:${thread.id}`) }}><Square /> Stop</Button> :
+          <Button variant="primary" aria-label="Send" title="Send" size="icon-lg" className="ml-auto rounded-full" disabled={!canSend}
+            onClick={e => { if (e.detail < 2) send() }}><ArrowUp /></Button>}
+      </div>
+    </div>
+  )
+}
+
+export function CodeWorkspace({ client }: { client: CodeClient }) {
+  const session = useWorkspaceSession(client)
+  const commands = useWorkspaceCommands(session)
+  const { state, panel, setPanel, folder, thread, select, target, panelTrigger, key, back, error, draft, edit } = session
+  const { choose, pending, unavailable, running, sending, run, refresh, why } = commands
   return (
     <div className="code-view h-full text-body" onKeyDown={e => {
       if (e.key === "Escape" && !e.defaultPrevented && !e.nativeEvent.isComposing && e.currentTarget.contains(e.target as Node)) setPanel(undefined)
@@ -336,60 +426,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
               <Button variant="ghost" disabled={pending.includes("refresh")} onClick={refresh}><RefreshCw /> Refresh</Button>
             </div>)}
           {why && <p role="alert" className="mb-2 max-h-16 overflow-y-auto wrap-anywhere text-destructive">{why}</p>}
-          <div className="code-controls">
-            {busy && !running && <p role="status" className="mb-1 text-small">{sending ? state.codex === "starting" ? "Waiting for Codex" : "Sending…" : "Another task is active in this folder"}</p>}
-            {folder && !supported && <p role="status" className="mb-1 text-small">Permission unavailable</p>}
-            {thread && approval && <div key={JSON.stringify([thread.id, thread.turnId, approval.id, approval.kind, approval.detail])}
-              data-clear className="mb-2" role="group" aria-label="Permission request">
-              <h3 className="flex items-center gap-2 font-semibold"><ShieldQuestion className="size-5 text-event-yellow" />
-                {approval.kind === "question" ? "Codex asked a question" : approval.kind === "file" ? "Allow file change?" : "Allow command?"}
-              </h3>
-              <pre tabIndex={0} className="my-2 max-h-[15vh] overflow-auto font-mono text-small wrap-anywhere whitespace-pre-wrap">{approval.detail}</pre>
-              {approval.kind === "question" && <p className="mb-2 text-small text-muted-foreground">Remy can only decline questions for now.</p>}
-              <div className="flex gap-2">
-                {(approval.kind === "question" ? [false] : [false, true]).map(allow => (
-                  <Button key={String(allow)} variant={allow ? "default" : "outline"}
-                    disabled={sending || stopping || state.offline || !folder || (allow && (!supported || state.codex !== "ready"))}
-                    onKeyDown={e => { if (e.repeat) e.preventDefault() }}
-                    onClick={e => {
-                      if (e.detail < 2) void run({ type: "answer", threadId: thread.id, approvalId: approval.id, allow })
-                    }}>
-                    {allow ? "Allow once" : approval.kind === "question" ? "Decline" : "Deny"}
-                  </Button>
-                ))}
-              </div>
-            </div>}
-            {unavailable && !state.folders.length && <Button className="mb-3" disabled={state.offline || pending.includes("choose")}
-              onClick={choose}><FolderPlus /> Choose folder</Button>}
-            {draft.attached && <div className="flex items-center gap-1">
-              <Button variant="ghost" className="text-small" onClick={e => { panelTrigger.current = e.currentTarget; setPanel("Context") }}><Paperclip /> Attached once</Button>
-              <Button variant="ghost" size="icon" aria-label="Remove attachment" onClick={() => edit({ attached: false })}><X /></Button>
-            </div>}
-            {!running && (!unavailable || target.handoff != null) &&
-              <textarea aria-label="Task" className="code-input" rows={2} value={waiting?.text ?? draft.text} readOnly={sending}
-                placeholder={thread ? "Follow up…" : "What needs changing?"} onChange={e => {
-                  if (kept?.unsent) delete kept.unsent[key]
-                  edit({ text: e.target.value })
-                }}
-                onKeyDown={e => {
-                  if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
-                  e.preventDefault()
-                  if (!e.repeat) send()
-                }} />}
-            <div className="flex flex-wrap items-center gap-1">
-              <Engine state={state} refresh={refresh} busy={pending.includes("refresh") || pending.includes("connect") || pending.includes("disconnect")}
-                connect={() => void run({ type: "connect" }, "connect")}
-                disconnect={() => void run({ type: "disconnect" }, "disconnect")}
-                signingIn={signingIn && state.codex === "signedOut"} working={state.threads.some(active)} />
-              {folder && <Permissions folder={folder} modes={state.modes} disabled={busy || sending || changing || !!state.offline}
-                change={mode => void run({ type: "mode", mode, folderId: folder.id }, `mode:${folder.id}`)} />}
-              {running && thread ?
-                <Button variant="destructive" className="ml-auto" disabled={stopping || thread.status === "stopping"}
-                  onClick={e => { if (e.detail < 2) void run({ type: "stop", threadId: thread.id }, `stop:${thread.id}`) }}><Square /> Stop</Button> :
-                <Button variant="primary" aria-label="Send" title="Send" size="icon-lg" className="ml-auto rounded-full" disabled={!canSend}
-                  onClick={e => { if (e.detail < 2) send() }}><ArrowUp /></Button>}
-            </div>
-          </div>
+          <TaskControls session={session} commands={commands} />
         </section>
         {panel && <aside className="code-review" aria-label={panel}>
           <header className="mb-4 flex items-center justify-between">

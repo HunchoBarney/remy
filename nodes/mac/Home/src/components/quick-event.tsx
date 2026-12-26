@@ -127,30 +127,34 @@ function Understood({ known, ask, overlap, edit, choices }: { known: (string | u
   )
 }
 
-/** The new event he types, the one Remy read in a message, or one drawn on the grid offline, to check and add. */
-export function EventDraft({ place, close, onAdded, draft, drawn }: { place: string; close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent }) {
+async function undoEvent(client: ReturnType<typeof useClient>, activity: string | undefined, isCurrent: () => boolean) {
+  if (!activity || !isCurrent() || client.state.connection !== "online") return void toast.error("Calendar changed. Check the event before removing it.")
+  if (client.state.writing[`undo-${activity}`]) return
+  const result = await client.write({ type: "activity.undo", activities: [activity] }, `undo-${activity}`, "undone")
+  if (!isCurrent()) return
+  client.refreshCalendar()
+  if (result?.undone?.includes(activity)) toast.success("Event removed")
+  else toast.error("Undo not confirmed. Check your calendar.")
+}
+
+type DraftProps = { place: string; close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent }
+
+function useDraftFields({ place, draft, drawn }: DraftProps) {
   const client = useClient()
   const state = useRemyState()
-  const active = useRef(true)
-  useEffect(() => {
-    active.current = true
-    return () => { active.current = false }
-  }, [])
   const { ready, sources } = todaySchedule(state, clock())
   const more = drawn ?? draft
   const seed = seedOf(more)
   const given = draft && seed && !seed.all_day ? `${draft.title} ${format(seed.start, isSameYear(seed.start, clock()) ? "MMMM d 'at' h:mm a" : "MMMM d, yyyy 'at' h:mm a")}` : more?.title ?? ""
   const [mine, keep] = useWords<{ text?: string; target?: string } & WhenWords & Pick<EventWords, "add" | "typing" | "repeat" | "tell" | "press">>(place)
   const change = (part: typeof mine) => { const next = { ...client.words.get<typeof mine>(place), ...part }; keep(Object.values(next).some((value) => value !== undefined) ? next : undefined) }
-  const line = useRef<Settles>(null)
-  const [refused, refuse] = useState<string>()
   const text = mine?.text ?? given
   const [first] = useState(() => drawn?.calendar || pickCalendar(sources)?.id)
   const target = mine?.target ?? first
   const read = useMemo(() => lineOf(text, given, seedOf(drawn ?? draft), clock(), Boolean(drawn)), [text, given, drawn, draft])
   const begun = Boolean(seed || text.trim())
   const when = whenOf(read, mine ?? {})
-  const { allDay, day, repeat, start, end } = when
+  const { allDay, start, end } = when
   const at = mine?.where ?? read.place ?? more?.place ?? ""
   const known = begun ? [read.title, sayKnown(when), at.trim()] : []
   const calendars = sources.filter(c => c.writable)
@@ -162,10 +166,37 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const name = calendar && labels.get(calendar.id)
   const overlap = allDay ? undefined : [state.calendar, state.calendarGrid].flatMap(c => c?.events ?? [])
     .find(e => !e.all_day && !declined(e) && e.start < end && e.end > start && sources.some(c => c.id === e.calendar))
-  const epoch = state.settings?.epoch
-  const isCurrent = () => epoch === client.state.settings?.epoch && state.homeGeneration === client.state.homeGeneration
   const supported = calendar && (calendar.id.startsWith("mac:") || calendar.manual === true)
   const writeTarget = `quick-event-${state.homeGeneration}`
+  const changeTitle = (value: string) => {
+    const text = value === given ? undefined : value
+    // An empty title starts over, and what he tried to add before is another event
+    change(value.trim() ? { text } : { text, date: undefined, time: undefined, flipped: undefined, once: undefined, whole: undefined, days: undefined, duration: undefined, where: undefined, ...(mine?.press && { press: undefined, add: undefined, typing: undefined, repeat: undefined, tell: undefined }) })
+    client.clearError(writeTarget)
+  }
+  return {
+    state, client, mine, keep, change, text, changeTitle, more, read, begun, when, at, known, overlap,
+    ready, calendars, calendar, labels, name, supported, guests, howOften, ask, writeTarget,
+  }
+}
+
+/** The new event he types, the one Remy read in a message, or one drawn on the grid offline, to check and add. */
+export function EventDraft(props: DraftProps) {
+  const { place, close, onAdded, drawn } = props
+  const {
+    state, client, mine, keep, change, text, changeTitle, more, read, begun, when, at, known, overlap,
+    ready, calendars, calendar, labels, name, supported, guests, howOften, ask, writeTarget,
+  } = useDraftFields(props)
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+  const line = useRef<Settles>(null)
+  const [refused, refuse] = useState<string>()
+  const { allDay, day, repeat, start, end } = when
+  const epoch = state.settings?.epoch
+  const isCurrent = () => epoch === client.state.settings?.epoch && state.homeGeneration === client.state.homeGeneration
   const saving = state.writing[writeTarget]
   const add = mine?.add ?? [], tell = mine?.tell ?? true
   const shared = add.length > 0 || repeat !== null || Boolean(mine?.typing)
@@ -228,15 +259,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
     if (made?.existing) return void toast("Found a similar event. Nothing added. Check your calendar.")
     if (made?.verified !== true) return void toast.error("Not confirmed. Check your calendar before trying again.")
     const activity = made.activity
-    const undo = async () => {
-      if (!activity || !isCurrent() || client.state.connection !== "online") return void toast.error("Calendar changed. Check the event before removing it.")
-      if (client.state.writing[`undo-${activity}`]) return
-      const result = await client.write({ type: "activity.undo", activities: [activity] }, `undo-${activity}`, "undone")
-      if (!isCurrent()) return
-      client.refreshCalendar()
-      if (result?.undone?.includes(activity)) toast.success("Event removed")
-      else toast.error("Undo not confirmed. Check your calendar.")
-    }
+    const undo = () => undoEvent(client, activity, isCurrent)
     done()
     const action = calendar.id === "remy" && made.undo && activity ? { label: "Undo", onClick: undo } : undefined
     const revoke = client.subscribe(() => {
@@ -258,12 +281,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
       <DialogTitle>New event</DialogTitle>
       <div ref={body} className={dialogFields}>
         <Input aria-label="Event title and time" autoFocus placeholder={drawn ? "Title" : "Guitar lesson Friday at 3"} maxLength={240} value={text} disabled={saving}
-          onChange={e => {
-            const text = e.target.value === given ? undefined : e.target.value
-            // An empty title starts over, and what he tried to add before is another event
-            change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, flipped: undefined, once: undefined, whole: undefined, days: undefined, duration: undefined, where: undefined, ...(mine?.press && { press: undefined, add: undefined, typing: undefined, repeat: undefined, tell: undefined }) })
-            client.clearError(writeTarget)
-          }}
+          onChange={e => changeTitle(e.target.value)}
           onKeyDown={onEnter(enter)} />
         <Understood known={known} ask={ask} overlap={overlap?.title} choices={<>
           {when.either !== undefined && !when.often && <Button size="xs" variant="outline" className="shrink-0 rounded-full" disabled={saving} onClick={() => change({ flipped: when.either })}>Make it {format(new Date(2000, 0, 1, 0, when.either), "h:mm a")}</Button>}

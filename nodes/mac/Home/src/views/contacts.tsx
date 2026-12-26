@@ -125,6 +125,33 @@ const Rows = ({ count }: { count: number }) => (
   </div>
 )
 
+function useDirectoryKeys(rows: Contact[], chosen: Contact, choose: (person: Contact) => void) {
+  const search = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    const slash = (e: globalThis.KeyboardEvent) => {
+      const at = e.target as HTMLElement | null
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || at?.closest?.("input,textarea,[contenteditable],[role=dialog],[role=menu]")) return
+      e.preventDefault()
+      search.current?.focus()
+      search.current?.select()
+    }
+    window.addEventListener("keydown", slash)
+    return () => window.removeEventListener("keydown", slash)
+  }, [])
+
+  const move = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+    const typing = e.target === search.current
+    const steps: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, ...(!typing && { PageDown: PAGE, PageUp: -PAGE, Home: -Infinity, End: Infinity }) }
+    const step = steps[e.key]
+    if (step === undefined || !rows.length) return
+    e.preventDefault()
+    choose(rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(chosen) + step))])
+  }
+
+  return { search, move }
+}
+
 function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } & Extras) {
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
@@ -132,7 +159,6 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
   const { place } = contacts
   const { apps, connection, paused, errors, loaded, reading, settings } = useRemyState()
   const box = useRef<HTMLDivElement>(null)
-  const search = useRef<HTMLInputElement>(null)
 
   const waiting = work === undefined && connection !== "offline" && !paused && !errors["load-feed"]
   const best: Scope = people.recent.length || (waiting && !mac.length && !pending?.size) ? "recent" : "all"
@@ -211,27 +237,7 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
   }, [contacts, status])
   const online = connection === "online"
 
-  useLayoutEffect(() => {
-    const slash = (e: globalThis.KeyboardEvent) => {
-      const at = e.target as HTMLElement | null
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || at?.closest?.("input,textarea,[contenteditable],[role=dialog],[role=menu]")) return
-      e.preventDefault()
-      search.current?.focus()
-      search.current?.select()
-    }
-    window.addEventListener("keydown", slash)
-    return () => window.removeEventListener("keydown", slash)
-  }, [])
-
-  const move = (e: KeyboardEvent) => {
-    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
-    const typing = e.target === search.current
-    const steps: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, ...(!typing && { PageDown: PAGE, PageUp: -PAGE, Home: -Infinity, End: Infinity }) }
-    const step = steps[e.key]
-    if (step === undefined || !rows.length) return
-    e.preventDefault()
-    choose(rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(chosen) + step))])
-  }
+  const { search, move } = useDirectoryKeys(rows, chosen, choose)
 
   const nobody = !people.all.length
   const loading = nobody ? finding || (online && !loaded.apps && !errors["load-apps"]) || status === "reading" : finding && !query && scope === "recent" && !rows.length

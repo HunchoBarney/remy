@@ -85,82 +85,20 @@ function findCoveringRange(
   );
 }
 
-/**
- * Notion Calendar's scheduling: marking open times on the day and week
- * views and copying them as text, and scheduling links your app creates.
- * Holds the marked times while they're picked; nothing it does changes the
- * events. Goes inside `CalendarProvider`, around the views and sidebars:
- * `TimeGrid` draws the marked times, `DetailsSidebar` shows the scheduling
- * panel, `CalendarSidebar` the Scheduling row, all through `useScheduling()`.
- */
-export function SchedulingProvider({
-  onCreateSchedulingLink,
-  defaultDurationMinutes = DEFAULT_AVAILABILITY_DURATION,
-  children,
-}: SchedulingProviderProps) {
-  const { view, switchView, clearSelection } = useCalendar();
-  const { hourCycle, locale } = useCalendarConfig();
+function useAvailabilityRanges(isPicking: boolean) {
   const { showNotice } = useCalendarNotice();
-  // `null` on the server and during hydration, when nothing is marked yet
-  const today = useToday();
-
-  /** Latest `onCreateSchedulingLink`, read when a link is asked for */
-  const onCreateSchedulingLinkRef = React.useRef(onCreateSchedulingLink);
   /** Whether times are marked right now: an Undo after leaving does nothing */
   const isPickingRef = React.useRef(false);
   /** Counts up to give every marked time its own id */
   const nextRangeIdRef = React.useRef(0);
-
-  const [isPicking, setIsPicking] = React.useState(false);
-  const [purpose, setPurpose] = React.useState<SchedulingPurpose>("share");
   const [ranges, setRanges] = React.useState<AvailabilityRange[]>(NO_RANGES);
   const [selectedRangeId, setSelectedRangeId] = React.useState<string | null>(
     null,
   );
-  const [durationMinutes, setDurationMinutes] = React.useState(
-    defaultDurationMinutes,
-  );
-
-  React.useEffect(() => {
-    onCreateSchedulingLinkRef.current = onCreateSchedulingLink;
-  }, [onCreateSchedulingLink]);
 
   React.useEffect(() => {
     isPickingRef.current = isPicking;
   }, [isPicking]);
-
-  const text = React.useMemo(
-    () =>
-      formatAvailabilityText(ranges, {
-        durationMinutes,
-        hourCycle,
-        locale,
-        now: today ?? undefined,
-      }),
-    [ranges, durationMinutes, hourCycle, locale, today],
-  );
-
-  const startPicking = React.useCallback(
-    (nextPurpose: SchedulingPurpose = "share") => {
-      clearSelection();
-      // Times are marked on the hour grid
-      if (view !== "day" && view !== "week") switchView("week");
-      setRanges(NO_RANGES);
-      setSelectedRangeId(null);
-      setPurpose(nextPurpose);
-      setIsPicking(true);
-    },
-    [clearSelection, view, switchView],
-  );
-
-  const cancelPicking = React.useCallback(() => {
-    // Leave no event selected, as starting does: one picked while marking
-    // (by a command, say) would come out selected for a later Delete
-    clearSelection();
-    setIsPicking(false);
-    setRanges(NO_RANGES);
-    setSelectedRangeId(null);
-  }, [clearSelection]);
 
   const addRange = React.useCallback(
     (range: Omit<AvailabilityRange, "id">) => {
@@ -202,6 +140,76 @@ export function SchedulingProvider({
     },
     [ranges, showNotice],
   );
+
+  return { ranges, setRanges, selectedRangeId, setSelectedRangeId, addRange, updateRange, removeRange };
+}
+
+/**
+ * Notion Calendar's scheduling: marking open times on the day and week
+ * views and copying them as text, and scheduling links your app creates.
+ * Holds the marked times while they're picked; nothing it does changes the
+ * events. Goes inside `CalendarProvider`, around the views and sidebars:
+ * `TimeGrid` draws the marked times, `DetailsSidebar` shows the scheduling
+ * panel, `CalendarSidebar` the Scheduling row, all through `useScheduling()`.
+ */
+export function SchedulingProvider({
+  onCreateSchedulingLink,
+  defaultDurationMinutes = DEFAULT_AVAILABILITY_DURATION,
+  children,
+}: SchedulingProviderProps) {
+  const { view, switchView, clearSelection } = useCalendar();
+  const { hourCycle, locale } = useCalendarConfig();
+  const { showNotice } = useCalendarNotice();
+  // `null` on the server and during hydration, when nothing is marked yet
+  const today = useToday();
+
+  /** Latest `onCreateSchedulingLink`, read when a link is asked for */
+  const onCreateSchedulingLinkRef = React.useRef(onCreateSchedulingLink);
+
+  const [isPicking, setIsPicking] = React.useState(false);
+  const [purpose, setPurpose] = React.useState<SchedulingPurpose>("share");
+  const { ranges, setRanges, selectedRangeId, setSelectedRangeId, addRange, updateRange, removeRange } =
+    useAvailabilityRanges(isPicking);
+  const [durationMinutes, setDurationMinutes] = React.useState(
+    defaultDurationMinutes,
+  );
+
+  React.useEffect(() => {
+    onCreateSchedulingLinkRef.current = onCreateSchedulingLink;
+  }, [onCreateSchedulingLink]);
+
+  const text = React.useMemo(
+    () =>
+      formatAvailabilityText(ranges, {
+        durationMinutes,
+        hourCycle,
+        locale,
+        now: today ?? undefined,
+      }),
+    [ranges, durationMinutes, hourCycle, locale, today],
+  );
+
+  const startPicking = React.useCallback(
+    (nextPurpose: SchedulingPurpose = "share") => {
+      clearSelection();
+      // Times are marked on the hour grid
+      if (view !== "day" && view !== "week") switchView("week");
+      setRanges(NO_RANGES);
+      setSelectedRangeId(null);
+      setPurpose(nextPurpose);
+      setIsPicking(true);
+    },
+    [clearSelection, view, switchView, setRanges, setSelectedRangeId],
+  );
+
+  const cancelPicking = React.useCallback(() => {
+    // Leave no event selected, as starting does: one picked while marking
+    // (by a command, say) would come out selected for a later Delete
+    clearSelection();
+    setIsPicking(false);
+    setRanges(NO_RANGES);
+    setSelectedRangeId(null);
+  }, [clearSelection, setRanges, setSelectedRangeId]);
 
   const copyText = React.useCallback(async () => {
     if (!text) return false;
@@ -270,6 +278,7 @@ export function SchedulingProvider({
       purpose,
       ranges,
       selectedRangeId,
+      setSelectedRangeId,
       durationMinutes,
       text,
       canCreateLinks,

@@ -95,29 +95,8 @@ const TimeOptionRow = React.memo(function TimeOptionRow({
   );
 });
 
-/**
- * A time field with Notion Calendar's floating time menu: every 15 minutes,
- * opened beside the panel with the current time in view. Typing lists the
- * times the text can mean; the arrow keys move through the options. The
- * field shows the option under the pointer or the keyboard's, but only sets
- * one on Enter, on a click, or on blur after typing or the arrow keys (the
- * field keeps focus after Enter and a click). Escape puts the time back.
- */
-export function EventDetailTimeField({
-  value,
-  getOptions,
-  getMatches,
-  onCommit,
-  formatValue,
-  label,
-  testId,
-  panelRef,
-  leading,
-  trailing,
-  disabled = false,
-  readOnly = false,
-  fitText = false,
-  className,
+function useTimeField({
+  value, getOptions, getMatches, onCommit, formatValue, disabled, readOnly,
 }: EventDetailTimeFieldProps) {
   const listId = React.useId();
   const optionIdPrefix = React.useId();
@@ -267,6 +246,29 @@ export function EventDetailTimeField({
     if (!interactive || open) return;
     openMenu();
   };
+
+  return {
+    listId, optionIdPrefix, inputRef, pointerRef, isOpen, interactive, fieldText,
+    inputProps, handleChange, handleKeyDown, handleClick, notePress, noteReturnFocus,
+    shown, setList, highlighted, hoverIndex, setHoverIndex, setOption, closeMenu,
+  };
+}
+
+/**
+ * A time field with Notion Calendar's floating time menu: every 15 minutes,
+ * opened beside the panel with the current time in view. Typing lists the
+ * times the text can mean; the arrow keys move through the options. The
+ * field shows the option under the pointer or the keyboard's, but only sets
+ * one on Enter, on a click, or on blur after typing or the arrow keys (the
+ * field keeps focus after Enter and a click). Escape puts the time back.
+ */
+export function EventDetailTimeField(props: EventDetailTimeFieldProps) {
+  const { label, testId, panelRef, leading, trailing, disabled, readOnly, fitText, className } = props;
+  const {
+    listId, optionIdPrefix, inputRef, pointerRef, isOpen, interactive, fieldText,
+    inputProps, handleChange, handleKeyDown, handleClick, notePress, noteReturnFocus,
+    shown, setList, highlighted, hoverIndex, setHoverIndex, setOption, closeMenu,
+  } = useTimeField(props);
 
   const handleListPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch") return;

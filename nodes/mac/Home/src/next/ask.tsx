@@ -157,8 +157,7 @@ function useAskDraft(client: RemyClient, place: string) {
   return { kept, draft, setDraft }
 }
 
-/** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
-export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, stopping, onStop, onStarted, onAddDevice, silent, team, extra, bar, onPlanned, onProject, onNewProject }: {
+type AskProps = {
   place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean; quiet?: boolean; placeholder?: string
   running?: boolean; stopping?: boolean; onStop?: () => void; onStarted?: (thread: Pick<Thread, "id" | "project">) => void; onAddDevice?: () => void
   /** Speech goes to another box on screen. */
@@ -171,7 +170,11 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   bar?: ReactNode
   /** Keeps the project he picks, where the page has one of its own. */
   onProject?: (project: string) => void; onNewProject?: () => void
-}) {
+}
+
+function useAskComposer({
+  place, thread, agent: given, project: home, about, running, team, bar, onStarted, onPlanned, onProject,
+}: AskProps) {
   const work = useWork()
   const run = useRun()
   const store = useStore()
@@ -260,6 +263,67 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   useEffect(() => { sendPressed() }, [opening, draft.pressed])
 
   const gone = thread ? agentOf(work, here?.agent) : undefined
+  return {
+    work, run, features, draft, sending, area, text, ready, attach, no, waits, send, gone, here,
+    edit, pick, into, on, shown, guess, project, agent, issue, splits, codes, coder, cannot,
+    matches, choose, at, setAt, setMention,
+  }
+}
+
+function AskOptions({ props, composer, buttons }: {
+  props: AskProps; composer: ReturnType<typeof useAskComposer>; buttons: ReactNode
+}) {
+  const { quiet, team, agent: given, extra, onNewProject, onProject, onAddDevice } = props
+  const {
+    work, features, draft, area, text, attach, edit, pick, into, on, shown, guess,
+    project, agent, issue, splits, codes, coder, cannot,
+  } = composer
+  return (
+    <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
+      {attach.button}
+      {!given && (
+        <Pick label="Who takes it" value={splits ? "" : agent?.id} choices={[...(team && work.plans ? [{ value: "", label: "A team", icon: <Users className="size-4" />, hint: "Splits it into tasks" }] : []), ...agentChoices(work, false, project?.id)]} onPick={(id) => pick(id ? { agent: id } : { agent: undefined, issue: undefined }, id === (splits ? "" : agent?.id))}>
+          <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal">{splits ? <><Users className="ml-1" /> A team</> : <><Face agent={agent} size={16} /> {agent?.name}</>}</Button>
+        </Pick>
+      )}
+      <Pick label="Project" value={project?.id ?? ""} onPick={(id) => { if (id === NEW) return onNewProject?.(); if (id) onProject?.(id); pick(into(id || null), id === (project?.id ?? "")) }} choices={[...(onNewProject ? [{ value: NEW, label: "New project", icon: <Plus className="size-3.5" /> }] : []), { value: "", label: "No project" }, ...work.projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder className="size-3.5" />, hint: p.repo?.split("/")[0] }))]}>
+        <Button variant="ghost" size="xs" className={cn("rounded-full font-normal", !project && "text-muted-foreground")}><Folder /> {project?.name ?? "Project"}</Button>
+      </Pick>
+      {extra?.(project)}
+      {codes && work.coders.length > 0 && (
+        <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
+          <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
+            {coder?.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder?.name ?? "Choose a computer"}</span>{coder && !coder.online && <span className="text-muted-foreground">Offline</span>}
+          </Button>
+        </Pick>
+      )}
+      {codes && !cannot && <How effort={shown.effort} looks={shown.looks} onEffort={(effort) => pick({ effort }, effort === shown.effort)} onLooks={(looks) => pick({ looks: looks || undefined }, looks === Boolean(shown.looks))} />}
+      {cannot && !work.loading && (
+        <span className="flex items-center gap-1 px-1 text-small text-muted-foreground">
+          {cannot}
+          {cannot === NO_CODER && onAddDevice && features.includes("devices.link") && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
+        </span>
+      )}
+      {project && codes && coder && !cannot && <span className="flex items-center gap-1 px-1 text-small text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
+      {issue && <Button variant="ghost" size="xs" className="max-w-52 rounded-full font-normal" onClick={() => edit({ issue: undefined })} aria-label={"Remove " + issue.title}><CircleDot /> <span className="truncate">{issue.key || issue.title}</span> <X /></Button>}
+      {guess && !project && (
+        <Button variant="ghost" size="xs" onClick={() => { edit({ project: guess.id }); area.current?.focus() }} className="rounded-full border border-dashed border-foreground/25 font-normal text-muted-foreground">
+          Work in {guess.name} <kbd className="font-sans text-small text-faint">Tab</kbd>
+        </Button>
+      )}
+      {team && <span className="-mr-0.5 ml-auto flex items-center gap-1.5">{buttons}</span>}
+    </div>
+  )
+}
+
+/** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
+export function Ask(props: AskProps) {
+  const { thread, about, autoFocus, quiet, placeholder, running, stopping, onStop, silent, team, extra, bar } = props
+  const composer = useAskComposer(props)
+  const {
+    work, run, draft, sending, area, text, ready, attach, no, waits, send, gone, here, edit, guess,
+    agent, splits, codes, coder, cannot, matches, choose, at, setAt, setMention,
+  } = composer
   if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>
 
   const buttons = <>
@@ -317,42 +381,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
           <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-small text-muted-foreground">{bar}</div>
           <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
         </div>}
-        {!thread && !about && (
-          <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
-            {attach.button}
-            {!given && (
-              <Pick label="Who takes it" value={splits ? "" : agent?.id} choices={[...(team && work.plans ? [{ value: "", label: "A team", icon: <Users className="size-4" />, hint: "Splits it into tasks" }] : []), ...agentChoices(work, false, project?.id)]} onPick={(id) => pick(id ? { agent: id } : { agent: undefined, issue: undefined }, id === (splits ? "" : agent?.id))}>
-                <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal">{splits ? <><Users className="ml-1" /> A team</> : <><Face agent={agent} size={16} /> {agent?.name}</>}</Button>
-              </Pick>
-            )}
-            <Pick label="Project" value={project?.id ?? ""} onPick={(id) => { if (id === NEW) return onNewProject?.(); if (id) onProject?.(id); pick(into(id || null), id === (project?.id ?? "")) }} choices={[...(onNewProject ? [{ value: NEW, label: "New project", icon: <Plus className="size-3.5" /> }] : []), { value: "", label: "No project" }, ...work.projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder className="size-3.5" />, hint: p.repo?.split("/")[0] }))]}>
-              <Button variant="ghost" size="xs" className={cn("rounded-full font-normal", !project && "text-muted-foreground")}><Folder /> {project?.name ?? "Project"}</Button>
-            </Pick>
-            {extra?.(project)}
-            {codes && work.coders.length > 0 && (
-              <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
-                <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
-                  {coder?.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder?.name ?? "Choose a computer"}</span>{coder && !coder.online && <span className="text-muted-foreground">Offline</span>}
-                </Button>
-              </Pick>
-            )}
-            {codes && !cannot && <How effort={shown.effort} looks={shown.looks} onEffort={(effort) => pick({ effort }, effort === shown.effort)} onLooks={(looks) => pick({ looks: looks || undefined }, looks === Boolean(shown.looks))} />}
-            {cannot && !work.loading && (
-              <span className="flex items-center gap-1 px-1 text-small text-muted-foreground">
-                {cannot}
-                {cannot === NO_CODER && onAddDevice && features.includes("devices.link") && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
-              </span>
-            )}
-            {project && codes && coder && !cannot && <span className="flex items-center gap-1 px-1 text-small text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
-            {issue && <Button variant="ghost" size="xs" className="max-w-52 rounded-full font-normal" onClick={() => edit({ issue: undefined })} aria-label={"Remove " + issue.title}><CircleDot /> <span className="truncate">{issue.key || issue.title}</span> <X /></Button>}
-            {guess && !project && (
-              <Button variant="ghost" size="xs" onClick={() => { edit({ project: guess.id }); area.current?.focus() }} className="rounded-full border border-dashed border-foreground/25 font-normal text-muted-foreground">
-                Work in {guess.name} <kbd className="font-sans text-small text-faint">Tab</kbd>
-              </Button>
-            )}
-            {team && <span className="-mr-0.5 ml-auto flex items-center gap-1.5">{buttons}</span>}
-          </div>
-        )}
+        {!thread && !about && <AskOptions props={props} composer={composer} buttons={buttons} />}
       </div>
     </div>
   )

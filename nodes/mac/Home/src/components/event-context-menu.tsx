@@ -157,26 +157,10 @@ function SubMenu({
   );
 }
 
-export function EventContextMenu({
-  event,
-  position,
-  onClose,
-  onEventChange,
-}: EventContextMenuProps) {
+function useContextMenu(position: EventContextMenuProps["position"], onClose: () => void) {
   const menuRef = React.useRef<HTMLDivElement>(null);
   const [adjustedPos, setAdjustedPos] = React.useState(position);
   const [ready, setReady] = React.useState(false);
-  const { calendars, eventColors } = useCalendarConfig();
-  const eventActions = useCalendarEventActions();
-  const home = React.useContext(HomeEventDetails);
-  const edit = home?.edit?.(event.id);
-  const refreshing = Boolean(home?.refreshing?.(event.id));
-  const deleteEvent = home?.requestDelete ?? eventActions?.deleteEvent;
-  const currentColor = resolveEventColor(event, calendars);
-  const calendarGroups = React.useMemo(
-    () => groupCalendarsByEmail(calendars),
-    [calendars],
-  );
 
   React.useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -218,6 +202,73 @@ export function EventContextMenu({
       document.removeEventListener("keydown", handleEscape);
     };
   }, [onClose]);
+  return { menuRef, adjustedPos, ready };
+}
+
+function CalendarChoices({ groups, onSelect }: {
+  groups: ReturnType<typeof groupCalendarsByEmail>;
+  onSelect: (calendar: CalendarInfo) => void;
+}) {
+  return (
+    <SubMenu
+      trigger={
+        <>
+          <Monitor className="size-3.5" />
+          Block on calendar
+        </>
+      }
+    >
+      {groups.map((group) => (
+        <React.Fragment key={group.email ?? ""}>
+          {group.email && (
+            <div
+              className={cn(
+                "px-2 py-1 text-[10px]",
+                EVENT_DETAIL_MENU_SHORTCUT_CLASS,
+              )}
+            >
+              {group.email}
+            </div>
+          )}
+          {group.calendars.map((cal) => (
+            <MenuItem
+              key={cal.id}
+              onSelect={() => onSelect(cal)}
+            >
+              <div
+                className={cn(
+                  "size-3 rounded-xs shrink-0",
+                  EVENT_COLOR_SWATCH_CLASS,
+                )}
+                style={getEventColorStyle(cal.color)}
+              />
+              {cal.name}
+            </MenuItem>
+          ))}
+        </React.Fragment>
+      ))}
+    </SubMenu>
+  );
+}
+
+export function EventContextMenu({
+  event,
+  position,
+  onClose,
+  onEventChange,
+}: EventContextMenuProps) {
+  const { menuRef, adjustedPos, ready } = useContextMenu(position, onClose);
+  const { calendars, eventColors } = useCalendarConfig();
+  const eventActions = useCalendarEventActions();
+  const home = React.useContext(HomeEventDetails);
+  const edit = home?.edit?.(event.id);
+  const refreshing = Boolean(home?.refreshing?.(event.id));
+  const deleteEvent = home?.requestDelete ?? eventActions?.deleteEvent;
+  const currentColor = resolveEventColor(event, calendars);
+  const calendarGroups = React.useMemo(
+    () => groupCalendarsByEmail(calendars),
+    [calendars],
+  );
 
   function handleColorSelect(color: EventColor) {
     onEventChange?.({ ...event, color });
@@ -271,44 +322,7 @@ export function EventContextMenu({
       {calendarGroups.length > 0 && !edit && (
         <>
           {eventColors.length > 0 && <Separator />}
-          <SubMenu
-            trigger={
-              <>
-                <Monitor className="size-3.5" />
-                Block on calendar
-              </>
-            }
-          >
-            {calendarGroups.map((group) => (
-              <React.Fragment key={group.email ?? ""}>
-                {group.email && (
-                  <div
-                    className={cn(
-                      "px-2 py-1 text-[10px]",
-                      EVENT_DETAIL_MENU_SHORTCUT_CLASS,
-                    )}
-                  >
-                    {group.email}
-                  </div>
-                )}
-                {group.calendars.map((cal) => (
-                  <MenuItem
-                    key={cal.id}
-                    onSelect={() => handleCalendarSelect(cal)}
-                  >
-                    <div
-                      className={cn(
-                        "size-3 rounded-xs shrink-0",
-                        EVENT_COLOR_SWATCH_CLASS,
-                      )}
-                      style={getEventColorStyle(cal.color)}
-                    />
-                    {cal.name}
-                  </MenuItem>
-                ))}
-              </React.Fragment>
-            ))}
-          </SubMenu>
+          <CalendarChoices groups={calendarGroups} onSelect={handleCalendarSelect} />
         </>
       )}
 

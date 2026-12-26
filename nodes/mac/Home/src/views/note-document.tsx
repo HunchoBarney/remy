@@ -76,18 +76,7 @@ function NoteMenu({ note, saving, exporting, pin, localGraph, download, show }: 
   )
 }
 
-export function NoteDocument({ note, book, openNote, localGraph, openCode, reviewFacts }: Props) {
-  const { notes, saves } = book.get()
-  const { id, trashed } = note
-  const saving = saves[id]
-  const client = useClient()
-  const { features, connection, errors, writing, facts } = useRemyState()
-  const [dialog, setDialog] = useState<"history" | "remember" | "trash" | "discard" | null>(null)
-  const [selection, setSelection] = useState("")
-  const [picked, setPicked] = useState("")
-  // What he changed in the words he picked, there again when he picks the same ones
-  const [fact, keepFact] = useWords<{ from: string; text: string }>("note:" + id + ":fact")
-  const excerpt = fact?.from === picked ? fact.text : picked
+function useNoteTitle({ id, trashed }: Note, book: Notebook) {
   const text = useRef<ComponentRef<typeof NoteEditor>>(null)
   const title = useRef<HTMLInputElement>(null)
   /** Backspace brought him up and is still held, so it takes nothing from the title. */
@@ -132,6 +121,22 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
     }
     text.current?.take(rest + tail, rest.length, { from: value, to, tail, caret })
   }
+  return { text, title, held, toTitle, moveTitle, titleKey, titlePaste }
+}
+
+export function NoteDocument({ note, book, openNote, localGraph, openCode, reviewFacts }: Props) {
+  const { notes, saves } = book.get()
+  const { id, trashed } = note
+  const saving = saves[id]
+  const client = useClient()
+  const { features, connection, errors, writing, facts } = useRemyState()
+  const [dialog, setDialog] = useState<"history" | "remember" | "trash" | "discard" | null>(null)
+  const [selection, setSelection] = useState("")
+  const [picked, setPicked] = useState("")
+  // What he changed in the words he picked, there again when he picks the same ones
+  const [fact, keepFact] = useWords<{ from: string; text: string }>("note:" + id + ":fact")
+  const excerpt = fact?.from === picked ? fact.text : picked
+  const { text, title, held, toTitle, moveTitle, titleKey, titlePaste } = useNoteTitle(note, book)
   const [generation, resetEditor] = useState(0)
   const [exporting, setExporting] = useState(false)
   const normalized = excerpt.replace(/\s+/g, " ").trim()

@@ -30,42 +30,8 @@ import type {
   WeekViewGridProps,
 } from "./week-view-types";
 
-/**
- * Main grid displaying hour/day intersection cells with events
- * Each cell represents one hour in one day. Empty space creates events the
- * way Notion Calendar does: a double-click starts one at that slot
- * (`onEventCreate`), a press that drags draws one (`onEventDrawPointerDown`),
- * and a single click is left to the view, which clears the selection.
- */
-export function WeekViewGrid({
-  days,
-  hours,
-  hourHeight,
-  events = [],
-  onEventClick,
-  selectedEventId,
-  onEventCreate,
-  onEventDrawPointerDown,
-  onSlotHover,
-  dragState,
-  onEventDragPointerDown,
-  resizeState,
-  onEventResizePointerDown,
-  onEventChange,
-  onContextMenuOpenChange,
-  showEventPopover,
-  onEventPopoverExpand,
-  onEventPopoverClose,
-  highlightedDate,
-  personEvents,
-  freeTimes,
-  visibleStartIndex = 0,
-  visibleCount,
-  className,
-}: WeekViewGridProps) {
-  const { view } = useCalendarPopoverBoundary();
+function useGridColumns({ hourHeight, onEventCreate, onEventDrawPointerDown, onSlotHover }: WeekViewGridProps) {
   const config = useCalendarConfig();
-  const isDayView = view === "day";
   const gridRef = React.useRef<HTMLDivElement>(null);
   const [gridWidth, setGridWidth] = React.useState(0);
   const isDoubleClick = useDoubleClick();
@@ -153,33 +119,78 @@ export function WeekViewGrid({
     [isDoubleClick, onEventCreate, getMinutesAt, config],
   );
 
+  return { config, gridRef, gridWidth, handleColumnPointerMove, handleColumnPointerDown, handleColumnClick };
+}
+
+function WeekGridBackground({ days, hours, hourHeight }: Pick<WeekViewGridProps, "days" | "hours" | "hourHeight">) {
+  return (
+    <div
+      aria-hidden
+      className="grid"
+      style={{
+        gridTemplateColumns: `repeat(${days.length}, 1fr)`,
+        gridTemplateRows: `repeat(${hours.length}, ${hourHeight}px)`,
+      }}
+    >
+      {hours.map((hourSlot) =>
+        days.map((day) => {
+          const isWeekend =
+            day.date.getDay() === 0 || day.date.getDay() === 6;
+          return (
+            <div
+              key={`${day.date.toISOString()}-${hourSlot.hour}`}
+              className={cn(
+                "border-border border-b border-l",
+                isWeekend && "bg-calendar-weekend",
+              )}
+            />
+          );
+        }),
+      )}
+    </div>
+  );
+}
+
+/**
+ * Main grid displaying hour/day intersection cells with events
+ * Each cell represents one hour in one day. Empty space creates events the
+ * way Notion Calendar does: a double-click starts one at that slot
+ * (`onEventCreate`), a press that drags draws one (`onEventDrawPointerDown`),
+ * and a single click is left to the view, which clears the selection.
+ */
+export function WeekViewGrid(props: WeekViewGridProps) {
+  const {
+    days,
+    hours,
+    hourHeight,
+    events = [],
+    onEventClick,
+    selectedEventId,
+    dragState,
+    onEventDragPointerDown,
+    resizeState,
+    onEventResizePointerDown,
+    onEventChange,
+    onContextMenuOpenChange,
+    showEventPopover,
+    onEventPopoverExpand,
+    onEventPopoverClose,
+    highlightedDate,
+    personEvents,
+    freeTimes,
+    visibleStartIndex = 0,
+    visibleCount,
+    className,
+  } = props;
+  const { config, gridRef, gridWidth, handleColumnPointerMove, handleColumnPointerDown, handleColumnClick } =
+    useGridColumns(props);
+  const { view } = useCalendarPopoverBoundary();
+  const isDayView = view === "day";
+
   return (
     <div ref={gridRef} className={cn("relative select-none", className)}>
       {/* Background grid */}
-      <div
-        aria-hidden
-        className="grid"
-        style={{
-          gridTemplateColumns: `repeat(${days.length}, 1fr)`,
-          gridTemplateRows: `repeat(${hours.length}, ${hourHeight}px)`,
-        }}
-      >
-        {hours.map((hourSlot) =>
-          days.map((day) => {
-            const isWeekend =
-              day.date.getDay() === 0 || day.date.getDay() === 6;
-            return (
-              <div
-                key={`${day.date.toISOString()}-${hourSlot.hour}`}
-                className={cn(
-                  "border-border border-b border-l",
-                  isWeekend && "bg-calendar-weekend",
-                )}
-              />
-            );
-          }),
-        )}
-      </div>
+      <WeekGridBackground days={days} hours={hours} hourHeight={hourHeight} />
 
       {/* Column highlight layer — brief background fade for "+N more" navigation */}
       {highlightedDate && (

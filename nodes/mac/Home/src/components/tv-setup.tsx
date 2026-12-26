@@ -86,13 +86,10 @@ export function TVSetup({ onDone }: { onDone: () => void }) {
   return <SearchTV onDone={onDone} />
 }
 
-function SearchTV({ onDone }: { onDone: () => void }) {
+function useTVPairing(onDone: () => void) {
   const client = useClient()
   const { tv, errors } = useRemyState()
-  const reduce = Boolean(useReducedMotionConfig())
-  const field = useId()
   const [picked, setPicked] = useState<{ host: string; name?: string } | null>(null)
-  const [address, setAddress] = useState("")
   const auto = useRef(true)
   const finish = useRef(onDone)
   finish.current = onDone
@@ -127,12 +124,21 @@ function SearchTV({ onDone }: { onDone: () => void }) {
     return () => clearTimeout(timer)
   }, [state])
 
-  const swap = { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: reduce ? 0.12 : 0.18, ease: easeOut } }
   const back = () => {
     auto.current = false
     client.cancelTv()
     setPicked(null)
   }
+
+  return { client, tv, errors, pair, search, picked, pairing, state, brand, finish, back }
+}
+
+function SearchTV({ onDone }: { onDone: () => void }) {
+  const { client, tv, errors, pair, search, picked, pairing, state, brand, finish, back } = useTVPairing(onDone)
+  const reduce = Boolean(useReducedMotionConfig())
+  const field = useId()
+  const [address, setAddress] = useState("")
+  const swap = { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: reduce ? 0.12 : 0.18, ease: easeOut } }
 
   if (!picked || !state) {
     return (

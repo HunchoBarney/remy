@@ -34,12 +34,51 @@ function Heading({ children, action }: { children: string; action?: React.ReactN
   )
 }
 
-export function CalendarRail({ todos, todosLoading, onFind }: { todos?: OwnToDo[]; todosLoading?: boolean; /** Asks in a chat of its own, and gives what opens it, or nothing when it didn't start. */ onFind?: (text: string) => Promise<(() => void) | undefined> }) {
+type CalendarRailProps = { todos?: OwnToDo[]; todosLoading?: boolean; /** Asks in a chat of its own, and gives what opens it, or nothing when it didn't start. */ onFind?: (text: string) => Promise<(() => void) | undefined> }
+
+function FindTime({ onFind }: Pick<CalendarRailProps, "onFind">) {
   const client = useClient()
-  const { tasks, connection, loaded, errors, writing, settings } = useRemyState()
+  const { connection } = useRemyState()
   const [ask = "", setAsk] = useWords<string>("find-time")
   const [open, setOpen] = useState(false)
   const [finding, setFinding] = useState(false)
+  const find = async () => {
+    if (!ask.trim() || finding || connection !== "online") return
+    const text = `Find a time for ${ask.trim()}`
+    if (onFind) {
+      setFinding(true)
+      const show = await onFind(text)
+      setFinding(false)
+      if (!show) return
+      setOpen(false)
+      setAsk(undefined)
+      return show()
+    }
+    client.ask(text)
+    toast("Finding a time")
+    setAsk(undefined)
+  }
+  return (
+    <section aria-label="Find a time" className="px-3">
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button size="sm" variant="outline" className="w-full justify-start gap-2 rounded-full text-muted-foreground"><Search /> Find a time</Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-72 p-3">
+          <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); void find() }}>
+            <Input autoFocus value={ask} readOnly={finding} onChange={(e) => setAsk(e.target.value || undefined)} placeholder="30 min with Jordan this week" className="h-8 text-body" />
+            <Button variant="primary" type="submit" size="sm" className="rounded-full px-3" disabled={!ask.trim() || finding || connection !== "online"}>Find</Button>
+          </form>
+          {connection !== "online" && <p role="status" className="mt-2 text-small text-muted-foreground">Offline. Find needs a connection.</p>}
+        </PopoverContent>
+      </Popover>
+    </section>
+  )
+}
+
+export function CalendarRail({ todos, todosLoading, onFind }: CalendarRailProps) {
+  const client = useClient()
+  const { tasks, connection, loaded, errors, writing, settings } = useRemyState()
   const schedule = useNextEvent()
   const { ready, now, sources } = schedule
   const next = ready || connection === "offline" ? schedule.event : undefined
@@ -71,22 +110,6 @@ export function CalendarRail({ todos, todosLoading, onFind }: { todos?: OwnToDo[
       toast(result.made?.existing ? "A matching event already exists. Nothing added." : "Not confirmed. Check your calendar before trying again.")
     }
     client.refreshCalendar()
-  }
-  const find = async () => {
-    if (!ask.trim() || finding || connection !== "online") return
-    const text = `Find a time for ${ask.trim()}`
-    if (onFind) {
-      setFinding(true)
-      const show = await onFind(text)
-      setFinding(false)
-      if (!show) return
-      setOpen(false)
-      setAsk(undefined)
-      return show()
-    }
-    client.ask(text)
-    toast("Finding a time")
-    setAsk(undefined)
   }
   return (
     <div className="-mx-1 flex flex-col gap-5 pb-4">
@@ -171,20 +194,7 @@ export function CalendarRail({ todos, todosLoading, onFind }: { todos?: OwnToDo[
         {!offline && <div className="px-3"><InlineError message={tasksError} onRetry={() => client.refreshTasks()} /></div>}
       </section>
 
-      <section aria-label="Find a time" className="px-3">
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <Button size="sm" variant="outline" className="w-full justify-start gap-2 rounded-full text-muted-foreground"><Search /> Find a time</Button>
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-72 p-3">
-            <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); void find() }}>
-              <Input autoFocus value={ask} readOnly={finding} onChange={(e) => setAsk(e.target.value || undefined)} placeholder="30 min with Jordan this week" className="h-8 text-body" />
-              <Button variant="primary" type="submit" size="sm" className="rounded-full px-3" disabled={!ask.trim() || finding || connection !== "online"}>Find</Button>
-            </form>
-            {connection !== "online" && <p role="status" className="mt-2 text-small text-muted-foreground">Offline. Find needs a connection.</p>}
-          </PopoverContent>
-        </Popover>
-      </section>
+      <FindTime onFind={onFind} />
     </div>
   )
 }

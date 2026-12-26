@@ -142,6 +142,43 @@ function YearViewDayButton({
   );
 }
 
+function useYearComponents(showWeekends: boolean) {
+  const { locale } = useCalendarConfig();
+  // With weekends hidden, their columns go: no header, no cells, and no row
+  // for a week whose only days in the month are a Saturday or Sunday (May
+  // 31, August 1). DayPicker still lays out seven days a week, so they are
+  // left out here.
+  return useMemo(() => {
+    const weekendNames = new Set(
+      WEEKEND_DAYS.map((date) =>
+        format(date, WEEKDAY_LABEL_FORMAT, { locale }),
+      ),
+    );
+    return {
+      DayButton: YearViewDayButton,
+      Day: (cellProps: YearViewDayProps) => {
+        // DayPicker's components return an element: an empty one draws nothing
+        if (!showWeekends && isWeekend(cellProps.day.date)) return <Fragment />;
+        return <DayPickerDay {...cellProps} />;
+      },
+      Week: (rowProps: YearViewWeekProps) => {
+        const hasShownDay = rowProps.week.days.some(
+          (day) => !day.outside && (showWeekends || !isWeekend(day.date)),
+        );
+        if (!hasShownDay) return <Fragment />;
+        return <DayPickerWeek {...rowProps} />;
+      },
+      Weekday: (headerProps: YearViewWeekdayProps) => {
+        const name = headerProps["aria-label"];
+        if (!showWeekends && name && weekendNames.has(name)) {
+          return <Fragment />;
+        }
+        return <DayPickerWeekday {...headerProps} />;
+      },
+    };
+  }, [showWeekends, locale]);
+}
+
 /**
  * The provider's year as twelve month grids, like Google Calendar's year
  * view (Notion Calendar has none): today in red, a dot under every day with
@@ -222,39 +259,7 @@ export function YearView({ onDayClick, className }: YearViewProps) {
     [locale],
   );
 
-  // With weekends hidden, their columns go: no header, no cells, and no row
-  // for a week whose only days in the month are a Saturday or Sunday (May
-  // 31, August 1). DayPicker still lays out seven days a week, so they are
-  // left out here.
-  const components = useMemo(() => {
-    const weekendNames = new Set(
-      WEEKEND_DAYS.map((date) =>
-        format(date, WEEKDAY_LABEL_FORMAT, { locale }),
-      ),
-    );
-    return {
-      DayButton: YearViewDayButton,
-      Day: (cellProps: YearViewDayProps) => {
-        // DayPicker's components return an element: an empty one draws nothing
-        if (!showWeekends && isWeekend(cellProps.day.date)) return <Fragment />;
-        return <DayPickerDay {...cellProps} />;
-      },
-      Week: (rowProps: YearViewWeekProps) => {
-        const hasShownDay = rowProps.week.days.some(
-          (day) => !day.outside && (showWeekends || !isWeekend(day.date)),
-        );
-        if (!hasShownDay) return <Fragment />;
-        return <DayPickerWeek {...rowProps} />;
-      },
-      Weekday: (headerProps: YearViewWeekdayProps) => {
-        const name = headerProps["aria-label"];
-        if (!showWeekends && name && weekendNames.has(name)) {
-          return <Fragment />;
-        }
-        return <DayPickerWeekday {...headerProps} />;
-      },
-    };
-  }, [showWeekends, locale]);
+  const components = useYearComponents(showWeekends);
 
   /**
    * Home and End go to the first and last weekday of the row while weekends

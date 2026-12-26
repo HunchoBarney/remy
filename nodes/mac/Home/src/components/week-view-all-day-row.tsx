@@ -26,6 +26,115 @@ const ALL_DAY_ROW_GAP = 2;
 /** Events in the row, and anything else that takes its own presses */
 const ALL_DAY_ROW_TARGET_SELECTOR = "[data-event-id], button, [role=button]";
 
+function useAllDayCreation({ days, onEventCreate, onEventDrawPointerDown }: Pick<
+  WeekViewAllDayRowProps, "days" | "onEventCreate" | "onEventDrawPointerDown"
+>) {
+  const isDoubleClick = useDoubleClick();
+
+  /** The day whose column a press or click on the row's empty space is in */
+  const getEmptyDayAt = (e: React.MouseEvent<HTMLDivElement>): Date | null => {
+    if (!(e.target instanceof Element)) return null;
+    if (e.target.closest(ALL_DAY_ROW_TARGET_SELECTOR)) return null;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const index = Math.floor(
+      ((e.clientX - rect.left) / rect.width) * days.length,
+    );
+    return days[index]?.date ?? null;
+  };
+
+  /** A press on empty space may become a drag that draws an all-day event */
+  const handleRowPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onEventDrawPointerDown) return;
+    const day = getEmptyDayAt(e);
+    if (day) onEventDrawPointerDown(e, day);
+  };
+
+  /**
+   * A double-click on a day's empty space creates an all-day event there.
+   * A single click is left to bubble, so the view clears the selection.
+   */
+  const handleRowClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const day = getEmptyDayAt(e);
+    if (!day || !isDoubleClick(e) || !onEventCreate) return;
+    e.stopPropagation();
+    onEventCreate(getAllDayEventRange(day));
+  };
+
+  return { handleRowClick, handleRowPointerDown };
+}
+
+function AllDayBackground({ days, highlightedDate }: Pick<WeekViewAllDayRowProps, "days" | "highlightedDate">) {
+  return (
+    <div
+      aria-hidden
+      className="absolute inset-0 grid"
+      style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}
+    >
+      {days.map((day) => {
+        const isWeekend =
+          day.date.getDay() === 0 || day.date.getDay() === 6;
+        return (
+          <div
+            key={day.date.toISOString()}
+            className={cn(
+              "border-border border-l first:border-l-0 h-full",
+              isWeekend && "bg-calendar-weekend",
+              highlightedDate &&
+                isSameDay(day.date, highlightedDate) &&
+                "column-highlight",
+            )}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function AllDayDragCopy({ movedRow, allDayResizeState, dayColumnWidth }: {
+  movedRow: ReturnType<typeof calculateAllDayEventRows>[number];
+  allDayResizeState: NonNullable<WeekViewAllDayRowProps["allDayResizeState"]>;
+  dayColumnWidth?: number;
+}) {
+  if (allDayResizeState.clientX == null || allDayResizeState.clientY == null) return null;
+  const span = movedRow.endColumn - movedRow.startColumn + 1;
+  const colWidthPx = dayColumnWidth ?? 100;
+  const floatingWidth = span * colWidthPx;
+  const offsetX = allDayResizeState.cursorOffsetX ?? 0;
+
+  return createPortal(
+    <div
+      aria-hidden
+      className="pointer-events-none"
+      style={{
+        position: "fixed",
+        top: 0,
+        left: 0,
+        width: "100vw",
+        height: "100vh",
+        zIndex: 9999,
+      }}
+    >
+      <div
+        style={{
+          position: "fixed",
+          left: `${allDayResizeState.clientX - offsetX}px`,
+          top: `${allDayResizeState.clientY - (allDayResizeState.cursorOffsetY ?? 12)}px`,
+          width: `${floatingWidth}px`,
+        }}
+      >
+        <AllDayEventItem
+          event={movedRow.event}
+          spanStart
+          spanEnd
+          dragVariant="dragging"
+        />
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 /**
  * All-day row for displaying all-day events
  * Shows "All-day" label on the left with day columns. Its empty space
@@ -79,37 +188,10 @@ export function WeekViewAllDayRow({
   const isMoveDrag =
     allDayResizeState?.isResizing && allDayResizeState.edge === "move";
 
-  const isDoubleClick = useDoubleClick();
-
-  /** The day whose column a press or click on the row's empty space is in */
-  const getEmptyDayAt = (e: React.MouseEvent<HTMLDivElement>): Date | null => {
-    if (!(e.target instanceof Element)) return null;
-    if (e.target.closest(ALL_DAY_ROW_TARGET_SELECTOR)) return null;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return null;
-    const index = Math.floor(
-      ((e.clientX - rect.left) / rect.width) * days.length,
-    );
-    return days[index]?.date ?? null;
-  };
-
-  /** A press on empty space may become a drag that draws an all-day event */
-  const handleRowPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!onEventDrawPointerDown) return;
-    const day = getEmptyDayAt(e);
-    if (day) onEventDrawPointerDown(e, day);
-  };
-
-  /**
-   * A double-click on a day's empty space creates an all-day event there.
-   * A single click is left to bubble, so the view clears the selection.
-   */
-  const handleRowClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const day = getEmptyDayAt(e);
-    if (!day || !isDoubleClick(e) || !onEventCreate) return;
-    e.stopPropagation();
-    onEventCreate(getAllDayEventRange(day));
-  };
+  const movedRow = isMoveDrag && eventRows.find((r) => r.event.id === allDayResizeState.eventId);
+  const { handleRowPointerDown, handleRowClick } = useAllDayCreation({
+    days, onEventCreate, onEventDrawPointerDown,
+  });
 
   return (
     <div
@@ -136,28 +218,7 @@ export function WeekViewAllDayRow({
             onClick={handleRowClick}
           >
             {/* Background grid */}
-            <div
-              aria-hidden
-              className="absolute inset-0 grid"
-              style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}
-            >
-              {days.map((day) => {
-                const isWeekend =
-                  day.date.getDay() === 0 || day.date.getDay() === 6;
-                return (
-                  <div
-                    key={day.date.toISOString()}
-                    className={cn(
-                      "border-border border-l first:border-l-0 h-full",
-                      isWeekend && "bg-calendar-weekend",
-                      highlightedDate &&
-                        isSameDay(day.date, highlightedDate) &&
-                        "column-highlight",
-                    )}
-                  />
-                );
-              })}
-            </div>
+            <AllDayBackground days={days} highlightedDate={highlightedDate} />
 
             {/* The all-day event being created, under the events: its days, tinted */}
             <AllDayEventDraft
@@ -215,73 +276,24 @@ export function WeekViewAllDayRow({
               })}
 
               {/* Placeholder at target position during move */}
-              {isMoveDrag &&
-                (() => {
-                  const movedRow = eventRows.find(
-                    (r) => r.event.id === allDayResizeState.eventId,
-                  );
-                  if (!movedRow) return null;
-                  return (
-                    <AllDayPlaceholderRow
-                      event={movedRow.event}
-                      startColumn={allDayResizeState.currentStartColumn}
-                      endColumn={allDayResizeState.currentEndColumn}
-                      row={movedRow.row}
-                      totalColumns={days.length}
-                    />
-                  );
-                })()}
+              {movedRow && allDayResizeState && (
+                <AllDayPlaceholderRow
+                  event={movedRow.event}
+                  startColumn={allDayResizeState.currentStartColumn}
+                  endColumn={allDayResizeState.currentEndColumn}
+                  row={movedRow.row}
+                  totalColumns={days.length}
+                />
+              )}
             </div>
           </div>
         </div>
       </div>
 
       {/* Floating drag copy via portal */}
-      {isMoveDrag &&
-        allDayResizeState.clientX != null &&
-        allDayResizeState.clientY != null &&
-        (() => {
-          const movedRow = eventRows.find(
-            (r) => r.event.id === allDayResizeState.eventId,
-          );
-          if (!movedRow) return null;
-          const span = movedRow.endColumn - movedRow.startColumn + 1;
-          const colWidthPx = dayColumnWidth ?? 100;
-          const floatingWidth = span * colWidthPx;
-          const offsetX = allDayResizeState.cursorOffsetX ?? 0;
-
-          return createPortal(
-            <div
-              aria-hidden
-              className="pointer-events-none"
-              style={{
-                position: "fixed",
-                top: 0,
-                left: 0,
-                width: "100vw",
-                height: "100vh",
-                zIndex: 9999,
-              }}
-            >
-              <div
-                style={{
-                  position: "fixed",
-                  left: `${allDayResizeState.clientX - offsetX}px`,
-                  top: `${allDayResizeState.clientY - (allDayResizeState.cursorOffsetY ?? 12)}px`,
-                  width: `${floatingWidth}px`,
-                }}
-              >
-                <AllDayEventItem
-                  event={movedRow.event}
-                  spanStart
-                  spanEnd
-                  dragVariant="dragging"
-                />
-              </div>
-            </div>,
-            document.body,
-          );
-        })()}
+      {movedRow && allDayResizeState && (
+        <AllDayDragCopy movedRow={movedRow} dayColumnWidth={dayColumnWidth} allDayResizeState={allDayResizeState} />
+      )}
     </div>
   );
 }
