@@ -246,6 +246,10 @@ export const pushKey = (node: string) => `push:${node}`;
 
 export const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 
+export function trySend(socket: WebSocket | undefined, frame: Record<string, unknown>): void {
+  try { socket?.send(JSON.stringify(frame)); } catch { return; }
+}
+
 export const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; id: string }) | undefined => {
   const id = typeof task?.id === "string" ? task.id.slice(0, 200) : "";
   const title = typeof task?.title === "string" ? task.title.trim() : "";
@@ -346,8 +350,8 @@ export async function drafts(client: OpenAI, model: string, items: Kept[]): Prom
     text: { format: { type: "json_schema", name: "drafts", strict: true,
       schema: { type: "object", additionalProperties: false, required: ["drafts"], properties: { drafts: { type: "array", items: { type: "string" } } } } } },
   });
-  let parsed: { drafts?: unknown[] } = {};
-  try { parsed = JSON.parse(reply.output_text || "{}"); } catch {}
+  let parsed: { drafts?: unknown[] };
+  try { parsed = JSON.parse(reply.output_text || "{}"); } catch { parsed = {}; }
   return items.map((item, n) => {
     const draft = typeof parsed.drafts?.[n] === "string" ? String(parsed.drafts[n]).trim().slice(0, 1000) : "";
     return item.kind === "promised" && CLAIMED.test(draft) ? "" : draft;

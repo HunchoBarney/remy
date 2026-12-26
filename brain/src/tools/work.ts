@@ -1,8 +1,8 @@
-import { tool, type Tool } from "@openai/agents";
+import type { Tool } from "@openai/agents";
 import { z } from "zod";
-import { object } from "../agent.ts";
+import { jsonTool as tool, object } from "./shared.ts";
 import { instant, when } from "../calendar.ts";
-import type { Agent, CoreCommand, CoreKind, CoreObjects, Issue, Run, Runner, Thread } from "../core-contract.ts";
+import type { Agent, CoreCommand, CoreObjects, Issue, Run, Runner, Thread } from "../core-contract.ts";
 import type { Ask } from "../core/agents.ts";
 import { apply, changeSchema } from "../core/commands.ts";
 import type { Core } from "../core/core.ts";
@@ -39,7 +39,7 @@ function shown(value: unknown): string {
 /** Whether `command` needs his yes: whatever can't be undone, any bot's instructions or reach, and commands that will run on his computer. */
 function question(core: Core, command: CoreCommand): Ask | undefined {
   const { store } = core;
-  const action = { tool: REMY_CORE, arguments: command as unknown as Record<string, unknown> };
+  const action = { tool: REMY_CORE, arguments: command };
   const list = (set: object) => Object.entries(set).map(([key, value]) => ({ label: (key.charAt(0).toUpperCase() + key.slice(1)).replaceAll("_", " "), value: shown(value) }));
   switch (command.op) {
     case "agent.create": return { title: `Create the bot ${command.agent.name}`, details: list({ tools: [], connections: [], ...command.agent }), yes: "Create", action };
@@ -120,8 +120,16 @@ export function remindTools(core: Core, { agent, run, readOnly }: Asker, timeZon
   })];
 }
 
-/** Everything a person can do in the app with threads, issues, bots and projects, cut to what `asker` may do. Answering a request is his alone. */
-export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, changing?: () => void): Tool[] {
+const guarded = <Args extends object = Record<string, unknown>>(work: (args: Args) => string) => async (args: Args) => {
+  try { return work(args ?? {}); } catch (error) {
+    if (!(error instanceof CoreError)) throw error;
+    return `Not done: ${error.message}`;
+  }
+};
+const string = (description: string) => ({ type: "string", description });
+const make = (name: string, description: string, parameters: ReturnType<typeof object>, execute: (args: Record<string, unknown>) => Promise<string>) => tool({ name, description, parameters, strict: false, execute });
+
+function workAccess(core: Core, asker: Asker, changing?: () => void) {
   const { agent, run, readOnly = false } = asker;
   const { store } = core;
   const write: Core["change"] = (work) => {
@@ -145,23 +153,6 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (!own(thread)) throw new CoreError("refused", "That thread isn't part of your work.");
     return thread;
   };
-  const knows = (other?: Run) => !run || !other || !core.work.withheld(run, other);
-  const named = (thread: string) => !run || core.work.named(run, thread);
-  /** Whether this agent may read `object`. What waits for him shows everything about it, so it follows its thread. */
-  const visible = (kind: CoreKind, object: any): boolean => {
-    if (kind === "request" && object.run && !knows(store.get("run", object.run))) return false;
-    if (all) return true;
-    if (kind === "issue") return issues || object.id === run?.issue;
-    if (kind !== "request") return kind !== "thread" || own(object);
-    const thread = object.thread && store.get("thread", object.thread);
-    return thread ? own(thread) : object.agent === agent.id;
-  };
-  const guarded = (work: (args: any) => string) => async (args: any) => {
-    try { return work(args ?? {}); } catch (error) {
-      if (!(error instanceof CoreError)) throw error;
-      return `Not done: ${error.message}`;
-    }
-  };
   /**
    * An email linked to an issue is one he handed to whoever works on it, whatever their connections allow. So an agent
    * that can't use all of them may pass on only what is linked where it already is, and can't start on another such issue.
@@ -171,22 +162,34 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
   /** Whether this agent was handed every email that whoever works in `thread` was. */
   const shared = ({ about, issue }: Thread, runs: Run[]): boolean => handed([...(about?.kind === "mail" && about.account ? [{ kind: "mail" as const, account: about.account, thread: about.id }] : []),
     ...[issue, ...runs.map((other) => other.issue)].flatMap((id) => (id && store.get("issue", id)?.links) || [])], [run?.issue]);
-  const change = (ops: string[]) => guarded((args) => {
-    const parsed = ops.includes(args.change?.op) ? changeSchema(args.change.op).safeParse(args.change) : undefined;
-    if (!parsed?.success) return `Not done: ${parsed ? z.prettifyError(parsed.error).slice(0, 600) : `op must be one of ${ops.join(", ")}`}.`;
-    const command = parsed.data as unknown as CoreCommand;
-    if (command.op === "agent.create" && store.all("agent").some((other) => !other.deleted && other.name.toLowerCase() === command.agent.name.toLowerCase())) return "Not done: a bot already has that name.";
-    const links = command.op === "issue.create" ? command.issue.links : command.op === "issue.update" ? command.set.links : undefined;
-    if (links && !handed(links, [run?.issue, command.op === "issue.update" ? command.issue : undefined])) return "Not done: only he can link that email to an issue.";
-    if (links && command.op === "issue.update" && !handed(store.need("issue", command.issue).links.filter((link) => link.kind === "mail" && !links.some((kept) => kept.kind === "mail" && kept.account === link.account && kept.thread === link.thread)), [run?.issue])) return "Not done: only he can take that email off the issue.";
-    const asked = question(core, command);
-    if (asked) return ask(asked);
-    changing?.();
-    const { ok, text } = actOnCore(core, asker, command);
-    return ok ? text : `Not done: ${text}`;
-  });
+  return { core, store, agent, run, readOnly, write, all, helpers, codes, issues, own, reach, handed, shared };
+}
+type Access = ReturnType<typeof workAccess>;
 
-  const brief = (kind: CoreKind, object: any): Record<string, unknown> => {
+const LOOK_KINDS = ["thread", "issue", "agent", "project", "runner", "request"] as const;
+type LookKind = typeof LOOK_KINDS[number];
+const lookKind = (kind: unknown): kind is LookKind => LOOK_KINDS.some((name) => name === kind);
+interface LookArgs { kind?: unknown; id?: unknown; text?: string; state?: string[]; ready?: boolean; project?: string }
+
+function lookTool({ core, store, agent, run, all, issues, own }: Access): Tool {
+  const knows = (other?: Run) => !run || !other || !core.work.withheld(run, other);
+  const named = (thread: string) => !run || core.work.named(run, thread);
+  /** Whether this agent may read `object`. What waits for him shows everything about it, so it follows its thread. */
+  const visible = (kind: LookKind, object: CoreObjects[LookKind]): boolean => {
+    if (kind === "request") {
+      const request = object as CoreObjects["request"];
+      if (request.run && !knows(store.get("run", request.run))) return false;
+      if (all) return true;
+      const thread = request.thread && store.get("thread", request.thread);
+      return thread ? own(thread) : request.agent === agent.id;
+    }
+    if (all) return true;
+    if (kind === "issue") return issues || object.id === run?.issue;
+    return kind !== "thread" || own(object as Thread);
+  };
+  type BriefKind = LookKind | "run" | "result";
+  type RecordItem = CoreObjects[BriefKind] & { body_at?: unknown; avatar?: unknown; shortlist_photos?: unknown; about?: Thread["about"] };
+  const brief = (kind: BriefKind, object: RecordItem): Record<string, unknown> => {
     const { revision: _, created_at: __, updated_at: ___, body_at: ____, avatar: _____, shortlist_photos: ______, ...rest } = object;
     if (kind === "request" && isCallQuestion(rest.id)) return { ...rest, questions: undefined, answers: undefined };
     if (kind === "thread") {
@@ -195,10 +198,10 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     }
     return kind === "agent" && !all && rest.id !== agent.id ? { ...rest, instructions: undefined } : rest;
   };
-  const look = guarded(({ kind, id, text, state, ready, project }) => {
-    if (!["thread", "issue", "agent", "project", "runner", "request"].includes(kind)) return "Not done: kind must be thread, issue, agent, project, runner or request.";
+  const look = guarded<LookArgs>(({ kind, id, text, state, ready, project }) => {
+    if (!lookKind(kind)) return "Not done: kind must be thread, issue, agent, project, runner or request.";
     if (id !== undefined) {
-      const object = store.need(kind as CoreKind, String(id));
+      const object = store.need(kind, String(id));
       if (!visible(kind, object)) throw new CoreError("refused", `That ${kind} isn't part of your work.`);
       const found: Record<string, unknown> = brief(kind, object);
       if (kind === "thread") {
@@ -214,9 +217,9 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     }
     const filter = { text: text && String(text), state: Array.isArray(state) && state.length ? state.map(String) : undefined, ready: ready === true || undefined, project: project && String(project), limit: 40,
       ...(kind === "thread" || kind === "project" ? { archived: false } : {}) };
-    const objects: CoreObjects[CoreKind][] = [];
+    const objects: CoreObjects[LookKind][] = [];
     for (let cursor: string | undefined; ;) {
-      const page = store.list(kind as CoreKind, { ...filter, cursor });
+      const page = store.list(kind, { ...filter, cursor });
       objects.push(...page.objects.filter((object) => visible(kind, object) && !("deleted" in object) && !(filter.text && kind === "thread" && !named(object.id))));
       cursor = page.cursor;
       if (!cursor || objects.length >= filter.limit) break;
@@ -224,7 +227,14 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     objects.length = Math.min(objects.length, filter.limit);
     return objects.length ? untrusted("Remy", objects.map((object) => JSON.stringify(brief(kind, object))).join("\n")) : NOTHING;
   });
+  return make("look", "Read Remy's own record: threads, issues, bots (agent), projects, devices that run code (runner) and what waits for him (request). With id, one of them in full; without, a list, newest first.", object({
+    kind: { type: "string", enum: [...LOOK_KINDS] }, id: string("Read this one in full, such as REMY-12."),
+    text: string("Only those with these words in the title."), state: { type: "array", items: { type: "string" }, description: "Only those in these states, such as todo or running." },
+    ready: { type: "boolean", description: "Issues that can start now: nothing blocks them." }, project: string("Only this project's id."),
+  }, ["kind"]), look);
+}
 
+function helperTools({ core, store, agent, run, readOnly, write, all, codes, reach, handed, shared }: Access): Tool[] {
   /** Refuses work on `issue` that another thread has, that waits for others, or whose email this agent wasn't given. */
   const checkIssue = (issue: Issue): void => {
     const busy = core.work.worker(issue.id, run?.id);
@@ -244,7 +254,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (tree.length >= MAX_STARTED) throw new CoreError("limit", `This work already started ${MAX_STARTED} helpers. Finish with what you have.`);
   };
 
-  const startOne = (args: any): string => {
+  const startOne = (args: Record<string, unknown>): string => {
     const text = String(args.text ?? "").trim(), title = String(args.title ?? "").trim().slice(0, 200);
     if (!text || !title) throw new CoreError("invalid", "Give it a title and say what to do in text.");
     const wanted = String(args.agent ?? "").trim().toLowerCase();
@@ -267,55 +277,72 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     return `Started "${title}" as thread ${made.thread}${now.state === "queued" && now.reason ? `. ${now.reason}` : "."}`;
   };
 
-  const string = (description: string) => ({ type: "string", description });
-  const make = (name: string, description: string, parameters: any, execute: (args: any) => Promise<string>) => tool({ name, description, parameters, strict: false, execute });
   return [
-    ...(helpers || codes || issues ? [make("look", "Read Remy's own record: threads, issues, bots (agent), projects, devices that run code (runner) and what waits for him (request). With id, one of them in full; without, a list, newest first.", object({
-      kind: { type: "string", enum: ["thread", "issue", "agent", "project", "runner", "request"] }, id: string("Read this one in full, such as REMY-12."),
-      text: string("Only those with these words in the title."), state: { type: "array", items: { type: "string" }, description: "Only those in these states, such as todo or running." },
-      ready: { type: "boolean", description: "Issues that can start now: nothing blocks them." }, project: string("Only this project's id."),
-    }, ["kind"]), look)] : []),
-    ...(helpers || codes ? [
-      make("start_work", `Hand over one or more pieces of work. Each gets its own thread and starts at once${run ? ", and its result comes back to you when it ends" : ""}.`, object({
-        work: { type: "array", minItems: 1, maxItems: 20, items: object({
-          title: string("A few words he will recognise."), text: string("Everything it needs: the goal, what you know, limits, and what to answer with."),
-          agent: string("A bot's name or id. Leave it off for yourself."), issue: string("The issue this is for."), project: string("The project's id."),
-          ...(codes ? { code: { type: "boolean", description: "Work on a repository, on his computer." }, runner: string("Only when he named the device for the code."), base: string("The branch to start from, when it isn't the usual one.") } : {}),
-          read_only: { type: "boolean", description: "It may look but change nothing." },
-        }, ["title", "text"]) },
-      }, ["work"]), async (args) => {
-        const parts = Array.isArray(args.work) ? args.work.slice(0, 20) : [];
-        const said: string[] = [];
-        for (const part of parts) said.push(await guarded(startOne)(part));
-        return said.join("\n") || "Not done: say what to start.";
-      }),
-      make("tell_work", "Say something to work in another thread: a correction, an answer or a follow-up.", object({ thread: string("The thread's id."), text: string("What to say.") }, ["thread", "text"]), guarded(({ thread, text }) => {
-        const place = reach(thread);
-        const { id, read_only, issue, agent: owner, runner, workspace } = place;
-        if (id === run?.thread) throw new CoreError("invalid", "That's this thread. Just do it.");
-        if (readOnly && !read_only) throw new CoreError("refused", "This work may change nothing, and that one may.");
-        const said = String(text ?? "").trim();
-        if (!said) throw new CoreError("invalid", "Say something.");
-        const going = core.work.taker(id);
-        checkReach(store.need("agent", going?.agent ?? owner));
-        if (!codes && (going?.runner ?? runner ?? workspace?.runner ?? BRAIN_RUNNER) !== BRAIN_RUNNER) throw new CoreError("refused", `${agent.name} isn't allowed to work on code.`);
-        if (!going) {
-          if (issue) checkIssue(store.need("issue", issue));
-          checkLimits();
-        }
-        if (!shared(place, going ? [going] : [])) throw new CoreError("refused", `That work has an email that isn't shared with ${agent.name}. He can write there.`);
-        write((work) => {
-          const seq = work.say(id, said, "agent", run);
-          if (going) work.steer(going, said, seq);
-          else work.startRun(id, { text: said, said: seq, parent: run?.id });
-        });
-        return "Told it.";
-      })),
-      make("stop_work", "Stop the work in a thread and everything it started.", object({ thread: string("The thread's id."), ...(all ? { all: { type: "boolean", description: "Stop all work everywhere. Only when he asked for that." } } : {}) }), guarded(({ thread, all: everything }) => {
-        const waiting = write((work) => work.stopRuns((all && everything === true ? work.activeRuns().filter((other) => other.root !== run?.root).map((other) => other.id) : work.stopsWith(reach(thread).id).flatMap((id) => id === run?.id ? store.all("run", { parent: id }).map((helper) => helper.id) : id)))).value;
-        return waiting.length ? `Stopping. ${waiting.length} still ${waiting.length === 1 ? "has" : "have"} to confirm.` : "Stopped.";
-      })),
-    ] : []),
+    make("start_work", `Hand over one or more pieces of work. Each gets its own thread and starts at once${run ? ", and its result comes back to you when it ends" : ""}.`, object({
+      work: { type: "array", minItems: 1, maxItems: 20, items: object({
+        title: string("A few words he will recognise."), text: string("Everything it needs: the goal, what you know, limits, and what to answer with."),
+        agent: string("A bot's name or id. Leave it off for yourself."), issue: string("The issue this is for."), project: string("The project's id."),
+        ...(codes ? { code: { type: "boolean", description: "Work on a repository, on his computer." }, runner: string("Only when he named the device for the code."), base: string("The branch to start from, when it isn't the usual one.") } : {}),
+        read_only: { type: "boolean", description: "It may look but change nothing." },
+      }, ["title", "text"]) },
+    }, ["work"]), async (args) => {
+      const parts = Array.isArray(args.work) ? args.work.slice(0, 20) : [];
+      const said: string[] = [];
+      for (const part of parts) said.push(await guarded(startOne)(part));
+      return said.join("\n") || "Not done: say what to start.";
+    }),
+    make("tell_work", "Say something to work in another thread: a correction, an answer or a follow-up.", object({ thread: string("The thread's id."), text: string("What to say.") }, ["thread", "text"]), guarded(({ thread, text }) => {
+      const place = reach(thread);
+      const { id, read_only, issue, agent: owner, runner, workspace } = place;
+      if (id === run?.thread) throw new CoreError("invalid", "That's this thread. Just do it.");
+      if (readOnly && !read_only) throw new CoreError("refused", "This work may change nothing, and that one may.");
+      const said = String(text ?? "").trim();
+      if (!said) throw new CoreError("invalid", "Say something.");
+      const going = core.work.taker(id);
+      checkReach(store.need("agent", going?.agent ?? owner));
+      if (!codes && (going?.runner ?? runner ?? workspace?.runner ?? BRAIN_RUNNER) !== BRAIN_RUNNER) throw new CoreError("refused", `${agent.name} isn't allowed to work on code.`);
+      if (!going) {
+        if (issue) checkIssue(store.need("issue", issue));
+        checkLimits();
+      }
+      if (!shared(place, going ? [going] : [])) throw new CoreError("refused", `That work has an email that isn't shared with ${agent.name}. He can write there.`);
+      write((work) => {
+        const seq = work.say(id, said, "agent", run);
+        if (going) work.steer(going, said, seq);
+        else work.startRun(id, { text: said, said: seq, parent: run?.id });
+      });
+      return "Told it.";
+    })),
+    make("stop_work", "Stop the work in a thread and everything it started.", object({ thread: string("The thread's id."), ...(all ? { all: { type: "boolean", description: "Stop all work everywhere. Only when he asked for that." } } : {}) }), guarded(({ thread, all: everything }) => {
+      const waiting = write((work) => work.stopRuns((all && everything === true ? work.activeRuns().filter((other) => other.root !== run?.root).map((other) => other.id) : work.stopsWith(reach(thread).id).flatMap((id) => id === run?.id ? store.all("run", { parent: id }).map((helper) => helper.id) : id)))).value;
+      return waiting.length ? `Stopping. ${waiting.length} still ${waiting.length === 1 ? "has" : "have"} to confirm.` : "Stopped.";
+    })),
+  ];
+}
+
+/** Everything a person can do in the app with threads, issues, bots and projects, cut to what `asker` may do. Answering a request is his alone. */
+export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, changing?: () => void): Tool[] {
+  const access = workAccess(core, asker, changing);
+  const { store, run, readOnly, all, issues, helpers, codes, handed } = access;
+  const change = (ops: string[]) => guarded((args) => {
+    const { change } = args;
+    const op = change && typeof change === "object" && "op" in change ? change.op : undefined;
+    const parsed = typeof op === "string" && ops.includes(op) ? changeSchema(op).safeParse(change) : undefined;
+    if (!parsed?.success) return `Not done: ${parsed ? z.prettifyError(parsed.error).slice(0, 600) : `op must be one of ${ops.join(", ")}`}.`;
+    const command: CoreCommand = parsed.data;
+    if (command.op === "agent.create" && store.all("agent").some((other) => !other.deleted && other.name.toLowerCase() === command.agent.name.toLowerCase())) return "Not done: a bot already has that name.";
+    const links = command.op === "issue.create" ? command.issue.links : command.op === "issue.update" ? command.set.links : undefined;
+    if (links && !handed(links, [run?.issue, command.op === "issue.update" ? command.issue : undefined])) return "Not done: only he can link that email to an issue.";
+    if (links && command.op === "issue.update" && !handed(store.need("issue", command.issue).links.filter((link) => link.kind === "mail" && !links.some((kept) => kept.kind === "mail" && kept.account === link.account && kept.thread === link.thread)), [run?.issue])) return "Not done: only he can take that email off the issue.";
+    const asked = question(core, command);
+    if (asked) return ask(asked);
+    changing?.();
+    const { ok, text } = actOnCore(core, asker, command);
+    return ok ? text : `Not done: ${text}`;
+  });
+  return [
+    ...(helpers || codes || issues ? [lookTool(access)] : []),
+    ...(helpers || codes ? helperTools(access) : []),
     ...(issues && !readOnly ? [make("issues", "Create or change an issue or to-do. An issue's state follows its work: it moves to in_progress when work on it starts, in_review with an open pull request, and done when that merges. Close others yourself when they are really done. due is epoch milliseconds, for a deadline at a time. For a day without a time use due_day instead.", object({ change: schema(ISSUE_OPS) }, ["change"]), change(ISSUE_OPS))] : []),
     ...(all && !readOnly ? [make("manage", "Change the app for him: create, edit, pause or delete a bot, project or thread. A bot can use only the tools and connections you list, so list what its job needs and nothing more. He sees a new or changed bot before it is saved. Bot schedules use minutes after midnight.", object({ change: schema(APP_OPS) }, ["change"]), change(APP_OPS))] : []),
   ];

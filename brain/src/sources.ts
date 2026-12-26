@@ -1,4 +1,5 @@
 import type { AgentInputItem } from "@openai/agents";
+import { fields } from "./json-fields.ts";
 
 /**
  * Where a fact Remy states came from on the web: the page, the site's name, and when Remy read it (epoch ms).
@@ -51,18 +52,24 @@ export function sourcesOf(items: AgentInputItem[], checkedAt: number): Source[] 
 export function pagesOf(items: unknown[], ignoreTextFragment = false): { cited: string[]; searched: string[] } {
   const cited: unknown[] = [];
   const searched: unknown[] = [];
-  for (const item of items as any[]) {
-    if (item?.type === "message" && item.role === "assistant" && Array.isArray(item.content)) {
-      for (const part of item.content) {
-        const annotations = part?.providerData?.annotations ?? part?.annotations;
-        if (Array.isArray(annotations)) for (const note of annotations) if (note?.type === "url_citation") cited.push(note.url ?? note.url_citation?.url);
+  for (const raw of items) {
+    const item = fields(raw);
+    if (item.type === "message" && item.role === "assistant" && Array.isArray(item.content)) {
+      for (const value of item.content) {
+        const part = fields(value);
+        const annotations = fields(part.providerData).annotations ?? part.annotations;
+        if (!Array.isArray(annotations)) continue;
+        for (const annotation of annotations) {
+          const note = fields(annotation);
+          if (note.type === "url_citation") cited.push(note.url ?? fields(note.url_citation).url);
+        }
       }
     }
-    const call = item?.type === "hosted_tool_call" ? item.providerData : item;
-    if (call?.type !== "web_search_call" || item.status !== "completed") continue;
-    const action = call.action;
-    if (action?.type === "search" && Array.isArray(action.sources)) for (const found of action.sources) searched.push(found?.url);
-    if (action?.type === "open_page" || action?.type === "find_in_page") searched.push(action.url);
+    const call = item.type === "hosted_tool_call" ? fields(item.providerData) : item;
+    if (call.type !== "web_search_call" || item.status !== "completed") continue;
+    const action = fields(call.action);
+    if (action.type === "search" && Array.isArray(action.sources)) for (const found of action.sources) searched.push(fields(found).url);
+    if (action.type === "open_page" || action.type === "find_in_page") searched.push(action.url);
   }
   const pages = (urls: unknown[]) => [...new Set(urls.map((url) => page(url, ignoreTextFragment)).filter((url): url is string => Boolean(url)))];
   return { cited: pages(cited), searched: pages(searched) };

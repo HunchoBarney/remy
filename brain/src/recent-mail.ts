@@ -1,8 +1,7 @@
-import type { FeedItem, Kept } from "./feed.ts";
-import { feedFailure, line, person as parsePerson, time } from "./feed.ts";
+import { feedFailure, type FeedItem, type Kept, line, person as parsePerson, time } from "./feed-core.ts";
 import { connectionKey } from "./apps.ts";
 import { zonedInstant } from "./itinerary.ts";
-import { gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
+import { gmailAddresses, gmailHeaders, gmailLabels, type GmailRow, isGmailRow } from "./gmail-metadata.ts";
 import { ASK, type MailKind, personLike } from "./mail-kind.ts";
 import { type Judged, settle } from "./mail-judge.ts";
 import { type WholeMail, wholeWords } from "./mail-facts.ts";
@@ -107,9 +106,10 @@ const sender = (value: unknown): FeedItem["from"] => {
 };
 
 async function gmailPage(source: MailSource, query: string, max_results = ROWS, deadline?: AbortSignal): Promise<{ more: boolean; messages: Read[] }> {
-  const data = await source.run("GMAIL_FETCH_EMAILS", { query, max_results, include_payload: false, verbose: false }, deadline) as Record<string, any> | null;
+  const data = await source.run("GMAIL_FETCH_EMAILS", { query, max_results, include_payload: false, verbose: false }, deadline) as Record<string, unknown> | null;
   if (!Array.isArray(data?.messages) && data?.resultSizeEstimate !== 0) throw new Error("Gmail didn't return an inbox list.");
-  const messages = ((data?.messages ?? []) as unknown[]).filter((one): one is Record<string, any> => !!one && typeof one === "object" && ID.test(String((one as any).messageId ?? "")) && ID.test(String((one as any).threadId ?? ""))).flatMap((message) => {
+  const messages = ((data?.messages ?? []) as unknown[]).filter((one): one is GmailRow => isGmailRow(one)
+    && ID.test(String(one.messageId ?? "")) && ID.test(String(one.threadId ?? ""))).flatMap((message) => {
     const labels = gmailLabels(message);
     if (labels.has("DRAFT")) return [];
     const from = sender(message.sender);
@@ -127,19 +127,22 @@ async function readGmail(source: MailSource, now: number, wrote?: Sent): Promise
 }
 
 async function readOutlook(source: MailSource, now: number, wrote?: Sent): Promise<Page> {
+  type Recipient = { emailAddress?: { address?: unknown; name?: unknown } };
+  type OutlookRow = Record<string, unknown> & { from?: Recipient; toRecipients?: Recipient | Recipient[] };
+  type OutlookPage = { value?: unknown; messages?: unknown };
   const page = async (folder: string, field: string) => {
     const raw = await source.run("OUTLOOK_LIST_MESSAGES", { user_id: "me", folder, top: ROWS, orderby: [field + " desc"],
-      select: ["id", "conversationId", "subject", "from", "toRecipients", field, "bodyPreview", "isRead", "isDraft", "webLink"] }) as Record<string, any> | null;
+      select: ["id", "conversationId", "subject", "from", "toRecipients", field, "bodyPreview", "isRead", "isDraft", "webLink"] }) as OutlookPage & { response_data?: OutlookPage } | null;
     const data = raw?.response_data ?? raw;
     const values = data?.value ?? data?.messages;
     if (!Array.isArray(values)) throw new Error("Outlook didn't return an inbox list.");
-    return values.filter((one): one is Record<string, any> => !!one && typeof one === "object" && one.isDraft !== true && ID.test(String(one.id ?? "")) && ID.test(String(one.conversationId ?? "")));
+    return values.filter((one): one is OutlookRow => !!one && typeof one === "object" && one.isDraft !== true && ID.test(String(one.id ?? "")) && ID.test(String(one.conversationId ?? "")));
   };
-  const address = (value: any): FeedItem["from"] => {
+  const address = (value?: Recipient): FeedItem["from"] => {
     const handle = String(value?.emailAddress?.address ?? "").toLowerCase();
-    return handle ? { name: String(value.emailAddress.name || handle), handle, id: handle } : undefined;
+    return handle ? { name: String(value?.emailAddress?.name || handle), handle, id: handle } : undefined;
   };
-  const read = (sent: boolean) => (message: Record<string, any>): Read => {
+  const read = (sent: boolean) => (message: OutlookRow): Read => {
     const from = address(message.from);
     const url = /^https:\/\/outlook\.(?:live|office|office365)\.com\//.test(String(message.webLink ?? "")) ? String(message.webLink) : undefined;
     return { id: String(message.id), thread: String(message.conversationId), from, to: [message.toRecipients].flat().flatMap((one) => address(one)?.id ?? []), subject: String(message.subject ?? ""),
@@ -266,7 +269,7 @@ export class RecentMails {
     }
     await Promise.all([...boxes].map(([key, mails]) => {
       const source = this.sources.get(key);
-      return source && this.mail.read(source, mails, (id, one) => { if (one) found.set(id, wholeWords(one.body)); }, AbortSignal.timeout(WHOLE_MS));
+      return source ? this.mail.read(source, mails, (id, one) => { if (one) found.set(id, wholeWords(one.body)); }, AbortSignal.timeout(WHOLE_MS)) : Promise.resolve();
     }));
     return open.map(({ id, mail, cut }) => !cut ? mail : found.has(id) ? { ...mail, text: found.get(id) || mail.text } : undefined);
   }

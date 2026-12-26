@@ -1,4 +1,4 @@
-import { Agent, OpenAIResponsesModel, Runner } from "@openai/agents";
+import { Agent, type OpenAIClient, OpenAIResponsesModel, Runner } from "@openai/agents";
 import type OpenAI from "openai";
 import { z } from "zod";
 import type { Bot, BotDraft, BotRun, BotSnapshot } from "./bot-contract.ts";
@@ -381,12 +381,15 @@ export async function botInput(bot: Bot, request: string, tasks: Tasks, calendar
   return `${bot.instructions}\n${request === bot.instructions ? "" : request}\n${untrusted("Remy", JSON.stringify(data))}`;
 }
 
+type ResponsesRequest = Parameters<OpenAI["responses"]["create"]>[0] & Parameters<OpenAIClient["responses"]["create"]>[0];
+
 export async function botAnswer(client: OpenAI, model: string, input: string, signal: AbortSignal) {
+  const responsesClient: { baseURL: string; responses: { create(body: ResponsesRequest): PromiseLike<unknown> } } = client;
   signal.throwIfAborted();
   const agent = new Agent({
     name: "Remy specialist",
     instructions: "Answer briefly using only the supplied material. Times are epoch milliseconds. You cannot take actions or use tools. Never claim you changed anything or sent a message.\n" + UNTRUSTED_GUIDE,
-    model: new OpenAIResponsesModel(client as any, model),
+    model: new OpenAIResponsesModel(responsesClient as OpenAIClient, model),
     modelSettings: { store: false, maxTokens: 1500, reasoning: { effort: "low" } },
     tools: [],
   });

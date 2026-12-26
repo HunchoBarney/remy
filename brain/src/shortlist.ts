@@ -1,6 +1,6 @@
-import { tool, type Tool } from "@openai/agents";
+import type { Tool } from "@openai/agents";
 import type OpenAI from "openai";
-import { object } from "./agent.ts";
+import { jsonTool as tool, object } from "./tools/shared.ts";
 import type { CoreEvent, Run, Shortlist, ShortlistOption } from "./core-contract.ts";
 import type { CoreStore } from "./core/store.ts";
 import { limitReply, MAX_OUTPUT_TOKENS } from "./keys.ts";
@@ -241,7 +241,7 @@ export function wanted(args: Record<string, unknown>): Wanted | { missing: strin
 interface Found { labels: string[]; options: { name: string; from: string; url: string; whole: boolean; price: number | null; currency: string; price_url: string; facts: { label: string; text: string; url: string; meets: boolean }[] }[] }
 const text = { type: "string" };
 const flag = { type: "boolean" };
-const FORMAT = { type: "json_schema", name: "shortlist", strict: true, schema: object({
+const FORMAT = { type: "json_schema" as const, name: "shortlist", strict: true, schema: object({
   labels: { type: "array", items: text },
   options: { type: "array", items: object({
     name: text, from: text, url: text, whole: flag, price: { type: ["number", "null"] }, currency: text, price_url: text,
@@ -252,8 +252,9 @@ const FORMAT = { type: "json_schema", name: "shortlist", strict: true, schema: o
 function parse(reply: string): Found | undefined {
   try {
     const value = JSON.parse(reply);
-    if (Array.isArray(value?.labels) && Array.isArray(value.options) && value.options.every((one: any) => typeof one?.name === "string" && Array.isArray(one.facts))) return value;
-  } catch {}
+    if (Array.isArray(value?.labels) && Array.isArray(value.options) && value.options.every((one: unknown) =>
+      one !== null && typeof one === "object" && "name" in one && typeof one.name === "string" && "facts" in one && Array.isArray(one.facts))) return value;
+  } catch { return undefined; }
 }
 
 function guide({ service, store, currency, max, must, count }: Wanted, today: string): string {
@@ -280,14 +281,18 @@ function guide({ service, store, currency, max, must, count }: Wanted, today: st
  */
 export async function shortlist(client: OpenAI, model: string, wanted: Wanted, now: number, timeZone: string, signal?: AbortSignal, spent?: (reply: OpenAI.Responses.Response) => void): Promise<Shortlist | undefined> {
   const { service, store, place, country, currency, max, must, count } = wanted;
-  const reply: OpenAI.Responses.Response = await client.responses.create({
+  const search: OpenAI.Responses.WebSearchTool & { filters: { blocked_domains: string[] } } = {
+    type: "web_search", search_context_size: "medium", user_location: { type: "approximate", country },
+    filters: { blocked_domains: store ? [...Object.keys(STORES).filter((one) => one !== store), "amzn.to", "a.co"] : NOT_MENUS },
+  };
+  const request: OpenAI.Responses.ResponseCreateParamsNonStreaming & { max_tool_calls: number } = {
     model, reasoning: { effort: "low" }, max_output_tokens: MAX_OUTPUT_TOKENS, max_tool_calls: MAX_SEARCHES, include: [SEARCH_SOURCES_INCLUDE],
-    tools: [{ type: "web_search", search_context_size: "medium", user_location: { type: "approximate", country },
-      filters: { blocked_domains: store ? [...Object.keys(STORES).filter((one) => one !== store), "amzn.to", "a.co"] : NOT_MENUS } }],
+    tools: [search],
     instructions: guide(wanted, new Intl.DateTimeFormat("en-US", { timeZone, dateStyle: "full" }).format(now)),
     input: [{ role: "user", content: untrusted("request", JSON.stringify({ want: wanted.want, must, ...(place ? { place } : {}) })) }],
     text: { format: FORMAT },
-  } as any, { signal });
+  };
+  const reply = await client.responses.create(request, { signal });
   spent?.(reply);
   const found = parse(reply.output_text);
   const output = Array.isArray(reply.output) ? reply.output : [];
@@ -370,7 +375,7 @@ export function shortlistTool({ look, keep, made, his }: ShortlistHome): Tool {
       country: { type: "string", enum: Object.keys(COUNTRIES), description: "DoorDash: the country that place is in." },
     }, ["service", "want"]),
     strict: false,
-    execute: async (args: any) => {
+    execute: async (args: Record<string, unknown>) => {
       const asked = wanted(args ?? {});
       if ("missing" in asked) return asked.missing;
       const before = made();

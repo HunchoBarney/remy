@@ -4,6 +4,7 @@ import { type NodeLink, Turn } from "../agent.ts";
 import { type AccountRoute, type AppAction, appRead, settle } from "../apps.ts";
 import { type Bulk, isBulk } from "../bulk.ts";
 import type { Agent, Plan, Request, RequestMail, Usage } from "../core-contract.ts";
+import { fields } from "../json-fields.ts";
 import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
 import { CALLS_GUIDE } from "../tools/calls.ts";
 import { MEMORY_GUIDE } from "../tools/memory.ts";
@@ -44,7 +45,23 @@ const NAMES: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google 
 const appName = (tool: string) => { const app = tool.split("_")[0].toLowerCase(); return NAMES[app] ?? app.charAt(0).toUpperCase() + app.slice(1); };
 const words = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase().trim();
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const parsed = (args: string): any => { try { return JSON.parse(args) ?? {}; } catch { return {}; } };
+interface ToolArguments {
+  action?: string;
+  tool?: string;
+  arguments?: AppAction["arguments"];
+  work?: { title?: string } | { title?: string }[];
+  change?: Record<string, unknown>;
+  id?: string;
+  kind?: string;
+  task?: string;
+  query?: string;
+  title?: string;
+  at?: string;
+  service?: string;
+  want?: string;
+  who?: string;
+}
+const parsed = (args: string): ToolArguments => { try { return JSON.parse(args) ?? {}; } catch { return {}; } };
 
 /** Reads and the brain's own lists: running one twice changes nothing. */
 const REPEATABLE = new Set(["recall", "look", "shortlist", "draft_plan"]);
@@ -93,6 +110,37 @@ const wordsOf = ({ tool, arguments: args }: AppAction) => {
 export const usageOf = (model: string, reply: OpenAI.Responses.Response): Usage => ({
   input: reply.usage?.input_tokens ?? 0, output: reply.usage?.output_tokens ?? 0, cached: reply.usage?.input_tokens_details?.cached_tokens ?? 0, cents: replyCents(model, reply),
 });
+
+function callTitle({ name, args }: ToolCall): string {
+  const given = parsed(args);
+  if (name === "apps") {
+    if (given.action === "find") return `Looked for a way to ${String(given.task ?? "do that").slice(0, 120)}`;
+    if (given.action === "connected") return "Checked his connected apps";
+    if (given.action === "scan") return `Read all of ${appName(String(given.tool ?? "an app"))}: ${words(String(given.tool ?? "").split("_").slice(1).join("_"))}`;
+    return given.tool ? actionTitle({ tool: String(given.tool), arguments: {} }) : "Used an app";
+  }
+  if (name === "gmail") return { search: given.query ? `Searched Gmail: ${String(given.query).slice(0, 120)}` : "Read the inbox", read: "Read an email", draft: "Saved a draft in Gmail", send: "Asked to send an email" }[String(given.action)] ?? "Used Gmail";
+  if (name === "start_work") { const work = [given.work ?? []].flat(); return `Started ${work.length === 1 ? "a helper" : `${work.length} helpers`}: ${work.map((part) => part?.title).join(", ")}`; }
+  if (name === "tell_work") return "Wrote to a helper";
+  if (name === "stop_work") return "Stopped a helper";
+  if (name === "ask_him") return "Asked him";
+  if (name === "remind") return given.at === "none" ? "Took a reminder away" : `Set a reminder${given.title ? `: ${String(given.title).slice(0, 120)}` : ""}`;
+  if (name === "draft_plan") return "Wrote the plan";
+  if (name === "shortlist") return `Compared ${given.service === "doordash" ? "menus" : "products"}: ${String(given.want ?? "").slice(0, 120)}`;
+  if (name === "call_for_him") return `Arranged a call to ${String(given.who ?? "someone").slice(0, 120)}`;
+  if (name === "call_him") return "Arranged a call to him";
+  if (name === "stop_calls") return "Stopped his calls";
+  if (name === "look") return given.id ? `Read ${given.id.length < 20 ? given.id : `a ${given.kind}`}` : `Looked at his ${given.kind === "agent" ? "bots" : `${given.kind}s`}`;
+  if (given.change?.op) {
+    const [kind, verb] = String(given.change.op).split(".");
+    const target = given.change[kind];
+    const item = fields(target);
+    const label = item.title ?? item.name;
+    const suffix = label ? `: ${label}` : typeof target === "string" && target.length < 20 ? ` ${target}` : "";
+    return `${capital(verb)} ${kind === "agent" ? "bot" : kind}${suffix}`;
+  }
+  return given.title ? `${capital(words(name))}: ${String(given.title).slice(0, 120)}` : capital(words(name));
+}
 
 /** Remy and the bots as `Agents` runs them: the Chat agent's model, tools and approvals, cut to what each may use. */
 export function body(home: Home): Body {
@@ -177,32 +225,10 @@ export function body(home: Home): Body {
       if (REPEATABLE.has(name)) return true;
       const { action, tool, arguments: given } = parsed(args);
       if (name === "gmail") return action === "search" || action === "read";
-      return name === "apps" && (["find", "scan", "connected"].includes(action) || (action === "run" && appRead(String(tool), given ?? {})));
+      return name === "apps" && (["find", "scan", "connected"].includes(action ?? "") || (action === "run" && appRead(String(tool), given ?? {})));
     },
 
-    title({ name, args }: ToolCall) {
-      const given = parsed(args);
-      if (name === "apps") {
-        if (given.action === "find") return `Looked for a way to ${String(given.task ?? "do that").slice(0, 120)}`;
-        if (given.action === "connected") return "Checked his connected apps";
-        if (given.action === "scan") return `Read all of ${appName(String(given.tool ?? "an app"))}: ${words(String(given.tool ?? "").split("_").slice(1).join("_"))}`;
-        return given.tool ? actionTitle({ tool: String(given.tool), arguments: {} }) : "Used an app";
-      }
-      if (name === "gmail") return { search: given.query ? `Searched Gmail: ${String(given.query).slice(0, 120)}` : "Read the inbox", read: "Read an email", draft: "Saved a draft in Gmail", send: "Asked to send an email" }[String(given.action)] ?? "Used Gmail";
-      if (name === "start_work") { const work = [given.work ?? []].flat(); return `Started ${work.length === 1 ? "a helper" : `${work.length} helpers`}: ${work.map((part: any) => part?.title).join(", ")}`; }
-      if (name === "tell_work") return "Wrote to a helper";
-      if (name === "stop_work") return "Stopped a helper";
-      if (name === "ask_him") return "Asked him";
-      if (name === "remind") return given.at === "none" ? "Took a reminder away" : `Set a reminder${given.title ? `: ${String(given.title).slice(0, 120)}` : ""}`;
-      if (name === "draft_plan") return "Wrote the plan";
-      if (name === "shortlist") return `Compared ${given.service === "doordash" ? "menus" : "products"}: ${String(given.want ?? "").slice(0, 120)}`;
-      if (name === "call_for_him") return `Arranged a call to ${String(given.who ?? "someone").slice(0, 120)}`;
-      if (name === "call_him") return "Arranged a call to him";
-      if (name === "stop_calls") return "Stopped his calls";
-      if (name === "look") return given.id ? `Read ${given.id.length < 20 ? given.id : `a ${given.kind}`}` : `Looked at his ${given.kind === "agent" ? "bots" : `${given.kind}s`}`;
-      if (given.change?.op) { const [kind, verb] = String(given.change.op).split("."); return `${capital(verb)} ${kind === "agent" ? "bot" : kind}${given.change[kind]?.title ?? given.change[kind]?.name ? `: ${given.change[kind].title ?? given.change[kind].name}` : typeof given.change[kind] === "string" && given.change[kind].length < 20 ? ` ${given.change[kind]}` : ""}`; }
-      return given.title ? `${capital(words(name))}: ${String(given.title).slice(0, 120)}` : capital(words(name));
-    },
+    title: callTitle,
 
     act: (job, action, signal) => settle(home.act(job, action, signal)),
 

@@ -143,7 +143,7 @@ export type Admitted = { refused: string } | { held: number; heldAt?: number; mo
 export interface Budget {
   /** Whether and how the call may run, holding `hold` cents (holdCents, at Standard prices) of the home's day when it may. */
   check(hold: number): Promise<Admitted>;
-  charge(cents: number, hold: number, checkedAt: number, premium: number): void;
+  charge(cents: number, hold: number, checkedAt: number, premium: number): void | Promise<void>;
   steps?(steps: number, light: boolean): string | undefined;
 }
 
@@ -260,6 +260,33 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
   }
 }
 
+interface ClientOptions {
+  line?: ModelLine;
+  rank?: Rank | (() => Rank);
+  ms?: number;
+  waiting?: (on: boolean) => void;
+  queued?: (on: boolean) => void;
+  retry?: boolean;
+  family?: string;
+  dispatch?: (again: boolean) => void;
+  settled?: () => void;
+  words?: (text: string) => void;
+  work?: string;
+  month?: (percent: number, limit: number) => void;
+}
+
+interface Client {
+  send: ReturnType<typeof keysFetch>;
+  line: ModelLine;
+  work: string;
+  cacheCalls: number;
+  stats?: ModelStats;
+  tier?: string;
+  budget?: Budget;
+  cache?: CacheCall;
+  options?: ClientOptions;
+}
+
 /**
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
  * brain's own. Its calls run on `tier` (or the model and tier the budget picks), unless a call asks for another tier.
@@ -274,194 +301,206 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
  * `work` names what the calls are for, or each client is work of its own. jarvis-keys lets work that began under the
  * owner's monthly cap finish past it. `month` hears what that cap is, in cents, and how much of it is used, in percent.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank | (() => Rank); ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void; work?: string; month?: (percent: number, limit: number) => void }): OpenAI {
-  const send = keysFetch(env);
-  const line = options?.line ?? new ModelLine();
-  const work = options?.work ?? crypto.randomUUID();
-  let cacheCalls = 0;
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: ClientOptions): OpenAI {
+  const client: Client = {
+    send: keysFetch(env), line: options?.line ?? new ModelLine(), work: options?.work ?? crypto.randomUUID(),
+    cacheCalls: 0, stats, tier, budget, cache, options,
+  };
   const shaped: typeof fetch = async (input, init) => {
-    const queued: Queued = { turn: line.turn(options?.rank ?? RANK.asked), dispatched: false, outstanding: false, ordinal: 0 };
+    const queued: Queued = { turn: client.line.turn(options?.rank ?? RANK.asked), dispatched: false, outstanding: false, ordinal: 0 };
     for (;;) {
-      const reply = await once(queued, input, init);
+      const reply = await sendOnce(client, queued, input, init);
       if (reply) return reply;
     }
   };
-  /** Sends the call when its turn comes. No reply means it goes back in line. */
-  const once = async (queued: Queued, input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]): Promise<Response | undefined> => {
-    let body = init?.body;
-    let model = "";
-    let hold = HOLD_FLOOR_CENTS;
-    let parsed: Record<string, unknown> | undefined;
-    let asked: unknown;
-    if (typeof body === "string") {
-      parsed = JSON.parse(body) as Record<string, unknown>;
-      model = String(parsed.model ?? "");
-      for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
-      parsed.store = false;
-      if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction).map(developer);
-      asked = parsed.service_tier;
-      delete parsed.service_tier;
-      parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
-      hold = holdCents(parsed);
-    }
-    const enter = async (): Promise<Leave> => {
-      let said = false;
-      options?.queued?.(true);
-      const timer = setTimeout(() => { said = true; options?.waiting?.(true); }, WAIT_SAID_MS);
-      try {
-        return await line.enter(queued.turn, init?.signal);
-      } finally {
-        clearTimeout(timer);
-        if (said) options?.waiting?.(false);
-        options?.queued?.(false);
-      }
-    };
-    /** The call is over without running: what a run waits to hear, once it was told the call was sent. */
-    const over = () => { if (queued.dispatched && !queued.outstanding) options?.settled?.(); };
-    const leave = await enter().catch((error) => { over(); throw error; });
-    const checkedAt = Date.now();
-    const admitted = await Promise.resolve(budget?.check(hold)).catch((error) => { leave(0); over(); throw error; });
-    if (admitted && "refused" in admitted) {
-      leave(0);
-      over();
-      return refusal(admitted.refused);
-    }
-    if (admitted) hold = admitted.held;
-    const heldAt = admitted?.heldAt ?? checkedAt;
-    const light = admitted?.model;
-    let trial: CacheCall["arm"];
-    if (parsed) {
-      if (light) model = String(parsed.model = light);
-      const chosen = light ? undefined : admitted ? admitted.tier : tier;
-      if (chosen && (asked === undefined || asked === chosen)) {
-        parsed.service_tier = chosen;
-        if (stats && !queued.dispatched) stats.tiered++;
-      } else parsed.service_tier = "default";
-      if (cache?.arm && cache.family === "agent" && model === GUIDE_AB_MODEL && markGuide(parsed, cache.arm)) trial = cache.arm;
-    }
-    const observed = cache && parsed && cacheModel.test(model) ? cache : undefined;
-    if (observed) queued.ordinal ||= ++cacheCalls;
-    const before = Date.now();
-    let baseline = observed?.prior(before);
-    let comparisonRejected = false;
-    if (parsed) {
-      if (options?.words && streams) parsed.stream = true;
-      if (baseline) parsed.prompt_cache_options = { ...cacheOptions(parsed), comparison_response_id: baseline.id };
-      body = JSON.stringify(parsed);
-    }
-    const started = Date.now();
-    if (stats && !queued.dispatched) {
-      stats.calls++;
-      if (options?.family) (stats.families ??= {})[options.family] = (stats.families[options.family] ?? 0) + 1;
-    }
-    let cost = 0;
-    let premium = 0;
-    let again = false;
-    const call = new AbortController();
-    const stop = () => call.abort(init!.signal!.reason);
-    init?.signal?.addEventListener("abort", stop, { once: true });
-    let late: ReturnType<typeof setTimeout> | undefined;
-    try {
-      for (let attempt = 0; ;) {
-        init?.signal?.throwIfAborted();
-        clearTimeout(late);
-        late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
-        const request = new Request(input as RequestInfo, { ...init, body, signal: call.signal });
-        request.headers.set("X-Remy-Work", work);
-        options?.dispatch?.(queued.dispatched);
-        queued.dispatched = true;
-        queued.outstanding = !!options?.settled;
-        let reply = await send(request);
-        if (reply.ok) line.learn(reply.headers);
-        const month = Number(reply.headers.get("x-remy-month-percent"));
-        if (month) options?.month?.(month, Number(reply.headers.get("x-remy-month-limit")));
-        if (parsed?.stream && reply.status === 400) {
-          const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
-          if (refused?.error?.code === "field_not_allowed") {
-            streams = false;
-            delete parsed.stream;
-            body = JSON.stringify(parsed);
-            await reply.body?.cancel();
-            continue;
-          }
-        }
-        if (options?.words && reply.ok && reply.headers.get("content-type")?.startsWith("text/event-stream")) reply = await whole(reply, options.words);
-        if (baseline && parsed && reply.status === 400) {
-          const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
-          if (refused?.error?.code === "comparison_not_owned") {
-            observed?.forget(baseline);
-            baseline = undefined;
-            comparisonRejected = true;
-            const { comparison_response_id: _stale, ...options } = cacheOptions(parsed);
-            if (Object.keys(options).length) parsed.prompt_cache_options = options;
-            else delete parsed.prompt_cache_options;
-            body = JSON.stringify(parsed);
-            await reply.body?.cancel();
-            continue;
-          }
-        }
-        const wait = Number(reply.headers.get("retry-after")) || 2;
-        const refused = reply.status === 429 || reply.status === 503
-          ? (await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null)?.error?.code : undefined;
-        if (refused && Object.hasOwn(FULL, refused)) {
-          queued.outstanding = false;
-          again = true;
-          await reply.body?.cancel();
-          line.learn(reply.headers, true);
-          leave(FULL[refused](wait));
-          return undefined;
-        }
-        if (options?.retry === false || attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
-          const ms = Date.now() - started;
-          if (stats) {
-            stats.ms += ms;
-            stats.first ??= Date.now();
-          }
-          const json = reply.ok && (budget || stats || observed) ? (await reply.clone().json().catch(() => null)) as {
-            id?: unknown; status?: unknown; model?: unknown; service_tier?: string; prompt_cache_diagnostics?: unknown; output?: { type?: string }[];
-          } | null : null;
-          if (budget && reply.ok) {
-            cost = replyCents(model, json);
-            premium = json?.service_tier && json.service_tier !== "default" ? cost - replyCents(model, { ...json, service_tier: "default" }) : 0;
-          }
-          if (queued.outstanding) {
-            const usage = (json as { usage?: { input_tokens?: number; output_tokens?: number } } | null)?.usage;
-            if ((reply.status >= 400 && reply.status < 500 && reply.status !== 408)
-                || (Number.isFinite(usage?.input_tokens) && Number.isFinite(usage?.output_tokens))) queued.outstanding = false;
-          }
-          if (stats && json) stats.usage.push({ ...callTokens(json), ms, ...(json.service_tier && json.service_tier !== "default" ? { tier: json.service_tier } : {}) });
-          if (observed && json) {
-            observed.remember(json, Date.now());
-            console.log(JSON.stringify({
-              event: "prompt_cache_call", family: observed.family, ordinal: queued.ordinal, trial, requested_model: modelLabel(model), served_model: modelLabel(json.model),
-              requested_tier: tierLabel(parsed?.service_tier) ?? "default", served_tier: tierLabel(json.service_tier), ms,
-              ...callTokens(json), cents: replyCents(model, json),
-              ...(baseline ? { comparison_age_ms: Math.max(0, before - baseline.at) } : {}),
-              ...(comparisonRejected ? { diagnosis: "comparison_not_owned" } : cacheDiagnosis(json.prompt_cache_diagnostics)),
-            }));
-          }
-          const steps = Array.isArray(json?.output) ? json.output.filter((item) => STEPS.has(item?.type ?? "")).length : 0;
-          const stopped = budget?.steps && steps ? budget.steps(steps, Boolean(light)) : undefined;
-          if (!stopped) return reply;
-          await reply.body?.cancel();
-          return refusal(stopped);
-        }
-        clearTimeout(late);
-        await pause(wait * 1000, init?.signal);
-        attempt++;
-      }
-    } finally {
-      clearTimeout(late);
-      init?.signal?.removeEventListener("abort", stop);
-      leave();
-      if (again || !queued.outstanding) {
-        const charged = budget?.charge(cost, hold, heldAt, premium);
-        if (options?.settled && !again) {
-          await charged;
-          options.settled();
-        }
-      }
-    }
-  };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0, timeout: NO_LIMIT_MS });
+}
+
+function shapeRequest(body: RequestInit["body"]) {
+  if (typeof body !== "string") return { body, model: "", hold: HOLD_FLOOR_CENTS };
+  const parsed = JSON.parse(body) as Record<string, unknown>;
+  const model = String(parsed.model ?? "");
+  for (const key of Object.keys(parsed)) if (!ALLOWED.has(key)) delete parsed[key];
+  parsed.store = false;
+  if (Array.isArray(parsed.input)) parsed.input = parsed.input.map(oneComputerAction).map(developer);
+  const asked = parsed.service_tier;
+  delete parsed.service_tier;
+  parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
+  return { body, model, parsed, asked, hold: holdCents(parsed) };
+}
+
+async function enter({ line, options }: Client, turn: Turn, init: Parameters<typeof fetch>[1]): Promise<Leave> {
+  let said = false;
+  options?.queued?.(true);
+  const timer = setTimeout(() => { said = true; options?.waiting?.(true); }, WAIT_SAID_MS);
+  try {
+    return await line.enter(turn, init?.signal);
+  } finally {
+    clearTimeout(timer);
+    if (said) options?.waiting?.(false);
+    options?.queued?.(false);
+  }
+}
+
+function startCall(client: Client, queued: Queued, request: ReturnType<typeof shapeRequest>, admitted: Exclude<Admitted, { refused: string }> | undefined) {
+  const { stats, tier, cache, options } = client;
+  const { parsed, asked } = request;
+  let { body, model } = request;
+  const light = admitted?.model;
+  let trial: CacheCall["arm"];
+  if (parsed) {
+    if (light) model = String(parsed.model = light);
+    const chosen = light ? undefined : admitted ? admitted.tier : tier;
+    if (chosen && (asked === undefined || asked === chosen)) {
+      parsed.service_tier = chosen;
+      if (stats && !queued.dispatched) stats.tiered++;
+    } else parsed.service_tier = "default";
+    if (cache?.arm && cache.family === "agent" && model === GUIDE_AB_MODEL && markGuide(parsed, cache.arm)) trial = cache.arm;
+  }
+  const observed = cache && parsed && cacheModel.test(model) ? cache : undefined;
+  if (observed) queued.ordinal ||= ++client.cacheCalls;
+  const before = Date.now();
+  const baseline = observed?.prior(before);
+  if (parsed) {
+    if (options?.words && streams) parsed.stream = true;
+    if (baseline) parsed.prompt_cache_options = { ...cacheOptions(parsed), comparison_response_id: baseline.id };
+    body = JSON.stringify(parsed);
+  }
+  const started = Date.now();
+  if (stats && !queued.dispatched) {
+    stats.calls++;
+    if (options?.family) (stats.families ??= {})[options.family] = (stats.families[options.family] ?? 0) + 1;
+  }
+  return { body, model, light, trial, observed, before, baseline, started };
+}
+
+/** Sends the call when its turn comes. No reply means it goes back in line. */
+async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]): Promise<Response | undefined> {
+  const { options, budget, send, line, work, stats } = client;
+  const shaped = shapeRequest(init?.body);
+  const { parsed } = shaped;
+  /** The call is over without running: what a run waits to hear, once it was told the call was sent. */
+  const over = () => { if (queued.dispatched && !queued.outstanding) options?.settled?.(); };
+  const leave = await enter(client, queued.turn, init).catch((error) => { over(); throw error; });
+  const checkedAt = Date.now();
+  const admitted = await Promise.resolve(budget?.check(shaped.hold)).catch((error) => { leave(0); over(); throw error; });
+  if (admitted && "refused" in admitted) {
+    leave(0);
+    over();
+    return refusal(admitted.refused);
+  }
+  const hold = admitted ? admitted.held : shaped.hold;
+  const heldAt = admitted?.heldAt ?? checkedAt;
+  const startedCall = startCall(client, queued, shaped, admitted);
+  const { model, light, trial, observed, before, started } = startedCall;
+  let { body, baseline } = startedCall;
+  let comparisonRejected = false;
+  let cost = 0;
+  let premium = 0;
+  let again = false;
+  const call = new AbortController();
+  const stop = () => call.abort(init!.signal!.reason);
+  init?.signal?.addEventListener("abort", stop, { once: true });
+  let late: ReturnType<typeof setTimeout> | undefined;
+  try {
+    for (let attempt = 0; ;) {
+      init?.signal?.throwIfAborted();
+      clearTimeout(late);
+      late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
+      const request = new Request(input as RequestInfo, { ...init, body, signal: call.signal });
+      request.headers.set("X-Remy-Work", work);
+      options?.dispatch?.(queued.dispatched);
+      queued.dispatched = true;
+      queued.outstanding = !!options?.settled;
+      let reply = await send(request);
+      if (reply.ok) line.learn(reply.headers);
+      const month = Number(reply.headers.get("x-remy-month-percent"));
+      if (month) options?.month?.(month, Number(reply.headers.get("x-remy-month-limit")));
+      if (parsed?.stream && reply.status === 400) {
+        const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
+        if (refused?.error?.code === "field_not_allowed") {
+          streams = false;
+          delete parsed.stream;
+          body = JSON.stringify(parsed);
+          await reply.body?.cancel();
+          continue;
+        }
+      }
+      if (options?.words && reply.ok && reply.headers.get("content-type")?.startsWith("text/event-stream")) reply = await whole(reply, options.words);
+      if (baseline && parsed && reply.status === 400) {
+        const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
+        if (refused?.error?.code === "comparison_not_owned") {
+          observed?.forget(baseline);
+          baseline = undefined;
+          comparisonRejected = true;
+          const { comparison_response_id: _stale, ...options } = cacheOptions(parsed);
+          if (Object.keys(options).length) parsed.prompt_cache_options = options;
+          else delete parsed.prompt_cache_options;
+          body = JSON.stringify(parsed);
+          await reply.body?.cancel();
+          continue;
+        }
+      }
+      const wait = Number(reply.headers.get("retry-after")) || 2;
+      const refused = reply.status === 429 || reply.status === 503
+        ? (await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null)?.error?.code : undefined;
+      if (refused && Object.hasOwn(FULL, refused)) {
+        queued.outstanding = false;
+        again = true;
+        await reply.body?.cancel();
+        line.learn(reply.headers, true);
+        leave(FULL[refused](wait));
+        return undefined;
+      }
+      if (options?.retry === false || attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
+        const ms = Date.now() - started;
+        if (stats) {
+          stats.ms += ms;
+          stats.first ??= Date.now();
+        }
+        const json = reply.ok && (budget || stats || observed) ? (await reply.clone().json().catch(() => null)) as {
+          id?: unknown; status?: unknown; model?: unknown; service_tier?: string; prompt_cache_diagnostics?: unknown; output?: { type?: string }[];
+        } | null : null;
+        if (budget && reply.ok) {
+          cost = replyCents(model, json);
+          premium = json?.service_tier && json.service_tier !== "default" ? cost - replyCents(model, { ...json, service_tier: "default" }) : 0;
+        }
+        if (queued.outstanding) {
+          const usage = (json as { usage?: { input_tokens?: number; output_tokens?: number } } | null)?.usage;
+          if ((reply.status >= 400 && reply.status < 500 && reply.status !== 408)
+              || (Number.isFinite(usage?.input_tokens) && Number.isFinite(usage?.output_tokens))) queued.outstanding = false;
+        }
+        if (stats && json) stats.usage.push({ ...callTokens(json), ms, ...(json.service_tier && json.service_tier !== "default" ? { tier: json.service_tier } : {}) });
+        if (observed && json) {
+          observed.remember(json, Date.now());
+          console.log(JSON.stringify({
+            event: "prompt_cache_call", family: observed.family, ordinal: queued.ordinal, trial, requested_model: modelLabel(model), served_model: modelLabel(json.model),
+            requested_tier: tierLabel(parsed?.service_tier) ?? "default", served_tier: tierLabel(json.service_tier), ms,
+            ...callTokens(json), cents: replyCents(model, json),
+            ...(baseline ? { comparison_age_ms: Math.max(0, before - baseline.at) } : {}),
+            ...(comparisonRejected ? { diagnosis: "comparison_not_owned" } : cacheDiagnosis(json.prompt_cache_diagnostics)),
+          }));
+        }
+        const steps = Array.isArray(json?.output) ? json.output.filter((item) => STEPS.has(item?.type ?? "")).length : 0;
+        const stopped = budget?.steps && steps ? budget.steps(steps, Boolean(light)) : undefined;
+        if (!stopped) return reply;
+        await reply.body?.cancel();
+        return refusal(stopped);
+      }
+      clearTimeout(late);
+      await pause(wait * 1000, init?.signal);
+      attempt++;
+    }
+  } finally {
+    clearTimeout(late);
+    init?.signal?.removeEventListener("abort", stop);
+    leave();
+    if (again || !queued.outstanding) {
+      const charged = budget?.charge(cost, hold, heldAt, premium);
+      if (options?.settled && !again) {
+        await charged;
+        options.settled();
+      }
+    }
+  }
 }

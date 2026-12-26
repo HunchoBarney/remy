@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import type { Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { type Turn, jsonTool } from "./shared.ts";
 import { type AppAction, ComposioError } from "../apps.ts";
 import { askBulk, fmt } from "../bulk.ts";
 import { cleanupPlan, DEFAULT_KINDS, type InboxScope, type Kind, KINDS, type Scan, type unsubscribeTargets, unsubscribePlan } from "../cleanup.ts";
@@ -27,7 +27,7 @@ export interface Cleanup {
 /** inbox_cleanup: plan a scoped Gmail inbox cleanup, which the person's yes runs, or undo the last one. */
 export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
   const step = (text: string) => turn.node.status({ state: "acting", device: "cloud", app: "Gmail", step: text });
-  return tool({
+  return jsonTool({
     name: "inbox_cleanup",
     description: "Clean up the person's Gmail inbox. unsubscribe: scan the inbox and ask once to unsubscribe from the biggest newsletter senders that offer it. plan: check the first page of inbox metadata (or scan the full inbox if requested) and ask to archive and mark read the clutter, leaving mail from people, starred, important and Primary alone by default. undo: put the last cleanup's emails back.",
     parameters: {
@@ -39,9 +39,9 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
       },
       required: ["action"],
       additionalProperties: false,
-    } as any,
+    },
     strict: false,
-    execute: async (args: any) => {
+    execute: async (args) => {
       if (args.action === "undo") {
         const offer = await cleanup.undo();
         if (typeof offer !== "string") return turn.ask(offer.question, offer.action, offer.app);
@@ -49,7 +49,8 @@ export function inboxTool(cleanup: Cleanup, turn: Turn): Tool {
         return offer;
       }
       if (args.action === "unsubscribe" && !cleanup.targets) return "Unsubscribing isn't available here.";
-      const named = Array.isArray(args.include) ? KINDS.filter((kind) => args.include.includes(kind)) : [];
+      const { include } = args;
+      const named = Array.isArray(include) ? KINDS.filter((kind) => include.includes(kind)) : [];
       const kinds: Kind[] = named.length ? named : DEFAULT_KINDS;
       const scope: InboxScope = args.scope === "preview" && args.action !== "unsubscribe" && !kinds.includes("old") ? "preview" : "full";
       step(scope === "preview" ? "Checking the first page of your Gmail inbox" : "Scanning your full Gmail inbox");

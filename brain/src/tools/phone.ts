@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { object, type NodeResult, type Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { object, type NodeResult, type Turn, jsonTool, screenshot } from "./shared.ts";
 
 export const PHONE_GUIDE = "His iPhone: the phone tool drives it through iPhone Mirroring on the Mac, like the Mac's own apps: read (the screen's text with tap points; look: true adds a screenshot for icons or layout the text misses), open (any app by name), tap (by its text, or x and y from the last read; long: true for a long press), type (into the focused field; submit: true presses Return), swipe, scroll, drag, home, back and app_switcher. "
   + "Work step by step: each report says what the screen shows afterwards, so check the step landed before the next, and read again when unsure. "
@@ -35,7 +35,7 @@ export const masked = (text: string) => text.replace(CODE, "[number]");
 
 /** His iPhone, through iPhone Mirroring on the Mac. A screenshot goes to the model only when it asks with look. */
 export function phoneTool(turn: Turn, report: (result: NodeResult) => string): Tool {
-  return tool({
+  return jsonTool({
     name: "phone",
     description: "His iPhone, through iPhone Mirroring on the Mac: read, open, tap, type, swipe, scroll, drag, home, back, app_switcher. x and y are pixels of the last read's screen; pass width (that screen's width) with them.",
     parameters: object({
@@ -53,11 +53,11 @@ export function phoneTool(turn: Turn, report: (result: NodeResult) => string): T
       from_x: { type: "number" }, from_y: { type: "number" }, to_x: { type: "number" }, to_y: { type: "number" },
     }, ["action"]),
     strict: false,
-    execute: async (args: any) => {
+    execute: async (args) => {
       const result = await turn.call(...phoneCall(args ?? {}));
       const text = report(result);
       if (!result.ok || !result.image) return text;
-      return [{ type: "text", text }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any;
+      return screenshot(text, result.image);
     },
   });
 }

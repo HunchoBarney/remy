@@ -1,4 +1,4 @@
-import { gmailLabels, gmailHeaders, marketingAddress } from "./gmail-metadata.ts";
+import { gmailLabels, gmailHeaders, type GmailRow, marketingAddress } from "./gmail-metadata.ts";
 import type { MailKind } from "./mail-contract.ts";
 import { humanMailSender, ownMail } from "./mail-source.ts";
 
@@ -143,7 +143,7 @@ function classify(mail: MailEnvelope): MailKind {
 }
 
 /** mailKind for a Gmail message as GMAIL_FETCH_EMAILS returns it. */
-export function gmailMailKind(message: Record<string, any>, from: { name: string; handle?: string }, known = false): MailVerdict {
+export function gmailMailKind(message: GmailRow, from: { name: string; handle?: string }, known = false): MailVerdict {
   return mailKind({ from, subject: String(message.subject ?? ""), text: String(message.messageText || message.preview?.body || ""),
     labels: gmailLabels(message), headers: gmailHeaders(message), known });
 }

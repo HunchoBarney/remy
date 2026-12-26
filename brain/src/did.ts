@@ -254,8 +254,9 @@ export function acted(id: string, action: AppAction, app: App | undefined, resul
   const words = tool.split("_").slice(app && tool.startsWith(app.slug.toUpperCase() + "_") ? app.slug.split("_").length : 1);
   const at = words.findIndex((word) => ACTIONS[word]);
   const verb = ACTIONS[words[at]] ?? "Changed";
-  const data = (result.data ?? {}) as Record<string, any>;
-  const found = state !== "done" ? [] : [data, data.data, data.event, data.issue, data.message, data.response_data].filter((value) => value && typeof value === "object");
+  const data = (result.data ?? {}) as Record<string, unknown>;
+  const found = state !== "done" ? [] : [data, data.data, data.event, data.issue, data.message, data.response_data]
+    .filter((value): value is Record<string, unknown> => value !== null && typeof value === "object");
   const known = Object.hasOwn(MADE, slug) ? MADE[slug].id : undefined;
   const url = found.flatMap((value) => LINKS.map((key) => linkIn(slug, value[key]))).find(Boolean);
   const nativeId = found.map((value) => String(value.identifier ?? value.id ?? "")).find((value) => known?.test(value));

@@ -7,6 +7,7 @@
 import { type AppAction, type AppStatus, type ComposioApps, connectionKey, shown } from "./apps.ts";
 import { type Dispatch, GitHubError } from "./github-api.ts";
 import type { GitHubApp } from "./github.ts";
+import { fields } from "./json-fields.ts";
 import { stripReserved } from "./untrusted.ts";
 
 /** What one agent may do with GitHub: which repositories, and whether it may change them. */
@@ -110,7 +111,8 @@ export class GitHubTools {
     if (search) query.set("q", this.search(String(args.q ?? ""), route.path === "/search/issues"));
     const { status, data } = await this.github.asHim(route.method ?? "GET", `${path}${query.size ? `?${query}` : ""}`, { signal, before: this.guard?.(tool, args), ...(route.method ? { body: Object.fromEntries(taken) } : {}) });
     if (status >= 300) throw new GitHubError(status, route.path);
-    return slim(this.found(typeof data?.content === "string" && data.encoding === "base64" ? { ...data, content: words(data.content), encoding: undefined } : data));
+    const file = fields(data);
+    return slim(this.found(typeof file.content === "string" && file.encoding === "base64" ? { ...file, content: words(file.content), encoding: undefined } : data));
   }
 
   /** GitHub makes the app search issues and pull requests apart, and an agent with some repositories only searches those. */
@@ -121,13 +123,17 @@ export class GitHubTools {
     return `${q}${kind} ${this.grant.repositories.map((one) => `repo:${one}`).join(" ")}`;
   }
 
-  private found(data: any): unknown {
+  private found(data: unknown): unknown {
     if (this.grant.repositories === "all") return data;
-    const its = (row: any) => String(row?.full_name ?? row?.repository?.full_name ?? String(row?.repository_url ?? "").split("/repos/")[1] ?? "");
+    const its = (value: unknown) => {
+      const row = fields(value);
+      return String(row.full_name ?? fields(row.repository).full_name ?? String(row.repository_url ?? "").split("/repos/")[1] ?? "");
+    };
     if (Array.isArray(data)) return data.filter((row) => !its(row) || this.may(its(row)));
-    if (!Array.isArray(data?.items)) return data;
-    const items = data.items.filter((row: unknown) => this.may(its(row)));
-    return { ...data, items, ...(items.length === data.items.length ? {} : { total_count: items.length }) };
+    const result = fields(data);
+    if (!Array.isArray(result.items)) return data;
+    const items = result.items.filter((row: unknown) => this.may(its(row)));
+    return { ...result, items, ...(items.length === result.items.length ? {} : { total_count: items.length }) };
   }
 
   /** As the apps tool runs an action: a refusal comes back in words, and a write whose answer was lost throws. */

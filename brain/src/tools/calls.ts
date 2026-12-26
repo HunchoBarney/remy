@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import type { Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { type Turn, jsonTool } from "./shared.ts";
 import { KIND, namesCall, onlyKind, shown, wordsOf } from "../phone/numbers.ts";
 import type { Errand } from "../phone/line.ts";
 import type { Call, CallStop, Left, Stopped } from "../phone/store.ts";
@@ -98,9 +98,12 @@ export function leadsToCall(request: string, { who, mine, later }: CallStop): bo
 
 const field = (description: string) => ({ type: "string" as const, description });
 
+type CallArgs = Required<Pick<Errand, "who" | "number" | "source_url" | "purpose" | "find_out" | "may_share">>
+  & { he_said: string; kind: "business" | "person" };
+
 export function callTools(calls: Calls, turn: Turn): Tool[] {
   return [
-    tool({
+    jsonTool({
       name: "call_for_him",
       description: "Phone one US business or person for him and report back what they said. Remy says at the start that it's an AI calling for him.",
       parameters: {
@@ -118,11 +121,10 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
         required: ["who", "he_said", "kind", "number", "source_url", "purpose", "find_out", "may_share"], additionalProperties: false,
       },
       strict: true,
-      execute: async (args: any) => {
-        const { kind, he_said, ...errand } = args as Record<string, string>;
+      execute: async ({ kind, he_said, ...errand }: CallArgs) => {
         if (turn.canDispatch?.() === false) return "Stopped before calling.";
         const asked = !turn.tapOnly && asksForCall(turn.request, errand.who ?? "") && hisWords(errand.may_share ?? "", turn.request) && !saysMore(`${errand.purpose} ${errand.find_out}`, turn.request);
-        const result = await calls.propose({ ...errand, called: he_said, kind: kind === "person" ? "contact" : "business", asked } as Errand);
+        const result = await calls.propose({ ...errand, called: he_said, kind: kind === "person" ? "contact" : "business", asked });
         if ("refused" in result) return `Not calling: ${result.refused}`;
         const { call } = result;
         if (turn.canDispatch?.() === false) {
@@ -136,7 +138,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
           : `Not dialed yet: it needs his tap in the Remy app, where it shows ${line}.${call.consent === "needed" ? " He also has to confirm they agreed to calls from his AI assistant." : ""}${call.warning ? ` Tell him why: ${call.warning}` : ""}`;
       },
     }),
-    ...(asksToBeCalled(turn.request) ? [tool({
+    ...(asksToBeCalled(turn.request) ? [jsonTool({
       name: "call_him",
       description: "Phone him on his own number, now or at a time he named. Only when he asked to be called.",
       parameters: {
@@ -145,7 +147,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
         required: ["about", "at"], additionalProperties: false,
       },
       strict: true,
-      execute: async (args: any) => {
+      execute: async (args: { about: string; at: string }) => {
         const at = args.at ? Date.parse(args.at) : undefined;
         if (at !== undefined && !Number.isFinite(at)) return "Not set: give the time as ISO 8601 with its offset.";
         if (turn.canDispatch?.() === false) return "Stopped before calling.";
@@ -155,7 +157,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
         return at ? "Set. Remy will call him then." : "Calling him now.";
       },
     })] : []),
-    ...(calls.stopAsked ? [tool({
+    ...(calls.stopAsked ? [jsonTool({
       name: "stop_calls",
       description: "Hang up or drop the phone calls he just told Remy to stop.",
       parameters: { type: "object", properties: {}, required: [], additionalProperties: false },

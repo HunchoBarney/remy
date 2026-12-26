@@ -1,11 +1,11 @@
-import { Refusal } from "./calendar.ts";
-import { gmailLabels } from "./gmail-metadata.ts";
+import { Refusal } from "./calendar-store.ts";
+import { gmailLabels, type GmailRow, isGmailRow } from "./gmail-metadata.ts";
 import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailCompose, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
 
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
 export type MailRun = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
-export type Raw = Record<string, any>;
+export type Raw = GmailRow;
 
 /** The Mac's socket refuses a message over 1 MiB, so an answer stays well under it. */
 export const FRAME_BYTES = 700_000;
@@ -13,7 +13,7 @@ const BODY_CHARS = 400_000;
 const INLINE_BYTES = 480_000;
 const FULL_READS = 3;
 
-const list = (value: unknown): Raw[] => Array.isArray(value) ? value.filter((item): item is Raw => !!item && typeof item === "object") : [];
+const list = (value: unknown): Raw[] => Array.isArray(value) ? value.filter(isGmailRow) : [];
 const text = (value: unknown) => typeof value === "string" ? value : "";
 export const gmailId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 export const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
@@ -95,7 +95,7 @@ const line = (value: string, max: number) => unescape(value).replace(/[\p{Cc}\p{
 export const messageId = (raw: Raw) => [raw.messageId, raw.message_id, raw.id].find(gmailId);
 export const threadId = (raw: Raw) => [raw.threadId, raw.thread_id].find(gmailId);
 
-function header(raw: Raw, name: string): string | undefined {
+function header(raw: Raw, name: string): unknown {
   const headers = list(raw.payload?.headers ?? raw.headers);
   return headers.find((one) => text(one.name).toLowerCase() === name)?.value;
 }
@@ -109,7 +109,7 @@ const recipients = (raw: Raw, name: "to" | "cc" | "bcc" | "reply-to") => address
 /** Everyone a To-style field names. Unlike `addresses`, whatever it can't read is kept as it's written, so it never passes for nobody. */
 function named(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(named);
-  if (value && typeof value === "object") return named((value as Raw).email || JSON.stringify(value) + "@");
+  if (isGmailRow(value)) return named(value.email || JSON.stringify(value) + "@");
   // Quoted names and comments can hold anything, even addresses: a comment goes, and a quoted name leaves a backslash, which no address has.
   const field = text(value).replace(/\s+/g, " ").replace(/"(?:[^"\\]|\\.)*"|\((?:[^()\\]|\\.)*\)|\\./g, (one) => one[0] === "(" ? " " : one[0] === '"' ? "\\" : one);
   if (/["()]/.test(field)) return [field];
@@ -178,15 +178,17 @@ function parts(raw: Raw): Body {
     const name = headerText(part.filename);
     const attachment = text(part.body?.attachmentId);
     if ((name || attachment) && !mime.startsWith("multipart/")) {
-      const file = { id: attachment || `part:${path}`, name: name.slice(0, 255) || "Attachment", mime: mime || "application/octet-stream", ...(Number(part.body?.size) > 0 ? { size: Number(part.body.size) } : {}) };
+      const size = Number(part.body?.size);
+      const file = { id: attachment || `part:${path}`, name: name.slice(0, 255) || "Attachment", mime: mime || "application/octet-stream", ...(size > 0 ? { size } : {}) };
       const cid = of("content-id").replace(/^<|>$/g, "").trim();
       if (cid && mime.startsWith("image/") && !/^\s*attachment/i.test(of("content-disposition"))) found.inline[cid] = file;
       else found.files.push(file);
       return;
     }
-    if ((mime === "text/html" || mime === "text/plain") && text(part.body?.data)) {
+    const data = text(part.body?.data);
+    if ((mime === "text/html" || mime === "text/plain") && data) {
       const key = mime === "text/html" ? "html" : "text";
-      const body = decode(bytes(part.body.data), /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
+      const body = decode(bytes(data), /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
       found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
     }
     list(part.parts).forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
@@ -344,7 +346,7 @@ function sorted(messages: Raw[]): MailSort | undefined {
 
 const answered = (data: unknown): Raw | undefined => {
   const value = data as Raw | null | undefined;
-  return [value, value?.message, value?.response_data, value?.data].find((one) => one && typeof one === "object" && messageId(one));
+  return [value, value?.message, value?.response_data, value?.data].find((one): one is Raw => isGmailRow(one) && !!messageId(one));
 };
 
 /** Gmail answered without the message, or without its words: that email is the trouble, not the mailbox. */
@@ -532,8 +534,11 @@ export async function mailSender(run: MailRun, signal?: AbortSignal): Promise<Pi
 
 /** The https link in Composio's answer for a file, wherever its version of the tool puts it. */
 function fileUrl(data: unknown, depth = 0): string | undefined {
-  if (!data || typeof data !== "object" || depth > 4) return;
-  for (const key of ["s3url", "s3_url", "download_url", "url", "uri"]) if (/^https:\/\//.test(text((data as Raw)[key]))) return (data as Raw)[key];
+  if (!isGmailRow(data) || depth > 4) return;
+  for (const key of ["s3url", "s3_url", "download_url", "url", "uri"]) {
+    const url = text(data[key]);
+    if (/^https:\/\//.test(url)) return url;
+  }
   for (const inner of Object.values(data)) {
     const found = fileUrl(inner, depth + 1);
     if (found) return found;

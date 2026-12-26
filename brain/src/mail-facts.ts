@@ -1,4 +1,4 @@
-import { feedFailure } from "./feed.ts";
+import { feedFailure } from "./feed-core.ts";
 import { AIRPORTS, appointmentTitle, datesIn, type DueNotice, readDue, readItinerary, type Segment, timesIn, undatedTicket } from "./itinerary.ts";
 import { htmlText, mailBody, NoWords } from "./mail-read.ts";
 import { type IncomingMail, MAIL_DAY_MS, MAIL_HISTORY_DAYS, type MailSource, mailWritten } from "./mail-source.ts";

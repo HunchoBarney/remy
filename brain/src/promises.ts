@@ -1,5 +1,6 @@
 import type OpenAI from "openai";
-import { endOfDay, type Execute, type Kept, line, list, own, recipient, sender, time } from "./feed.ts";
+import { endOfDay, type Execute, type Kept, line, list, own, recipient, sender, type SlackMatch, type SlackSearch, slackUser, time } from "./feed-core.ts";
+import type { GmailRow } from "./gmail-metadata.ts";
 import type { Sql } from "./memory.ts";
 import { untrusted } from "./untrusted.ts";
 
@@ -30,8 +31,8 @@ export type Extract = (said: { n: number; app: string; to?: string; sent: string
 export const SAID: Record<string, (run: Execute, now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>) => Promise<Said[]>> = {
   async gmail(run, now) {
     const data = await run("GMAIL_FETCH_EMAILS", { query: "in:sent newer_than:" + LOOK_BACK_DAYS + "d", max_results: 30, include_payload: false, verbose: false });
-    const last = new Map<string, Record<string, any>>();
-    for (const message of list((data as any)?.messages)) {
+    const last = new Map<string, GmailRow>();
+    for (const message of list((data as { messages?: unknown } | null)?.messages)) {
       const thread = String(message.threadId ?? "");
       const held = last.get(thread);
       if (thread && (!held || time(message.messageTimestamp, 0) > time(held.messageTimestamp, 0))) last.set(thread, message);
@@ -48,16 +49,17 @@ export const SAID: Record<string, (run: Execute, now: number, cache: (key: strin
     });
   },
   async slack(run, now, cache) {
-    const me = await cache("slack:me", async () => String((await run("SLACK_WHO_AM_I", {}) as any)?.data?.user_id ?? ""));
+    const me = await cache("slack:me", async () => slackUser(await run("SLACK_WHO_AM_I", {})));
     if (!me) return [];
     const after = new Date(now - (LOOK_BACK_DAYS + 1) * DAY).toISOString().slice(0, 10);
-    const data = await run("SLACK_SEARCH_MESSAGES", { query: "from:<@" + me + "> after:" + after, sort: "timestamp", sort_dir: "desc", count: 30 });
-    const last = new Map<string, Record<string, any>>();
-    for (const match of list((data as any)?.messages?.matches)) {
+    const data = await run("SLACK_SEARCH_MESSAGES", { query: "from:<@" + me + "> after:" + after, sort: "timestamp", sort_dir: "desc", count: 30 }) as SlackSearch;
+    const last = new Map<string, SlackMatch & { channel: NonNullable<SlackMatch["channel"]>; thread?: string }>();
+    const matches: SlackMatch[] = list(data?.messages?.matches);
+    for (const match of matches) {
       const thread = /[?&]thread_ts=([\d.]+)/.exec(String(match.permalink ?? ""))?.[1];
       const place = String(match.channel?.id ?? "") + ":" + (thread ?? "");
       const held = last.get(place);
-      if (match.channel?.id && (!held || time(match.ts, 0) > time(held.ts, 0))) last.set(place, { ...match, thread });
+      if (match.channel?.id && (!held || time(match.ts, 0) > time(held.ts, 0))) last.set(place, { ...match, channel: match.channel, thread });
     }
     const answered = new Set([...last.values()].filter((match) => match.thread).map((match) => match.channel.id + ":" + match.thread));
     return [...last.values()].flatMap((match): Said[] => {

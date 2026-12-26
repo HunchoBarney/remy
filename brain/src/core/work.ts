@@ -1,8 +1,8 @@
 import type {
   Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreFile, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
-import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
-import { untrusted } from "../untrusted.ts";
+import { CoreError, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
+import { issueBrief, issueOutcome } from "./issue-text.ts";
 import { placesOf } from "./places.ts";
 import { Files } from "./files.ts";
 import { firstLine } from "./line.ts";
@@ -12,14 +12,13 @@ import { ACTIVE, BRAIN_RUNNER, isActive, isOpen, neverBegan, NEXT, REMY_AGENT } 
 
 export * from "./states.ts";
 export { firstLine };
+export { speaker } from "./issue-text.ts";
 
 /** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
 export const BRAIN_PARALLEL = 16;
 /** What an issue with no project's key starts with. */
 const PERSONAL = "TODO";
 const MAX_BLOCKERS = 50;
-/** The most of an issue's comments a run starts with, newest kept. */
-const MAX_COMMENTS = 100_000;
 /** Why a run that ended didn't get what he told it. */
 const ENDED: Partial<Record<RunState, string>> = { done: "It had already finished.", failed: "It had already failed.", stopped: "It was stopped." };
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
@@ -58,20 +57,8 @@ export const MAX_TOLD = 24;
 const LONG_WORDS = /[^]{1,16000}/gu;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
-/** Who a message is from, for an agent. A name is whatever its sender or another app gave, so it never stands alone or starts a line: one could be "He". */
-export const speaker = ({ from, name }: { from: "me" | "agent" | "other"; name?: string }) =>
-  from === "me" ? "He" : `${from === "agent" ? "Agent" : "Someone else"}${name ? ` (${name.replace(/\s+/g, " ")})` : ""}`;
 /** A pull request that is still to be merged: the issue follows that instead. */
 const underReview = (issue: Issue) => issue.links.some((link) => link.kind === "pull_request" && (link.state === "open" || link.state === "draft"));
-/** An address or id another app may have given. Anything that could read as more than one word is marked as data. */
-const word = (text: string, app: string) => (/^[^\s\u0085<>\uff1c\ufe64\u2329\u3008\u27e8\u2039]+$/.test(text) ? text : untrusted(app, text));
-/** A link in words an agent can use. Threads and runs are ids of Remy's own, which say nothing to it. */
-const linked = (link: Issue["links"][number], app: string) => {
-  if ("id" in link) return "";
-  const title = link.title ? `\n${untrusted(app, link.title)}` : "";
-  if (link.kind === "mail") return `An email conversation is linked: thread_id "${word(link.thread, app)}", account "${word(link.account, app)}".${title}`;
-  return `Linked ${link.kind === "url" ? "page" : `pull request${link.state ? ` (${link.state})` : ""}`}: ${word(link.url, app)}${title}`;
-};
 type Cleared<T> = { [K in keyof T]?: T[K] | null };
 /** `set` with each null as undefined, which clears the field. */
 const cleared = <T extends object>(set: Cleared<T>) => Object.fromEntries(Object.entries(set).map(([key, value]) => [key, value ?? undefined])) as Partial<T>;
@@ -99,7 +86,7 @@ export interface NewRun { agent?: string; title?: string; text?: string; parent?
   owed?: string[] }
 
 /** The run that took over from the run `name`, or that took what the command `name` told a run that ended or refused it first. */
-export const tookBy = (store: CoreStore, name: string): string | undefined => store.answered(`took:${name}`)?.answer;
+export const tookBy = (store: CoreStore, name: string): string | undefined => store.answered<string>(`took:${name}`)?.answer;
 
 type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "command" | "run"> : never : never;
 
@@ -306,33 +293,7 @@ export class Work {
     return this.store.all("request", { state: ["approved"], thread: run.thread }).some((request) => request.run === run.id);
   }
 
-  /** What whoever works on `issue` needs to know. His own words are said to be his; anyone else's are data. */
-  brief(issue: Issue): string {
-    const app = issue.source?.app ?? "an agent";
-    const parts = [["title", issue.title], ["description", this.store.body(issue.id).trim()]].filter(([, text]) => text);
-    const [mine, theirs] = [false, true].map((other) => parts.filter(([part]) => Boolean(issue.others?.includes(part === "title" ? "title" : "body")) === other));
-    const comments: string[] = [];
-    let size = 0;
-    let before: number | undefined;
-    read: do {
-      const page = this.store.events(issue.id, { limit: MAX_PAGE, before });
-      before = page.more ? page.events[0].seq : undefined;
-      for (const { body } of page.events.reverse()) {
-        if (body.type !== "message") continue;
-        const comment = body.from === "me" ? `He commented:\n${body.text}` : untrusted(app, `${speaker(body)} commented:\n${body.text}`);
-        if ((size += comment.length) > MAX_COMMENTS) { comments.unshift("Earlier comments are left out."); break read; }
-        comments.unshift(comment);
-      }
-    } while (before !== undefined);
-    return [
-      `This work is for issue ${issue.id}:`,
-      theirs.length ? untrusted(app, theirs.map(([, text]) => text).join("\n")) : "",
-      mine.length ? `${mine.map(([, text]) => text).join("\n")}\n(He wrote the ${mine.map(([part]) => part).join(" and ")} above.)` : "",
-      issue.source?.url ? word(issue.source.url, app) : "",
-      ...comments,
-      ...issue.links.map((link) => linked(link, app)),
-    ].filter(Boolean).join("\n");
-  }
+  brief(issue: Issue): string { return issueBrief(this.store, issue); }
 
   /** Refuses to put an agent that can't change code on an issue of a project that has some. */
   private expectCoder(issue: string, agent: string): void {
@@ -538,7 +499,7 @@ export class Work {
     const ended = !NEXT[state].length;
     const next = ended && state === "stopped" ? store.body(nextOf(name)) : "", yes = store.body(yesTo(name)), took = back || Boolean(store.body(backOf(name)));
     if (next) reason = AGAIN;
-    if (state === "done" && run.issue) reason = this.outcome(run, reason);
+    if (state === "done" && run.issue) reason = issueOutcome(store, run, reason);
     const moved = store.set("run", run, {
       state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), ...(cut && !next ? { cut } : {}), lost: undefined,
       ...(state === "running" && !run.started_at ? { started_at: store.now } : {}), ...(ended ? { ended_at: store.now, stopping: undefined } : {}),
@@ -923,15 +884,6 @@ export class Work {
   private finished(name: string): void {
     const issue = this.store.get("issue", name);
     if (issue?.state === "in_progress" && !underReview(issue) && !this.worker(name)) this.updateIssue(name, { state: "in_review" });
-  }
-
-  /** One line of what came out of a run: the start of its runner's summary, or else of the last thing its agent said. */
-  private outcome(run: Run, summary?: string): string | undefined {
-    const { events } = this.store.events(run.thread, { run: run.id, limit: MAX_PAGE });
-    const said = events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : []));
-    const made = events.flatMap(({ body }) => (body.type === "result" ? [body.result] : [])).at(-1);
-    const result = made ? this.store.get("result", made) : undefined;
-    return firstLine(summary ?? said.at(-1) ?? result?.summary ?? result?.title ?? "", 160) || undefined;
   }
 
   /** An issue follows its pull requests: in review while one is open, and done once none is and one was merged. */

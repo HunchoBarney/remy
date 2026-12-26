@@ -1,5 +1,6 @@
 import { activity, type ActivityItem, cardRef, instant, list, localDay, native, optional, PlanCache, proof, Refusal, REMY, startOfDay, text, Undos, when } from "./calendar.ts";
 import type { Execute } from "./feed.ts";
+import { fields } from "./json-fields.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -60,7 +61,7 @@ const MAX_LISTS = 10;
 const FOREVER = Number.POSITIVE_INFINITY;
 
 /** Composio returns some apps' answers inside their own `data`. */
-const unwrap = (value: any) => (value && typeof value === "object" && "data" in value ? value.data : value);
+const unwrap = (value: unknown) => fields(value && typeof value === "object" && "data" in value ? value.data : value);
 
 /** Todoist's 4 (urgent) to 1 (normal); Linear's 1 (urgent) to 4 (low), with 0 for none. */
 const todoistPriority = (value: unknown): Task["priority"] => (value === 4 ? "high" : value === 3 ? "medium" : value === 2 ? "low" : undefined);
@@ -98,12 +99,15 @@ export const TASK_APPS: Record<string, {
         run("TODOIST_GET_ALL_TASKS", { limit: 200 }),
         run("TODOIST_GET_COMPLETED_TASKS_BY_COMPLETION_DATE", { since: new Date(since).toISOString(), until: new Date(since + DAY).toISOString(), limit: 200 }),
       ]);
-      const task = (item: Record<string, any>, finished: boolean): Task => ({
-        id: `todoist:${item.id}`, list: `todoist:${item.project_id}`, title: text(item.content, 300) ?? "(untitled)",
-        ...due(item.due?.datetime ?? item.due?.date, timeZone, !item.due?.datetime), ...(finished ? { done: true } : {}),
-        ...(item.parent_id ? { parent: `todoist:${item.parent_id}` } : {}),
-        ...optional({ notes: text(item.description, 2000), priority: todoistPriority(item.priority) }),
-      });
+      const task = (item: Record<string, unknown>, finished: boolean): Task => {
+        const { datetime, date } = fields(item.due);
+        return {
+          id: `todoist:${item.id}`, list: `todoist:${item.project_id}`, title: text(item.content, 300) ?? "(untitled)",
+          ...due(datetime ?? date, timeZone, !datetime), ...(finished ? { done: true } : {}),
+          ...(item.parent_id ? { parent: `todoist:${item.parent_id}` } : {}),
+          ...optional({ notes: text(item.description, 2000), priority: todoistPriority(item.priority) }),
+        };
+      };
       const opened = unwrap(open);
       const closed = unwrap(done);
       return [...list(opened?.results ?? opened?.tasks ?? opened).map((item) => task(item, false)), ...list(closed?.items ?? closed?.tasks).map((item) => task(item, true))];
@@ -142,7 +146,7 @@ export const TASK_APPS: Record<string, {
       const data = unwrap(await run("GOOGLETASKS_INSERT_TASK", {
         tasklist_id: taskList, title: task.title, ...optional({ notes: task.notes }), ...(task.due === undefined || task.due === null ? {} : { due: localDay(task.due, timeZone) }),
       }));
-      return { url: data?.webViewLink };
+      return { url: data.webViewLink as string | undefined };
     },
     async update(run, taskList, id, task, timeZone) {
       if (task.due === null) throw new Refusal("Google Tasks can't have its due date cleared from Remy; clear it in Google Tasks.");
@@ -157,10 +161,13 @@ export const TASK_APPS: Record<string, {
     name: "Linear",
     lists: async () => [{ id: "linear:me", name: "Assigned to me", source: "linear", writable: false }],
     async tasks(run, _lists, since, timeZone, cache) {
-      const me = await cache.read("me:linear", async () => String((await run("LINEAR_GET_CURRENT_USER", {}) as any)?.user?.id ?? ""), FOREVER);
+      const me = await cache.read("me:linear", async () => {
+        const { user } = fields(await run("LINEAR_GET_CURRENT_USER", {}));
+        return String(fields(user).id ?? "");
+      }, FOREVER);
       if (!me) return [];
       const data = await run("LINEAR_LIST_LINEAR_ISSUES", { assignee_id: me, first: 100 });
-      return list((data as any)?.issues).filter((issue) => !issue.canceledAt && (!issue.completedAt || instant(issue.completedAt, timeZone) >= since))
+      return list(fields(data).issues).filter((issue) => !issue.canceledAt && (!issue.completedAt || instant(issue.completedAt, timeZone) >= since))
         .map((issue) => ({
           id: `linear:${issue.id}`, list: "linear:me", title: text(issue.title, 300) ?? String(issue.identifier ?? "(untitled)"),
           ...(issue.dueDate ? due(issue.dueDate, timeZone, true) : {}), ...(issue.completedAt ? { done: true } : {}),
@@ -168,10 +175,10 @@ export const TASK_APPS: Record<string, {
         }));
     },
     async complete(run, _list, id, done) {
-      const found = await run("LINEAR_GET_LINEAR_ISSUE", { issue_id: id }) as any;
-      const team = (found?.issue ?? found)?.team?.id;
+      const found = fields(await run("LINEAR_GET_LINEAR_ISSUE", { issue_id: id }));
+      const team = fields(fields(found.issue ?? found).team).id;
       if (!team) throw new Refusal("Linear didn't say which team that issue is in.");
-      const data = await run("LINEAR_LIST_LINEAR_STATES", { team_id: team, first: 100 }) as any;
+      const data = fields(await run("LINEAR_LIST_LINEAR_STATES", { team_id: team, first: 100 }));
       const states = list(data?.states ?? data?.nodes ?? data?.items).sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0));
       const state = done ? states.find((item) => item.type === "completed") : states.find((item) => item.type === "unstarted") ?? states.find((item) => item.type === "backlog");
       if (!state) throw new Refusal(`Linear has no ${done ? "done" : "to-do"} state for that team.`);
@@ -204,7 +211,7 @@ export const TASK_APPS: Record<string, {
       const { workspace } = await cache.read("me:asana", async () => ({ list: "", workspace: "" }), FOREVER);
       if (!workspace) throw new Refusal("Asana didn't say which workspace to add it to.");
       const data = unwrap(await run("ASANA_CREATE_A_TASK", { data: { name: task.title, assignee: "me", workspace, ...optional({ notes: task.notes }), ...dueFields(task, timeZone, "due_on", "due_at") } }));
-      return { url: data?.permalink_url };
+      return { url: data.permalink_url as string | undefined };
     },
     update: (run, _list, id, task, timeZone) =>
       run("ASANA_UPDATE_A_TASK", { task_gid: id, data: { name: task.title, ...(task.notes === undefined ? {} : { notes: task.notes }),

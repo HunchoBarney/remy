@@ -70,7 +70,7 @@ const waiting = ({ store }: Work, thread: string) =>
  */
 export function takes({ store, work }: Core, node: string, id: string, text: string, talk: Talk | undefined, coming: (thread: string) => boolean, phone = false): { thread: string; first: boolean } | undefined {
   const key = `${keyOf(node, id)}:at`;
-  const before = store.answered(key)?.answer as Partial<Spoke> | undefined;
+  const before = store.answered<Partial<Spoke>>(key)?.answer;
   if (before) return before.thread === undefined ? undefined : { thread: before.thread, first: false };
   const here = typeof talk === "string" ? talk : undefined;
   const there = here !== undefined && store.get("thread", here) !== undefined;
@@ -110,8 +110,8 @@ export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<He
   if (stop.aborted) drops(core, node, id);
   let did: Did;
   try {
-    did = store.answered(key)?.answer ?? core.change((work) => {
-      const next = act(work, asked, store.answered(`${key}:at`)!.answer);
+    did = store.answered<Did>(key)?.answer ?? core.change((work) => {
+      const next = act(work, asked, store.answered<Spoke>(`${key}:at`)!.answer);
       store.keep(key, "said", next);
       return next;
     }).value;
@@ -149,9 +149,9 @@ function holder(store: CoreStore, { run, command }: Extract<Did, { run: string }
 
 /** What one request was told to stop, once it was: what was going in the thread for a spoken Stop, else the run that took its words. */
 function stopOf(store: CoreStore, key: string): { runs: string[]; title?: string } | undefined {
-  const did: Did | undefined = store.answered(key)?.answer;
+  const did = store.answered<Did>(key)?.answer;
   if (did && "stopped" in did) return { runs: did.stopped, title: did.title };
-  const runs: string[] | undefined = store.answered(`${key}:stop`)?.answer;
+  const runs = store.answered<string[]>(`${key}:stop`)?.answer;
   return runs && { runs };
 }
 
@@ -167,8 +167,8 @@ function stopFor(work: Work, key: string, run: string): void {
 /** Stops what one spoken request began, also when nothing waits for its answer any more: the Brain restarted, or he was already told that it goes on. Words the Brain restarted before handling do nothing any more. */
 export function stopsLate(core: Core, node: string, id: string): void {
   const { store } = core, key = keyOf(node, id);
-  const did: Did | undefined = store.answered(key)?.answer;
-  if (!did && store.answered(`${key}:at`)?.answer.thread) return drops(core, node, id);
+  const did = store.answered<Did>(key)?.answer;
+  if (!did && store.answered<Partial<Spoke>>(`${key}:at`)?.answer.thread) return drops(core, node, id);
   if (!did || !("run" in did) || stopOf(store, key)) return;
   const run = holder(store, did);
   if (store.get("run", run)) core.change((work) => stopFor(work, key, run));
@@ -177,7 +177,7 @@ export function stopsLate(core: Core, node: string, id: string): void {
 /** What to tell him about one request as its work stands now, however often he asks. What it stopped gets a moment to end first. Undefined when it isn't known here. */
 export async function stands(core: Core, node: string, id: string, gone: () => boolean): Promise<Heard | undefined> {
   const { store } = core, key = keyOf(node, id);
-  const did: Did | undefined = store.answered(key)?.answer;
+  const did = store.answered<Did>(key)?.answer;
   if (!did || gone()) return undefined;
   if ("reply" in did) return { state: "done", text: did.reply };
   const stop = stopOf(store, key);

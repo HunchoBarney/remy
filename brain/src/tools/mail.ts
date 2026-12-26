@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { type Direct, FINAL, macAction, object, type Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { type Direct, FINAL, macAction, object, type Turn, jsonTool } from "./shared.ts";
 import { narrowed } from "../app-tools.ts";
 
 const ACTIONS = { inbox: "mail_inbox", search: "mail_search", read: "mail_read", draft: "mail_draft", reply: "mail_reply", send: "mail_send" };
@@ -37,7 +37,7 @@ export function mailTool(direct: Direct, turn: Turn, offered?: readonly string[]
     "A reply is sent unless he only asked for a draft; set send: true on draft when he asked to send it (\"email Sam that...\"). The Mac then asks him once to send it, so don't ask yourself.",
     "send: send draft_id. The Mac asks the person first with who it goes to and what it says, so don't ask yourself.",
   ], offered);
-  return tool({
+  return jsonTool({
     name: "mail",
     description,
     parameters: object({
@@ -49,7 +49,7 @@ export function mailTool(direct: Direct, turn: Turn, offered?: readonly string[]
       final: FINAL,
     }, ["action"]),
     strict: false,
-    execute: async ({ action, send, ...args }: any) => {
+    execute: async ({ action, send, ...args }: Record<string, unknown> & { send?: boolean }) => {
       switch (action) {
         case "search": return direct("mail_search", args, `Searching mail for ${args.query}`);
         case "read": return direct("mail_read", args, "Reading the email");

@@ -34,7 +34,7 @@ function sourceUrl(value: unknown): string | undefined {
   try {
     const url = new URL(value);
     if (url.protocol === "https:" && MAIL_HOSTS.has(url.hostname) && !url.username && !url.password && !url.port) return url.href;
-  } catch {}
+  } catch { return undefined; }
 }
 
 async function folder(run: ScanRead, name: string, from: number, to: number, maxPages: number, deadline: AbortSignal, older = false) {

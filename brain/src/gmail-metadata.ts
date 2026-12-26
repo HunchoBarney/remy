@@ -4,7 +4,16 @@ const CATEGORY_LABELS = [
 
 export const clutterCategories = (labels: Set<string>) => CATEGORY_LABELS.filter(([label]) => labels.has(label)).map(([, kind]) => kind);
 
-export const gmailLabels = (message: Record<string, any>) => new Set<string>(Array.isArray(message.labelIds) ? message.labelIds.map(String) : []);
+export type GmailRow = Record<string, unknown> & {
+  labelIds?: unknown;
+  preview?: { subject?: unknown; body?: unknown };
+  payload?: GmailRow;
+  body?: { attachmentId?: unknown; size?: unknown; data?: unknown };
+  message?: GmailRow;
+};
+
+export const isGmailRow = (value: unknown): value is GmailRow => !!value && typeof value === "object";
+export const gmailLabels = (message: Record<string, unknown>) => new Set<string>(Array.isArray(message.labelIds) ? message.labelIds.map(String) : []);
 
 const ADDRESS = /[\w.+'-]+@[\w-]+(?:\.[\w-]+)+/g;
 export const gmailAddresses = (value: unknown): string[] => String(value ?? "").toLowerCase().match(ADDRESS) ?? [];

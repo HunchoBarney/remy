@@ -3,8 +3,12 @@ import type { ScanRead } from "./bulk.ts";
 import { type Check, readPage } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
+import { type CardMadeItem, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
+import { DAY, endOfDay, type Execute, type Kept, googleCalendarPage, type GoogleEvent, googleEventId, list, type ReadCheck, ReadFailure, type Related, time } from "./feed-core.ts";
 import type { Sql } from "./memory.ts";
+
+export { CARD_UNDO_MS, type CardMadeItem, type CardReceipt, PlanCache, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, Undos } from "./calendar-store.ts";
+export { DAY, list };
 
 /**
  * The Home window's calendar, brain side: Remy's own calendar in the home's
@@ -33,125 +37,11 @@ export type FoundEvent = CalEvent & { calendar_name: string; color: string; conn
 
 export type { ActivityItem };
 
-/** Words for the person when a calendar or task change can't be made; the window shows them as they are. */
-export class Refusal extends Error {
-  override name = "Refusal";
-}
-
 /** An invite that isn't what its row showed by now, so what Remy holds of it is old. */
 export class InviteMoved extends Refusal {}
 
 /** A change that needs the person's yes first: the question, the app's name, the action a yes runs, and its receipt. */
 export interface Ask { prompt: string; app: string; kind?: "other"; action: AppAction; receipt: Omit<ActivityItem, "id" | "at"> }
-
-/** How long a card's Undo can take back what its yes added. */
-export const CARD_UNDO_MS = 24 * 60 * 60 * 1000;
-
-/** What a card added, as it was made: Undo refuses once any of it has changed. */
-export interface CardMadeItem { title: string; start?: number; end?: number; due?: number | null; place?: string | null; notes?: string | null; row?: string }
-
-/** What a card's write answered, kept by its key so a retry after a lost reply gets the same answer instead of a second add. */
-export interface CardReceipt { activity: string; existing?: true; verified: boolean; undo: boolean }
-
-/**
- * How to take back what Remy made, by the receipt's id, and which receipts each run pushed, kept for a week.
- * Taking an undo removes it, so it runs at most once.
- */
-export class Undos {
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
-    sql.exec("CREATE TABLE IF NOT EXISTS undo_actions (activity TEXT PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS run_changes (run TEXT NOT NULL, activity TEXT NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run, activity))");
-    sql.exec("CREATE TABLE IF NOT EXISTS card_undos (activity TEXT PRIMARY KEY, at INTEGER NOT NULL, made TEXT NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS card_receipts (key TEXT PRIMARY KEY, at INTEGER NOT NULL, receipt TEXT NOT NULL)");
-  }
-
-  /** The answer a card's write with this key already got, within the day; "pending" while that write hasn't answered or never did. */
-  receipt(key: string): CardReceipt | "pending" | undefined {
-    const row = this.sql.exec("SELECT receipt FROM card_receipts WHERE key = ? AND at >= ?", key, this.now() - CARD_UNDO_MS).toArray()[0];
-    return !row ? undefined : row.receipt === "pending" ? "pending" : JSON.parse(String(row.receipt));
-  }
-
-  /** Claims a card write's key before anything is sent, so a repeat can't start a second add while the first is unanswered. */
-  claim(key: string): void {
-    this.sql.exec("DELETE FROM card_receipts WHERE at < ?", this.now() - CARD_UNDO_MS);
-    this.sql.exec("INSERT OR REPLACE INTO card_receipts (key, at, receipt) VALUES (?, ?, 'pending')", key, this.now());
-  }
-
-  keepReceipt(key: string, receipt: CardReceipt): void {
-    this.sql.exec("DELETE FROM card_receipts WHERE at < ?", this.now() - CARD_UNDO_MS);
-    this.sql.exec("INSERT OR REPLACE INTO card_receipts (key, at, receipt) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(receipt));
-  }
-
-  /** Something a card's yes added, as it was made, so only its own Undo can take it back, within the day and only while unchanged. */
-  card(activity: string, made: CardMadeItem, at = this.now()): void {
-    this.sql.exec("DELETE FROM card_undos WHERE at < ?", this.now() - CARD_UNDO_MS);
-    this.sql.exec("INSERT OR REPLACE INTO card_undos (activity, at, made) VALUES (?, ?, ?)", activity, at, JSON.stringify(made));
-  }
-
-  /** A card's item and its undo, taken once; nothing for an activity no card made or one older than a day. */
-  takeCard(activity: string): { at: number; made: CardMadeItem; action?: AppAction } | undefined {
-    const row = this.sql.exec("SELECT at, made FROM card_undos WHERE activity = ? AND at >= ?", activity, this.now() - CARD_UNDO_MS).toArray()[0];
-    this.sql.exec("DELETE FROM card_undos WHERE activity = ?", activity);
-    if (!row) return undefined;
-    return { at: Number(row.at), made: JSON.parse(String(row.made)), action: this.take(activity) };
-  }
-
-  keep(activity: string, action: AppAction): void {
-    this.sql.exec("DELETE FROM undo_actions WHERE at < ?", this.now() - 7 * DAY);
-    this.sql.exec("INSERT OR REPLACE INTO undo_actions (activity, at, action) VALUES (?, ?, ?)", activity, this.now(), JSON.stringify(action));
-  }
-
-  /** The undo kept for `activity`, left in place. */
-  peek(activity: string): AppAction | undefined {
-    const row = this.sql.exec("SELECT action FROM undo_actions WHERE activity = ? AND at >= ?", activity, this.now() - 7 * DAY).toArray()[0];
-    return row ? JSON.parse(String(row.action)) : undefined;
-  }
-
-  take(activity: string): AppAction | undefined {
-    const row = this.sql.exec("SELECT action FROM undo_actions WHERE activity = ? AND at >= ?", activity, this.now() - 7 * DAY).toArray()[0];
-    this.sql.exec("DELETE FROM undo_actions WHERE activity = ?", activity);
-    return row ? JSON.parse(String(row.action)) : undefined;
-  }
-
-  /** How Undo takes back what `activity` made, while it still can: through the run that made it, or as a card's add nobody has changed since. */
-  way(activity: string, unchanged: (action: AppAction, made: CardMadeItem) => boolean): { run?: string } | undefined {
-    const action = this.peek(activity);
-    if (!action || action.tool === "GOOGLECALENDAR_DELETE_EVENT" || (action.tool === REMY_DELETE_GOOGLE_EVENT && action.account?.app !== "googlecalendar")) return undefined;
-    const run = this.sql.exec("SELECT run FROM run_changes WHERE activity = ? AND at >= ? LIMIT 1", activity, this.now() - 7 * DAY).toArray()[0];
-    if (run) return { run: String(run.run) };
-    const card = this.sql.exec("SELECT made FROM card_undos WHERE activity = ? AND at >= ?", activity, this.now() - CARD_UNDO_MS).toArray()[0];
-    return card && unchanged(action, JSON.parse(String(card.made))) ? {} : undefined;
-  }
-
-  /** The newest receipt within the week whose undo runs `tool`, for `app` when given. */
-  latest(tool: string, app?: string): string | undefined {
-    const row = this.sql.exec("SELECT activity FROM undo_actions WHERE json_extract(action, '$.tool') = ? AND (? IS NULL OR json_extract(action, '$.arguments.app') = ?) AND at >= ? ORDER BY at DESC, rowid DESC LIMIT 1",
-      tool, app ?? null, app ?? null, this.now() - 7 * DAY).toArray()[0];
-    return row ? String(row.activity) : undefined;
-  }
-
-  /** A receipt `run` pushed. */
-  noted(run: string, item: ActivityItem): void {
-    this.sql.exec("DELETE FROM run_changes WHERE at < ?", this.now() - 7 * DAY);
-    this.sql.exec("INSERT OR REPLACE INTO run_changes (run, activity, app, text, at) VALUES (?, ?, ?, ?, ?)", run, item.id, item.app, item.text, this.now());
-  }
-
-  /** A change `run` made that has been taken back, so a retry counts only what's left; without `run`, whichever run made it. */
-  undone(run: string | undefined, activity: string): void {
-    if (run === undefined) this.sql.exec("DELETE FROM run_changes WHERE activity = ?", activity);
-    else this.sql.exec("DELETE FROM run_changes WHERE run = ? AND activity = ?", run, activity);
-  }
-
-  /** What `run` changed, in order. */
-  changes(run: string): { activity: string; app: string; text: string }[] {
-    return this.sql.exec("SELECT activity, app, text FROM run_changes WHERE run = ? AND at >= ? ORDER BY at, rowid", run, this.now() - 7 * DAY).toArray()
-      .map((row) => ({ activity: String(row.activity), app: String(row.app), text: String(row.text) }));
-  }
-}
-
-/** The action a yes runs to delete an event from Remy's own calendar; the home runs it itself. */
-export const REMY_DELETE_EVENT = "REMY_DELETE_EVENT";
-export const REMY_DELETE_GOOGLE_EVENT = "REMY_DELETE_GOOGLE_EVENT";
 
 export const REMY = "remy";
 const REMY_COLOR = "#8E6CEF";
@@ -162,7 +52,6 @@ export type GoogleCalendarRoute = { account: AccountRoute; key: string; run: Sca
 export const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
 const calendarKey = (app: string, google?: GoogleCalendarRoute) => google && app === "googlecalendar" ? `cal:${app}:${google.writable ? "" : "view:"}${google.key}` : `cal:${app}`;
 export const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
-export const DAY = 24 * 60 * 60 * 1000;
 /** The window can ask for at most this much calendar at once, except for a year's marks. */
 export const MAX_RANGE = 93 * DAY;
 /** At most this many of an app's calendars are read. */
@@ -181,7 +70,6 @@ export const ACCEPT_MS = { before: 15_000, read: 10_000, write: 20_000, reread: 
 const GOOGLE_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
 const OUTLOOK_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", organizer: "yes", declined: "no", tentativelyAccepted: "maybe", notResponded: "pending", none: "pending" };
 
-export const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
 export const text = (value: unknown, max = 500) => (typeof value === "string" ? value.trim().slice(0, max) : "") || undefined;
 
 /** Building a formatter costs far more than using one, and each turn reads the clock many times, so keep one per time zone. */
@@ -231,7 +119,7 @@ export { googleCalendarPage };
 
 export type CalendarInviteEvidence = { time?: { start: number; end: number }; response?: "pending" | "closed" };
 
-export function googleInviteEvidence(row: Record<string, any>, timeZone: string, account?: string): CalendarInviteEvidence {
+export function googleInviteEvidence(row: GoogleEvent, timeZone: string, account?: string): CalendarInviteEvidence {
   if (row.status === "cancelled") return { response: "closed" };
   const start = instant(row.start?.dateTime ?? row.start?.date, timeZone);
   const end = instant(row.end?.dateTime ?? row.end?.date, timeZone);
@@ -267,108 +155,26 @@ export function optional<T extends Record<string, unknown>>(fields: T): Partial<
 /** The native id after "<app>:". */
 export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 
-/** Each read is reused for FEED_CACHE_MS, like the feed's. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
-export class PlanCache {
-  /** Bumped by every drop, so a read that started before it doesn't put back what was dropped. */
-  private generation = 0;
-  /** Bumped by the drops that are of more than events: an account came, went or changed. */
-  private apps = 0;
-  private readonly refreshing = new Map<string, Promise<unknown>>();
-  /** How long a read is reused, in ms. */
-  readonly keeps = FEED_CACHE_MS;
-
-  /** `scope`: the accounts an agent was given. What was read with them is kept apart from what every account shows. */
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "") {
-    sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
-  }
-
-  guard(): () => void {
-    const started = this.generation;
-    return () => {
-      if (started !== this.generation) throw new Refusal("Your apps changed. Refresh and try again.");
-    };
-  }
-
-  /** Runs a read again if a change to his events dropped what it was reading, so he isn't told to refresh what Remy can. A disconnect still ends it. */
-  async settled<T>(read: (current: () => void) => Promise<T>): Promise<T> {
-    for (let again = 2; ; again--) {
-      const [started, apps] = [this.generation, this.apps];
-      try { return await read(this.guard()); }
-      catch (error) { if (!again || started === this.generation || apps !== this.apps) throw error; }
-    }
-  }
-
-  private own(key: string): string {
-    return this.scope ? key.replace(/^\w+:\w+/, `$&:~${this.scope}~`) : key;
-  }
-
-  async read<T>(name: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
-    const key = this.own(name);
-    const pending = this.refreshing.get(key);
-    if (pending) return pending as Promise<T>;
-    const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
-    if (row && this.now() - Number(row.at) < ttl) {
-      const cached = JSON.parse(String(row.value)) as T;
-      if (!refresh?.(cached)) return cached;
-    }
-    const started = this.generation;
-    const work = find();
-    if (refresh) this.refreshing.set(key, work);
-    let value: T;
-    try { value = await work; }
-    finally { if (this.refreshing.get(key) === work) this.refreshing.delete(key); }
-    if (started !== this.generation) return value;
-    this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", this.now() - FEED_CACHE_MS);
-    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
-    onSaved?.();
-    return value;
-  }
-
-  /** What one read saved, however old. */
-  saved<T>(name: string): T | undefined {
-    const [row] = this.sql.exec("SELECT value FROM plan_cache WHERE key = ?", this.own(name)).toArray();
-    return row && JSON.parse(String(row.value)) as T;
-  }
-
-  /** Forgets one read, so the next asks again. */
-  forget(name: string): void {
-    this.sql.exec("DELETE FROM plan_cache WHERE key = ?", this.own(name));
-  }
-
-  /** Replaces what one read saved, and leaves its age. */
-  rewrite(name: string, value: unknown): void {
-    this.sql.exec("UPDATE plan_cache SET value = ? WHERE key = ?", JSON.stringify(value), this.own(name));
-  }
-
-  /** The cached keys and values whose keys start with `prefix`. */
-  entries<T>(name: string): [string, T][] {
-    const prefix = this.own(name);
-    return this.sql.exec("SELECT key, value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => [String(row.key), JSON.parse(String(row.value)) as T]);
-  }
-
-  /** The cached values whose keys start with `prefix`. */
-  values<T>(name: string): T[] {
-    const prefix = this.own(name);
-    return this.sql.exec("SELECT value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => JSON.parse(String(row.value)) as T);
-  }
-
-  /** Forgets what starts with `prefix`, and what any agent's accounts showed of that app. */
-  drop(prefix: string): void {
-    this.generation++;
-    if (!prefix.includes(":events:")) this.apps++;
-    this.refreshing.clear();
-    const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
-    for (const start of [prefix, `${scoped}:~`]) this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
-  }
-}
-
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
 type CalendarRead = { checked_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true } | T[];
 
-function calendarPage(data: any, items: unknown, limit: number, incomplete?: () => void) {
+type CalendarData = Record<string, unknown> & { response_data?: Record<string, unknown> } | null;
+type WrittenEvent = { htmlLink?: string; id?: unknown; attendees?: unknown };
+type GoogleWrite = WrittenEvent & { response_data?: WrittenEvent } | null | undefined;
+type OutlookPerson = { emailAddress?: { address?: unknown; name?: unknown }; type?: unknown; status?: { response?: unknown } };
+type Coordinates = { latitude?: unknown; longitude?: unknown };
+type OutlookEvent = Record<string, unknown> & {
+  start?: { dateTime?: unknown };
+  end?: { dateTime?: unknown };
+  organizer?: OutlookPerson;
+  location?: { displayName?: unknown; coordinates?: Coordinates };
+  onlineMeeting?: { joinUrl?: unknown };
+};
+
+function calendarPage(data: CalendarData, items: unknown, limit: number, incomplete?: () => void) {
   const rows = list(items);
   if (!incomplete) return rows;
   const valid = rows.filter(({ id }) => typeof id === "string" && id.trim());
@@ -390,7 +196,7 @@ export const CALENDAR_APPS: Record<string, {
   googlecalendar: {
     name: "Google Calendar",
     async calendars(run, incomplete) {
-      const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: CALENDAR_PAGE_SIZE }) as any;
+      const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: CALENDAR_PAGE_SIZE }) as CalendarData;
       const items = data?.items ?? data?.calendars ?? data?.response_data?.items;
       if (!incomplete && !Array.isArray(items)) throw new Error("Google Calendar didn't return a calendar list.");
       return googleCalendars(calendarPage(data, items, CALENDAR_PAGE_SIZE, incomplete));
@@ -398,7 +204,7 @@ export const CALENDAR_APPS: Record<string, {
     async events(run, calendar, from, to, timeZone, evidence, incomplete, checkToday) {
       const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: calendar, timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: true, orderBy: "startTime", maxResults: EVENT_PAGE_SIZE,
-      }) as any;
+      }) as CalendarData;
       const page = !checkToday || evidence ? googleCalendarPage(data) : undefined;
       if (page?.malformed || page?.cursor) incomplete?.();
       if (page) evidence?.(page);
@@ -409,7 +215,7 @@ export const CALENDAR_APPS: Record<string, {
       const data = await run("GOOGLECALENDAR_CREATE_EVENT", {
         calendar_id: calendar, summary: event.title, ...times(event, timeZone, ["start_date", "end_date"], ["start_datetime", "end_datetime"]),
         timezone: timeZone, create_meeting_room: false, send_updates: "none", ...optional({ location: event.place, description: event.notes }),
-      }) as any;
+      }) as GoogleWrite;
       const written = data?.response_data ?? data;
       return { url: written?.htmlLink, ...(written?.id ? { id: String(written.id) } : {}) };
     },
@@ -421,7 +227,7 @@ export const CALENDAR_APPS: Record<string, {
       const data = await run("GOOGLECALENDAR_PATCH_EVENT", {
         calendar_id: calendar, event_id: id, summary: event.title, ...times(event, timeZone, ["start_time", "end_time"], ["start_time", "end_time"]),
         timezone: timeZone, send_updates: "none", ...edited(event, before, "location", "description"),
-      }) as any;
+      }) as GoogleWrite;
       return { url: (data?.response_data ?? data)?.htmlLink };
     },
     remove: (calendar, id) => ({ tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { calendar_id: calendar, event_id: id, send_updates: "none" } }),
@@ -429,8 +235,9 @@ export const CALENDAR_APPS: Record<string, {
   outlook: {
     name: "Outlook",
     async calendars(run, incomplete) {
-      const data = await run("OUTLOOK_LIST_CALENDARS", { user_id: "me", top: CALENDAR_PAGE_SIZE }) as any;
-      return calendarPage(data, data?.value ?? data?.calendars ?? data?.items, CALENDAR_PAGE_SIZE, incomplete).map((calendar) => ({
+      const data = await run("OUTLOOK_LIST_CALENDARS", { user_id: "me", top: CALENDAR_PAGE_SIZE }) as CalendarData;
+      const calendars: (Record<string, unknown> & { owner?: { address?: unknown } })[] = calendarPage(data, data?.value ?? data?.calendars ?? data?.items, CALENDAR_PAGE_SIZE, incomplete);
+      return calendars.map((calendar) => ({
         id: `outlook:${calendar.id}`, name: String(calendar.name ?? "Calendar"), source: "outlook",
         ...(calendar.owner?.address ? { account: String(calendar.owner.address) } : {}),
         color: /^#[0-9a-f]{6}$/i.test(String(calendar.hexColor)) ? String(calendar.hexColor) : "#0078D4",
@@ -440,17 +247,17 @@ export const CALENDAR_APPS: Record<string, {
     async events(run, calendar, from, to, timeZone, _evidence, incomplete) {
       const data = await run("OUTLOOK_GET_CALENDAR_VIEW", {
         user_id: "me", calendar_id: calendar, start_datetime: new Date(from).toISOString(), end_datetime: new Date(to).toISOString(), timezone: timeZone, top: EVENT_PAGE_SIZE,
-      }) as any;
-      return calendarPage(data, data?.value ?? data?.events ?? data?.items, EVENT_PAGE_SIZE, incomplete).filter((event) => !event.isCancelled).map((event) => ({
+      }) as CalendarData;
+      return calendarPage(data, data?.value ?? data?.events ?? data?.items, EVENT_PAGE_SIZE, incomplete).filter((event) => !event.isCancelled).map((event: OutlookEvent) => ({
         id: `outlook:${event.id}`, title: text(event.subject, 200) ?? "(no title)",
         start: instant(event.start?.dateTime, timeZone), end: instant(event.end?.dateTime, timeZone), ...(event.isAllDay ? { all_day: true } : {}), ...(event.seriesMasterId ? { repeats: true as const } : {}),
         ...(event.isOrganizer !== false && list(event.attendees).length ? { guests: true } : {}),
         ...(list(event.attendees).length ? guestList([
           ...(event.organizer?.emailAddress ? [{ name: String(event.organizer.emailAddress.name || event.organizer.emailAddress.address || "Organizer"),
             ...optional({ email: text(event.organizer.emailAddress.address) }), status: "yes" as const, organizer: true, ...(event.isOrganizer === true ? { you: true } : {}) }] : []),
-          ...list(event.attendees).filter((attendee) => attendee.type !== "resource" && attendee.emailAddress?.address !== event.organizer?.emailAddress?.address).map((attendee) => ({
+          ...list(event.attendees).filter((attendee: OutlookPerson) => attendee.type !== "resource" && attendee.emailAddress?.address !== event.organizer?.emailAddress?.address).map((attendee: OutlookPerson) => ({
             name: String(attendee.emailAddress?.name || attendee.emailAddress?.address || "Guest"),
-            ...optional({ email: text(attendee.emailAddress?.address), status: OUTLOOK_STATUS[attendee.status?.response] }),
+            ...optional({ email: text(attendee.emailAddress?.address), status: OUTLOOK_STATUS[String(attendee.status?.response)] }),
           })),
         ]) : {}),
         ...optional({ place: text(event.location?.displayName), pin: pinOf(event.location?.coordinates), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
@@ -476,19 +283,19 @@ export const CALENDAR_APPS: Record<string, {
 };
 
 /** Outlook's own point for a place, when it has one. */
-function pinOf(point: any): Pin | undefined {
+function pinOf(point?: Coordinates): Pin | undefined {
   const { latitude: lat, longitude: lon } = point ?? {};
   return typeof lat === "number" && typeof lon === "number" && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0) ? { lat, lon } : undefined;
 }
 
 /** One Google Calendar event as the window shows it, without its calendar. */
-export function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEvent, "calendar"> {
+export function googleEvent(event: GoogleEvent, timeZone: string): Omit<CalEvent, "calendar"> {
   return {
     id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
     start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
     ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}), ...(event.recurringEventId ? { repeats: true as const } : {}),
     ...guestList(list(event.attendees).filter((attendee) => !attendee.resource).map((attendee) => ({
-      name: String(attendee.displayName || attendee.email || "Guest"), ...optional({ email: text(attendee.email), status: GOOGLE_STATUS[attendee.responseStatus] }),
+      name: String(attendee.displayName || attendee.email || "Guest"), ...optional({ email: text(attendee.email), status: GOOGLE_STATUS[String(attendee.responseStatus)] }),
       ...(attendee.organizer ? { organizer: true } : {}), ...(attendee.self ? { you: true } : {}),
     }))),
     ...optional({
@@ -500,19 +307,20 @@ export function googleEvent(event: Record<string, any>, timeZone: string): Omit<
 }
 
 /** What answering an invite reads of an event as Google sends it. */
-export type GoogleRow = { id?: unknown; status?: unknown; eventType?: unknown; recurringEventId?: unknown; summary?: unknown; htmlLink?: unknown; organizer?: { self?: unknown }; start?: { date?: unknown }; end?: { date?: unknown }; attendees?: unknown };
+export type GoogleRow = GoogleEvent;
 
-export const himself = (event: { attendees?: unknown } | undefined) => list(event?.attendees).find((attendee) => attendee.self === true);
+type GoogleAttendee = Record<string, unknown> & { responseStatus?: "accepted" | "declined" | "tentative" | "needsAction" };
+export const himself = (event: { attendees?: unknown } | undefined): GoogleAttendee | undefined => list(event?.attendees).find((attendee) => attendee.self === true);
 
 /** His answer to a Google event someone else invited him to. It holds only on his main calendar: on any other, `self` is that calendar's holder. */
 function inviteAnswer(event: GoogleRow): InviteAnswer | undefined {
-  const him = himself(event), status = GOOGLE_STATUS[him?.responseStatus];
+  const him = himself(event), status = GOOGLE_STATUS[String(him?.responseStatus)];
   if (!status || him!.organizer || event.organizer?.self || event.status === "cancelled" || (event.eventType ?? "default") !== "default") return undefined;
   return { status, ...(event.recurringEventId ? { series: String(event.recurringEventId) } : {}) };
 }
 
 /** Google's calendar list rows as the window names them. */
-function googleCalendars(rows: Record<string, any>[]): Listed[] {
+function googleCalendars(rows: Record<string, unknown>[]): Listed[] {
   const account = rows.find((calendar) => calendar.primary)?.id;
   return rows.map((calendar) => ({
     id: `googlecalendar:${calendar.id}`, name: String(calendar.summaryOverride || calendar.summary || calendar.id), source: "googlecalendar",
@@ -523,13 +331,13 @@ function googleCalendars(rows: Record<string, any>[]): Listed[] {
 
 /** Every calendar whose events he can read, the ones Google hides too: the window's list leaves those out and stops at one page. */
 async function searchableCalendars(run: Execute): Promise<{ rows: Listed[]; incomplete: boolean }> {
-  const rows: Record<string, any>[] = [];
+  const rows: Record<string, unknown>[] = [];
   let page_token: string | undefined;
   let read = 0;
   let cut = false;
   try {
     do {
-      const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: SEARCH_CALENDAR_PAGE_SIZE, show_hidden: true, ...(page_token ? { page_token } : {}) }) as any;
+      const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: SEARCH_CALENDAR_PAGE_SIZE, show_hidden: true, ...(page_token ? { page_token } : {}) }) as CalendarData;
       const items = data?.items ?? data?.calendars ?? data?.response_data?.items;
       if (!Array.isArray(items)) throw new Error("Google Calendar didn't return a calendar list.");
       rows.push(...list(items).filter((calendar) => typeof calendar.id === "string" && calendar.id.trim()));
@@ -548,8 +356,8 @@ async function searchableCalendars(run: Execute): Promise<{ rows: Listed[]; inco
 const plain = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** Whether every word is in the event's title, place or the people on it. He is on most of them, so his own name doesn't count. */
-function mentions(event: Record<string, any>, words: string[], him: (person: { email?: unknown; self?: unknown }) => boolean): boolean {
-  const people = [event.organizer, ...list(event.attendees)].filter((person) => person && !him(person)).flatMap((person) => [person.displayName, person.email]);
+function mentions(event: GoogleEvent, words: string[], him: (person: { email?: unknown; self?: unknown }) => boolean): boolean {
+  const people = [event.organizer, ...list(event.attendees)].flatMap((person) => person && !him(person) ? [person.displayName, person.email] : []);
   const found = plain([event.summary, event.location, ...people].filter((value) => typeof value === "string").join("\n"));
   return words.every((word) => found.includes(word));
 }
@@ -720,7 +528,7 @@ export class Calendar {
     const { prep, missing } = run && apps.includes("gmail") ? this.prep.kept(all.filter((event) => localDay(event.start, timeZone) === today), today) : { prep: new Map<string, Related[]>(), missing: [] };
     if (missing.length) {
       const found = this.prep.find(missing, today, async (query) => {
-        const message = list((await run!("GMAIL_FETCH_EMAILS", { query, max_results: 1, include_payload: false, verbose: false }) as any)?.messages)[0];
+        const message = list((await run!("GMAIL_FETCH_EMAILS", { query, max_results: 1, include_payload: false, verbose: false }) as { messages?: unknown } | null)?.messages)[0];
         const at = time(message?.messageTimestamp, 0);
         return message?.threadId ? [{ kind: "thread", app: "gmail", title: text(message.subject, 200) ?? "(no subject)", ...(at ? { at } : {}), url: `https://mail.google.com/mail/u/0/#all/${message.threadId}` }] : [];
       });
@@ -804,7 +612,7 @@ export class Calendar {
           const him = (person: { email?: unknown; self?: unknown }) => Boolean((calendar.default && person.self) || (address && String(person.email).toLowerCase() === address));
           await Promise.all(sides.map(async (windows) => {
             const matched = new Set<string>();
-            const keep = (row: Record<string, any>) => {
+            const keep = (row: GoogleEvent) => {
               if (row.status === "cancelled" || !mentions(row, words, him)) return;
               const { attendees, answer, ...event } = googleEvent(row, timeZone);
               if (!Number.isFinite(event.start) || !Number.isFinite(event.end)) { failed = true; return; }
@@ -912,7 +720,7 @@ export class Calendar {
     let shown: Pick<ActivityItem, "verified" | "proof"> = { verified: false };
     try {
       if (app === "googlecalendar") {
-        const data = await (google?.run ?? run)("GOOGLECALENDAR_PATCH_EVENT", args) as any;
+        const data = await (google?.run ?? run)("GOOGLECALENDAR_PATCH_EVENT", args) as GoogleWrite;
         const written = data?.response_data ?? data;
         if (list(written?.attendees).some((attendee) => attendee.self && attendee.responseStatus === wanted)) shown = proof(written?.htmlLink);
       } else if (answer === "no") {
@@ -950,7 +758,7 @@ export class Calendar {
    * Accepts a Google invite just read from his main calendar, which tells its organizer. The receipt is `verified` only when
    * Google's answer, or `reread` after no answer, shows his yes on that event: otherwise it was sent, not confirmed.
    */
-  async accept(google: GoogleCalendarRoute, invite: Kept, timeZone: string, reread: () => Promise<Record<string, any> | undefined>): Promise<ActivityItem> {
+  async accept(google: GoogleCalendarRoute, invite: Kept, timeZone: string, reread: () => Promise<GoogleEvent | undefined>): Promise<ActivityItem> {
     if (!google.writable) throw new Refusal("Refresh the calendar first.");
     if (this.answering.has(invite.id)) throw new Refusal("That invite is already being answered.");
     this.answering.add(invite.id);
@@ -959,7 +767,7 @@ export class Calendar {
         if (!unknownOutcome(error)) throw error;
         const event = await reread().catch(() => undefined);
         return list(event?.attendees).some((attendee) => attendee.self && attendee.responseStatus === "accepted") ? event : undefined;
-      }) as any;
+      }) as GoogleWrite;
       const written = data?.response_data ?? data;
       const mine = list(written?.attendees).find((attendee) => attendee.self)?.responseStatus;
       if (mine !== undefined && mine !== "accepted") throw new Refusal("Google Calendar didn't record your answer. Try again.");
