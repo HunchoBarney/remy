@@ -428,6 +428,8 @@ export abstract class MailReader {
   refresh() {
     const list = this.lists.get(this.current)
     if (!this.state.on || !this.state.online) return
+    const { open } = this.state
+    if (open && this.state.list.view.query) void this.thread(open.account, open.id, true)
     if (!list) this.ensure(this.state.list.view, this.state.list.account)
     else if (!list.loading) this.read(this.current, list)
     if (Date.now() - this.accountsAsked > 45_000) void this.accounts(true).catch(() => {})
@@ -502,10 +504,12 @@ export abstract class MailReader {
 
   private rowsOf(list: Cached, sorted?: Sorted): MailRow[] {
     const cut = this.cut(list)
+    const current = list === this.lists.get(this.current)
     const rows = new Map<string, MailRow>()
     for (const box of list.boxes.values()) for (const row of box.rows) {
-      if (row.at >= cut) rows.set(mailKey(row), row)
-      this.known.set(mailKey(row), row)
+      const key = mailKey(row)
+      if (row.at >= cut) rows.set(key, row)
+      if (current || !this.known.has(key)) this.known.set(key, row)
     }
     for (const row of this.here(list)) if (row.at >= cut && !rows.has(mailKey(row))) rows.set(mailKey(row), row)
     for (const op of this.ops) for (const [key, before] of op.rows) for (const change of op.changes) {
@@ -551,21 +555,23 @@ export abstract class MailReader {
 
   /** A conversation as it now stands, his unconfirmed changes included. */
   row(key: string) {
-    const row = this.known.get(key)
-    return row && this.project(row)
+    return this.peek(key)
   }
 
-  private peeked = new Map<string, { of: MailRow; ops: Op[]; row: MailRow }>()
+  private peeked = new Map<string, { of: MailRow; thread?: MailThread; ops: Op[]; row: MailRow }>()
   /** The same as `row`, but the same object until it changes, for drawing. */
   peek(key: string) {
     const of = this.known.get(key)
     if (!of) return
+    const { open, list } = this.state
+    const thread = list.view.query && open && mailKey(open) === key ? this.threads.get(key)?.thread : undefined
     const was = this.peeked.get(key)
     const ops = this.ops.filter((op) => op.rows.has(key))
-    if (was?.of === of && was.ops.length === ops.length && was.ops.every((op, i) => op === ops[i])) return was.row
-    const row = this.project(of)
+    if (was?.of === of && was.thread === thread && was.ops.length === ops.length && was.ops.every((op, i) => op === ops[i])) return was.row
+    const newest = thread?.messages.at(-1)
+    const row = this.project(thread && newest && newest.at >= of.at && !of.messages.includes(newest.id) ? rowOf(thread) : of)
     if (this.peeked.size > 40) this.peeked.clear()
-    this.peeked.set(key, { of, ops, row })
+    this.peeked.set(key, { of, thread, ops, row })
     return row
   }
 

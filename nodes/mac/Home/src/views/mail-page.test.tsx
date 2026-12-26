@@ -145,6 +145,38 @@ test("a conversation dropped on Inbox comes out of Trash or Spam", async () => {
   await see(() => expect(of("mail.change").map(({ change }) => change)).toEqual(["untrash", "not_spam", "inbox"]))
 }, 20_000)
 
+test("an open search result shows and reads a reply from someone outside the search without replacing the draft", async () => {
+  let arrived = false
+  const { client, of } = await open((message) => {
+    if (!arrived || message.type !== "mail.thread" || message.thread.id !== "t-lease") return message
+    const last = message.thread.messages.at(-1)!
+    const reply = { ...last, id: "new", at: last.at + 1_000, from: { name: "Jo", email: "jo@example.com" }, labels: ["INBOX", "UNREAD"], text: "The new lease is ready." }
+    return { ...message, thread: { ...message.thread, messages: [...message.thread.messages, reply] } }
+  })
+  await see(() => expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy())
+  const desk = client.mail.desk!
+  act(() => desk.search("from:dana@parkside.example", true))
+  await see(() => expect(desk.snapshot().list.rows[0]?.id).toBe("t-lease"))
+  const row = desk.snapshot().list.rows[0]
+  act(() => desk.go(row))
+  await see(() => expect(desk.threadOf(row).thread).toBeTruthy())
+  await pass(500)
+  act(() => {
+    const key = desk.answer(desk.threadOf(row).thread!, "reply")!
+    desk.composer(key, { text: "Half a reply", touched: true })
+  })
+  const writer = () => page.querySelector<HTMLTextAreaElement>("[data-mail-writer] textarea")
+  await see(() => expect(writer()?.value).toBe("Half a reply"))
+  const before = of("mail.change").length
+  arrived = true
+  act(() => desk.refresh())
+  await see(() => expect(page.querySelector("[data-mail-scroll]")?.textContent).toContain("The new lease is ready."))
+  await pass(500)
+  expect(of("mail.change").slice(before)).toMatchObject([{ account: row.account, threads: [row.id], change: "read" }])
+  expect(desk.snapshot().open).toMatchObject({ account: row.account, id: row.id })
+  expect(writer()?.value).toBe("Half a reply")
+}, 20_000)
+
 test("a summary goes when a new message arrives, so he can ask again", async () => {
   let more = false
   const { client, of } = await open((message) => {
