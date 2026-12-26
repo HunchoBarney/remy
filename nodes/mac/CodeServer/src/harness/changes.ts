@@ -248,10 +248,12 @@ const busySubmodules = async (git: Git, task: Task): Promise<string[]> => {
     const [head = "", folder = ""] = entry.split("\t");
     const place = join(task.path, folder);
     if (!existsSync(place) || readdirSync(place).length === 0) continue;
-    let gitDir = "";
+    let gitDir: string;
     try {
       gitDir = real(absolute(place, /^gitdir: (.+)$/m.exec(readFileSync(join(place, ".git"), "utf8"))?.[1] ?? ""));
-    } catch {}
+    } catch {
+      gitDir = "";
+    }
     if (!inside(gitDir, join(own, "modules"))) {
       busy.push(folder);
       continue;

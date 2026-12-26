@@ -11,15 +11,17 @@ const quoted = (name: string) => `"${name.replaceAll("\\", "\\\\").replaceAll('"
 export class Programs {
   readonly file: string;
   private readonly lfs: string | undefined;
-  private readonly names = new Set<string>();
+  private readonly names: Set<string>;
 
   constructor(file: string, lfs: string | undefined) {
     this.file = file;
     this.lfs = lfs;
     // T3 can look at an earlier task's folder before anything here does.
     try {
-      for (const name of JSON.parse(/^# (\[.*\])$/m.exec(readFileSync(file, "utf8"))?.[1] ?? "[]")) this.names.add(name);
-    } catch {}
+      this.names = new Set(JSON.parse(/^# (\[.*\])$/m.exec(readFileSync(file, "utf8"))?.[1] ?? "[]"));
+    } catch {
+      this.names = new Set();
+    }
     this.write();
   }
 

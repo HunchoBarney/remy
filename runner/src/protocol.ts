@@ -142,7 +142,7 @@ export type Down =
   /** Say hello again. */
   | { type: "again" }
   /** Answers `file`: a part in base64, and where the next one begins if there is one. `error`: it isn't there for this run, now or later. */
-  | { type: "file"; read: string; data?: string; next?: number; error?: string }
+  | { type: "file"; read: string; data?: string | undefined; next?: number | undefined; error?: string | undefined }
   | Command;
 
 export type Up =

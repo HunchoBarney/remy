@@ -1,0 +1,217 @@
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { Used } from "../t3results.ts";
+import { Brought, type SentFiles } from "./files.ts";
+import type { Changes, Host } from "./host.ts";
+import type { Journal } from "./journal.ts";
+import { stepOf } from "./steps.ts";
+import { Writing } from "./writing.ts";
+import { HELPED, askedOf, waitsFor } from "./words.ts";
+
+const COMMAND_CHARS = 4_000;
+
+export interface Found {
+  readonly changes: Changes | undefined;
+  readonly used: Used | undefined;
+  /** The changes couldn't be read. */
+  readonly unread: boolean;
+}
+
+interface Asked {
+  readonly params: Record<string, unknown>;
+  readonly parts: readonly string[];
+  answered?: boolean;
+}
+
+interface Context {
+  readonly host: Host;
+  readonly files: SentFiles;
+  readonly report: (run: Run) => void;
+  readonly live: (part: { readonly from: number; readonly text: string }) => void;
+  readonly closing: () => boolean;
+  readonly mayGo: (run: Run) => boolean;
+}
+
+export class Run {
+  readonly journal: Journal;
+  readonly work: string;
+  threadId?: string;
+  /** What goes on now, one step after another. */
+  going?: Promise<void> | undefined;
+  again?: boolean;
+  halting?: Promise<boolean> | undefined;
+  /** It takes no more words. */
+  ending?: boolean;
+  /** What it changed and used is being looked up. */
+  counting?: Promise<Found> | undefined;
+  /** Goes on without that, for his Stop or his words. */
+  letGo?: (() => void) | undefined;
+  /** Stops what is being published, for his Stop or once that isn't allowed any more. */
+  hold?: (() => void) | undefined;
+  readonly brought: Brought;
+  /** What to ask him about publishing is being looked up. */
+  proposing?: boolean;
+  /** What he is asked to publish may not be what is there by now. */
+  recheck?: boolean;
+  /** Its turn ended, or its helper did, and nobody has looked how yet. */
+  fresh = false;
+  /** Why its folder couldn't be made. */
+  why?: string;
+  /** What the agent is being told ahead of his words. */
+  telling?: string;
+  readonly writing: Writing;
+  /** Its open requests, by their event's number. */
+  private readonly asked = new Map<number, Asked>();
+  private readonly context: Context;
+
+  constructor(journal: Journal, context: Context) {
+    this.context = context;
+    this.journal = journal;
+    this.work = journal.saved.merge?.work ?? journal.saved.spec?.workspace ?? journal.runId;
+    this.writing = new Writing(journal, context.live, (work) => this.guard(work));
+    this.brought = new Brought(context.files, journal.runId, this.work);
+  }
+
+  /** The agent has read what it was told. What it still says while this helper closes doesn't mean that it got to its end, unless its turn is `over`. */
+  private told(over = false) {
+    const { journal, telling, ending } = this;
+    if (ending) return;
+    const { cut, gave } = journal.saved;
+    const news = { ...(cut && (over || !this.context.closing()) && { cut: false }), ...(telling !== undefined && telling !== gave && { gave: telling }) };
+    if (Object.keys(news).length > 0) journal.save(news);
+  }
+
+  /** How an agent is doing that the task's agent started. */
+  helped({ threadId, title, status }: Record<string, unknown>) {
+    const what = HELPED[String(status)];
+    const id = `${String(threadId)}:${what}`;
+    if (!what || this.journal.told.has(id)) return;
+    this.guard(() => {
+      this.journal.add("step", { id, title: `${what}: ${String(title)}` });
+      this.context.report(this);
+    });
+  }
+
+  guard(note: () => void) {
+    try {
+      note();
+    } catch (error) {
+      this.context.host.log(`core: ${messageOf(error)}`);
+    }
+  }
+
+  /** A whole message of the agent's. */
+  spoke(id: string, text: string) {
+    if (this.journal.told.has(id)) return;
+    this.guard(() => {
+      if (text.trim() !== "") {
+        this.told();
+        this.journal.add("text", { id, text });
+        this.context.report(this);
+      }
+      this.writing.finish(id, text);
+    });
+  }
+
+  /** An event of one of the task's turns, as Code gets it. */
+  heard(event: string, params: Record<string, unknown>) {
+    this.guard(() => {
+      switch (event) {
+        case "turn.setup":
+          // Packages that couldn't be installed don't end it.
+          if (params.status === "failed" && params.stage !== "install" && typeof params.detail === "string") this.why = params.detail;
+          return;
+        case "turn.queued":
+          // A run that works already has more to show than its next turn's place in line.
+          if (this.journal.saved.state !== "queued") return;
+          this.journal.add("waiting", waitsFor(Number(params.position), params.why));
+          return this.context.report(this);
+        case "turn.delta":
+          return this.writing.add(String(params.id), String(params.text), String(params.turnId));
+        case "turn.step":
+          this.told();
+          if (this.journal.told.has(params.id)) return;
+          this.journal.add("step", { id: params.id, title: params.text });
+          return this.context.report(this);
+        case "turn.approval":
+          this.told();
+          return this.ask(params);
+        case "turn.resolved": {
+          const seq = [...this.asked].find(([, { params: { approvalId } }]) => approvalId === params.approvalId)?.[0];
+          return seq === undefined ? undefined : this.close(seq);
+        }
+        case "turn.finished": {
+          const { outcome } = params;
+          // The engine may still be at work on it, and then the task takes that up again.
+          if (outcome !== "crashed") {
+            this.writing.keep();
+            this.journal.endSteps(outcome === "completed");
+          }
+          if (outcome === "completed") this.told(true);
+          else if (this.journal.saved.cut && outcome !== "crashed" && !this.context.closing() && !this.ending) this.journal.save({ cut: false });
+          return this.close();
+        }
+      }
+    });
+  }
+
+  /** Something the agent does began, goes on or ended. The Brain hears what it is and how it ended, never what it printed. */
+  did(item: OrchestrationV2TurnItem, cwd: string) {
+    const step = stepOf(item, cwd, (text) => this.context.host.hide(text));
+    if (!step) return;
+    const { id, doing, done, command, files, tool, ended } = step;
+    const { journal } = this;
+    const news = !journal.told.has(id);
+    if (!news && !(ended && journal.begun.has(id))) return;
+    this.guard(() => {
+      this.told();
+      if (news) journal.add("step", { id, title: doing, started: true, ...(command !== undefined && { command: command.slice(0, COMMAND_CHARS) }), ...(files && { files }), ...(tool && { tool }) });
+      const begun = ended && journal.begun.get(id);
+      if (begun) journal.add("step", { of: begun.seq, title: done, ...ended });
+      this.context.report(this);
+    });
+  }
+
+  /** Asks him, unless he couldn't see all of what a yes would allow. */
+  private ask(params: Record<string, unknown>) {
+    const asked = askedOf(params);
+    if (!asked) {
+      this.journal.add("step", { title: "Remy said no to something that Codex asked, because it couldn't show you all of it" });
+      this.context.report(this);
+      return void this.context.host.answer({ turnId: String(params.turnId), approvalId: String(params.approvalId), allow: false }).catch((error) => this.context.host.log(`core: ${messageOf(error)}`));
+    }
+    const { seq } = this.journal.add("request", asked.data);
+    this.asked.set(seq, { params, parts: asked.parts });
+    this.context.report(this);
+  }
+
+  /** Closes one request, or all that are open but the one to publish or merge: nobody waits for the answer any more. */
+  close(only?: number) {
+    const { publish, merge } = this.journal.saved;
+    const asked = publish?.state === "asked" ? publish.seq : merge?.state === "asked" ? merge.seq : undefined;
+    for (const seq of only === undefined ? [...this.journal.open].filter((one) => one !== asked) : [only]) {
+      this.asked.delete(seq);
+      if (this.journal.open.has(seq)) this.journal.add("answered", { requestId: `${this.journal.runId}.${seq}` });
+    }
+    this.context.report(this);
+  }
+
+  async answer(seq: number, given: { allow: boolean } | { answers: string[][] }): Promise<{ accepted: boolean }> {
+    const asked = this.asked.get(seq);
+    if (!asked || asked.answered) return { accepted: false };
+    asked.answered = true;
+    const { turnId, approvalId } = asked.params as { turnId: string; approvalId: string };
+    const said = "answers" in given ? { answers: Object.fromEntries(asked.parts.map((id, at) => [id, given.answers[at] ?? []])) } : { allow: given.allow };
+    const accepted = await this.context.host.answer({ turnId, approvalId, ...said }).catch((error) => {
+      this.context.host.log(`core: ${messageOf(error)}`);
+      return false;
+    });
+    // It never arrived, and the Brain won't send it again, so he is asked again.
+    if (!accepted && this.asked.get(seq) === asked && this.context.mayGo(this)) {
+      this.close(seq);
+      this.ask(asked.params);
+    }
+    return { accepted };
+  }
+}
+
+export const messageOf = (error: unknown) => (error instanceof Error ? error.message : "");

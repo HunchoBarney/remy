@@ -6,9 +6,6 @@
     "brain/src/index.ts": 3459,
     "brain/src/phone/line.ts": 1239,
     "brain/src/runs.ts": 1398,
-    "nodes/mac/CodeServer/src/adapter.ts": 1665,
-    "nodes/mac/CodeServer/src/core/runs.ts": 1137,
-    "nodes/mac/CodeServer/src/harness/harness.ts": 1004,
     "nodes/mac/Home/src/bridge/mail.ts": 1482,
     "nodes/mac/Home/src/bridge/mock.ts": 1873,
     "nodes/mac/Home/src/components/calendar-event-item.tsx": 1010,
@@ -98,6 +95,7 @@
       "no-empty": 31,
       "no-explicit-any": 203
     },
+    "helper": {},
     "home": {
       "await-thenable": 1,
       "exhaustive-deps": 24,
@@ -109,12 +107,6 @@
       "rules-of-hooks": 2,
       "text-size": 74
     },
-    "mac": {},
-    "helper": {
-      "await-thenable": 1,
-      "no-empty": 9,
-      "no-explicit-any": 2,
-      "no-misused-promises": 1
-    }
+    "mac": {}
   }
 }

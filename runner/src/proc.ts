@@ -71,7 +71,7 @@ function groupAlive(pid: number): boolean {
 }
 
 function signalGroup(pid: number, signal: NodeJS.Signals): void {
-  try { process.kill(-pid, signal); } catch {}
+  try { process.kill(-pid, signal); } catch { return; }
 }
 
 /** Ends a process group (on Windows, a process tree). True once none of it is left. */
@@ -101,7 +101,7 @@ export async function sweep(tree: string, user?: Identity): Promise<boolean> {
   for (let i = 0; i < 40; i++) {
     const found = left(tree, user);
     if (!found.length) return true;
-    for (const pid of found) try { process.kill(pid, "SIGKILL"); } catch {}
+    for (const pid of found) try { process.kill(pid, "SIGKILL"); } catch { continue; }
     await sleep(25);
   }
   return false;
