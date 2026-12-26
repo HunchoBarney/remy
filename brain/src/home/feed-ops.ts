@@ -104,7 +104,7 @@ export async function mailReplied(host: FeedHost, home: string | undefined, item
   // An older Home sends over a reply it can't show without asking him, so that one stays.
   const its = saved?.version === used?.version && (saved?.text || key || unchanged(saved?.copies[0], text));
   if (saved && its) host.feed.saved.end(saved.mailbox, thread, saved, mail);
-  const over = saved && (its ? saved : host.feed.saved.sent(saved.mailbox, thread, mail));
+  const over = saved && (its ? saved : used ? undefined : host.feed.saved.sent(saved.mailbox, thread, mail));
   const account = await connectionKey("gmail", item.gmailAccount);
   if (key) desk?.outbox.spend(key, account);
   const gone = over && await desk?.over(account, thread, over, key && its ? mail.to[0] : undefined);

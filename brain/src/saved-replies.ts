@@ -32,7 +32,7 @@ export interface SavedReply {
   tried?: string;
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
-  revisions?: Omit<UnsentDraft, "text">[];
+  revisions?: (Omit<UnsentDraft, "text"> & { beside?: UnsentDraft })[];
   /** The message in Mail it was saved from. */
   composer?: string;
 }
@@ -130,8 +130,12 @@ export class SavedReplies {
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const his = this.active(mailbox, thread, drafts);
     if (row?.state === "native") return picked && his.length === 1 && sameNative(row, his) ? [] : his;
-    const made = this.messageIn(known?.draft), message = known?.revisions?.[0]?.id ?? made;
-    return his.filter((draft) => draft.id !== message || (made !== message && !known?.copies.some((copy) => unchanged(draft.text, copy))));
+    const made = this.messageIn(known?.draft), message = known?.revisions?.[0]?.id;
+    const beside = picked && known?.revisions?.[0]?.beside;
+    return his.filter((draft) => {
+      if (beside && draft.id === beside.id && draft.text === beside.text && (!draft.draft || draft.draft === beside.draft)) return false;
+      return draft.id !== message || (made !== message && !known?.copies.some((copy) => unchanged(draft.text, copy)));
+    });
   }
 
   any(mailbox: string): boolean {
@@ -153,8 +157,10 @@ export class SavedReplies {
   saving(mailbox: string, thread: string, mail: MailCompose): number {
     this.sql.exec("DELETE FROM feed_saved WHERE version < ?", this.now() - KEPT_MS);
     const plain = mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files && mail.text.length <= TEXT_MAX && mail.text.trim();
+    const before = this.find(mailbox, thread);
+    const prior = before && before.state !== "native" && (before.composer === mail.key || (mail.draft && mail.draft === before.draft)) ? before.revisions : undefined;
     return this.put(mailbox, thread, { text: plain ? mail.text : "", to: plain ? mail.to[0].toLowerCase() : undefined, draft: mail.draft, composer: mail.key, state: "saving",
-      copies: [mail.text, ...(this.find(mailbox, thread)?.copies ?? [])].slice(0, 5) });
+      revisions: prior, copies: [mail.text, ...(before?.copies ?? [])].slice(0, 5) });
   }
 
   /** Everything kept of the reply in a conversation, to put back if Gmail doesn't take the one saved over it. */
@@ -173,10 +179,10 @@ export class SavedReplies {
   }
 
   /** Gmail answered that save with the draft it's in, or didn't take it. */
-  saved(mailbox: string, thread: string, version: number, draft?: string, text?: string): void {
+  saved(mailbox: string, thread: string, version: number, draft?: string, text?: string, beside?: UnsentDraft): void {
     const id = this.messageIn(draft);
-    this.sql.exec("UPDATE feed_saved SET state = ?, draft = COALESCE(?, draft), copies = COALESCE(?, copies), revisions = ? WHERE mailbox = ? AND thread = ? AND version = ?",
-      draft ? "saved" : "failed", draft ?? null, draft && text !== undefined ? JSON.stringify([text]) : null, id ? JSON.stringify([{ id, draft }]) : null, mailbox, thread, version);
+    this.sql.exec("UPDATE feed_saved SET state = ?, draft = COALESCE(?, draft), copies = COALESCE(?, copies), revisions = CASE WHEN ? IS NULL THEN revisions ELSE ? END WHERE mailbox = ? AND thread = ? AND version = ?",
+      draft ? "saved" : "failed", draft ?? null, draft && text !== undefined ? JSON.stringify([text]) : null, draft ?? null, id ? JSON.stringify([{ id, draft, beside }]) : null, mailbox, thread, version);
   }
 
   /** What a fresh read of the conversation says of his drafts in it: one he wrote or changed in Gmail is only pointed to, and one that's gone is forgotten. */
@@ -185,8 +191,8 @@ export class SavedReplies {
     const row = this.find(mailbox, thread);
     const drafts = all.filter((draft) => !over.some((one) => isOver(one, draft)));
     for (const one of over) if (one.at < since - LISTED_MS && !all.some((draft) => isOver(one, draft))) this.settled(one.id);
-    const saved = row?.state === "saved" && row.revisions?.[0]?.id;
-    const changed = saved && drafts.length && drafts.every(({ id }) => id && id !== saved);
+    const saved = row?.revisions?.[0]?.id;
+    const changed = (row?.state === "saved" || row?.state === "failed") && (saved || row.draft) && drafts.length && drafts.every(({ id }) => id && id !== saved);
     if (row && (row.state === "saving" || (!changed && (row.state !== "native" || !drafts.length) && row.version > since - LISTED_MS))) return;
     if (!drafts.length) return row?.state === "failed" && row.version > since - LOST_MS ? undefined : this.gone(mailbox, thread);
     if (row && (row.state === "native" ? sameNative(row, drafts) : !changed && (!row.copies.length || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy)))))) return;

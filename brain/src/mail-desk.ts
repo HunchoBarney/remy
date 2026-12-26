@@ -438,7 +438,7 @@ export class MailDesk {
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
     if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text ? { text: other.text } : {}) } };
     if (his?.state === "native" && given.draft && !other) throw new Refusal("Open the conversation again and check your draft before saving.");
-    if (his && (other?.state === "native" || (his.state === "saved" && his.draft && (other || his.composer === given.key || given.draft === his.draft)))) {
+    if (his && (other?.state === "native" || ((his.state === "saved" || his.state === "failed") && (his.draft || his.revisions?.[0]?.id) && (other || his.composer === given.key || (given.draft && given.draft === his.draft))))) {
       const changedDrafts = await this.checkDraft(route, mailbox, thread, his, given);
       if (this.replies.find(mailbox, thread)?.version !== his.version) throw new Refusal("Your draft changed. Open the conversation again before saving.");
       if (changedDrafts) {
@@ -452,6 +452,10 @@ export class MailDesk {
     }
     const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
     const row = other && this.replies.row(mailbox, thread);
+    const native = other?.state === "native" && other.revisions?.length === 1 ? other.revisions[0] : undefined;
+    const beside = native?.id && other && !given.draft && !(mail.to.length === 1 && reviewable(other, mail.to[0]))
+      ? { ...native, text: other.copies[0] }
+      : his?.composer === given.key ? his.revisions?.[0]?.beside : undefined;
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
     let draft: string | undefined;
     try {
@@ -459,7 +463,7 @@ export class MailDesk {
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
-      else this.replies.saved(mailbox, thread, version, draft, mail.text);
+      else this.replies.saved(mailbox, thread, version, draft, mail.text, beside);
       this.host.saved?.();
     }
     if (other && other.draft !== draft && !(other.state === "native" && given.draft) && (other.state === "native" || !other.copies.some((copy) => unchanged(copy, mail.text)))) {
@@ -485,7 +489,8 @@ export class MailDesk {
     if (!draft || (first.draft && first.draft !== draft) || (given.draft && given.draft !== draft)) throw check;
     if (other.state === "native") {
       if (given.draft) {
-        if (current.length !== 1 || !editingDraft(raw, other.copies[0], given)) throw check;
+        const opened = given.opened === first.id || (given.to.length === 1 && reviewable(other, given.to[0]));
+        if (!opened || current.length !== 1 || !editingDraft(raw, other.copies[0], given)) throw check;
       } else if (!reviewable(other, given.to[0]) || current[0].plainTo !== given.to[0].toLowerCase()) throw check;
     }
   }
