@@ -469,6 +469,37 @@ describe("changes", () => {
 })
 
 describe("conversations", () => {
+  it.each([true, false])("rechecks a search reply advertised during a stale read only once (included: %s)", async (included) => {
+    const t = setup(["work"])
+    t.desk.search("from:ana@example.com", true)
+    const first = row("a", 1, { unread: false, labels: ["INBOX"] })
+    t.page(t.last("mail.list").id, "work", [first], 0)
+    await flush()
+    const old = thread("a")
+    old.messages[0].labels = ["INBOX"]
+    t.desk.go(first)
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: old })
+    await flush()
+
+    t.desk.refresh()
+    const outstanding = t.last("mail.thread")
+    t.page(t.last("mail.list").id, "work", [row("a", 0, { messages: ["a-1", "a-2"] })], 0)
+    await flush()
+    void t.desk.thread("work", "a")
+    expect(t.count("mail.thread")).toBe(2)
+    expect(t.desk.peek("work:a")).toMatchObject({ messages: ["a-1", "a-2"], unread: false })
+    t.say({ type: "mail.thread", id: outstanding.id, thread: old })
+    await flush()
+    expect(t.count("mail.thread")).toBe(3)
+    const reply = { ...old.messages[0], id: "a-2", labels: ["INBOX", "UNREAD"] }
+    const latest = included ? { ...old, messages: [...old.messages, reply] } : old
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: latest })
+    await flush()
+    expect(t.count("mail.thread")).toBe(3)
+    expect(t.desk.threadOf(first)).toMatchObject({ loading: false, thread: latest })
+    expect(t.desk.peek("work:a")?.unread).toBe(included)
+  })
+
   it("counting the cached inbox doesn't replace a newer search result", async () => {
     const t = setup(["work"])
     t.desk.open({ label: "INBOX" })

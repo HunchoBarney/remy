@@ -568,8 +568,8 @@ export abstract class MailReader {
     const was = this.peeked.get(key)
     const ops = this.ops.filter((op) => op.rows.has(key))
     if (was?.of === of && was.thread === thread && was.ops.length === ops.length && was.ops.every((op, i) => op === ops[i])) return was.row
-    const newest = thread?.messages.at(-1)
-    const row = this.project(thread && newest && newest.at >= of.at && !of.messages.includes(newest.id) ? rowOf(thread) : of)
+    const unread = thread?.messages.some((message) => message.draft === undefined && message.labels.includes("UNREAD")) ?? of.unread
+    const row = this.project(unread === of.unread ? of : changeRow(of, unread ? "unread" : "read"))
     if (this.peeked.size > 40) this.peeked.clear()
     this.peeked.set(key, { of, thread, ops, row })
     return row
@@ -749,6 +749,11 @@ export abstract class MailReader {
       thread = { ...thread, messages: thread.messages.map((message) => message.more && bodies.get(message.id) && !bodies.get(message.id)!.more ? bodies.get(message.id)! : message) }
       if (session === this.session && this.allows(account) && !this.known.has(key)) this.known.set(key, rowOf(thread))
       put({ thread, loading: false })
+      const { open, list, online } = this.state
+      if (session === this.session && online && this.allows(account) && list.view.query && open && mailKey(open) === key) {
+        const advertised = this.known.get(key)?.messages
+        if (advertised?.some((next) => !row?.messages.includes(next) && !thread.messages.some((message) => message.id === next))) void this.thread(account, id)
+      }
       return thread
     }, (error: MailError) => {
       if (error.kind !== "gone") put({ thread: held?.thread, loading: false, error: error.message })
