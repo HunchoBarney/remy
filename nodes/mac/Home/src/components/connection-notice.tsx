@@ -146,7 +146,7 @@ function Manage({ row, uses, disabled, removing }: { row: Connection; uses: Reac
 }
 
 function readHistory({ app: { slug }, key, ambiguous }: Connection, state: RemyState) {
-  if (!feedSources.has(slug)) return "No read check available"
+  if (!feedSources.has(slug)) return { issue: undefined, history: "No read check available" }
   const calendar = slug === "googlecalendar"
   const mail = slug === "gmail" || slug === "outlook"
   const channel = calendar ? "calendar" : "feed"
@@ -161,7 +161,7 @@ function readHistory({ app: { slug }, key, ambiguous }: Connection, state: RemyS
   const when = last && last > 0 && last <= Date.now() ? new Date(last).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : undefined
   const history = when ? `Last ${calendar ? "calendar" : mail ? "mail" : "feed"} read ${when} · ${mail ? "Sending" : "Changes"} not verified` :
     calendar ? "Calendar reads and changes not verified" : mail ? "Reading and sending not verified" : "Feed read not verified"
-  return [issue, history].filter(Boolean).join(" · ")
+  return { issue, history }
 }
 
 function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?: boolean; uses?: Uses }) {
@@ -178,7 +178,8 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
   const connected = status === "connected" && !row.removal
   const description = row.removal ? "Removal not confirmed · Remy isn't reading it" : connected ? saved ? "Saved connection" : "Connected" : status === "error" ? "Connection failed" : "Signed out"
   const who = connected && uses?.(app.slug, key)
-  const history = connected && !saved && readHistory(row, state)
+  const read = connected && !saved ? readHistory(row, state) : undefined
+  const details = [accountName(row), description, !who && (!key || row.ambiguous) && "Removal unavailable", read?.issue].filter(Boolean).join(" · ")
   return (
     <div className="px-3.5 py-2.5 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -186,8 +187,11 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
           <AppLogo src={app.logo} name={app.name} className={notice ? "size-4 shrink-0" : "size-6 shrink-0"} />
           {notice ? <p className="min-w-0 font-medium">{stopped(row)}</p> : (
             <div className="min-w-0">
-              <p className="text-body">{app.name}</p>
-              <p className="mt-0.5 text-small text-muted-foreground">{[accountName(row), description, !who && (!key || row.ambiguous) && "Removal unavailable", history].filter(Boolean).join(" · ")}</p>
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <p className="text-body">{app.name}</p>
+                {read && <p className="min-w-0 text-small text-muted-foreground">{details}</p>}
+              </div>
+              <p className="mt-0.5 text-small text-muted-foreground">{read?.history ?? details}</p>
             </div>
           )}
         </div>
