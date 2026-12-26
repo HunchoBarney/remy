@@ -1,7 +1,8 @@
 import { type AppAction, appRead, ComposioApps, question } from "../apps.ts";
 import { Refusal } from "../calendar.ts";
-import { mailMessage } from "../feed.ts";
-import type { Raw } from "../mail-read.ts";
+import { type Feed, mailMessage } from "../feed.ts";
+import { sha256 } from "../homes.ts";
+import { draftMade, type HisDrafts, type Raw } from "../mail-read.ts";
 import type { GitHubApp, GitHubStatus } from "../github.ts";
 import { type GitHubGuard, withGitHub } from "../github-tools.ts";
 import { CALENDAR_CONNECT_RULE } from "../suggest.ts";
@@ -39,6 +40,7 @@ export async function apps(host: AppHost, home: string | undefined, metered = tr
     suspended: () => host.removals.unresolved(home),
     working: (accounts) => host.recorded((record) => record.connected(accounts)),
     removed: ({ app, id }) => host.recorded((record) => record.forgetAccount(app, id)),
+    drafted: (action, data) => draftedInChat(host.feed, action, data),
   }, metered ? host.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
   const github = host.gitHub(home);
   return github ? withGitHub(apps, github, gitHubGuard(canDispatch, send)) : apps;
@@ -97,15 +99,32 @@ export function openSuggestions(host: AppHost, ws?: WebSocket, order: "inbox" | 
   });
 }
 
+/** Tells the drafts he began in a conversation from Remy's, but for those he was `told` of, for a reply that doesn't come from Home. */
+export function hisDrafts(feed: Feed, apps: ComposioApps, thread: string, account?: string, told: string[] = []): HisDrafts {
+  return async (drafts) => {
+    const id = account ?? await apps.connectedAccount("gmail").catch(() => undefined);
+    return feed.saved.his(id && await sha256(id), thread, drafts).filter((one) => !told.includes(one.id));
+  };
+}
+
+/** Remembers a draft Remy saved for him in Chat. One it only added a Cc or a file to holds the words he may have put in it since. */
+export function draftedInChat(feed: Feed, { tool, arguments: args }: AppAction, data: unknown): void {
+  if (tool !== "GMAIL_CREATE_EMAIL_DRAFT" && tool !== "GMAIL_UPDATE_DRAFT") return;
+  const made = draftMade(data);
+  if (made) feed.saved.made(made.draft, made.message, tool === "GMAIL_CREATE_EMAIL_DRAFT" ? "written" : args.body ?? args.message_body ? "again" : "saved");
+}
+
 /** What to ask him instead when the reply he said yes to can't go yet. It says who wrote and what, so his next yes covers that too. */
 export async function heldReply(host: AppHost, apps: ComposioApps, action: AppAction, signal?: AbortSignal): Promise<{ text: string; question: string; app: string; newer: Raw[] } | undefined> {
-  const held = await host.unseenInChat((tool, args, stop) => apps.execute(tool, args, stop, action.account), String(action.arguments.thread_id), action.asked, action.seen, signal);
+  const thread = String(action.arguments.thread_id);
+  const held = await host.unseenInChat((tool, args, stop) => apps.execute(tool, args, stop, action.account), thread, hisDrafts(host.feed, apps, thread, action.account?.id, action.drafts), action.asked, action.seen, signal);
   if (!held) return undefined;
+  if (held.drafts) action.drafts = held.drafts.map(({ id }) => id);
   if (held.newer.length) action.seen = held.seen;
   const app = await apps.appOf(action.tool).catch(() => undefined) ?? { slug: "gmail", name: "Gmail" };
   const said = held.newer.slice(-3).map((raw) => {
     const { from, text } = mailMessage(raw), words = text.replace(/\s+/g, " ").trim();
     return `${from.name}: “${words.length > 200 ? `${words.slice(0, 200)}…` : words}”`;
   });
-  return { text: held.text, question: [`${held.text}.`, ...said, question(action, app)].join(" "), app: app.name, newer: held.newer };
+  return { text: held.text, question: [held.drafts ? `${held.why}, so nothing was sent. If you send this, that draft stays.` : `${held.text}.`, ...said, question(action, app)].join(" "), app: app.name, newer: held.newer };
 }

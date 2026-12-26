@@ -4,7 +4,7 @@ import { type AppRead, automated, DAY, type Execute, FEED_CACHE_MS, feedFailure,
 import { GMAIL_HEADER_AGE, gmailMachine, gmailSentTimes, incomingMail, labelled, SOURCES } from "./feed-sources.ts";
 import { mailHint } from "./gmail-metadata.ts";
 import { type MailKind, personLike } from "./mail-kind.ts";
-import { gmailId, messageAt, type Raw, threadId } from "./mail-read.ts";
+import { gmailId, messageAt, type Raw, threadId, type UnsentDraft } from "./mail-read.ts";
 import type { IncomingMail, MailProvider, MailSource } from "./mail-source.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
@@ -12,7 +12,7 @@ import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { SavedReplies, type SavedReply } from "./saved-replies.ts";
+import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -302,7 +302,7 @@ export class Feed {
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     if (item.app === "gmail") this.answering(item);
     const mailbox = drafts && mailboxOf(item);
-    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, drafts, now);
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts).map(({ text }) => text), now);
     return { ...base(), ...found };
   }
 
@@ -735,6 +735,19 @@ export class Feed {
     const saved = this.savedFor(item);
     const draft = !saved ? this.draft(item) : saved.text && saved.to === item.from?.handle?.toLowerCase() && item.at <= saved.version ? saved.text : undefined;
     return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread, ...(saved.composer ? { key: saved.composer } : {}) } } : {}) };
+  }
+
+  /** The drafts his `reply` to `item` waits for: those he began himself, but for the one it is, or was picked over. */
+  hisDrafts(item: Kept, reply: HomeReply, drafts: UnsentDraft[]): UnsentDraft[] {
+    const saved = this.savedFor(item);
+    const picked = saved !== undefined && (reply.over === saved.version || (reply.key !== undefined && reply.key === saved.composer) || this.reply(item).draft !== undefined);
+    return this.saved.his(mailboxOf(item), item.ref?.thread ?? "", drafts, picked);
+  }
+
+  /** His reply to `item` waits for a draft he began: its card points to that one from now on. */
+  heldForDraft(item: Kept, drafts: UnsentDraft[]): void {
+    const mailbox = mailboxOf(item);
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts).map(({ text }) => text), this.now());
   }
 
   /** The draft Remy wrote for `item`, kept while the item is unchanged. */

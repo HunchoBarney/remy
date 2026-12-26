@@ -13,6 +13,7 @@ import { builtUndo, type Prepare, type ScanRead, fmt, HeldReply, isBulk, REMY_BU
 import * as rows from "../did.ts";
 import { recheck, type InboxScope, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe } from "../cleanup.ts";
 import type { UndoOffer } from "../tools/inbox.ts";
+import { draftedInChat, hisDrafts } from "./app-ops.ts";
 import { SCAN_FRESH_MS } from "./constants.ts";
 import { checkRecipients, forgetTarget } from "./helpers.ts";
 import type { Local } from "./types.ts";
@@ -131,7 +132,7 @@ export async function bulk(host: LocalHost, action: AppAction, context: Local): 
   const unshown = async (tool: string, args: Record<string, unknown>) => {
     if (bulk.asked === undefined || !repliesByMail({ tool, arguments: args })) return;
     const thread = String(args.thread_id);
-    const found = await host.unseenInChat((tool, args, signal) => apps.execute(tool, args, signal), thread, bulk.asked, undefined, context.signal);
+    const found = await host.unseenInChat((tool, args, signal) => apps.execute(tool, args, signal), thread, hisDrafts(host.feed, apps, thread), bulk.asked, undefined, context.signal);
     if (!found) return;
     const { why } = found;
     newer.push(...found.newer);
@@ -142,7 +143,9 @@ export async function bulk(host: LocalHost, action: AppAction, context: Local): 
     const send = context.approval;
     if (!send?.batches || tool !== bulk.tool) {
       await unshown(tool, args);
-      return apps.execute(tool, args, signal ?? context.signal, account);
+      const data = await apps.execute(tool, args, signal ?? context.signal, account);
+      draftedInChat(host.feed, { tool, arguments: args }, data);
+      return data;
     }
     const batch = send.batches.next();
     const body = JSON.stringify(args);
@@ -153,7 +156,9 @@ export async function bulk(host: LocalHost, action: AppAction, context: Local): 
       if (send.withdrawn) throw new Refusal("That approval is no longer available.");
       checkRecipients(send);
       await unshown(tool, args);
-      return await apps.execute(tool, args, signal ?? context.signal, account);
+      const data = await apps.execute(tool, args, signal ?? context.signal, account);
+      draftedInChat(host.feed, { tool, arguments: args }, data);
+      return data;
     } finally {
       send.refresh = undefined;
       send.batch = undefined;

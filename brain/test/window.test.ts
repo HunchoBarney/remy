@@ -79,6 +79,7 @@ test("a forget reaches words kept only in an answer's Markdown, such as a link's
 
 const NOW = Date.UTC(2026, 10, 25, 18);
 const DATA: Record<string, unknown> = {
+  GMAIL_FETCH_MESSAGE_BY_THREAD_ID: { messages: [{ messageId: "m1", threadId: "t1", labelIds: ["INBOX"] }] },
   GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString(),
     payload: { headers: [{ name: "From", value: "Priya Shah <priya@example.com>" }] } }] },
   SLACK_WHO_AM_I: { data: { user_id: "UME" } },
@@ -1780,7 +1781,7 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     answer = sent.pop();
     assert.deepEqual(answer.failed, [{ item: `gmail:${gmailFixtureKey}:m1`, error: "It may already have sent. Check Gmail before sending again.", maybe_sent: true }]);
 
-    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ labelIds: ["INBOX"], messageTimestamp: new Date().toISOString(), messageText: "Yes, still on!" }] });
+    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ messageId: "m1", threadId: "t1", labelIds: ["INBOX"], messageTimestamp: new Date().toISOString(), messageText: "Yes, still on!" }] });
     answers.GMAIL_REPLY_TO_THREAD = () => ({ id: "m9", threadId: "t1", labelIds: ["SENT"] });
     executed.length = 0;
     await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on! See you at 7." }] });
@@ -1828,7 +1829,7 @@ test("a reply Slack stored with its escapes still counts as the same reply", () 
 test("a send that timed out keeps its item locked until the app answers, so a second Send can't post it again", async () => {
   const executed: string[] = [];
   let finish: (() => void) | undefined;
-  let thread: unknown[] = [];
+  let thread: unknown[] = [{ messageId: "m1", labelIds: ["INBOX"] }];
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
@@ -2690,7 +2691,7 @@ test("a nudge to a waiting thread goes once, as he wrote it, to the person he's 
     const data = body.tool_slug === "GMAIL_REPLY_TO_THREAD" ? { id: "n1", threadId: "t9", labelIds: ["SENT"] }
       : String(body.arguments?.query ?? "").startsWith("newer_than:14d") ? { messages: [
         { messageId: "s9", threadId: "t9", sender: "Me <me@example.com>", to: "Lee <lee@example.com>", subject: "Contract", preview: { body: "Could you sign the contract?" }, labelIds: ["SENT"], messageTimestamp: at(3 * DAY) },
-      ] } : { messages: [] };
+      ] } : { messages: body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? [{ messageId: "s9", labelIds: ["SENT"] }] : [] };
     return Response.json({ result_type: "completed", data });
   }) as typeof fetch;
   let models = 0;
@@ -6038,7 +6039,7 @@ test("Home reads both active Gmail accounts independently of the default session
       sender: "Sender <sender@example.test>", subject: "Message from " + account,
       payload: { headers: [{ name: "From", value: "Sender <sender@example.test>" }] },
     }] : [] });
-    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return done({ messages: [{ sender: "Sender <sender@example.test>", messageText: "Thread from " + account }] });
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return done({ messages: [{ messageId: "same-message-id", sender: "Sender <sender@example.test>", messageText: "Thread from " + account }] });
     if (tool === "GMAIL_REPLY_TO_THREAD") return done({ threadId: "same-thread-id", labelIds: ["SENT"] });
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "calendar", summary: "Calendar", primary: true, accessRole: "owner" }] });
     if (tool === "GOOGLECALENDAR_EVENTS_LIST") {

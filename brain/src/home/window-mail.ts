@@ -254,7 +254,7 @@ async function precheckFeedReply(
   failed: FeedSendFailure[],
   answered: (proof: Proof, text: string, used: SavedReply | undefined, recorded?: boolean, done?: boolean) => void,
 ): Promise<{ stop: true; refused: boolean } | { stop: false; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
-  const unsent = host.feed.unsent(item.id);
+  const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
   const earlier = unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
     const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
@@ -276,7 +276,7 @@ async function precheckFeedReply(
   const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
   const thread = item.ref?.thread;
   const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-    { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }) : undefined;
+    { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => host.feed.hisDrafts(item, reply, drafts)) : undefined;
   const saved = host.feed.savedFor(item);
   const shown = saved && host.feed.reply(item).draft;
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
@@ -290,6 +290,14 @@ async function precheckFeedReply(
     return { stop: true, refused: true };
   }
   if (unshown) {
+    if (unshown.drafts && reply.shows && (saved || reply.text !== host.feed.draft(item)?.trim())) host.feed.heldForDraft(item, unshown.drafts);
+    if (unshown.drafts && unsent) {
+      // Nothing went this time, but the one before it still may have.
+      host.feed.unsure(item.id, unsent.text, unsent.at);
+      if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id);
+      failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
+      return { stop: true, refused: reply.shows };
+    }
     if (reply.shows && unshown.newer.length) host.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
     failed.push({ item: item.id, error: totalReplies > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
     return { stop: true, refused: reply.shows };

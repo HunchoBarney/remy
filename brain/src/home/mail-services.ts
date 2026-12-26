@@ -13,7 +13,7 @@ import type { Core } from "../core/core.ts";
 import type { Extract } from "../promises.ts";
 import type { MailActions, MailScope } from "../mail-actions.ts";
 import type { MailConnectScan, MailScanFrame } from "../mail-connect-scan.ts";
-import type { unseen } from "../mail-read.ts";
+import type { HisDrafts, unseen } from "../mail-read.ts";
 import type { MailDesk, Over } from "../mail-desk.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { OutlookLinks } from "../outlook-grants.ts";
@@ -146,7 +146,7 @@ export interface MailServices {
   changed(ws: WebSocket, home: string | undefined, timeZone: string, item: ActivityItem | undefined, what: ("calendar" | "tasks")[]): Promise<void>;
   retireQuestion(ws: WebSocket, card: PendingConfirm): boolean;
   clearConfirm(continueReceipt?: boolean): void;
-  unseenInChat(run: Parameters<typeof unseen>[0], thread: string, asked?: number, seen?: string[], signal?: AbortSignal): ReturnType<typeof unseen>;
+  unseenInChat(run: Parameters<typeof unseen>[0], thread: string, drafts: HisDrafts, asked?: number, seen?: string[], signal?: AbortSignal): ReturnType<typeof unseen>;
   forgetAll(memory: Memory, home: string | undefined, ws?: WebSocket): Promise<number>;
   writtenToFor(account: string, run: ScanRead, fresh: number): Promise<string[] | undefined>;
   bulk(action: AppAction, context: Local): Promise<{ ok: boolean; text: string; unsure?: boolean }>;

@@ -2,7 +2,7 @@ import { type AppRead, automated, DAY, type Detail, endOfDay, type Execute, feed
   type Kept, line, list, mailbox, type Message, own, person, type Proof, recipient, type Related, same, sender, type SlackMatch, type SlackSearch, slackUser, time } from "./feed-core.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
 import { gmailMailKind } from "./mail-kind.ts";
-import { gmailId, type Raw, sentProof } from "./mail-read.ts";
+import { gmailId, type Raw, sentProof, type UnsentDraft } from "./mail-read.ts";
 import { type IncomingMail, mailBody, MAIL_HISTORY_DAYS, mailSettled, type MailSource } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
@@ -182,7 +182,7 @@ export const SOURCES: Record<string, {
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
   sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
-  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** What his unsent drafts in the conversation say. */ drafts?: string[] }>;
+  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
 }> = {
   outlook: {
     kinds: ["reply", "waiting"],
@@ -261,7 +261,7 @@ export const SOURCES: Record<string, {
           ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), url,
         }))).slice(0, FILES_MAX),
         history: [...earlier.values()],
-        drafts: drafts.map((message) => String(message.messageText ?? message.preview?.body ?? "")),
+        drafts: drafts.map((message) => ({ id: String(message.messageId ?? ""), text: String(message.messageText ?? message.preview?.body ?? "") })),
       };
     },
   },

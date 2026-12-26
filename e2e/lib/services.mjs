@@ -70,6 +70,13 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     return world.gmail.all.splice(at, 1)[0]
   }
 
+  /** A reply he begins in Gmail itself, in the conversation `thread`, and leaves there. Call the answer to delete it. */
+  state.begins = ({ to, body, thread }) => {
+    const id = "r-" + ++made
+    writeDraft(id, { recipient_email: to, body, thread_id: thread })
+    return () => dropDraft(id)
+  }
+
   /** A new email arriving now, in the conversation `thread` if given. */
   state.deliver = ({ from, subject, body, thread, labels = ["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_PERSONAL"] }) => {
     const messageId = "19new" + (++made).toString(16).padStart(6, "0")

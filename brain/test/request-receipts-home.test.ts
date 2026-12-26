@@ -140,6 +140,8 @@ const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
 /** What the home reads just before a reply goes, to see that nobody has written since. */
 const READ = "GMAIL_FETCH_MESSAGE_BY_THREAD_ID";
 const reads = (init: RequestInit) => JSON.parse(String(init.body)).tool_slug === READ;
+/** The email a reply answers, for a stand-in whose conversations are beside the point. */
+const ANSWERED = [{ messageId: "18f0", labelIds: ["INBOX"] }];
 
 async function mailFixture(t: TestContext, dispatched?: () => Promise<void>, capabilities: string[] = [], tool = "GMAIL_SEND_EMAIL") {
   const f = fixture(t, capabilities.includes(PIPELINE));
@@ -152,7 +154,7 @@ async function mailFixture(t: TestContext, dispatched?: () => Promise<void>, cap
     if (init.method === "GET" && path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
     assert.ok(path.endsWith("/execute"));
     const action = JSON.parse(String(init.body));
-    if (action.tool_slug === READ) return Response.json({ result_type: "completed", data: { messages: [] } });
+    if (action.tool_slug === READ) return Response.json({ result_type: "completed", data: { messages: ANSWERED } });
     assert.equal(action.tool_slug, tool);
     sent.push(action.arguments.recipient_email);
     await dispatched?.();
@@ -2206,12 +2208,18 @@ async function replying(t: TestContext, call: Record<string, unknown>, first?: {
     if (init.method === "GET" && input.endsWith(`/tools/${READ}`)) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" }, tags: ["readOnlyHint"] });
     if (init.method === "GET" && input.endsWith("/tools/GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" }, tags: ["readOnlyHint"] });
     if (String(init.body).includes("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID")) return Response.json({ result_type: "completed", data: { successful: true, data: threads["18a"]![0] } });
+    if (input.endsWith("/tools/GMAIL_CREATE_EMAIL_DRAFT")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+    if (input.endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_CREATE_EMAIL_DRAFT") {
+      const { thread_id: thread, body } = JSON.parse(String(init.body)).arguments;
+      wrote(thread, `${thread}d`, "Kay <kay@example.test>", body, { labelIds: ["DRAFT"] });
+      return Response.json({ result_type: "completed", data: { id: `r-${thread}`, message: { id: `${thread}d`, threadId: thread } } });
+    }
     if (!input.endsWith("/execute") || !reads(init)) return fetch(input, init);
     if (broken) return Response.json({ error: { message: "unavailable" } }, { status: 503 });
     const during = reading;
     reading = undefined;
     await during?.();
-    return Response.json({ result_type: "completed", data: { messages: threads[JSON.parse(String(init.body)).arguments.thread_id] } });
+    return Response.json({ result_type: "completed", data: { messages: threads[JSON.parse(String(init.body)).arguments.thread_id] ?? ANSWERED } });
   });
   const model = f.hooks.model;
   f.hooks.model = async (input) => {
@@ -2229,7 +2237,7 @@ async function replying(t: TestContext, call: Record<string, unknown>, first?: {
     else await f.frame(f.ws, "request", { id: `yes${++asked}`, text: "Yes", via });
     await f.drain();
   };
-  return { ...f, wrote, cards, yes, fail: (now: boolean) => { broken = now; }, whileReading: (run: () => Promise<unknown>) => { reading = run; }, said: () => f.ws.last("turn")!.turn.text as string };
+  return { ...f, wrote, threads, cards, yes, fail: (now: boolean) => { broken = now; }, whileReading: (run: () => Promise<unknown>) => { reading = run; }, said: () => f.ws.last("turn")!.turn.text as string };
 }
 const HI = { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18a", recipient_email: "ada@example.test", message_body: "Hi" } };
 
@@ -2263,6 +2271,19 @@ for (const via of ["tap", "voice", "typed"]) test(`a reply held while another ca
   assert.deepEqual(f.sent.map((to) => to.toLowerCase()), ["bea@example.test"]);
 });
 
+for (const via of ["tap", "voice", "typed"]) test(`drafts Remy saved with one yes by ${via} don't hold his reply there`, async (t) => {
+  const f = await replying(t, { action: "bulk", tool: "GMAIL_CREATE_EMAIL_DRAFT", id_arg: "thread_id", arguments: { body: "From Remy" }, noun: "drafts", verb: "saved", plan: "Save 2 drafts to Ada and Bea?",
+    groups: [["18a", "Ada"], ["18b", "Bea"]].map(([id, label]) => ({ ids: [id], label, arguments: { recipient_email: `${label.toLowerCase()}@example.test` } })) });
+  await f.yes(via);
+  assert.deepEqual(Object.values(f.threads).map((thread) => thread!.at(-1)!.messageText), ["From Remy", "From Remy"]);
+  const model = f.hooks.model;
+  let again = true;
+  f.hooks.model = async (input) => again ? (again = false, appsCall(HI, f.models())) : model(input);
+  await f.say("again", "Reply to the email from Ada");
+  await f.yes(via);
+  assert.deepEqual(f.sent.map((to) => to.toLowerCase()), ["ada@example.test"]);
+});
+
 for (const via of ["tap", "voice", "typed"]) {
   test(`a reply he said yes to by ${via} is asked again when someone has written since, and goes on his next yes`, async (t) => {
     const { cards, yes, wrote, sent } = await replying(t, HI);
@@ -2292,6 +2313,39 @@ for (const via of ["tap", "voice", "typed"]) {
     wrote("18a", "18a2", "Kay <kay@example.test>", "One moment.", { labelIds: ["SENT"] });
     await yes(via);
     assert.deepEqual([sent, cards().length], [["ada@example.test"], 1]);
+  });
+
+  test(`a reply he said yes to by ${via} waits for a draft he began in Gmail, and goes once on his next yes, which says that draft stays`, async (t) => {
+    const { cards, yes, wrote, sent, threads } = await replying(t, HI);
+    const draft = (id: string) => wrote("18a", id, "Kay <kay@example.test>", "Not finished", { labelIds: ["DRAFT"] });
+    draft("18d1");
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [[], 2]);
+    assert.match(cards()[1].prompt, /^You have an unsent draft in that conversation, so nothing was sent\. If you send this, that draft stays\. Gmail: reply to thread .*message body Hi/);
+    assert.equal(cards()[1].kind, "send");
+    threads["18a"]!.pop();
+    draft("18d2");
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [[], 3], "he has changed it since he was told");
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [["ada@example.test"], 3]);
+  });
+
+  test(`a draft he has sent or thrown away doesn't hold a reply he said yes to by ${via}`, async (t) => {
+    const { cards, yes, wrote, sent } = await replying(t, HI);
+    wrote("18a", "18d1", "Kay <kay@example.test>", "Not finished", { labelIds: ["DRAFT", "TRASH"] });
+    wrote("18a", "18d2", "Kay <kay@example.test>", "Finished", { labelIds: ["SENT"] });
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [["ada@example.test"], 1]);
+  });
+
+  test(`one yes by ${via} to several replies leaves out the conversation he has begun a draft in, and says so`, async (t) => {
+    const { yes, wrote, sent, said } = await replying(t, { action: "bulk", tool: "GMAIL_REPLY_TO_THREAD", id_arg: "thread_id", arguments: { message_body: "Hi" }, noun: "emails", verb: "sent", plan: "Send 2 emails to Ada and Bea?",
+      groups: [["18a", "Ada"], ["18b", "Bea"]].map(([id, label]) => ({ ids: [id], label, arguments: { recipient_email: `${label.toLowerCase()}@example.test` } })) });
+    wrote("18a", "18d1", "Kay <kay@example.test>", "Not finished", { labelIds: ["DRAFT"] });
+    await yes(via);
+    assert.deepEqual(sent, ["bea@example.test"]);
+    assert.match(said(), /1 of 2 emails\..* You have an unsent draft in that conversation, so your reply to Ada wasn't sent\./);
   });
 
   test(`one yes by ${via} to several replies leaves out the conversation someone has written in since, and says so`, async (t) => {
@@ -8018,7 +8072,7 @@ for (const name of ["Bea", "Bea Green"]) for (const suffix of ["", " and send it
       if (input.includes("/tools/")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
       assert.ok(input.endsWith("/execute"));
       const call = JSON.parse(String(init.body));
-      if (reads(init)) return Response.json({ result_type: "completed", data: { messages: [] } });
+      if (reads(init)) return Response.json({ result_type: "completed", data: { messages: ANSWERED } });
       calls.push(call.tool_slug);
       return Response.json({ result_type: "completed", data: { successful: true, data: { id: call.tool_slug === create ? "d2" : "m2" } } });
     });
