@@ -7,10 +7,10 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const html = (body) => "<!doctype html><meta charset=utf-8><title>Sign in</title><body style='font:16px system-ui;max-width:420px;margin:80px auto;line-height:1.5'>" + body
 
 /** `file`: where the accounts and everything in them are kept, so a rig started again on the same folder finds them as they were left. */
-export async function makeServices({ model, phone, whoop, file, now = Date.now(), mailbox, log = () => {} }) {
+export async function makeServices({ model, phone, whoop, file, now = Date.now(), mailbox, prefix = "", streamMs = 50, cachedWorld = false, log = () => {} }) {
   const kept = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined
   now = kept?.now ?? now
-  const { world, CATALOG } = await makeWorld(now, mailbox)
+  const { world, CATALOG } = await makeWorld(now, mailbox, { cached: cachedWorld })
   if (kept) {
     Object.assign(world, kept.world)
     for (const [box, label] of [["inbox", "INBOX"], ["spam", "SPAM"]]) world.gmail[box] = world.gmail.all.filter((one) => one.labelIds.includes(label))
@@ -231,7 +231,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
   }
   const changed = () => { saving ??= setTimeout(save, 300) }
   async function composio(method, path, query, body) {
-    if (path === "/tool_router/session") { const id = "trs_" + ++made; sessions.set(id, { user: body.user_id, account: body.connected_accounts }); return [201, { session_id: id }] }
+    if (path === "/tool_router/session") { const id = "trs_" + prefix + ++made; sessions.set(id, { user: body.user_id, account: body.connected_accounts }); return [201, { session_id: id }] }
     if (path === "/connected_accounts") {
       const mine = rows.filter((row) => row.user_id === query.get("user_ids") && (!query.get("toolkit_slugs") || row.toolkit.slug === query.get("toolkit_slugs")) && (!query.get("connected_account_ids") || row.id === query.get("connected_account_ids")))
       return [200, { items: mine, next_cursor: null, total_items: mine.length, total_pages: mine.length ? 1 : 0 }]
@@ -260,7 +260,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
         return [200, { items }]
       }
       case "/link": {
-        const id = "ca_" + body.toolkit + "_" + ++made
+        const id = "ca_" + prefix + body.toolkit + "_" + ++made
         rows.push({ id, user_id: user, status: "INITIATED", toolkit: { slug: body.toolkit }, state: { val: {} }, updated_at: new Date().toISOString(), created_at: new Date().toISOString() })
         links.set(id, { app: body.toolkit, callback: body.callback_url })
         return [201, { redirect_url: "https://connect.composio.dev/link/" + id, connected_account_id: id }]
@@ -277,8 +277,10 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
   }
 
   function connect(user, app, label = app === "github" ? "samrivera" : ME.email) {
-    rows.push({ id: "ca_" + app + "_" + ++made, user_id: user, status: "ACTIVE", toolkit: { slug: app }, state: { val: { displayName: label } }, updated_at: new Date().toISOString(), created_at: new Date().toISOString() })
+    const id = "ca_" + prefix + app + "_" + ++made
+    rows.push({ id, user_id: user, status: "ACTIVE", toolkit: { slug: app }, state: { val: { displayName: label } }, updated_at: new Date().toISOString(), created_at: new Date().toISOString() })
     changed()
+    return id
   }
 
   function forecast(url) {
@@ -303,7 +305,7 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
         const words = (item.content ?? []).map((part) => part.text).join("").split(/(?<=\s)/)
         for (let at = 0; at < words.length; at += Math.ceil(words.length / 10)) {
           out.enqueue(event("response.output_text.delta", { delta: words.slice(at, at + Math.ceil(words.length / 10)).join("") }))
-          await sleep(50)
+          if (streamMs > 0) await sleep(streamMs)
         }
       }
       out.enqueue(event("response.completed", { response }))

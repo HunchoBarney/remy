@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, renameSync } from "node:fs"
+import { existsSync, mkdirSync, renameSync } from "node:fs"
 import { join } from "node:path"
 import { createRequire } from "node:module"
 import { realpathSync } from "node:fs"
@@ -129,16 +129,23 @@ export function makeMailbox(kind, now = Date.now(), me = ME.email) {
   return boxed(all)
 }
 
-/** `mailbox`: "usual" is about 13 emails a day and 500 old ones; "huge" keeps every old one, more than Remy reads in one go. */
-export async function makeWorld(now = Date.now(), mailbox = "usual") {
-  const require = createRequire(join(realpathSync(join(repo, "brain/node_modules/wrangler")), "package.json"))
+let worldModulePromise
+async function buildWorldModule(reuseExisting = false) {
   const out = join(cache, "world.mjs")
   mkdirSync(cache, { recursive: true })
-  // Another rig on this checkout may be reading it, so it is swapped in whole.
-  const fresh = join(cache, `world-${process.pid}-${randomUUID()}.mjs`)
-  await require("esbuild").build({ entryPoints: [join(repo, "brain/evals/world.ts")], bundle: true, platform: "node", format: "esm", outfile: fresh, external: ["cloudflare:*"], logLevel: "error" })
-  renameSync(fresh, out)
-  const { World, CATALOG } = await import(out + "?" + now)
+  if (!reuseExisting || !existsSync(out)) {
+    const require = createRequire(join(realpathSync(join(repo, "brain/node_modules/wrangler")), "package.json"))
+    // Another rig on this checkout may be reading it, so it is swapped in whole.
+    const fresh = join(cache, `world-${process.pid}-${randomUUID()}.mjs`)
+    await require("esbuild").build({ entryPoints: [join(repo, "brain/evals/world.ts")], bundle: true, platform: "node", format: "esm", outfile: fresh, external: ["cloudflare:*"], logLevel: "error" })
+    renameSync(fresh, out)
+  }
+  return import(out + "?v=" + Date.now() + "-" + randomUUID())
+}
+
+/** `mailbox`: "usual" is about 13 emails a day and 500 old ones; "huge" keeps every old one, more than Remy reads in one go. */
+export async function makeWorld(now = Date.now(), mailbox = "usual", { cached = false } = {}) {
+  const { World, CATALOG } = await (cached ? (worldModulePromise ??= buildWorldModule(Boolean(process.env.REMY_RIG_NO_BUILD))) : buildWorldModule(false))
   const world = new World(now)
   const people = /priya|jordan|maya|alex|dana|greg|linda|sam@ortiz|karan/i
   world.gmail.all = world.gmail.all.filter((mail) => !(people.test(mail.sender) && mail.at > now - 12 * DAY) && !/kalshi|cars\.com/.test(mail.from) && !mail.labelIds.includes("SENT"))
