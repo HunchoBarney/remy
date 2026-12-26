@@ -112,14 +112,17 @@ export class SavedReplies {
   }
 
   /** The drafts in a conversation that he began himself: none of Remy's or an agent's that he hasn't changed, none that is over, and not the reply kept here if he `picked` that one. One Gmail gave no words for can't be told from another by them. */
-  his(mailbox: string | undefined, thread: string, drafts: UnsentDraft[], picked = false): UnsentDraft[] {
+  his(mailbox: string | undefined, thread: string, drafts: UnsentDraft[], picked: boolean | "original" = false): UnsentDraft[] {
     const row = mailbox === undefined ? undefined : this.find(mailbox, thread), over = mailbox === undefined ? [] : this.over(mailbox, thread);
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const message = this.messageIn(known?.draft);
     return drafts.filter(({ id, text }) => {
       if (this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys > 0", id).toArray().length) return false;
       if (known?.state === "native") return id !== known.revision || unchanged(text, "") || text !== known.copies[0];
-      return !(known && id === message) && (unchanged(text, "") || !(known?.copies.some((copy) => unchanged(text, copy)) || over.some((one) => isOver(one, undefined, text))));
+      if (message === id) return false;
+      if (unchanged(text, "")) return true;
+      if (over.some((one) => this.messageIn(one.draft) === id && isOver(one, undefined, text))) return false;
+      return !!message || picked !== "original" || drafts.length !== 1 || !known?.copies.some((copy) => unchanged(text, copy));
     });
   }
 

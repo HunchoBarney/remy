@@ -5643,7 +5643,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               this.feed.hideWith(item, reply.seen);
               sent.push(item.id);
             }
-            if (item.app === "gmail") this.ctx.waitUntil(this.mailReplied(home, item, desk, text, used, done ? reply.key : undefined));
+            if (item.app === "gmail") this.ctx.waitUntil(this.mailReplied(home, item, desk, text, used, done ? reply.key : undefined, went && reply.over === used?.version));
             if (recorded && attached(ws).did) return;
             if (!recorded) this.did(rows.replied(`${message.id}:${item.id}`, item, text, "done", proof.proof?.url), { gone });
             const quoted = text.replace(/\s+/g, " ");
@@ -5679,7 +5679,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
             const thread = item.ref?.thread;
             const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-              { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => this.feed.hisDrafts(item, reply, drafts)) : undefined;
+              { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, replacing: !!before || reply.over !== undefined,
+                ...(before?.state === "native" && reply.key && reply.over === before.version && { nativeTo: item.from?.handle?.toLowerCase() ?? "" }) }, (drafts) => this.feed.hisDrafts(item, reply, drafts)) : undefined;
             const saved = this.feed.savedFor(item);
             const shown = saved && this.feed.reply(item).draft;
             const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
@@ -7548,7 +7549,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** A reply he sent from Home is in Gmail: the draft it was, or took the place of, goes unless he has changed it since, and every open Mail reads that conversation again. */
-  private async mailReplied(home: string | undefined, item: Kept, desk: MailDesk | undefined, text: string, used?: SavedReply, key?: string): Promise<void> {
+  private async mailReplied(home: string | undefined, item: Kept, desk: MailDesk | undefined, text: string, used?: SavedReply, key?: string, picked = false): Promise<void> {
     const thread = item.ref?.thread;
     if (!thread || !item.gmailAccount) return;
     const saved = this.feed.savedFor(item);
@@ -7560,7 +7561,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const over = saved && (its ? saved : this.feed.saved.sent(saved.mailbox, thread, mail));
     const account = await connectionKey("gmail", item.gmailAccount);
     if (key) desk?.outbox.spend(key, account);
-    const gone = over && await desk?.over(account, thread, over);
+    const gone = over && await desk?.over(account, thread, over, its && key && picked ? mail.to[0].toLowerCase() : undefined);
     this.tellReplied(home, account, thread, { ...(key ? { key } : {}), ...gone });
   }
 

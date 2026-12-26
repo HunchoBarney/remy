@@ -239,7 +239,7 @@ export function carries(raw: Raw): boolean {
 }
 
 export function plainDraft(raw: Raw, words: string): boolean {
-  const body = message(raw, true);
+  const body = message(raw, false);
   return raw.messageText === words && body?.text === words && !body.clipped && !body.html && !carries(raw);
 }
 
@@ -391,7 +391,9 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
   for (let page = 0; page < 5; page++) {
     const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: thread, ...(cursor ? { page_token: cursor } : {}) }, signal) as Raw | null;
     if (!Array.isArray(data?.messages)) throw new Unproven("Gmail did not return that conversation", oldestFirst(found));
-    for (const raw of list(data.messages)) {
+    const messages = list(data.messages);
+    if (whole && (messages.length !== data.messages.length || messages.some((raw) => !messageId(raw)))) throw new Error("Gmail did not identify every message in that conversation");
+    for (const raw of messages) {
       const id = messageId(raw);
       if (id && !found.has(id)) found.set(id, raw);
     }
@@ -445,6 +447,8 @@ const UNSEEN_MS = 10_000;
 
 /** A reply he writes or approves himself, rather than one of a bot's. */
 export interface HisReply {
+  replacing?: boolean;
+  nativeTo?: string;
   /** Ends "Priya wrote …": what he had done by then. */
   after: string;
   /** The newest he had been told of: when he was asked, or when the email he answers came. Whatever is dated by then, or not dated, he isn't held for. */
@@ -474,11 +478,11 @@ const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ w
 export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts): Promise<Held | undefined> {
   const limit = AbortSignal.timeout(UNSEEN_MS);
   const all = (his || seen.length) && await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit, true).catch((error) => {
-    if (!his || !(error instanceof Unproven) || (written && !error.found.length)) return undefined;
+    if (!his || his.replacing || !(error instanceof Unproven) || (written && !error.found.length)) return undefined;
     console.warn(JSON.stringify({ event: "gmail_thread_unproven", stage: "reply", messages: error.found.length }));
     return error.found;
   });
-  if (!all || ((!his || written) && !all.length)) return held("That conversation couldn't be read");
+  if (!all || ((!his || written) && !all.length) || (his?.replacing && all.some((raw) => !Array.isArray(raw.labelIds)))) return held("That conversation couldn't be read");
   const there = delivered(all);
   const from = (raw: Raw) => sender(raw).email.toLowerCase();
   const me = new Set(there.filter((raw) => gmailLabels(raw).has("SENT")).map(from).filter(Boolean));
@@ -486,8 +490,16 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
   const newer = there.filter((raw) => !seen.includes(messageId(raw)!) && (!his || (!own(raw) && (his.at === undefined || messageAt(raw) > his.at))));
   const last = newer.at(-1);
   if (!last) {
-    const drafts = written ? all.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH") && !emptied(raw)).map((raw) => ({ id: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) })) : [];
-    if (!drafts.length || !(await written!(drafts)).length) return undefined;
+    const unsent = written ? all.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH") && (his?.replacing || !emptied(raw))) : [];
+    const drafts = unsent.map((raw) => ({ id: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) }));
+    if (!drafts.length) return undefined;
+    if (!(await written!(drafts)).length) {
+      if (his?.nativeTo === undefined) return undefined;
+      if (unsent.length === 1 && plainDraft(unsent[0], drafts[0].text) && onlyTo(unsent[0], his.nativeTo)) {
+        const ids = await draftIds(run, limit).catch(() => undefined);
+        if (ids?.get(drafts[0].id)) return undefined;
+      }
+    }
     const why = "You have an unsent draft in that conversation";
     return { ...held(why, there.map((raw) => messageId(raw)!)), text: `${why}, so nothing was sent. Finish or delete it in Gmail first`, drafts };
   }

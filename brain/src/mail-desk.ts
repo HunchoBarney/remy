@@ -309,13 +309,13 @@ export class MailDesk {
     return now !== undefined && ![text, ...row.copies].some((copy) => unchanged(now, copy));
   }
 
-  private saveDraft(run: MailRun, mail: MailCompose): Promise<string> {
+  private saveDraft(run: MailRun, mail: MailCompose, checked = false): Promise<string> {
     const files = Boolean(mail.files?.length || mail.draft_files);
-    const kept = this.drafts.get(mail.key);
+    const kept = checked ? undefined : this.drafts.get(mail.key);
     // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
     const earlier = kept?.files && !files && !mail.draft ? undefined : kept?.id;
     const saving = (async () => {
-      const draft = this.free(mail, await earlier?.catch(() => undefined) ?? mail.draft);
+      const draft = this.free(mail, earlier ? await earlier.catch(() => undefined) ?? mail.draft : mail.draft);
       if (mail.draft_files && !draft) throw new Refusal(FILES_GONE);
       return saveDraft(run, { ...mail, draft }).catch((error) => {
         if (!draft || !(error instanceof ComposioError) || error.status !== 404) throw error;
@@ -339,7 +339,8 @@ export class MailDesk {
   }
 
   /** Deletes the Gmail draft of a reply that is over. Answers with what Mail has to let go of. */
-  async over(account: string, thread: string, over: SavedReply): Promise<Over> {
+  async over(account: string, thread: string, over: SavedReply, pickedTo?: string): Promise<Over> {
+    if (over.state === "native" && pickedTo) await this.retireNative(account, thread, over, pickedTo);
     const kept = await this.bury(account, thread);
     const why = over.draft && kept.get(over.draft);
     return { ...(over.draft && !why ? { draft: over.draft } : {}), ...(over.composer && !over.composer.startsWith(AGENT_DRAFT) && why !== "filed" ? { key: over.composer } : {}) };
@@ -367,7 +368,7 @@ export class MailDesk {
       for (let i = 0; i < 2 && this.replies.over(mailbox, thread).length; i++) {
         // Gmail can take a moment to list one he has just saved.
         if (i) await waits(this.host.recheckMs ?? 3000);
-        const [messages, ids] = await Promise.all([threadMessages(run, thread), draftIds(run)]);
+        const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]);
         const his = this.replies.find(mailbox, thread)?.draft;
         const drafts = messages.flatMap((raw) => {
           const id = gmailLabels(raw).has("DRAFT") ? ids.get(messageId(raw) ?? "") : undefined;
@@ -433,10 +434,11 @@ export class MailDesk {
     if (raw && draft && messageId(raw) === saved.revision && plainDraft(raw, saved.copies[0])) return { raw, draft };
   }
 
-  private async retireNative(route: Route, thread: string, saved: SavedReply, draft: string, replacement: string, to: string): Promise<void> {
+  private async retireNative(account: string, thread: string, saved: SavedReply, to: string, draft?: string, replacement?: string): Promise<void> {
     try {
+      const route = await this.route(account);
       const now = await this.nativeDraft(route, thread, saved, replacement);
-      if (now?.draft === draft && onlyTo(now.raw, to)) await this.deleteDraft(route, draft);
+      if (now && (!draft || now.draft === draft) && onlyTo(now.raw, to)) await this.deleteDraft(route, now.draft);
     } catch (error) {
       await this.failed("mail.draft.discard", error);
     }
@@ -457,29 +459,39 @@ export class MailDesk {
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
     if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text ? { text: other.text } : {}) } };
+    const target = other ?? (before?.composer === given.key ? before : undefined);
+    const mail = target?.text && target.draft && !given.draft && !given.files?.length ? { ...given, draft: target.draft } : given;
+    const unverified = "Couldn't verify the draft in Gmail. Finish or delete it there first.";
     let native: string | undefined;
     if (his?.state === "native" && (given.draft || (other && his.copies.length === 1))) {
       const current = await this.nativeDraft(route, thread, his).catch(() => undefined);
-      if (!current || (given.draft && (given.draft !== current.draft || base !== his.version)) || this.replies.find(mailbox, thread)?.version !== his.version) {
-        throw new Refusal("Couldn't verify the draft in Gmail. Finish or delete it there first.");
+      if (!current || (given.draft && (given.draft !== current.draft || base !== his.version || given.to.length !== 1 || !onlyTo(current.raw, given.to[0].toLowerCase()))) || this.replies.find(mailbox, thread)?.version !== his.version) {
+        throw new Refusal(unverified);
       }
       native = current.draft;
+    } else if (base !== undefined && mail.draft && this.free(mail)) {
+      const revision = this.replies.messageIn(before?.draft);
+      if (!revision || before?.draft !== mail.draft || before.version !== base) throw new Refusal(unverified);
+      const run = this.reader(route);
+      const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw new Refusal(unverified); });
+      const current = messages.find((one) => messageId(one) === revision);
+      if (!current || !gmailLabels(current).has("DRAFT") || gmailLabels(current).has("TRASH") || ids.get(revision) !== mail.draft ||
+          this.replies.find(mailbox, thread)?.version !== base || this.replies.messageIn(mail.draft) !== revision) throw new Refusal(unverified);
     }
-    const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
     const row = other && this.replies.row(mailbox, thread);
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
     let draft: string | undefined;
     try {
-      draft = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail);
+      draft = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail, base !== undefined || his?.state === "native");
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
       else this.replies.saved(mailbox, thread, version, draft, mail.text);
       this.host.saved?.();
     }
-    if (other && other.draft !== draft && !(other.state === "native" && given.draft) && !other.copies.some((copy) => unchanged(copy, mail.text))) {
+    if (other && other.draft !== draft && !(other.state === "native" && given.draft) && (native || !other.copies.some((copy) => unchanged(copy, mail.text)))) {
       this.replies.end(mailbox, thread, other, mail);
-      if (native && mail.to.length === 1) this.later(this.retireNative(route, thread, other, native, draft, mail.to[0].toLowerCase()));
+      if (native && mail.to.length === 1) this.later(this.retireNative(route.key, thread, other, mail.to[0].toLowerCase(), native, draft));
       else this.later(this.bury(route.key, thread));
     }
     return { draft, version };

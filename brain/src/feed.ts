@@ -1305,7 +1305,8 @@ export class Feed {
   hisDrafts(item: Kept, reply: HomeReply, drafts: UnsentDraft[]): UnsentDraft[] {
     const saved = this.savedFor(item);
     const picked = saved !== undefined && (reply.over === saved.version || (reply.key !== undefined && reply.key === saved.composer) || this.reply(item).draft !== undefined);
-    return this.saved.his(mailboxOf(item), item.ref?.thread ?? "", drafts, picked);
+    const original = saved && reply.over === undefined && reply.saved === saved.version && reply.text === saved.text.trim();
+    return this.saved.his(mailboxOf(item), item.ref?.thread ?? "", drafts, original ? "original" : picked);
   }
 
   /** His reply to `item` waits for a draft he began: its card points to that one from now on. */
