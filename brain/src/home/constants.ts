@@ -41,12 +41,12 @@ export const UNCONFIRMED_HIDE_MS = 5 * 60 * 1000;
 /** The conversation is dropped an hour after the last request. */
 export const HISTORY_TTL_MS = 60 * 60 * 1000;
 export const CALL_TIMEOUT_MS = 30_000;
-// Verified against Cua Driver 0.38.0 (cua-driver-rs-v0.38.0, nodes/mac/ThirdParty/Cua/pin.json).
+// Verified against Cua Driver 0.86.0 (cua-driver-rs-v0.86.0, nodes/mac/ThirdParty/Cua/pin.json).
 // Re-verify this list against the driver source whenever that pin changes.
 export const CUA_PRE_DISPATCH_REFUSALS = new Set([
-  // platform-macos/src/tools/type_text.rs:214–229,832–876 and cua-driver-core/src/background_input.rs:212–227: exact-window gate before input.
+  // platform-macos/src/tools/type_text.rs:159–168,868–938 and cua-driver-core/src/background_input.rs:235–264: exact-window gate before input.
   "type_text:window_not_found",
-  // platform-macos/src/tools/type_text.rs:169–190 and cua-driver-core/src/snapshot_store.rs:158–160,647–665: resolve the snapshot before input.
+  // cua-driver-core/src/os_backend/input.rs:81–92,132–141 and snapshot_store.rs:997–1034: resolve the snapshot before input.
   "type_text:stale_element_token",
 ]);
 export const CUA_INSPECT_BEFORE_RETRY = "Inspect the target before retrying.";

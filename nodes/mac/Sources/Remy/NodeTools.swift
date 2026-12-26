@@ -807,7 +807,8 @@ final class NodeTools {
         }
     }
 
-    /// The tools cua-driver 0.38.0 runs inside run_steps.
+    /// Tools Remy checks inside run_steps. cua-driver 0.86.0 only batches
+    /// click, set_value, type_text, press_key, scroll and drag.
     private static let batchable: Set<String> = [
         "click", "double_click", "right_click", "set_value", "type_text", "press_key", "hotkey", "scroll", "drag", "move_cursor",
     ]
@@ -856,7 +857,7 @@ final class NodeTools {
         return nil
     }
 
-    /// One run_steps step as cua-driver 0.38.0 resolves it: {tool, args} or
+    /// The cua-driver 0.86.0 run_steps forms Remy checks: {tool, args} or
     /// {<tool>: args}, its aliases ("type", "press", "key"), a key name as
     /// the tool ("return"), and "triple_click". Each step then gets the
     /// checks its direct call would. An empty name is a step that only
