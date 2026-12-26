@@ -139,7 +139,8 @@ export class Outbox {
     if (!this.active) throw new Refused("That was for another home.", "unsent")
   }
 
-  flush(ready: (op: Mutation) => boolean, send: (op: Mutation) => Promise<void>, reconcile: () => void, retry: () => void) {
+  async flush(ready: (op: Mutation) => boolean, send: (op: Mutation) => Promise<void>, reconcile: () => void, retry: () => void) {
+    await this.load()
     if (!this.count || !ready(this.entries[0].op)) return
     if (this.flight) return this.flight
     let rejected = false

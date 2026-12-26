@@ -772,10 +772,9 @@ export class CoreSource implements WorkSource {
     clearTimeout(this.timers.get("outbox"))
     if (this.synced) this.timers.set("outbox", setTimeout(this.replay, RETRY_MS))
   }
-  private replay = async () => {
+  private replay = () => {
     const { outbox } = this
     clearTimeout(this.timers.get("outbox"))
-    await outbox?.load()
     void outbox?.flush(({ command }) => {
       const feature = command.op === "issue.remind" ? REMINDERS : neededBy(command)
       return this.synced && (!feature || this.features.includes(feature))
