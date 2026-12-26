@@ -4,6 +4,136 @@ import Testing
 @testable import Remy
 
 @MainActor
+struct HomeHandshakeTests {
+    @MainActor
+    private final class Rig {
+        let timer = BrainLinkReceiptsTests.Timer()
+        let link: BrainLink
+        let home: HomeLink
+        var page: [String] = []
+        var sent: [String] = []
+
+        init() {
+            link = BrainLink(scheduleReceiptTimer: { [timer] in timer.schedule($0, $1) },
+                             requiresReceipts: false, connections: ConnectionLog(write: { _, _ in }))
+            home = HomeLink(brain: link)
+            link.dial = { try await Task.sleep(for: .seconds(60)) }
+            link.frames = { [weak self] frame in
+                if let text = frame["text"] as? String { self?.sent.append(text) }
+            }
+            link.onConnected = { [weak home] in home?.connected($0) }
+            link.onHome = { [weak home] in home?.fromBrain($0) }
+            link.onReplyWithoutHistory = { [weak home] in home?.replyWithoutHistory(id: $0) }
+            link.onReply = { [weak home] id, text, state, _, _, _ in home?.replied(id: id, text: text, state: state) }
+            home.ask = { [weak home, weak link] id, text, receipt, card in
+                home?.requested(id: id, text: text)
+                link?.request(id: id, text: text, receipt: receipt, card: card)
+            }
+            home.showHandshake = { [weak self] frame in
+                if let types = frame["types"] as? [String] { self?.page.append(types.joined(separator: ",")) }
+                if let state = frame["state"] as? String { self?.page.append(state) }
+            }
+        }
+
+        func ready() { link.handle(.object(["type": .string("ready")])) }
+
+        func features(_ types: [String]) {
+            link.handle(.object(["type": .string("features"), "types": .array(types.map(JSONValue.string))]))
+        }
+
+        func ask(_ id: String) {
+            home.window.onMessage?(["type": "request", "id": id, "text": "Question \(id)", "receipt": true])
+        }
+    }
+
+    @Test func onlyFreshFeaturesCanPutHomeOnlineIncludingReloadAndRetry() {
+        let rig = Rig()
+        for types in [["app-only.v1", "core.v1"], ["app-only.v1"], []] {
+            rig.page = []
+            rig.ready()
+            rig.home.sendHandshake()
+            rig.home.window.onMessage?(["type": "reconnect", "id": "retry"])
+            #expect(rig.page == ["connecting", "connecting", "connecting"])
+            rig.features(types)
+            let online = [types.joined(separator: ","), "online"]
+            #expect(Array(rig.page.suffix(2)) == online)
+            rig.page = []
+            rig.home.sendHandshake()
+            #expect(rig.page == online)
+            rig.link.disconnect(message: "lost", reconnecting: true)
+            #expect(rig.home.features == nil)
+            #expect(rig.page.last == "connecting")
+        }
+    }
+
+    @Test func missingFeaturesReplaceOnlyThatConnectionAndReleaseHeldWordsOnce() {
+        let rig = Rig()
+        rig.link.start()
+        defer { rig.link.stop() }
+        rig.ready()
+        rig.ask("one")
+        rig.link.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1"), .null])]))
+        #expect(rig.sent.isEmpty)
+        #expect(!rig.page.contains("online"))
+        #expect(rig.timer.fire(after: .seconds(5)) == 1)
+        #expect(!rig.link.connected)
+        rig.ready()
+        rig.features(["app-only.v1"])
+        rig.features(["app-only.v1", "core.v1"])
+        #expect(rig.timer.fire(after: .seconds(5)) == 1)
+        #expect(rig.timer.fire(after: .seconds(10)) == 1)
+        #expect(rig.link.connected)
+        #expect(rig.sent == ["Question one"])
+        #expect(rig.home.sessionChat.isEmpty)
+    }
+
+    @Test func anOldHandshakeDeadlineCannotInterruptTheNextNegotiation() {
+        var deadlines: [BrainLink.ReceiptTimeout] = []
+        let link = BrainLink(scheduleReceiptTimer: { _, fire in deadlines.append(fire) },
+                             requiresReceipts: false, connections: ConnectionLog(write: { _, _ in }))
+        link.dial = { try await Task.sleep(for: .seconds(60)) }
+        link.start()
+        defer { link.stop() }
+        link.handle(.object(["type": .string("ready")]))
+        link.disconnect(message: "lost", reconnecting: true)
+        link.handle(.object(["type": .string("ready")]))
+        #expect(deadlines.count == 2)
+        deadlines.first?()
+        #expect(link.connected)
+        link.handle(.object(["type": .string("features"), "types": .array([])]))
+        deadlines.last?()
+        #expect(link.connected)
+    }
+
+    @Test func aDraftExpiresBeforeHomeAllowsRetryAndLateFeaturesCannotSendIt() {
+        let rig = Rig()
+        rig.ready()
+        rig.ask("old")
+        rig.link.disconnect(message: "lost", reconnecting: true)
+        rig.ready()
+        #expect(rig.timer.fire(after: .seconds(10)) == 1)
+        #expect(rig.home.runs["old"]?["state"] as? String == "failed")
+        let turns = rig.home.sessionChat.flatMap(\.turns).compactMap { $0["text"] as? String }
+        #expect(turns.first == "Question old")
+        #expect(turns.last?.contains("wasn’t sent") == true)
+        rig.features(["app-only.v1"])
+        rig.ask("new")
+        #expect(rig.sent == ["Question new"])
+    }
+
+    @Test func featuresCannotBeatAnOverdueTimerAfterSleep() {
+        let rig = Rig()
+        rig.link.holdFor = .zero
+        rig.ready()
+        rig.ask("old")
+        rig.features(["app-only.v1"])
+        #expect(rig.timer.fire(after: .zero) == 1)
+        #expect(rig.sent.isEmpty)
+        #expect(rig.home.sessionChat.count == 1)
+    }
+}
+
+@MainActor
 struct ReconnectTests {
     private final class Dials { var count = 0 }
 

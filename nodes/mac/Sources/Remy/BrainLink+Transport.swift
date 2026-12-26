@@ -34,7 +34,7 @@ extension BrainLink {
         restart()
     }
 
-    private func restart() {
+    func restart() {
         generation += 1
         connecting?.cancel()
         disconnect(message: Self.disconnectedMessage, wasActive: connected, reconnecting: true)
