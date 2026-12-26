@@ -1333,6 +1333,20 @@ test("memory.remember is advertised to the Mac and saves a single excerpt even w
   assert.deepEqual(sent.pop(), { type: "memory", id: "forget", learning: false, facts: [], forgotten: 1 });
 });
 
+test("memory.update refuses to merge a saved excerpt into another fact", async () => {
+  const { sent, say, sql } = home();
+  await say({ type: "memory.remember", id: "save", text: "My dog is Rex" });
+  const fact = sent.pop().remembered;
+  const memory = new SqlMemory(sql);
+  await memory.remember("My dog is Max", "person");
+  const before = await memory.list("", 10);
+  assert.equal(before.length, 2);
+
+  await say({ type: "memory.update", id: "edit", fact, text: " My  dog is MAX " });
+  assert.deepEqual(sent.pop(), { type: "error", id: "edit", error: "That fact is already saved. Choose different wording." });
+  assert.deepEqual(await new SqlMemory(sql).list("", 10), before);
+});
+
 test("memory.remember refuses malformed, overlong or private selections without a write or receipt", async () => {
   const { say, sent, sql } = home();
   const exact = "🍋".repeat(250);

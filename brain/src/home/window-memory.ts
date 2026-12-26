@@ -48,7 +48,8 @@ async function handleMemoryWrite(
   const memory = host.memoryFor(home);
   const id = message.type === "memory.update" ? String(message.fact ?? "") : "";
   const number = /^fact-(\d+)$/.exec(id)?.[1];
-  const fact = number ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).find((entry) => entry.id === Number(number)) : undefined;
+  const facts = number ? await memory.recall("", Number.MAX_SAFE_INTEGER) : [];
+  const fact = facts.find((entry) => entry.id === Number(number));
   if (number && !fact) return send({ type: "error", id: message.id, error: "That memory has gone; refresh the page." });
   if (passportInput(text) || (fact && passportInput(fact.text))) {
     return send({ type: "error", id: message.id, error: "To save or change your passport country, say “Remember my passport country is [country].” Remy doesn't save passport numbers." });
@@ -61,6 +62,10 @@ async function handleMemoryWrite(
     return send({ type: "memory", id: message.id, remembered: saved(excerpt).id, ...(await host.memoryNow(home)) });
   }
   if (fact) {
+    const target = text.toLowerCase();
+    if (facts.some((entry) => entry.id !== fact.id && entry.text.toLowerCase() === target)) {
+      return send({ type: "error", id: message.id, error: "That fact is already saved. Choose different wording." });
+    }
     await memory.remember(text, fact.kind, [fact.id]);
   } else {
     if (!(await memory.forgetLearned([id])).count) return send({ type: "error", id: message.id, error: "That memory has gone; refresh the page." });
