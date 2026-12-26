@@ -223,6 +223,7 @@ export class EventEdits {
   private land(change: Change, part: Partial<CalEvent>) {
     const at = { ...change.kept, ...part, id: change.id }, said = placing(change, at)
     this.keep(said)
+    if (!sameTimes(change.kept, at)) this.client.grid.moved(at)
     const { state } = this.client
     this.set(Object.fromEntries(PLACES.map((key) => [key, saidIn(state, key, said)])))
     change.kept = at

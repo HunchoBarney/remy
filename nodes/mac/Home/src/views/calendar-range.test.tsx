@@ -273,6 +273,63 @@ it("doesn't show his own change undone when he comes back to a week, even while 
   expect(client.state.calendarGrid!.loading).toBe(true)
 })
 
+it.each([false, true])("shows a saved move into unread days through a slow or failed read (all day: %s)", all_day => {
+  const { client, go, answer, asked, push } = home()
+  const moved = { ...standup, start: at(27, all_day ? 0 : 15), end: all_day ? at(28) : at(27, 16), all_day }
+  go(THIS)
+  answer([standup, kickoff])
+  act(() => { client.edits.saved(standup, moved); client.refreshCalendar() })
+  answer([kickoff])
+  go(NEXT)
+  const [read] = asked()
+  const grid = () => client.shown.calendarGrid!
+  expect(grid()).toMatchObject({ loading: true, unseen: true, events: [moved], saved: ["brain"] })
+  push({ ...read, type: "calendar", part: "mac", calendars: [], events: [] })
+  expect(grid().events).toEqual([moved])
+  push({ type: "error", id: read.id, error: "Not available" })
+  expect(grid()).toMatchObject({ loading: false, unseen: true, events: [moved] })
+  go(THIS)
+  answer([])
+  expect(grid().events).toEqual([])
+  go(NEXT)
+  expect(grid().events).toEqual([moved])
+  const again = asked()[0]
+  push({ ...again, type: "calendar", part: "brain", calendars: [work], events: [moved, kickoff] })
+  push({ ...again, type: "calendar", part: "mac", calendars: [], events: [] })
+  expect(grid()).toMatchObject({ loading: false, unseen: false, events: [moved, kickoff], saved: [] })
+})
+
+it("stops borrowing a move once its source answers, even if the other half hasn't arrived", () => {
+  const { client, go, answer, asked, push, titles } = home()
+  go(THIS)
+  answer([standup])
+  act(() => client.edits.saved(standup, { start: at(28, 15), end: at(28, 16) }))
+  go(NEXT)
+  expect(titles()).toEqual(["Standup"])
+  push({ ...asked()[0], type: "calendar", part: "brain", calendars: [work], events: [] })
+  expect(titles()).toEqual([])
+  go(THIS)
+  go(NEXT)
+  expect(titles()).toEqual([])
+})
+
+it("doesn't borrow an old move or unrelated events from an invalidated range", () => {
+  const { client, go, answer, pass, titles } = home()
+  go(NEXT)
+  answer([kickoff])
+  go(THIS)
+  answer([standup])
+  act(() => { client.edits.saved(standup, { start: at(28, 15), end: at(28, 16) }); client.refreshCalendar() })
+  answer([])
+  go(NEXT)
+  expect(titles()).toEqual(["Standup"])
+  go(THIS)
+  answer([])
+  pass(6 * MIN)
+  go(NEXT)
+  expect(titles()).toEqual([])
+})
+
 it("asks an older Brain once for a week he comes back to, though it keeps saying the old time", () => {
   const { go, answer, pass, asked, sent } = home({ older: true })
   const old = Date.now() - 16 * MIN

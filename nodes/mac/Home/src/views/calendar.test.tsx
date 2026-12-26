@@ -653,6 +653,21 @@ describe("an event he moves or stretches", () => {
   const undo = () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true })))
   beforeEach(() => { (toast as unknown as { dismiss: () => void }).dismiss = vi.fn() })
 
+  it("won't move a saved preview again before its source answers or if it comes back read-only", async () => {
+    const view = grid()
+    await move(view, at(180), at(181))
+    act(() => view.button("Next week")!.click())
+    const drag = () => act(() => provider.props.onEventUpdate({ ...provider.props.events[0], start: new Date(at(182)), end: new Date(at(183)) }))
+    drag()
+    expect(updates(view)).toHaveLength(1)
+    expect(provider.props.events.map(e => e.start.getTime())).toEqual([at(180)])
+    view.push({ ...view.reads().at(-1)!, type: "calendar", calendars: [{ ...work, writable: false }], events: [updates(view)[0].event] })
+    drag()
+    expect(updates(view)).toHaveLength(1)
+    expect(provider.props.events.map(e => e.start.getTime())).toEqual([at(180)])
+    expect(toast).toHaveBeenLastCalledWith("This calendar is read-only.")
+  })
+
   it("goes back to both of its old times on ⌘Z, with everything else it had", async () => {
     const view = grid()
     await move(view, at(16), at(18))

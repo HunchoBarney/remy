@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { toast } from "sonner"
 import { Dialog } from "@/components/ui/dialog"
 import { PanelLeftOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -234,6 +235,11 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onEventUpdate={(e) => {
           const was = byId.get(e.id)
           if (!was) return
+          if (refreshing(e.id)) return client.sayHeld()
+          if (!calendars.some(c => c.id === was.calendar && c.writable)) {
+            toast("This calendar is read-only.")
+            return
+          }
           if (!inWindow(was.calendar) || !isShared(was)) return change(e)
           // Other people or other dates hang on it, so a drag only fills in the new time for him to save
           const words = client.words.get<EventWords>(wordsPlace(was.id)), { start, end } = calendarTimes(e)

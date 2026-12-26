@@ -63,6 +63,7 @@ export class GridRead {
   private borrowed = new Set<Part>()
   /** The days he has seen, kept while the app runs so they show at once, and stay readable offline. */
   private seen = { spans: [] as Span[], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
+  private moves = new WeakMap<CalEvent, number>()
   /** How often he, Remy or another window changed an event since Home opened. */
   private changes = 0
   private readAt?: number
@@ -93,8 +94,11 @@ export class GridRead {
     if (!online || !again) {
       const calendars = this.seen.calendars.length ? this.seen.calendars : shown.calendars
       const within = (e: CalEvent) => e.start < to && e.end > from
-      const here = online && reached < to ? [] : events.filter(within)
-      let saved: Part[] | undefined
+      const waiting = online && reached < to
+      const fresh = clock() - FRESH_FOR
+      const here = events.filter(e => within(e) && (!waiting || (this.moves.get(e) ?? -Infinity) >= fresh))
+      const onMac = (id: string) => id.startsWith("mac:")
+      let saved: Part[] | undefined = waiting && here.length ? [...new Set<Part>(here.map(e => onMac(e.calendar) ? "mac" : "brain"))] : undefined
       // Until any days are read here, the ones Home already shows
       if (reached < to && (!online || !this.seen.spans.length)) {
         const key = (e: CalEvent) => e.calendar + "\n" + e.id, known = new Set(here.map(key))
@@ -102,7 +106,6 @@ export class GridRead {
         this.borrowed = new Set<Part>(["mac", "brain"])
         if (stale.calendar !== undefined) saved = macFresh.calendar ? ["brain"] : ["mac", "brain"]
       }
-      const onMac = (id: string) => id.startsWith("mac:")
       // The Mac still answers for its own calendars, which replaces its part
       this.parts = { mac: { calendars: calendars.filter(c => onMac(c.id)), events: here.filter(e => onMac(e.calendar)) },
         brain: { calendars: calendars.filter(c => !onMac(c.id)), events: here.filter(e => !onMac(e.calendar)) } }
@@ -125,6 +128,11 @@ export class GridRead {
 
   /** An event is being or has been changed, so other days than the open ones are read before they show again. */
   changed() { this.changes++ }
+
+  moved({ calendar, id }: CalEvent) {
+    const row = this.seen.events.find(e => e.calendar === calendar && e.id === id)
+    if (row) this.moves.set(row, clock())
+  }
 
   private stop() {
     clearTimeout(this.staying)
@@ -163,6 +171,7 @@ export class GridRead {
     if (message.type !== "calendar" || grid.from !== message.from || grid.to !== message.to ||
         !Array.isArray(message.events) || !Array.isArray(message.calendars)) return
     const part = message.part ?? "brain"
+    for (const event of this.parts[part]?.events ?? []) this.moves.delete(event)
     this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together(message, this.parts.brain) : { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
     this.borrowed.delete(part)
