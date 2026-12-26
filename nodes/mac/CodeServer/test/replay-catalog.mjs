@@ -4,6 +4,7 @@ globalThis.fetch = async (input, init) => {
   if (url !== "https://api.openai.com/v1/models") return original(input, init);
   const request = new Request(input, init);
   if (request.method !== "GET" || request.headers.get("authorization") !== "Bearer synthetic-replay-access-token-not-a-secret") return new Response(null, { status: 401 });
+  if (process.env.FAKE_CODEX_CATALOG === "refused") return new Response(null, { status: 403 });
   return Response.json({ models: [{
     slug: "replay-small",
     display_name: "Replay",

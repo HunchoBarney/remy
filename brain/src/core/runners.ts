@@ -100,6 +100,10 @@ export class Runners {
 
   constructor(private readonly hub: Hub) {}
 
+  checkingAccess(runner: string): boolean {
+    return this.checking.has(runner);
+  }
+
   /** After a restart: a device whose socket is gone is offline, and one still connected says what it holds. */
   restore(): void {
     const online = new Set(this.hub.devices.online());
@@ -150,7 +154,7 @@ export class Runners {
 
   private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, merges, files, runs, codex }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
-    this.checking.delete(runner);
+    const rechecking = this.checking.delete(runner);
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
@@ -190,6 +194,7 @@ export class Runners {
     const orders = store.orders(runner);
     this.sent.set(runner, orders.at(-1)?.n ?? 0);
     devices.send(runner, { type: "runner.ready", runner, commands: orders.map(({ command }) => command), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
+    if (rechecking) this.hub.agents?.tick();
   }
 
   /** Nothing more comes of a run, so he keeps what it had written of its last message. */
@@ -202,7 +207,7 @@ export class Runners {
   /** A device's connection ended. Its work goes on there, so its runs keep their state and are marked `lost`. */
   gone(runner: string): void {
     const { store } = this.hub;
-    this.checking.delete(runner);
+    const rechecking = this.checking.delete(runner);
     this.sent.delete(runner);
     this.began.delete(runner);
     for (const fetch of this.fetches.values()) if (fetch.runner === runner) fetch.done({ error: "That device went offline." });
@@ -215,6 +220,7 @@ export class Runners {
         store.set("run", run, { lost: true });
       }
     });
+    if (rechecking) this.hub.agents?.tick();
   }
 
   /** A computer joined that only runs work. False when it was known already. */

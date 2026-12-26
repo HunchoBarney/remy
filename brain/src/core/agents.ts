@@ -65,7 +65,7 @@ interface Hub {
   work: Work;
   change<T>(run: (work: Work) => T): Changed & { value: T };
   live(message: { log: string; run: string; step?: string; text?: string }): void;
-  readonly runners: { settle(): void };
+  readonly runners: { settle(): void; checkingAccess(runner: string): boolean };
 }
 
 /** A run's own notes: model calls made, whether the model has something new to read, the helpers it heard back from, and whether it goes on because he just answered or started it, until its turn ends. */
@@ -487,6 +487,7 @@ export class Agents {
     if (this.hub.work.files.due() <= now) this.hub.change((work) => work.files.sweep());
     for (const agent of store.all("agent")) {
       if (!agent.schedule || agent.paused || !this.body.schedules) continue;
+      if (agent.runner && this.hub.runners.checkingAccess(agent.runner)) continue;
       const due = lastDue(agent.schedule, now);
       if (due === undefined || due <= store.fired(agent.id, agent.created_at)) continue;
       this.hub.change((work) => {

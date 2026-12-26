@@ -104,6 +104,26 @@ test("on Brain wake queued work waits for a fresh Mac hello, not the stored rout
   assert.equal(h.asks.length, 0);
 });
 
+test("a schedule due on wake waits for the connected Mac to confirm access and fires once", async (t) => {
+  const { h, mac, runner, plan, bot } = await setup(t);
+  await plan("managed");
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const { made: agent } = await h.change({ op: "agent.create", agent: { ...bot, schedule } });
+  h.core.change(() => h.core.store.setFired(agent, 0));
+  mac.link = undefined;
+  h.restart();
+  await h.home.alarm();
+  assert.equal(h.object("runner", runner).codex, undefined);
+  assert.equal(h.list("run").length, 0);
+  await plan("managed");
+  await h.until(() => mac.started.length > 0);
+  await h.home.alarm();
+  assert.equal(h.list("run").length, 1);
+  assert.equal(mac.started[0].agent.id, agent);
+  assert.equal(h.asks.length, 0);
+});
+
 test("a previously dispatched API project run cannot resume after an upgrade", async (t) => {
   const { h, project } = await setup(t);
   const { made: thread } = await h.change({ op: "thread.create", title: "Before upgrade", project });

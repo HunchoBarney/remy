@@ -218,6 +218,11 @@ const handle = (message) => {
   }
   if (message.id === undefined) return;
   switch (message.method) {
+    case "account/read":
+      return send({ id: message.id, result: { account: null, requiresOpenaiAuth: false } });
+    case "model/list":
+    case "skills/list":
+      return send({ id: message.id, result: { data: [] } });
     case "thread/start":
     case "thread/resume":
       return startThread(message);

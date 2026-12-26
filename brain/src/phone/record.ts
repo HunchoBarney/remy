@@ -1,7 +1,6 @@
 import type { Request, Run } from "../core-contract.ts";
 import type { Core, Listener } from "../core/core.ts";
-import { callThread, isCallThread } from "../core/states.ts";
-import { BRAIN_RUNNER, isActive, REMY_AGENT } from "../core/work.ts";
+import { BRAIN_RUNNER, CALL_THREAD as THREAD, isActive, isCallThread, REMY_AGENT } from "../core/work.ts";
 import { shown } from "./numbers.ts";
 import type { Call, Line as Said } from "./store.ts";
 
@@ -21,7 +20,8 @@ export interface RecordLine {
   look(call: string): Promise<{ call: Call; lines?: Said[] } | undefined>;
 }
 
-export { callThread, isCallThread };
+export { isCallThread };
+export const callThread = (call: string) => THREAD + call;
 const APPROVAL = "call_", QUESTION = "call_q_";
 /** What the other side of a call asks is for him alone: they may still say no, and then nothing they said is kept. */
 export const isCallQuestion = (request: string) => request.startsWith(QUESTION);

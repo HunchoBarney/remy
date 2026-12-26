@@ -8,7 +8,7 @@ import { Files } from "./files.ts";
 import { firstLine } from "./line.ts";
 import { lastEnd } from "./last-end.ts";
 import { Plans } from "./plans.ts";
-import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, REMY_AGENT } from "./states.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, isCallThread, isOpen, neverBegan, NEXT, recordingCall, REMY_AGENT } from "./states.ts";
 import { botProblem, requireRoute, routeProblem, subscriptionWork } from "./subscription.ts";
 import { dropFolders, expectCoder, expectRepo, folderOn, moveFolders, noCoder, PERSONAL, placeFolder, projectPrefix } from "./project-settings.ts";
 
@@ -385,7 +385,7 @@ export class Work {
 
   /** What he adds to a run that is going, as the message `said` in its thread, and the command that takes it there. One nothing has started takes it with the rest of its text. */
   steer(run: Run, text: string, said: number, sent: readonly CoreFile[] = []): string | undefined {
-    requireRoute(this.blocked(run));
+    if (!recordingCall(run)) requireRoute(this.blocked(run));
     const files = sent.length ? { files: this.files.refs(sent.map(({ id }) => id)) } : {};
     if (run.issue) expectCoder(this.store, run.issue, run.agent);
     let command: string | undefined;
@@ -712,7 +712,7 @@ export class Work {
     if (("yes" in answer) !== (request.kind === "approval")) throw new CoreError("invalid", "That doesn't answer this question.");
     const run = request.run ? this.store.get("run", request.run) : undefined;
     if (!("yes" in answer) || answer.yes) {
-      if (run && !run.merge && (run.sent || !isCallThread(run.thread))) requireRoute(this.blocked(run));
+      if (run && !run.merge && !recordingCall(run)) requireRoute(this.blocked(run));
       if (!run && request.agent && request.id.startsWith(START)) this.requireBot(this.agent(request.agent));
     }
     const tell = (answer: { yes: boolean } | { answers: Record<string, string[]> }) => { if (run) this.order(run, { op: "answer", request: request.id.slice(run.id.length + 1), ...answer }); };
