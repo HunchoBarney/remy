@@ -74,6 +74,7 @@ interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; as
 interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
 interface Pending { account?: string; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
 interface Step { rows: MailRow[]; changes: MailChange[] }
+interface ChangeOptions { undo?: boolean; text?: string; quiet?: boolean }
 
 export const INBOX: MailView = { label: "INBOX" }
 export const DRAFTS: MailView = { label: "DRAFT" }
@@ -555,23 +556,21 @@ export abstract class MailReader {
 
   /** A conversation as it now stands, his unconfirmed changes included. */
   row(key: string) {
-    return this.peek(key)
+    const row = this.known.get(key)
+    return row && this.project(row)
   }
 
-  private peeked = new Map<string, { of: MailRow; thread?: MailThread; ops: Op[]; row: MailRow }>()
+  private peeked = new Map<string, { of: MailRow; ops: Op[]; row: MailRow }>()
   /** The same as `row`, but the same object until it changes, for drawing. */
   peek(key: string) {
     const of = this.known.get(key)
     if (!of) return
-    const { open, list } = this.state
-    const thread = list.view.query && open && mailKey(open) === key ? this.threads.get(key)?.thread : undefined
     const was = this.peeked.get(key)
     const ops = this.ops.filter((op) => op.rows.has(key))
-    if (was?.of === of && was.thread === thread && was.ops.length === ops.length && was.ops.every((op, i) => op === ops[i])) return was.row
-    const unread = thread?.messages.some((message) => message.draft === undefined && message.labels.includes("UNREAD")) ?? of.unread
-    const row = this.project(unread === of.unread ? of : changeRow(of, unread ? "unread" : "read"))
+    if (was?.of === of && was.ops.length === ops.length && was.ops.every((op, i) => op === ops[i])) return was.row
+    const row = this.project(of)
     if (this.peeked.size > 40) this.peeked.clear()
-    this.peeked.set(key, { of, thread, ops, row })
+    this.peeked.set(key, { of, ops, row })
     return row
   }
 
@@ -844,13 +843,36 @@ export abstract class MailReader {
 
   // Changes
 
+  readyToRead(key: string) {
+    const { open, list } = this.state
+    const held = this.threads.get(key)
+    const row = this.known.get(key)
+    if (!open || open.auto || mailKey(open) !== key || !row || !held?.thread || held.loading || held.error) return
+    const { thread } = held
+    if (list.view.query && !row.messages.every((id) => thread.messages.some((message) => message.id === id))) return
+    return thread
+  }
+
+  markViewed(thread: MailThread) {
+    const key = mailKey(thread)
+    if (this.readyToRead(key) !== thread) return false
+    const row = this.known.get(key)!
+    const unread = this.state.list.view.query ? thread.messages.some((message) => message.draft === undefined && message.labels.includes("UNREAD")) : row.unread
+    if (unread) void this.changeRows([this.project(row.unread ? row : changeRow(row, "unread"))], "read", { undo: false, quiet: true })
+    return true
+  }
+
   /**
    * Changes conversations at once on screen, then in Gmail. What Gmail refuses comes back with a short message. Several
    * changes together, such as a label and an archive, are one step for him and one for undo.
    */
-  async change(rows: MailRow[], change: MailChange | MailChange[], { undo = true, text, quiet = false }: { undo?: boolean; text?: string; quiet?: boolean } = {}): Promise<{ done: string[]; failed: string[] }> {
+  change(rows: MailRow[], change: MailChange | MailChange[], options?: ChangeOptions) {
+    return this.changeRows(rows.map((row) => this.row(mailKey(row)) ?? row), change, options)
+  }
+
+  private async changeRows(rows: MailRow[], change: MailChange | MailChange[], { undo = true, text, quiet = false }: ChangeOptions = {}): Promise<{ done: string[]; failed: string[] }> {
     const changes = Array.isArray(change) ? change : [change]
-    const now = rows.map((row) => this.row(mailKey(row)) ?? row).filter((row) => changes.some((one) => matters(row, one)))
+    const now = rows.filter((row) => changes.some((one) => matters(row, one)))
     if (!now.length) return { done: [], failed: [] }
     for (const row of now) if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
     const label = typeof changes[0] === "object" ? this.labelName(now[0].account, changes[0].label) : undefined

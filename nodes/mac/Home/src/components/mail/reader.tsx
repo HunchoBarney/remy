@@ -280,19 +280,18 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
   const spot = "read:" + key
 
   /** Reading it marks it read, a moment after it's on screen, so passing by on the way to another doesn't. */
-  const newest = thread && lastWritten(thread)?.id
+  const reading = useMail((_, desk) => desk.readyToRead(key))
+  const newest = reading && lastWritten(reading)?.id
   const read = useRef<string>(undefined)
   useEffect(() => {
-    if (!newest || place.auto || read.current === key + newest) return
+    if (!reading || !newest || read.current === key + newest) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const watch = () => {
       clearTimeout(timer)
       if (document.visibilityState !== "visible" || read.current === key + newest) return
       timer = setTimeout(() => {
         if (document.visibilityState !== "visible") return
-        read.current = key + newest
-        const now = desk.row(key)
-        if (now?.unread) void desk.change([now], "read", { undo: false, quiet: true })
+        if (desk.markViewed(reading)) read.current = key + newest
       }, 300)
     }
     watch()
@@ -301,7 +300,7 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
       clearTimeout(timer)
       document.removeEventListener("visibilitychange", watch)
     }
-  }, [desk, key, newest, place.auto])
+  }, [desk, key, newest, reading])
 
   /** A press in a message goes to its own frame, which only shows here as the window losing the keys to it. */
   const section = useRef<HTMLElement>(null)

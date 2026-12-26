@@ -487,7 +487,8 @@ describe("conversations", () => {
     await flush()
     void t.desk.thread("work", "a")
     expect(t.count("mail.thread")).toBe(2)
-    expect(t.desk.peek("work:a")).toMatchObject({ messages: ["a-1", "a-2"], unread: false })
+    expect(t.desk.peek("work:a")).toMatchObject({ messages: ["a-1", "a-2"], unread: true })
+    expect(t.desk.readyToRead("work:a")).toBeUndefined()
     t.say({ type: "mail.thread", id: outstanding.id, thread: old })
     await flush()
     expect(t.count("mail.thread")).toBe(3)
@@ -497,7 +498,8 @@ describe("conversations", () => {
     await flush()
     expect(t.count("mail.thread")).toBe(3)
     expect(t.desk.threadOf(first)).toMatchObject({ loading: false, thread: latest })
-    expect(t.desk.peek("work:a")?.unread).toBe(included)
+    expect(t.desk.peek("work:a")?.unread).toBe(true)
+    expect(t.desk.readyToRead("work:a")).toEqual(included ? latest : undefined)
   })
 
   it("counting the cached inbox doesn't replace a newer search result", async () => {

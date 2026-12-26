@@ -226,6 +226,72 @@ test("a search reply delivered while hidden waits for a full visible reading int
   }
 }, 20_000)
 
+test.each(["partial", "failed"])("returning to unread search mail waits for the advertised reply after a %s catch-up", async (outcome) => {
+  let phase: "initial" | "stale" | "catch-up" | "complete" = "initial"
+  const replies: (() => void)[] = []
+  const { client, of } = await open((message) => {
+    if (phase === "initial") return message
+    if (message.type === "mail.page" && message.page) {
+      const rows = message.page.rows.map((row) => row.id === "t-lease" ? { ...row, messages: [...row.messages, "later"] } : row)
+      return { ...message, page: { ...message.page, rows } }
+    }
+    if (message.type !== "mail.thread" || message.thread.id !== "t-lease") return message
+    if (phase === "catch-up" && outcome === "failed") return { type: "error", id: message.id, error: "Busy" }
+    if (phase !== "complete") return message
+    const last = message.thread.messages.at(-1)!
+    const reply = { ...last, id: "later", at: last.at + 1_000, text: "New terms attached." }
+    return { ...message, thread: { ...message.thread, messages: [...message.thread.messages, reply] } }
+  }, "busy", (message, say) => {
+    if (phase !== "initial" && message.type === "mail.thread" && message.thread.id === "t-lease") replies.push(say)
+    else say()
+  })
+  await see(() => expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy())
+  const desk = client.mail.desk!
+  act(() => desk.search("from:dana@parkside.example", true))
+  await see(() => expect(desk.snapshot().list.rows[0]?.id).toBe("t-lease"))
+  const row = desk.snapshot().list.rows[0]
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  try {
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+      desk.go(row)
+    })
+    await see(() => expect(desk.threadOf(row).thread?.messages.at(-1)?.labels).toContain("UNREAD"))
+    phase = "stale"
+    visibility.mockReturnValue("visible")
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000)
+    try {
+      act(() => { document.dispatchEvent(new Event("visibilitychange")) })
+    } finally {
+      clock.mockRestore()
+    }
+    await see(() => {
+      expect(desk.snapshot().list.rows[0].messages).toContain("later")
+      expect(replies).toHaveLength(1)
+    })
+    await act(async () => replies.shift()!())
+    await see(() => expect(replies).toHaveLength(1))
+    await pass(400)
+    expect(of("mail.change")).toHaveLength(0)
+    phase = "catch-up"
+    await act(async () => replies.shift()!())
+    await pass(400)
+    expect(desk.threadOf(row).loading).toBe(false)
+    expect(of("mail.change")).toHaveLength(0)
+    phase = "complete"
+    act(() => desk.refresh())
+    await see(() => expect(replies).toHaveLength(1))
+    await act(async () => replies.shift()!())
+    await see(() => expect(page.querySelector("[data-mail-scroll]")?.textContent).toContain("New terms attached."))
+    await pass(100)
+    expect(of("mail.change")).toHaveLength(0)
+    await pass(300)
+    expect(of("mail.change")).toMatchObject([{ threads: [row.id], change: "read" }])
+  } finally {
+    visibility.mockRestore()
+  }
+}, 20_000)
+
 test.each([false, true])("hidden deleted mail doesn't count as read, and the toolbar acts on the search match (Trash: %s)", async (trash) => {
   let match: MailRow | undefined
   const { client, of } = await open((message) => {
@@ -251,11 +317,22 @@ test.each([false, true])("hidden deleted mail doesn't count as read, and the too
   await see(() => expect(page.querySelector("[data-mail-scroll]")?.textContent).toContain("Newer read reply."))
   await pass(400)
   expect(of("mail.change")).toHaveLength(0)
+  if (trash) {
+    const read = page.querySelector<HTMLElement>(`[data-key="${source.account}:${source.id}"] button[aria-label="Mark read"]`)
+    expect(read).toBeTruthy()
+    act(() => read!.click())
+    await see(() => {
+      expect(of("mail.change")).toMatchObject([{ threads: [source.id], change: "read" }])
+      expect(lease()?.unread).toBe(false)
+    })
+  }
   const label = trash ? "Move to Inbox" : "Archive"
   const button = page.querySelector<HTMLElement>(`[role=toolbar][aria-label="Conversation"] button[aria-label="${label}"]`)
   expect(button).toBeTruthy()
   act(() => button!.click())
-  await see(() => expect(of("mail.change")).toMatchObject([{ threads: [source.id], change: trash ? "untrash" : "archive" }]))
+  await see(() => expect(of("mail.change").map(({ threads, change }) => [threads, change])).toEqual(
+    trash ? [[[source.id], "read"], [[source.id], "untrash"]] : [[[source.id], "archive"]],
+  ))
 }, 20_000)
 
 test("a summary goes when a new message arrives, so he can ask again", async () => {
