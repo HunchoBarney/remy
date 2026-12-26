@@ -16,17 +16,19 @@ export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const since = useRef(0)
   const target = `feedback-${useId()}`
 
+  const sentAt = sent[target]
+  const sendError = errors[target]
   useEffect(() => {
     if (!sending) return
-    if ((sent[target] ?? 0) > since.current) {
+    if ((sentAt ?? 0) > since.current) {
       setSending(false)
       setText(undefined)
       onOpenChange(false)
       toast("Feedback sent")
-    } else if (errors[target]) {
+    } else if (sendError) {
       setSending(false)
     }
-  }, [sending, sent[target], errors[target], onOpenChange])
+  }, [sending, sentAt, sendError, onOpenChange, setText])
 
   const send = () => {
     if (!text.trim() || sending) return

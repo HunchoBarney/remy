@@ -240,10 +240,8 @@ const MINI_CALENDAR_COMPONENTS: Partial<CustomComponents> = {
     className,
     onPreviousClick,
     onNextClick,
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    previousMonth,
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    nextMonth,
+    previousMonth: _previousMonth,
+    nextMonth: _nextMonth,
     ...navProps
   }) => {
     const { monthLabel, goBackToToday } = React.useContext(

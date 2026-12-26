@@ -1,7 +1,7 @@
 import { motion, useReducedMotionConfig } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowRight, Bell, Check, ChevronRight } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -230,7 +230,9 @@ export function DayTimeline() {
   const held = now - moved.current < HELD
   const first = held ? Math.min(needed.first, drawn.current.first) : needed.first
   const last = held ? Math.min((end - start.getTime()) / HOUR, Math.max(needed.last, drawn.current.last)) : needed.last
-  const y = (ms: number) => ((Math.min(end, Math.max(start.getTime(), ms)) - start.getTime()) / HOUR - first) * HOUR_PX
+  const midnight = start.getTime()
+  const interval = Math.floor(now / HELD)
+  const y = useCallback((ms: number) => ((Math.min(end, Math.max(midnight, ms)) - midnight) / HOUR - first) * HOUR_PX, [end, midnight, first])
   const hoursPx = (last - first) * HOUR_PX
   /** Where a block goes. A short one just before midnight moves up to stay inside the day. */
   const place = (from: number, to: number) => {
@@ -260,8 +262,7 @@ export function DayTimeline() {
     const byHand = ["wheel", "touchmove", "pointerdown", "keydown"], mark = () => { moved.current = currentTime() }
     for (const name of byHand) el.addEventListener(name, mark, { passive: true })
     return () => { resize.disconnect(); for (const name of byHand) el.removeEventListener(name, mark) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [first, start.getTime(), Math.floor(now / HELD)])
+  }, [y, interval])
   return (
     <div className="day-grid flex min-h-0 flex-1 flex-col">
       {allDay.length > 0 && (

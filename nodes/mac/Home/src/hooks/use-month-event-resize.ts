@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useGestureListeners,
+  useGestureValue,
+} from "@/hooks/use-gesture-listeners";
 import { startOfDay } from "date-fns";
 
 import {
@@ -81,6 +85,50 @@ function getDateAtPoint(
   return null;
 }
 
+function resizePreview(resize: ResizeInfo, targetDate: Date): MonthResizeState {
+  const event = resize.event;
+  let newStart = event.start;
+  let newEnd = event.end;
+
+  const targetDay = startOfDay(targetDate);
+
+  if (resize.edge === "right") {
+    // Right edge: extend/shrink the end. An all-day event's end is its
+    // last day (inclusive); a timed event keeps its end's time of day.
+    const candidate = event.isAllDay
+      ? targetDay
+      : new Date(
+          targetDay.getTime() +
+            (event.end.getTime() - startOfDay(event.end).getTime()),
+        );
+    // All-day: the last day can't come before the first. Timed: the end
+    // must stay after the start.
+    const isValid = event.isAllDay
+      ? targetDay >= startOfDay(event.start)
+      : candidate > event.start;
+    if (isValid) newEnd = candidate;
+  } else {
+    // Left edge: extend/shrink the start, keeping its time of day
+    const candidate = new Date(
+      targetDay.getTime() +
+        (event.start.getTime() - startOfDay(event.start).getTime()),
+    );
+    const isValid = event.isAllDay
+      ? targetDay <= startOfDay(event.end)
+      : candidate < event.end;
+    if (isValid) newStart = candidate;
+  }
+
+  return {
+    eventId: resize.eventId,
+    event: resize.event,
+    edge: resize.edge,
+    isResizing: true,
+    currentStart: newStart,
+    currentEnd: newEnd,
+  };
+}
+
 export function useMonthEventResize({
   gridRef,
   events,
@@ -90,40 +138,18 @@ export function useMonthEventResize({
   const { startGesture } = usePointerGesture({ containerRef: gridRef });
 
   const resizeRef = useRef<ResizeInfo | null>(null);
-  const onEventChangeRef = useRef(onEventChange);
-  const eventsRef = useRef(events);
+  const onEventChangeRef = useGestureValue(onEventChange);
+  const eventsRef = useGestureValue(events);
 
-  useEffect(() => {
-    onEventChangeRef.current = onEventChange;
-  }, [onEventChange]);
-  useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
-
-  const handlePointerMoveRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerUpRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerCancelRef = useRef<((e: PointerEvent) => void) | null>(
-    null,
-  );
+  const { handlers, listen, stopListening } = useGestureListeners();
 
   const cleanup = useCallback(() => {
-    if (handlePointerMoveRef.current) {
-      window.removeEventListener("pointermove", handlePointerMoveRef.current);
-    }
-    if (handlePointerUpRef.current) {
-      window.removeEventListener("pointerup", handlePointerUpRef.current);
-    }
-    if (handlePointerCancelRef.current) {
-      window.removeEventListener(
-        "pointercancel",
-        handlePointerCancelRef.current,
-      );
-    }
+    stopListening();
     document.body.style.removeProperty("--cursor");
-  }, []);
+  }, [stopListening]);
 
   useEffect(() => {
-    handlePointerMoveRef.current = (e: PointerEvent) => {
+    handlers.current.move = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
 
@@ -141,53 +167,13 @@ export function useMonthEventResize({
       const targetDate = getDateAtPoint(grid, e.clientX, e.clientY);
       if (!targetDate) return;
 
-      const event = resize.event;
-      let newStart = event.start;
-      let newEnd = event.end;
-
-      const targetDay = startOfDay(targetDate);
-
-      if (resize.edge === "right") {
-        // Right edge: extend/shrink the end. An all-day event's end is its
-        // last day (inclusive); a timed event keeps its end's time of day.
-        const candidate = event.isAllDay
-          ? targetDay
-          : new Date(
-              targetDay.getTime() +
-                (event.end.getTime() - startOfDay(event.end).getTime()),
-            );
-        // All-day: the last day can't come before the first. Timed: the end
-        // must stay after the start.
-        const isValid = event.isAllDay
-          ? targetDay >= startOfDay(event.start)
-          : candidate > event.start;
-        if (isValid) newEnd = candidate;
-      } else {
-        // Left edge: extend/shrink the start, keeping its time of day
-        const candidate = new Date(
-          targetDay.getTime() +
-            (event.start.getTime() - startOfDay(event.start).getTime()),
-        );
-        const isValid = event.isAllDay
-          ? targetDay <= startOfDay(event.end)
-          : candidate < event.end;
-        if (isValid) newStart = candidate;
-      }
-
-      resize.currentStart = newStart;
-      resize.currentEnd = newEnd;
-
-      setResizeState({
-        eventId: resize.eventId,
-        event: resize.event,
-        edge: resize.edge,
-        isResizing: true,
-        currentStart: newStart,
-        currentEnd: newEnd,
-      });
+      const preview = resizePreview(resize, targetDate);
+      resize.currentStart = preview.currentStart;
+      resize.currentEnd = preview.currentEnd;
+      setResizeState(preview);
     };
 
-    handlePointerUpRef.current = (e: PointerEvent) => {
+    handlers.current.up = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
 
@@ -215,7 +201,7 @@ export function useMonthEventResize({
 
     // The browser took the pointer over (e.g. for a system gesture): drop
     // the resize without committing it
-    handlePointerCancelRef.current = (e: PointerEvent) => {
+    handlers.current.cancel = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
 
@@ -223,7 +209,7 @@ export function useMonthEventResize({
       resizeRef.current = null;
       setResizeState(null);
     };
-  }, [gridRef, cleanup]);
+  }, [gridRef, cleanup, handlers, eventsRef, onEventChangeRef]);
 
   const beginResize = useCallback(
     (
@@ -252,20 +238,9 @@ export function useMonthEventResize({
         currentEnd: event.end,
       });
 
-      if (handlePointerMoveRef.current) {
-        window.addEventListener("pointermove", handlePointerMoveRef.current);
-      }
-      if (handlePointerUpRef.current) {
-        window.addEventListener("pointerup", handlePointerUpRef.current);
-      }
-      if (handlePointerCancelRef.current) {
-        window.addEventListener(
-          "pointercancel",
-          handlePointerCancelRef.current,
-        );
-      }
+      listen();
     },
-    [],
+    [listen],
   );
 
   const handleResizePointerDown = useCallback(

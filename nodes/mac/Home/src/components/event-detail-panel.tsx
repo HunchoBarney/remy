@@ -76,6 +76,7 @@ import type { CalEvent } from "@/bridge/types";
 import type {
   DetailedCalendarEvent,
   EventDetailClock,
+  EventDetailSectionProps,
   EventKind,
 } from "./week-view-types";
 
@@ -215,10 +216,6 @@ function EventDetailGuests({ guests }: { guests: CalEvent["attendees"] }) {
 }
 
 /**
- * The muted "All-day  Time zone  Repeat" line a plain timed event shows
- * under its date. Clicking it opens the three rows.
- */
-/**
  * The event on its own zone's clock, from the calendar's: what the times
  * show after "Switch to event's time zone to edit"
  */
@@ -261,6 +258,10 @@ function fromOwnClock<TEvent extends DetailedCalendarEvent>(
 const KIND_MENU_ITEM_CLASS =
   "group/item text-xs text-calendar-menu-foreground focus:bg-calendar-menu-accent focus:text-calendar-menu-accent-foreground";
 
+/**
+ * The muted "All-day  Time zone  Repeat" line a plain timed event shows
+ * under its date. Clicking it opens the three rows.
+ */
 function EventDetailOptionsRow({ onExpand }: { onExpand: () => void }) {
   const labelClass = cn(
     EVENT_DETAIL_PLACEHOLDER_CLASS,
@@ -286,43 +287,271 @@ function EventDetailOptionsRow({ onExpand }: { onExpand: () => void }) {
   );
 }
 
-/**
- * Notion Calendar-style event details: the kind menu, the title, then one
- * section per field (time, time zone, repeat, participants, conferencing,
- * AI notes, location, links, description, calendar, availability,
- * reminders) in Notion's order and groups. Each section edits its own
- * fields through `onEventChange`.
- */
-export function EventDetailPanel<
-  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
->({
+function EventKindMenu<TEvent extends DetailedCalendarEvent>({
   event,
-  onEventChange: change,
-  onPrevWeek,
-  onNextWeek,
+  onEventChange,
+}: EventDetailSectionProps<TEvent>) {
+  const isHome = React.useContext(HomeEventDetails);
+  const kind = event.kind ?? "event";
+  const [kindMenuOpen, setKindMenuOpen] = React.useState(false);
+  const [hoveredOther, setHoveredOther] = React.useState(false);
+  const selectKind = (next: EventKind) => {
+    if (next === kind) return;
+    onEventChange?.({ ...event, kind: next });
+  };
+
+  const otherKinds = EVENT_KINDS.filter((k) => k !== kind);
+  if (isHome) return <span className="px-[7px]">{EVENT_KIND_LABELS[kind]}</span>;
+
+  return (
+    <DropdownMenu
+      open={kindMenuOpen}
+      onOpenChange={(open) => {
+        setKindMenuOpen(open);
+        if (open) setHoveredOther(false);
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          // Read-only details show the kind without its menu
+          disabled={!onEventChange}
+          className={cn(
+            "flex h-7 items-center gap-[7px] px-[7px]",
+            EVENT_DETAIL_HOVER_BORDER_CLASS,
+            !onEventChange &&
+              "hover:border-transparent dark:hover:border-transparent",
+            kindMenuOpen &&
+              "bg-calendar-menu text-calendar-menu-foreground",
+          )}
+        >
+          {EVENT_KIND_LABELS[kind]}
+          <ChevronDown
+            className={cn(
+              "size-4",
+              kindMenuOpen
+                ? "text-calendar-menu-foreground/24"
+                : EVENT_DETAIL_MUTED_CLASS,
+            )}
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        side="left"
+        sideOffset={12}
+        alignOffset={-4}
+        className={cn("min-w-[180px]", EVENT_DETAIL_MENU_CLASS)}
+        onMouseLeave={() => setHoveredOther(false)}
+        onKeyDown={closeMenuOnEscape(() => setKindMenuOpen(false))}
+      >
+        <DropdownMenuItem
+          className={cn(
+            KIND_MENU_ITEM_CLASS,
+            !hoveredOther &&
+              "bg-calendar-menu-accent text-calendar-menu-accent-foreground",
+          )}
+          onClick={() => selectKind(kind)}
+          onMouseEnter={() => setHoveredOther(false)}
+        >
+          <Check className="size-3.5" />
+          <span className="flex-1">{EVENT_KIND_LABELS[kind]}</span>
+          <EventKindHelpIcon tooltip={EVENT_KIND_TOOLTIPS[kind]} />
+        </DropdownMenuItem>
+        <DropdownMenuSeparator className="bg-calendar-menu-border" />
+        {otherKinds.map((other) => (
+          <DropdownMenuItem
+            key={other}
+            className={cn(KIND_MENU_ITEM_CLASS, "pl-8")}
+            onClick={() => selectKind(other)}
+            onMouseEnter={() => setHoveredOther(true)}
+          >
+            <span className="flex-1">{EVENT_KIND_LABELS[other]}</span>
+            <EventKindHelpIcon tooltip={EVENT_KIND_TOOLTIPS[other]} />
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function EventDetailHeader<TEvent extends DetailedCalendarEvent>({
+  event,
+  onEventChange,
   onCut,
   onCopy,
   onDuplicate,
   onDelete,
   headerActions,
   onTitlePreview,
-  autoFocusTitle,
-  onTitleAutoFocused,
-}: EventDetailPanelProps<TEvent>) {
+  edit,
+  readOnly,
+}: EventDetailPanelProps<TEvent> & {
+  edit?: () => void;
+  readOnly: boolean;
+}) {
   const isHome = React.useContext(HomeEventDetails);
-  // Offline a change to a stored event would be lost, so none is taken
-  const offline = !onTitlePreview && Boolean(isHome?.offline(event));
-  const readOnly = offline || (!onTitlePreview && Boolean(isHome?.refreshing?.(event.id)));
-  const { discard } = useCalendarEventDraft();
-  const edit = onTitlePreview ? undefined : isHome?.edit?.(event.id);
-  const more = onTitlePreview && isHome?.more?.(event);
-  const onEventChange = readOnly || edit ? undefined : change;
+  return (
+    <div
+      className={cn(
+        "flex items-center justify-between pr-3 pl-2",
+        EVENT_DETAIL_ROW_HEIGHT_CLASS,
+      )}
+    >
+      <EventKindMenu event={event} onEventChange={onEventChange} />
+      <div className="flex items-center gap-0.5">
+        {edit && <Button variant="secondary" size="xs" disabled={readOnly} className="mr-1 rounded-full" onClick={edit}>Edit</Button>}
+        {/* A draft isn't stored: nothing to cut, copy, duplicate or delete */}
+        {!onTitlePreview && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="More actions"
+                className={cn(
+                  "size-7",
+                  EVENT_DETAIL_ICON_BUTTON_CLASS,
+                  EVENT_DETAIL_SECONDARY_CLASS,
+                )}
+              >
+                <MoreHorizontal className="size-[18px]" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="start"
+              side="left"
+              className={cn("min-w-[180px]", EVENT_DETAIL_MENU_CLASS)}
+              onKeyDown={stopEscapePropagation}
+            >
+              {!isHome && <DropdownMenuItem
+                disabled={!onCut}
+                aria-keyshortcuts={EVENT_ACTION_KEYS.cut.aria}
+                className={EVENT_DETAIL_MENU_ITEM_CLASS}
+                onClick={onCut}
+              >
+                <SquareDashed className="size-3.5" />
+                Cut
+                <DropdownMenuShortcut
+                  aria-hidden
+                  className={EVENT_DETAIL_MENU_SHORTCUT_CLASS}
+                >
+                  {EVENT_ACTION_KEYS.cut.label}
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>}
+              <DropdownMenuItem
+                disabled={!onCopy}
+                aria-keyshortcuts={EVENT_ACTION_KEYS.copy.aria}
+                className={EVENT_DETAIL_MENU_ITEM_CLASS}
+                onClick={onCopy}
+              >
+                <TabletSmartphone className="size-3.5" />
+                Copy
+                <DropdownMenuShortcut
+                  aria-hidden
+                  className={EVENT_DETAIL_MENU_SHORTCUT_CLASS}
+                >
+                  {EVENT_ACTION_KEYS.copy.label}
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!onDuplicate}
+                aria-keyshortcuts={EVENT_ACTION_KEYS.duplicate.aria}
+                className={EVENT_DETAIL_MENU_ITEM_CLASS}
+                onClick={onDuplicate}
+              >
+                <Copy className="size-3.5" />
+                Duplicate
+                <DropdownMenuShortcut
+                  aria-hidden
+                  className={EVENT_DETAIL_MENU_SHORTCUT_CLASS}
+                >
+                  {EVENT_ACTION_KEYS.duplicate.label}
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator className="bg-calendar-menu-border" />
+              <DropdownMenuItem
+                disabled={!onDelete}
+                aria-keyshortcuts={isHome ? undefined : EVENT_ACTION_KEYS.delete.aria}
+                className={cn(
+                  "text-xs focus:[&>[data-slot=dropdown-menu-shortcut]]:!text-calendar-danger-foreground",
+                  EVENT_DETAIL_MENU_DANGER_CLASS,
+                )}
+                onClick={onDelete}
+              >
+                <Trash2 className="size-3.5 text-calendar-danger" />
+                Delete
+                {!isHome && <DropdownMenuShortcut
+                  aria-hidden
+                  className={cn(
+                    EVENT_DETAIL_MENU_SHORTCUT_CLASS,
+                    "tracking-normal",
+                  )}
+                >
+                  {EVENT_ACTION_KEYS.delete.label}
+                </DropdownMenuShortcut>}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {headerActions}
+      </div>
+    </div>
+  );
+}
+
+function useTitleEdit<TEvent extends DetailedCalendarEvent>(
+  event: TEvent,
+  offline: boolean,
+  onEventChange?: (event: TEvent) => void,
+  onTitlePreview?: (event: TEvent) => void,
+) {
   /** The connection dropped with this event open, so what the title shows may never have arrived */
   const missed = React.useRef<string | null>(null);
   if (offline) missed.current = event.id;
-  const kind = event.kind ?? "event";
-  const [kindMenuOpen, setKindMenuOpen] = React.useState(false);
-  const [hoveredOther, setHoveredOther] = React.useState(false);
+  const titleRef = React.useRef<HTMLInputElement>(null);
+  /** Shows a title as it is typed: on the draft, or on the stored event */
+  const previewTitle = onTitlePreview ?? onEventChange;
+  const title = useInlineEdit({
+    inputRef: titleRef,
+    value: event.title,
+    // A keystroke sends the title itself, so nothing is left for Enter to send again
+    onInput: (text) => {
+      missed.current = null;
+      previewTitle?.({ ...event, title: text });
+    },
+    onRestore: (text) => previewTitle?.({ ...event, title: text }),
+    onCommit: (text, { textOnFocus, isEnter }) => {
+      const trimmed = text.trim();
+      // Only spaces: back to the title from before editing. Deleting the
+      // whole title still clears it.
+      if (text && !trimmed) return null;
+      if (!onTitlePreview) {
+        // Enter also sends a title typed as the connection went, which never arrived
+        const resend = isEnter && missed.current === event.id && trimmed !== event.title;
+        if (resend) missed.current = null;
+        if (trimmed !== text || resend) onEventChange?.({ ...event, title: trimmed });
+        return trimmed;
+      }
+      // A draft: leaving a title that was changed saves it, and so does
+      // Enter on one that has a title. An untouched, untitled draft stays
+      // a draft, as in Notion Calendar.
+      if (trimmed !== textOnFocus.trim() || (isEnter && trimmed !== "")) {
+        onEventChange?.({ ...event, title: trimmed });
+        return trimmed;
+      }
+      if (trimmed !== text) onTitlePreview({ ...event, title: trimmed });
+      return trimmed;
+    },
+  });
+  return { titleRef, title };
+}
+
+function useEventTiming<TEvent extends DetailedCalendarEvent>(
+  event: TEvent,
+  onEventChange?: (event: TEvent) => void,
+) {
+  const isHome = React.useContext(HomeEventDetails);
   /** Whether the compact "All-day / Time zone / Repeat" row is expanded into individual rows. */
   const [optionsExpanded, setOptionsExpanded] = React.useState(false);
   /** Whether the times show the event's own zone instead of the calendar's */
@@ -366,47 +595,86 @@ export function EventDetailPanel<
           )
       : onEventChange;
 
-  const titleRef = React.useRef<HTMLInputElement>(null);
-  /** Shows a title as it is typed: on the draft, or on the stored event */
-  const previewTitle = onTitlePreview ?? onEventChange;
-  const title = useInlineEdit({
-    inputRef: titleRef,
-    value: event.title,
-    // A keystroke sends the title itself, so nothing is left for Enter to send again
-    onInput: (text) => {
-      missed.current = null;
-      previewTitle?.({ ...event, title: text });
-    },
-    onRestore: (text) => previewTitle?.({ ...event, title: text }),
-    onCommit: (text, { textOnFocus, isEnter }) => {
-      const trimmed = text.trim();
-      // Only spaces: back to the title from before editing. Deleting the
-      // whole title still clears it.
-      if (text && !trimmed) return null;
-      if (!onTitlePreview) {
-        // Enter also sends a title typed as the connection went, which never arrived
-        const resend = isEnter && missed.current === event.id && trimmed !== event.title;
-        if (resend) missed.current = null;
-        if (trimmed !== text || resend) onEventChange?.({ ...event, title: trimmed });
-        return trimmed;
-      }
-      // A draft: leaving a title that was changed saves it, and so does
-      // Enter on one that has a title. An untouched, untitled draft stays
-      // a draft, as in Notion Calendar.
-      if (trimmed !== textOnFocus.trim() || (isEnter && trimmed !== "")) {
-        onEventChange?.({ ...event, title: trimmed });
-        return trimmed;
-      }
-      if (trimmed !== text) onTitlePreview({ ...event, title: trimmed });
-      return trimmed;
-    },
-  });
-
   // Reset expanded options and the clock when switching to a different event
   React.useEffect(() => {
     setOptionsExpanded(false);
     setShowsOwnClock(false);
   }, [event.id]);
+
+  const showOptionRows =
+    isHome || optionsExpanded ||
+    event.isAllDay ||
+    clock !== undefined ||
+    Boolean(
+      event.recurrenceRule ??
+      event.recurrence ??
+      event.timeZone ??
+      event.timezone,
+    );
+
+  return { clock, clockEvent, handleClockEventChange, showOptionRows, setOptionsExpanded };
+}
+
+function EventDetailWho<TEvent extends DetailedCalendarEvent>({
+  event,
+  onEventChange,
+  onTitlePreview,
+}: EventDetailPanelProps<TEvent>) {
+  const isHome = React.useContext(HomeEventDetails);
+  const { discard } = useCalendarEventDraft();
+  const more = onTitlePreview && isHome?.more?.(event);
+
+  return (
+    <EventDetailGroup name="who">
+      {isHome ? <>{isHome.invite && <EventDetailAnswer event={isHome.invite(event.id)} />}<EventDetailGuests guests={isHome.guests(event.id)} /></> : <EventDetailParticipants event={event} onEventChange={onEventChange} />}
+      {more && <EventDetailPlaceholderRow icon={UsersRound} label="Guests and repeat" onClick={() => { discard(); more(); }} />}
+      <EventDetailConferencing
+        key="conferencing"
+        event={event}
+        onEventChange={!isHome || event.calendarId === "remy" ? onEventChange : undefined}
+      />
+      <EventDetailLocation event={event} onEventChange={onEventChange} onPreview={onTitlePreview} />
+      {event.leaveBy && (
+        <div className="mx-3 mt-1 flex items-center gap-2 rounded-lg bg-event-blue-bg px-2.5 py-1.5 text-sm text-event-blue-strong" role="note">
+          <Car className="size-4 shrink-0" aria-hidden />
+          <span className="tabular-nums">
+            Leave by {format(event.leaveBy, "h:mm a")}
+            {event.travel ? ` · ${event.travel}` : ""}
+          </span>
+        </div>
+      )}
+    </EventDetailGroup>
+  );
+}
+
+/**
+ * Notion Calendar-style event details: the kind menu, the title, then one
+ * section per field (time, time zone, repeat, participants, conferencing,
+ * AI notes, location, links, description, calendar, availability,
+ * reminders) in Notion's order and groups. Each section edits its own
+ * fields through `onEventChange`.
+ */
+export function EventDetailPanel<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>({
+  event,
+  onEventChange: change,
+  onPrevWeek,
+  onNextWeek,
+  onTitlePreview,
+  autoFocusTitle,
+  onTitleAutoFocused,
+  ...actions
+}: EventDetailPanelProps<TEvent>) {
+  const isHome = React.useContext(HomeEventDetails);
+  // Offline a change to a stored event would be lost, so none is taken
+  const offline = !onTitlePreview && Boolean(isHome?.offline(event));
+  const readOnly = offline || (!onTitlePreview && Boolean(isHome?.refreshing?.(event.id)));
+  const edit = onTitlePreview ? undefined : isHome?.edit?.(event.id);
+  const onEventChange = readOnly || edit ? undefined : change;
+  const { titleRef, title } = useTitleEdit(event, offline, onEventChange, onTitlePreview);
+  const { clock, clockEvent, handleClockEventChange, showOptionRows, setOptionsExpanded } =
+    useEventTiming(event, onEventChange);
 
   // Focus + select the title on request so a new event can be named right away.
   // Deferred a frame so a popover host has been positioned before focusing.
@@ -420,31 +688,6 @@ export function EventDetailPanel<
     return () => cancelAnimationFrame(frame);
   }, [autoFocusTitle, onTitleAutoFocused, titleRef]);
 
-  const selectKind = (next: EventKind) => {
-    if (next === kind) return;
-    onEventChange?.({ ...event, kind: next });
-  };
-
-  const otherKinds = EVENT_KINDS.filter((k) => k !== kind);
-  const showOptionRows =
-    isHome || optionsExpanded ||
-    event.isAllDay ||
-    clock !== undefined ||
-    Boolean(
-      event.recurrenceRule ??
-      event.recurrence ??
-      event.timeZone ??
-      event.timezone,
-    );
-
-  const conferencingSection = (
-    <EventDetailConferencing
-      key="conferencing"
-      event={event}
-      onEventChange={!isHome || event.calendarId === "remy" ? onEventChange : undefined}
-    />
-  );
-
   return (
     <div
       className={cn(
@@ -453,178 +696,14 @@ export function EventDetailPanel<
       )}
     >
       {/* Header: kind menu, "..." menu and the host's actions */}
-      <div
-        className={cn(
-          "flex items-center justify-between pr-3 pl-2",
-          EVENT_DETAIL_ROW_HEIGHT_CLASS,
-        )}
-      >
-        {isHome ? <span className="px-[7px]">{EVENT_KIND_LABELS[kind]}</span> : <DropdownMenu
-          open={kindMenuOpen}
-          onOpenChange={(open) => {
-            setKindMenuOpen(open);
-            if (open) setHoveredOther(false);
-          }}
-        >
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              // Read-only details show the kind without its menu
-              disabled={!onEventChange}
-              className={cn(
-                "flex h-7 items-center gap-[7px] px-[7px]",
-                EVENT_DETAIL_HOVER_BORDER_CLASS,
-                !onEventChange &&
-                  "hover:border-transparent dark:hover:border-transparent",
-                kindMenuOpen &&
-                  "bg-calendar-menu text-calendar-menu-foreground",
-              )}
-            >
-              {EVENT_KIND_LABELS[kind]}
-              <ChevronDown
-                className={cn(
-                  "size-4",
-                  kindMenuOpen
-                    ? "text-calendar-menu-foreground/24"
-                    : EVENT_DETAIL_MUTED_CLASS,
-                )}
-              />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            side="left"
-            sideOffset={12}
-            alignOffset={-4}
-            className={cn("min-w-[180px]", EVENT_DETAIL_MENU_CLASS)}
-            onMouseLeave={() => setHoveredOther(false)}
-            onKeyDown={closeMenuOnEscape(() => setKindMenuOpen(false))}
-          >
-            <DropdownMenuItem
-              className={cn(
-                KIND_MENU_ITEM_CLASS,
-                !hoveredOther &&
-                  "bg-calendar-menu-accent text-calendar-menu-accent-foreground",
-              )}
-              onClick={() => selectKind(kind)}
-              onMouseEnter={() => setHoveredOther(false)}
-            >
-              <Check className="size-3.5" />
-              <span className="flex-1">{EVENT_KIND_LABELS[kind]}</span>
-              <EventKindHelpIcon tooltip={EVENT_KIND_TOOLTIPS[kind]} />
-            </DropdownMenuItem>
-            <DropdownMenuSeparator className="bg-calendar-menu-border" />
-            {otherKinds.map((other) => (
-              <DropdownMenuItem
-                key={other}
-                className={cn(KIND_MENU_ITEM_CLASS, "pl-8")}
-                onClick={() => selectKind(other)}
-                onMouseEnter={() => setHoveredOther(true)}
-              >
-                <span className="flex-1">{EVENT_KIND_LABELS[other]}</span>
-                <EventKindHelpIcon tooltip={EVENT_KIND_TOOLTIPS[other]} />
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>}
-        <div className="flex items-center gap-0.5">
-          {edit && <Button variant="secondary" size="xs" disabled={readOnly} className="mr-1 rounded-full" onClick={edit}>Edit</Button>}
-          {/* A draft isn't stored: nothing to cut, copy, duplicate or delete */}
-          {!onTitlePreview && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="More actions"
-                  className={cn(
-                    "size-7",
-                    EVENT_DETAIL_ICON_BUTTON_CLASS,
-                    EVENT_DETAIL_SECONDARY_CLASS,
-                  )}
-                >
-                  <MoreHorizontal className="size-[18px]" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                side="left"
-                className={cn("min-w-[180px]", EVENT_DETAIL_MENU_CLASS)}
-                onKeyDown={stopEscapePropagation}
-              >
-                {!isHome && <DropdownMenuItem
-                  disabled={!onCut}
-                  aria-keyshortcuts={EVENT_ACTION_KEYS.cut.aria}
-                  className={EVENT_DETAIL_MENU_ITEM_CLASS}
-                  onClick={onCut}
-                >
-                  <SquareDashed className="size-3.5" />
-                  Cut
-                  <DropdownMenuShortcut
-                    aria-hidden
-                    className={EVENT_DETAIL_MENU_SHORTCUT_CLASS}
-                  >
-                    {EVENT_ACTION_KEYS.cut.label}
-                  </DropdownMenuShortcut>
-                </DropdownMenuItem>}
-                <DropdownMenuItem
-                  disabled={!onCopy}
-                  aria-keyshortcuts={EVENT_ACTION_KEYS.copy.aria}
-                  className={EVENT_DETAIL_MENU_ITEM_CLASS}
-                  onClick={onCopy}
-                >
-                  <TabletSmartphone className="size-3.5" />
-                  Copy
-                  <DropdownMenuShortcut
-                    aria-hidden
-                    className={EVENT_DETAIL_MENU_SHORTCUT_CLASS}
-                  >
-                    {EVENT_ACTION_KEYS.copy.label}
-                  </DropdownMenuShortcut>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!onDuplicate}
-                  aria-keyshortcuts={EVENT_ACTION_KEYS.duplicate.aria}
-                  className={EVENT_DETAIL_MENU_ITEM_CLASS}
-                  onClick={onDuplicate}
-                >
-                  <Copy className="size-3.5" />
-                  Duplicate
-                  <DropdownMenuShortcut
-                    aria-hidden
-                    className={EVENT_DETAIL_MENU_SHORTCUT_CLASS}
-                  >
-                    {EVENT_ACTION_KEYS.duplicate.label}
-                  </DropdownMenuShortcut>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator className="bg-calendar-menu-border" />
-                <DropdownMenuItem
-                  disabled={!onDelete}
-                  aria-keyshortcuts={isHome ? undefined : EVENT_ACTION_KEYS.delete.aria}
-                  className={cn(
-                    "text-xs focus:[&>[data-slot=dropdown-menu-shortcut]]:!text-calendar-danger-foreground",
-                    EVENT_DETAIL_MENU_DANGER_CLASS,
-                  )}
-                  onClick={onDelete}
-                >
-                  <Trash2 className="size-3.5 text-calendar-danger" />
-                  Delete
-                  {!isHome && <DropdownMenuShortcut
-                    aria-hidden
-                    className={cn(
-                      EVENT_DETAIL_MENU_SHORTCUT_CLASS,
-                      "tracking-normal",
-                    )}
-                  >
-                    {EVENT_ACTION_KEYS.delete.label}
-                  </DropdownMenuShortcut>}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-          {headerActions}
-        </div>
-      </div>
+      <EventDetailHeader
+        {...actions}
+        event={event}
+        onEventChange={onEventChange}
+        onTitlePreview={onTitlePreview}
+        edit={edit}
+        readOnly={readOnly}
+      />
 
       {/* Title */}
       <div className="mt-1.5 flex flex-col px-2 pb-2">
@@ -685,21 +764,7 @@ export function EventDetailPanel<
       <EventDetailDivider />
 
       {/* Who and where */}
-      <EventDetailGroup name="who">
-        {isHome ? <>{isHome.invite && <EventDetailAnswer event={isHome.invite(event.id)} />}<EventDetailGuests guests={isHome.guests(event.id)} /></> : <EventDetailParticipants event={event} onEventChange={onEventChange} />}
-        {more && <EventDetailPlaceholderRow icon={UsersRound} label="Guests and repeat" onClick={() => { discard(); more(); }} />}
-        {conferencingSection}
-        <EventDetailLocation event={event} onEventChange={onEventChange} onPreview={onTitlePreview} />
-        {event.leaveBy && (
-          <div className="mx-3 mt-1 flex items-center gap-2 rounded-lg bg-event-blue-bg px-2.5 py-1.5 text-sm text-event-blue-strong" role="note">
-            <Car className="size-4 shrink-0" aria-hidden />
-            <span className="tabular-nums">
-              Leave by {format(event.leaveBy, "h:mm a")}
-              {event.travel ? ` · ${event.travel}` : ""}
-            </span>
-          </div>
-        )}
-      </EventDetailGroup>
+      <EventDetailWho event={event} onEventChange={onEventChange} onTitlePreview={onTitlePreview} />
 
       {!isHome && (
         <>

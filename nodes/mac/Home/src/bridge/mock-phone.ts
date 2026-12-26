@@ -14,17 +14,9 @@ const DAY = 24 * HOUR
 const long = "ask whether the quarterly planning dinner for twelve on Thursday can move from the main room to the private room upstairs, whether the vegetarian set menu is still available, and what the deposit would be if we confirm by Wednesday at noon."
 const script = `<img src=x onerror="alert(1)"> <b>bold</b> [link](https://example.com) https://example.com/pay`
 
-export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => boolean = () => false): Bridge {
-  if (!phoneScenes.some(([id]) => id === scene)) return bridge
-  let receive: (message: Inbound) => void = () => {}
-  let online = false
+function seedPhone(scene: string) {
   let sequence = 0
   const now = clock()
-  const timers = new Set<ReturnType<typeof setTimeout>>()
-  const later = (ms: number, run: () => void) => {
-    const timer = setTimeout(() => { timers.delete(timer); run() }, ms)
-    timers.add(timer)
-  }
   const said = new Map<string, PhoneLineTurn[]>()
   const business = (extra: Partial<PhoneCall>): PhoneCall => ({
     id: `call-${++sequence}`, direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "ask if you have a table for two on Friday at 7 PM",
@@ -81,7 +73,19 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
     said.set(phone.calls[2].id, [...talk(now - 4 * MIN), { who: "them", text: script, at: now - 3 * MIN }, { who: "you", text: long, at: now - 2 * MIN }])
     while (phone.calls.length < 30) phone.calls.push(finished({ at: now - phone.calls.length * DAY }))
   }
+  return { phone, said, business, finished, question }
+}
 
+export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => boolean = () => false): Bridge {
+  if (!phoneScenes.some(([id]) => id === scene)) return bridge
+  let receive: (message: Inbound) => void = () => {}
+  let online = false
+  const { phone, said, business, finished, question } = seedPhone(scene)
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  const later = (ms: number, run: () => void) => {
+    const timer = setTimeout(() => { timers.delete(timer); run() }, ms)
+    timers.add(timer)
+  }
   const send = (message: Inbound, ms = 250) => later(ms, () => { if (online) receive(message) })
   const push = (call: PhoneCall) => send({ type: "phone.call", call: { ...call } }, 0)
   /** Plays a call through: it rings, is answered, asks him something and ends. */

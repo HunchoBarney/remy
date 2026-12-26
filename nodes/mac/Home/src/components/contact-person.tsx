@@ -94,6 +94,33 @@ function Meeting({ event, person, now }: { event: CalEvent; person: Contact; now
 
 const owedLine = (row: Owed) => <Line key={row.key} app={row.app} icon={row.app ? undefined : Circle} detail={row.detail} title={row.title} text={row.note} at={row.at} late={row.late} />
 
+function useContactMail(person: Contact, data: ReturnType<typeof useDirectory>, gmail: boolean, query: string, { apps, feed }: ReturnType<typeof useRemyState>) {
+  const { contacts } = useClient()
+  const read = data.mail[query]
+  const found = useMemo(() => read && (read.rows.length || read.state === "ready") ? contacts.liveMail(read.rows, apps) : undefined, [contacts, read, apps])
+  const sent = useMemo(() => contacts.liveMail(data.sent?.rows ?? none, apps), [contacts, data.sent, apps])
+  const mail = useMemo(() => mailLines(person, found, sent, feed), [person, found, sent, feed])
+  /** An email Remy had seen, pressed before Gmail's search said which conversation it's in. */
+  const [pressed, setPressed] = useState<string>()
+  useEffect(() => {
+    if (!pressed || (gmail && query && (!read || read.state === "loading"))) return
+    const message = pressed.split(":").at(-1)!
+    const row = found?.find(row => row.id === message || row.messages.includes(message))
+    setPressed(undefined)
+    if (row) openMail({ account: row.account, thread: row.id })
+    else openDetail({ kind: "feed", id: pressed })
+  }, [pressed, gmail, query, read, found])
+  return { read, found, sent, mail, setPressed }
+}
+
+function contactHandles(person: Contact, apps: ReturnType<typeof useRemyState>["apps"]) {
+  const appWork = [...new Set(person.apps)].filter(app => !["mac", "remy", "gmail", "outlook", "googlecalendar"].includes(app))
+  const names = new Map(apps.map(app => [app.slug, app.name]))
+  const accounts = person.saved?.accounts?.map(account => ({ app: account.slice(0, account.indexOf(":")), handle: account.slice(account.indexOf(":") + 1) })) ?? []
+  const handles = [...new Map([...accounts, ...person.work.filter(row => appWork.includes(row.app))].map(row => [`${row.app}:${row.handle}`, [names.get(row.app) ?? row.app, row.handle] as [string, string]])).values()]
+  return { appWork, names, handles }
+}
+
 const personRoom = room(700)
 
 /**
@@ -124,7 +151,8 @@ export function ContactPage({ person, label, pending, people, data, more, tools,
   const now = currentTime()
   const box = useRef<HTMLElement>(null)
   const boxed = useCallback((el: HTMLElement | null) => { box.current = el; return personRoom(el) }, [])
-  useLayoutEffect(() => { box.current!.scrollTop = scroll }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const initialScroll = useRef(scroll)
+  useLayoutEffect(() => { box.current!.scrollTop = initialScroll.current }, [])
 
   const card = person.mac ? person.ids[0].slice(4) : undefined
   const handle = card ? undefined : person.phones[0] ?? person.emails[0]
@@ -150,36 +178,20 @@ export function ContactPage({ person, label, pending, people, data, more, tools,
     return () => clearTimeout(timer)
   }, [client, sources, query, gmail])
 
-  const read = data.mail[query]
-  const found = useMemo(() => read && (read.rows.length || read.state === "ready") ? contacts.liveMail(read.rows, apps) : undefined, [contacts, read, apps])
-  const sent = useMemo(() => contacts.liveMail(data.sent?.rows ?? none, apps), [contacts, data.sent, apps])
-  const mail = useMemo(() => mailLines(person, found, sent, feed), [person, found, sent, feed])
-  /** An email Remy had seen, pressed before Gmail's search said which conversation it's in. */
-  const [pressed, setPressed] = useState<string>()
-  useEffect(() => {
-    if (!pressed || (gmail && query && (!read || read.state === "loading"))) return
-    const message = pressed.split(":").at(-1)!
-    const row = found?.find(row => row.id === message || row.messages.includes(message))
-    setPressed(undefined)
-    if (row) openMail({ account: row.account, thread: row.id })
-    else openDetail({ kind: "feed", id: pressed })
-  }, [pressed, gmail, query, read, found])
+  const { read, found, sent, mail, setPressed } = useContactMail(person, data, gmail, query, state)
   const events = useMemo(() => {
     const near = calendar?.events ?? []
     const ids = new Set(near.map(event => event.id))
     return [...near, ...data.events.filter(event => !ids.has(event.id))]
   }, [calendar, data.events])
   const about = useMemo(() => mentions(person, peopleIn(data.people).firsts), [person, data.people])
-  const { next, past } = useMemo(() => meetingsWith(person, events, about, now), [person, events, about, Math.floor(now / 60_000)]) // eslint-disable-line react-hooks/exhaustive-deps
-  const owed = useMemo(() => owedBetween(person, { feed, tasks }, about, now), [person, feed, tasks, about]) // eslint-disable-line react-hooks/exhaustive-deps
+  const { next, past } = useMemo(() => meetingsWith(person, events, about, now), [person, events, about, now])
+  const owed = useMemo(() => owedBetween(person, { feed, tasks }, about, currentTime()), [person, feed, tasks, about])
   const open = new Set([...owed.needs, ...owed.promised, ...owed.waiting].map(row => row.key))
   const written = useMemo(() => notesAbout(notes, facts, about), [notes, facts, about])
   const chat = data.chats[card ?? handle ?? ""] ?? none
   const colleagues = useMemo(() => person.company ? people.byName.filter(other => !other.company && fold(other.organization) === fold(person.organization)) : none, [person, people])
-  const appWork = [...new Set(person.apps)].filter(app => !["mac", "remy", "gmail", "outlook", "googlecalendar"].includes(app))
-  const names = new Map(apps.map(app => [app.slug, app.name]))
-  const accounts = person.saved?.accounts?.map(account => ({ app: account.slice(0, account.indexOf(":")), handle: account.slice(account.indexOf(":") + 1) })) ?? []
-  const handles = [...new Map([...accounts, ...person.work.filter(row => appWork.includes(row.app))].map(row => [`${row.app}:${row.handle}`, [names.get(row.app) ?? row.app, row.handle] as [string, string]])).values()]
+  const { appWork, names, handles } = contactHandles(person, apps)
   const items = new Map(feed.map(item => [item.id, item]))
   const calendars = apps.some(app => (app.slug === "googlecalendar" || app.slug === "outlook") && app.status === "connected")
   const lost = calendars && person.emails.length > 0 && data.meetings?.state === "failed"

@@ -29,6 +29,7 @@ function Gallery() {
     const fixture = createFixture(scenario)
     return {
       ...fixture,
+      key: `${scenario}:${reset}:${claudeFlag}`,
       openInClaude: claudeFlag,
       openDraft: (draft: string) => fixture.push({ open: { draft, nonce: Date.now() } }),
       openThread: (threadId: string) => fixture.push({ open: { threadId, nonce: Date.now() } }),
@@ -61,7 +62,7 @@ function Gallery() {
           <label className="flex items-center gap-1"><input type="checkbox" checked={reduced} onChange={() => setReduced(!reduced)} /> Reduce Motion</label>
         </header>
         <div className="min-h-0 flex-1">
-          {view === "Code" ? <CodeView key={`${scenario}:${reset}:${claudeFlag}`} client={client} /> :
+          {view === "Code" ? <CodeView key={client.key} client={client} /> :
             <div className={`mx-auto h-full ${view === "Home" ? "max-w-2xl" : "max-w-md"} space-y-4 overflow-y-auto p-6`}>
               <h2 className="text-display font-semibold">{view} · Code</h2>
               {view === "Home" && <div data-home className="!block !h-auto"><div className="day-work !px-3 !pb-0"><div className="day-decisions">

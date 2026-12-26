@@ -12,11 +12,11 @@ let spans: Span[] = []
 let stop: (() => void) | undefined
 const listeners = new Set<() => void>()
 const key = () => `remy.looked.${homeKey()}`
-const looked = () => { try { localStorage.setItem(key(), String(clock())) } catch {} }
+const looked = () => { try { localStorage.setItem(key(), String(clock())) } catch { return } }
 
 function arrive() {
-  let from = 0
-  try { from = Number(localStorage.getItem(key())) } catch {}
+  let from: number
+  try { from = Number(localStorage.getItem(key())) } catch { from = 0 }
   const to = clock()
   if (from && from < to) spans = to - from < GLANCE_MS ? [...spans, [from, to]] : [[from, to]]
   looked()

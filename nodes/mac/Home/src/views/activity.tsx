@@ -27,7 +27,7 @@ export function Activity() {
         {days.map((day) => (
           <section key={day} className="mb-5" aria-label={day}>
             <h2 className="mb-1 px-2 text-small font-semibold text-muted-foreground">{day}</h2>
-            <ul className="ml-1">{rows.filter((row) => dayLabel(row.at) === day).map((row, i, list) => <LogRow key={row.id} first={i === 0} last={i === list.length - 1} reduce={reduce}>{"did" in row ? <DidRow did={row.did} /> : <ActivityRow item={row.item} onUndo={undo} />}</LogRow>)}</ul>
+            <ul className="ml-1">{rows.filter((row) => dayLabel(row.at) === day).map((row, i, list) => <LogRow key={row.id} first={i === 0} last={i === list.length - 1} reduce={reduce}>{"did" in row ? <DidRow did={row.did} /> : <ActivityRow item={row.item} onUndo={(item) => void undo(item)} />}</LogRow>)}</ul>
           </section>
         ))}
         <InlineError message={errors["load-did"]} onRetry={() => client.loadDid()} />

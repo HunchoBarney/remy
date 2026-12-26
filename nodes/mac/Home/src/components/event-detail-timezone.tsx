@@ -238,82 +238,13 @@ function ZoneText({ text, query }: { text: string; query: string | null }) {
   );
 }
 
-/**
- * The event's time zone, "GMT−3 Sao Paulo". Clicking it turns the row into a
- * search field with the zone list beside the details: recent zones, popular
- * ones, then every zone by offset. Arrow keys and the pointer move through
- * the list and preview the city in the field, typing filters it by name or
- * city, Enter or a click picks a zone, Escape restores the zone from before
- * the list opened (the highlight only previews). Picking a
- * zone keeps the event's wall-clock times, so 8 AM in São Paulo becomes 8 AM
- * in New York. All-day events have no zone.
- */
-export function EventDetailTimezone<
-  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
->({ event, onEventChange, clock }: EventDetailTimezoneProps<TEvent>) {
-  const listId = React.useId();
-  const inputRef = React.useRef<HTMLInputElement>(null);
-  const listRef = React.useRef<HTMLDivElement>(null);
-  /** Scrolls the highlighted item into view once the list has rendered it */
-  const scrollToActiveRef = React.useRef(false);
-
-  const [editing, setEditing] = React.useState(false);
-  const [listOpen, setListOpen] = React.useState(false);
-  /** The typed search, or null while the field shows a city */
-  const [query, setQuery] = React.useState<string | null>(null);
-  const [activeValue, setActiveValue] = React.useState("");
-  const [inputText, setInputText] = React.useState("");
-  const [rowElement, setRowElement] = React.useState<HTMLElement | null>(null);
-  /** Id of the highlighted option, for the field's `aria-activedescendant` */
-  const [activeOptionId, setActiveOptionId] = React.useState<string>();
-  const [listElement, setListElement] = React.useState<HTMLElement | null>(
-    null,
-  );
-
-  const viewerTimeZone = React.useSyncExternalStore(
-    subscribeToViewerTimeZone,
-    getViewerTimeZone,
-    getServerTimeZone,
-  );
-  const { timeZone: calendarTimeZone } = useCalendarConfig();
-  const recent = React.useSyncExternalStore(
-    subscribeToRecentTimeZones,
-    getRecentTimeZones,
-    getRecentTimeZones,
-  );
-
-  const { floatingStyles, isPositioned } = useFloating({
-    open: listOpen,
-    placement: "left-start",
-    strategy: "fixed",
-    elements: { reference: rowElement, floating: listElement },
-    whileElementsMounted: autoUpdate,
-    middleware: [
-      offset(LIST_OFFSET),
-      flip({ fallbackPlacements: ["bottom-start", "right-start"] }),
-      shift({ padding: LIST_VIEWPORT_PADDING }),
-      size({
-        padding: LIST_VIEWPORT_PADDING,
-        apply({ availableHeight, elements }) {
-          elements.floating.style.maxHeight = `${Math.min(availableHeight, LIST_MAX_HEIGHT)}px`;
-        },
-      }),
-    ],
-  });
-
-  const eventTimeZone = React.useMemo(
-    () =>
-      getEventTimeZone({ timeZone: event.timeZone, timezone: event.timezone }),
-    [event.timeZone, event.timezone],
-  );
-  const timeZone = eventTimeZone ?? viewerTimeZone;
-  // The event reads on the calendar's clock; offsets and zone changes need
-  // its instant
-  const start = React.useMemo(
-    () => fromDisplayEvent(event, calendarTimeZone).start,
-    [event, calendarTimeZone],
-  );
-
+function useTimeZoneOptions(
+  start: Date,
+  editing: boolean,
+  listOpen: boolean,
+  query: string | null,
+  recent: string[],
+) {
   // Every zone, listed once per edit: typing searches this list
   const startTime = start.getTime();
   const options = React.useMemo(
@@ -347,11 +278,44 @@ export function EventDetailTimezone<
       ),
     [sections],
   );
+  return { options, sections, itemValues };
+}
 
-  const cityOf = React.useCallback(
-    (zone: string) => getTimeZoneRowLabel(start, zone).city,
-    [start],
+function useTimeZoneList(
+  rowElement: HTMLElement | null,
+  listOpen: boolean,
+  sections: TimeZoneSection[],
+  activeValue: string,
+) {
+  const listId = React.useId();
+  const listRef = React.useRef<HTMLDivElement>(null);
+  /** Scrolls the highlighted item into view once the list has rendered it */
+  const scrollToActiveRef = React.useRef(false);
+
+  /** Id of the highlighted option, for the field's `aria-activedescendant` */
+  const [activeOptionId, setActiveOptionId] = React.useState<string>();
+  const [listElement, setListElement] = React.useState<HTMLElement | null>(
+    null,
   );
+
+  const { floatingStyles, isPositioned } = useFloating({
+    open: listOpen,
+    placement: "left-start",
+    strategy: "fixed",
+    elements: { reference: rowElement, floating: listElement },
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset(LIST_OFFSET),
+      flip({ fallbackPlacements: ["bottom-start", "right-start"] }),
+      shift({ padding: LIST_VIEWPORT_PADDING }),
+      size({
+        padding: LIST_VIEWPORT_PADDING,
+        apply({ availableHeight, elements }) {
+          elements.floating.style.maxHeight = `${Math.min(availableHeight, LIST_MAX_HEIGHT)}px`;
+        },
+      }),
+    ],
+  });
 
   // Keep the highlighted item in view after the keyboard moved it or the
   // list opened on it, once the list is placed and its height capped
@@ -375,6 +339,55 @@ export function EventDetailTimezone<
       : undefined;
     setActiveOptionId(item?.id || undefined);
   }, [activeValue, sections, listOpen, listElement]);
+
+  return { listId, listRef, scrollToActiveRef, activeOptionId, setListElement, floatingStyles };
+}
+
+function useTimeZonePicker<TEvent extends DetailedCalendarEvent>({
+  event,
+  onEventChange,
+}: EventDetailTimezoneProps<TEvent>) {
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const [editing, setEditing] = React.useState(false);
+  const [listOpen, setListOpen] = React.useState(false);
+  /** The typed search, or null while the field shows a city */
+  const [query, setQuery] = React.useState<string | null>(null);
+  const [activeValue, setActiveValue] = React.useState("");
+  const [inputText, setInputText] = React.useState("");
+  const [rowElement, setRowElement] = React.useState<HTMLElement | null>(null);
+
+  const viewerTimeZone = React.useSyncExternalStore(
+    subscribeToViewerTimeZone,
+    getViewerTimeZone,
+    getServerTimeZone,
+  );
+  const { timeZone: calendarTimeZone } = useCalendarConfig();
+  const recent = React.useSyncExternalStore(
+    subscribeToRecentTimeZones,
+    getRecentTimeZones,
+    getRecentTimeZones,
+  );
+
+  const eventTimeZone = React.useMemo(
+    () =>
+      getEventTimeZone({ timeZone: event.timeZone, timezone: event.timezone }),
+    [event.timeZone, event.timezone],
+  );
+  const timeZone = eventTimeZone ?? viewerTimeZone;
+  // The event reads on the calendar's clock; offsets and zone changes need
+  // its instant
+  const start = React.useMemo(
+    () => fromDisplayEvent(event, calendarTimeZone).start,
+    [event, calendarTimeZone],
+  );
+
+  const { options, sections, itemValues } = useTimeZoneOptions(start, editing, listOpen, query, recent);
+  const { listId, listRef, scrollToActiveRef, activeOptionId, setListElement, floatingStyles } =
+    useTimeZoneList(rowElement, listOpen, sections, activeValue);
+  const cityOf = React.useCallback(
+    (zone: string) => getTimeZoneRowLabel(start, zone).city,
+    [start],
+  );
 
   // Select the city once the field has rendered it
   React.useEffect(() => {
@@ -480,6 +493,121 @@ export function EventDetailTimezone<
     scrollToActiveRef.current = true;
   };
 
+  return {
+    start, timeZone, rowElement, setRowElement, editing, open, listOpen,
+    inputRef, inputText, activeOptionId, handleChange, handleKeyDown, close,
+    list: { listId, setListElement, floatingStyles, activeValue, highlight, listRef, sections, pick, query },
+  };
+}
+
+function TimeZoneList({
+  listId, setListElement, floatingStyles, activeValue, highlight, listRef, sections, pick, query,
+}: ReturnType<typeof useTimeZonePicker>["list"]) {
+  return (
+    <div
+      ref={setListElement}
+      id={listId}
+      style={floatingStyles}
+      className={cn(
+        "pointer-events-auto z-50 flex w-[413px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg border font-medium shadow-lg",
+        EVENT_DETAIL_MENU_CLASS,
+      )}
+      // The field keeps focus while the pointer uses the list
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      <Command
+        shouldFilter={false}
+        value={activeValue}
+        onValueChange={highlight}
+        className="min-h-0 flex-1 rounded-none bg-transparent text-sm"
+      >
+        <CommandList
+          ref={listRef}
+          // cmdk names the listbox from `label`, and ids it itself
+          label="Time zones"
+          className="max-h-none min-h-0 flex-1 overflow-y-auto"
+        >
+          {/* Keeps the list, and so Escape's restore, while nothing matches */}
+          <CommandEmpty
+            className={cn(
+              "px-2.5 py-[7px] text-sm",
+              LIST_MUTED_TEXT_CLASS,
+            )}
+          >
+            No results
+          </CommandEmpty>
+          {sections.map((section, index) => (
+            <React.Fragment key={section.key}>
+              {index > 0 && (
+                <CommandSeparator className="mx-0 bg-calendar-menu-border" />
+              )}
+              <CommandGroup className="p-1">
+                {section.options.map((option) => (
+                  <CommandItem
+                    key={option.id}
+                    value={getItemValue(section.key, option.id)}
+                    onSelect={() => pick(option.id)}
+                    className={cn(
+                      "h-[30px] gap-[9px] rounded-md py-0 pr-2 pl-1.5 text-sm data-[selected=true]:bg-calendar-menu-accent",
+                      LIST_TEXT_CLASS,
+                      "data-[selected=true]:text-calendar-menu-accent-foreground/80",
+                    )}
+                  >
+                    <span
+                      className={cn("shrink-0", LIST_MUTED_TEXT_CLASS)}
+                    >
+                      {option.offsetLabel}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">
+                      <ZoneText text={option.name} query={query} />
+                      <span
+                        className={cn(
+                          "whitespace-pre",
+                          query !== null && LIST_MUTED_TEXT_CLASS,
+                        )}
+                      >
+                        {"  –  "}
+                      </span>
+                      <ZoneText text={option.city} query={query} />
+                    </span>
+                    {section.key === "recent" && (
+                      <History
+                        aria-label="Recent"
+                        className={cn(
+                          "size-3.5 shrink-0",
+                          LIST_MUTED_TEXT_CLASS,
+                        )}
+                      />
+                    )}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </React.Fragment>
+          ))}
+        </CommandList>
+      </Command>
+    </div>
+  );
+}
+
+/**
+ * The event's time zone, "GMT−3 Sao Paulo". Clicking it turns the row into a
+ * search field with the zone list beside the details: recent zones, popular
+ * ones, then every zone by offset. Arrow keys and the pointer move through
+ * the list and preview the city in the field, typing filters it by name or
+ * city, Enter or a click picks a zone, Escape restores the zone from before
+ * the list opened (the highlight only previews). Picking a
+ * zone keeps the event's wall-clock times, so 8 AM in São Paulo becomes 8 AM
+ * in New York. All-day events have no zone.
+ */
+export function EventDetailTimezone<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>({ event, onEventChange, clock }: EventDetailTimezoneProps<TEvent>) {
+  const {
+    start, timeZone, rowElement, setRowElement, editing, open, listOpen,
+    inputRef, inputText, activeOptionId, handleChange, handleKeyDown, close, list,
+  } = useTimeZonePicker({ event, onEventChange });
+
   if (event.isAllDay) return null;
 
   // Before hydration the viewer's zone is unknown: show the legacy label
@@ -551,7 +679,7 @@ export function EventDetailTimezone<
               role="combobox"
               aria-label="Time zone"
               aria-expanded={listOpen}
-              aria-controls={listOpen ? listId : undefined}
+              aria-controls={listOpen ? list.listId : undefined}
               aria-activedescendant={activeOptionId}
               aria-autocomplete="list"
               value={inputText}
@@ -587,94 +715,7 @@ export function EventDetailTimezone<
         {clock && <ClockSwitchButton clock={clock} />}
       </div>
 
-      {listOpen &&
-        portalContainer &&
-        createPortal(
-          <div
-            ref={setListElement}
-            id={listId}
-            style={floatingStyles}
-            className={cn(
-              "pointer-events-auto z-50 flex w-[413px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg border font-medium shadow-lg",
-              EVENT_DETAIL_MENU_CLASS,
-            )}
-            // The field keeps focus while the pointer uses the list
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <Command
-              shouldFilter={false}
-              value={activeValue}
-              onValueChange={highlight}
-              className="min-h-0 flex-1 rounded-none bg-transparent text-sm"
-            >
-              <CommandList
-                ref={listRef}
-                // cmdk names the listbox from `label`, and ids it itself
-                label="Time zones"
-                className="max-h-none min-h-0 flex-1 overflow-y-auto"
-              >
-                {/* Keeps the list, and so Escape's restore, while nothing matches */}
-                <CommandEmpty
-                  className={cn(
-                    "px-2.5 py-[7px] text-sm",
-                    LIST_MUTED_TEXT_CLASS,
-                  )}
-                >
-                  No results
-                </CommandEmpty>
-                {sections.map((section, index) => (
-                  <React.Fragment key={section.key}>
-                    {index > 0 && (
-                      <CommandSeparator className="mx-0 bg-calendar-menu-border" />
-                    )}
-                    <CommandGroup className="p-1">
-                      {section.options.map((option) => (
-                        <CommandItem
-                          key={option.id}
-                          value={getItemValue(section.key, option.id)}
-                          onSelect={() => pick(option.id)}
-                          className={cn(
-                            "h-[30px] gap-[9px] rounded-md py-0 pr-2 pl-1.5 text-sm data-[selected=true]:bg-calendar-menu-accent",
-                            LIST_TEXT_CLASS,
-                            "data-[selected=true]:text-calendar-menu-accent-foreground/80",
-                          )}
-                        >
-                          <span
-                            className={cn("shrink-0", LIST_MUTED_TEXT_CLASS)}
-                          >
-                            {option.offsetLabel}
-                          </span>
-                          <span className="min-w-0 flex-1 truncate">
-                            <ZoneText text={option.name} query={query} />
-                            <span
-                              className={cn(
-                                "whitespace-pre",
-                                query !== null && LIST_MUTED_TEXT_CLASS,
-                              )}
-                            >
-                              {"  –  "}
-                            </span>
-                            <ZoneText text={option.city} query={query} />
-                          </span>
-                          {section.key === "recent" && (
-                            <History
-                              aria-label="Recent"
-                              className={cn(
-                                "size-3.5 shrink-0",
-                                LIST_MUTED_TEXT_CLASS,
-                              )}
-                            />
-                          )}
-                        </CommandItem>
-                      ))}
-                    </CommandGroup>
-                  </React.Fragment>
-                ))}
-              </CommandList>
-            </Command>
-          </div>,
-          portalContainer,
-        )}
+      {listOpen && portalContainer && createPortal(<TimeZoneList {...list} />, portalContainer)}
     </EventDetailSection>
   );
 }

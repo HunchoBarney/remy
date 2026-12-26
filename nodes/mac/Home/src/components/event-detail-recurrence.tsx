@@ -336,6 +336,280 @@ function NumberField({ label, value, onChange, disabled }: NumberFieldProps) {
   );
 }
 
+function RecurrenceInterval({
+  interval,
+  setRepeatInterval,
+  frequency,
+  changeFrequency,
+}: {
+  interval: number;
+  setRepeatInterval: (value: number) => void;
+  frequency: RecurrenceFrequency;
+  changeFrequency: (frequency: RecurrenceFrequency) => void;
+}) {
+  const unit = RECURRENCE_UNITS[frequency];
+  const unitLabel = (value: RecurrenceFrequency) =>
+    interval > 1 ? `${RECURRENCE_UNITS[value]}s` : RECURRENCE_UNITS[value];
+
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-12 shrink-0 text-foreground">Every</span>
+      <NumberField
+        label="Interval"
+        value={interval}
+        onChange={setRepeatInterval}
+      />
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={`Unit: ${unit}`}
+            className={cn(
+              "flex h-8 w-[87px] items-center justify-between px-2.5 data-[state=open]:bg-calendar-detail-focus data-popup-open:bg-calendar-detail-focus dark:data-[state=open]:bg-calendar-menu-accent dark:data-popup-open:bg-calendar-menu-accent",
+              DIALOG_FIELD_CLASS,
+            )}
+          >
+            {unitLabel(frequency)}
+            <ChevronDown
+              className={cn("size-3.5", EVENT_DETAIL_MUTED_CLASS)}
+            />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className={cn(
+            "min-w-[140px] rounded-lg",
+            EVENT_DETAIL_MENU_CLASS,
+          )}
+          onKeyDown={stopEscapePropagation}
+        >
+          {FREQUENCIES.map((value) => (
+            <DropdownMenuItem
+              key={value}
+              className={MENU_ITEM_CLASS}
+              onClick={() => changeFrequency(value)}
+            >
+              {value === frequency && (
+                <Check className="absolute left-2.5 size-3.5" />
+              )}
+              {unitLabel(value)}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+function RecurrenceWeekdays({
+  start,
+  locale,
+  weekdays,
+  toggleWeekday,
+}: {
+  start: Date;
+  locale: Locale;
+  weekdays: RecurrenceWeekday[];
+  toggleWeekday: (day: RecurrenceWeekday) => void;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-12 shrink-0 text-foreground">On</span>
+      <div className="flex gap-[9px]" role="group" aria-label="Days">
+        {DIALOG_WEEKDAYS.map((day) => {
+          const selected = weekdays.includes(day);
+          const date = new Date(start);
+          date.setDate(start.getDate() - start.getDay() + day);
+          return (
+            <button
+              key={day}
+              type="button"
+              aria-pressed={selected}
+              aria-label={format(date, "EEEE", { locale })}
+              onClick={() => toggleWeekday(day)}
+              className={cn(
+                "flex size-[26px] items-center justify-center rounded-full text-[11px] font-semibold",
+                selected
+                  ? SELECTED_DAY_CLASS
+                  : EVENT_DETAIL_DIALOG_BUTTON_CLASS,
+              )}
+            >
+              {format(date, "EEEEEE", { locale })}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function RecurrenceMonth({
+  start,
+  locale,
+  weekOfMonth,
+  monthlyBy,
+  setMonthlyBy,
+}: {
+  start: Date;
+  locale: Locale;
+  weekOfMonth: NormalizedRecurrenceRule["weekOfMonth"];
+  monthlyBy: NormalizedRecurrenceRule["monthlyBy"];
+  setMonthlyBy: (value: NormalizedRecurrenceRule["monthlyBy"]) => void;
+}) {
+  const dayOfMonth = describeRecurrenceRule(
+    { frequency: "monthly", monthlyBy: "day-of-month" },
+    start,
+    locale,
+  ).detail.replace(/^on /, "");
+  const weekdayOfMonth = describeRecurrenceRule(
+    { frequency: "monthly", monthlyBy: "weekday-of-month", weekOfMonth },
+    start,
+    locale,
+  ).detail.replace(/^on /, "");
+
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-12 shrink-0 text-foreground">On</span>
+      <div
+        role="radiogroup"
+        aria-label="Day of the month"
+        className={cn(
+          "flex rounded-md p-0.5",
+          EVENT_DETAIL_DIALOG_FILL_CLASS,
+        )}
+      >
+        {(
+          [
+            ["day-of-month", dayOfMonth],
+            ["weekday-of-month", weekdayOfMonth],
+          ] as const
+        ).map(([value, text]) => (
+          <button
+            key={value}
+            type="button"
+            role="radio"
+            aria-checked={monthlyBy === value}
+            onClick={() => setMonthlyBy(value)}
+            className={cn(
+              "rounded-[5px] px-4 py-1.5 text-foreground",
+              monthlyBy === value &&
+                "bg-background shadow-sm dark:bg-calendar-menu",
+            )}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RecurrenceEnds({
+  endType,
+  setEndType,
+  endDateText,
+  setEndDateText,
+  commitEndDate,
+  endCount,
+  setEndCount,
+}: {
+  endType: RecurrenceEnd["type"];
+  setEndType: (type: RecurrenceEnd["type"]) => void;
+  endDateText: string;
+  setEndDateText: (value: string) => void;
+  commitEndDate: () => void;
+  endCount: number;
+  setEndCount: (count: number) => void;
+}) {
+  const endDateRef = React.useRef<HTMLInputElement>(null);
+  const endCountRef = React.useRef<HTMLDivElement>(null);
+
+  const chooseEnd = (type: RecurrenceEnd["type"]) => {
+    setEndType(type);
+    requestAnimationFrame(() => {
+      if (type === "on") endDateRef.current?.select();
+      if (type === "after")
+        endCountRef.current?.querySelector("input")?.select();
+    });
+  };
+
+  const ends: { type: RecurrenceEnd["type"]; label: string }[] = [
+    { type: "never", label: "Never" },
+    { type: "on", label: "On" },
+    { type: "after", label: "After" },
+  ];
+
+  return (
+    <div className="flex flex-col gap-3">
+      <span className="text-foreground">Ends</span>
+      <div
+        role="radiogroup"
+        aria-label="Ends"
+        className="flex flex-col gap-2"
+      >
+        {ends.map(({ type, label }) => (
+          <div key={type} className="flex h-8 items-center">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={endType === type}
+              onClick={() => chooseEnd(type)}
+              className="flex w-24 shrink-0 items-center gap-2.5 text-foreground outline-none"
+            >
+              <RadioDot checked={endType === type} />
+              {label}
+            </button>
+            {type === "on" && (
+              <div
+                className={cn(
+                  "flex h-8 w-36 items-center px-2.5",
+                  DIALOG_FIELD_CLASS,
+                )}
+              >
+                <input
+                  ref={endDateRef}
+                  type="text"
+                  aria-label="End date"
+                  value={endDateText}
+                  disabled={endType !== "on"}
+                  onChange={(e) => setEndDateText(e.target.value)}
+                  onBlur={commitEndDate}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitEndDate();
+                  }}
+                  className="min-w-0 flex-1 border-none bg-transparent p-0 outline-none"
+                />
+              </div>
+            )}
+            {type === "after" && (
+              <div
+                ref={endCountRef}
+                className="flex items-center gap-2.5"
+              >
+                <NumberField
+                  label="Occurrences"
+                  value={endCount}
+                  onChange={setEndCount}
+                  disabled={endType !== "after"}
+                />
+                <span
+                  className={
+                    endType === "after"
+                      ? "text-foreground"
+                      : EVENT_DETAIL_MUTED_CLASS
+                  }
+                >
+                  times
+                </span>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Props for CustomRecurrenceDialog
  */
@@ -389,8 +663,6 @@ function CustomRecurrenceDialog({
   const [endDateText, setEndDateText] = React.useState(() =>
     formatEndDate(endDate, locale),
   );
-  const endDateRef = React.useRef<HTMLInputElement>(null);
-  const endCountRef = React.useRef<HTMLDivElement>(null);
 
   const changeFrequency = (next: RecurrenceFrequency) => {
     setFrequency(next);
@@ -419,15 +691,6 @@ function CustomRecurrenceDialog({
     setEndDateText(formatEndDate(next, locale));
   };
 
-  const chooseEnd = (type: RecurrenceEnd["type"]) => {
-    setEndType(type);
-    requestAnimationFrame(() => {
-      if (type === "on") endDateRef.current?.select();
-      if (type === "after")
-        endCountRef.current?.querySelector("input")?.select();
-    });
-  };
-
   const save = () => {
     const end = getDialogEnd(endType, endDate, endCount);
     const next: RecurrenceRule = { frequency };
@@ -443,25 +706,6 @@ function CustomRecurrenceDialog({
     if (end.type !== "never") next.end = end;
     onSave(next);
   };
-
-  const unit = RECURRENCE_UNITS[frequency];
-  const unitLabel = (value: RecurrenceFrequency) =>
-    interval > 1 ? `${RECURRENCE_UNITS[value]}s` : RECURRENCE_UNITS[value];
-  const dayOfMonth = describeRecurrenceRule(
-    { frequency: "monthly", monthlyBy: "day-of-month" },
-    start,
-    locale,
-  ).detail.replace(/^on /, "");
-  const weekdayOfMonth = describeRecurrenceRule(
-    { frequency: "monthly", monthlyBy: "weekday-of-month", weekOfMonth },
-    start,
-    locale,
-  ).detail.replace(/^on /, "");
-  const ends: { type: RecurrenceEnd["type"]; label: string }[] = [
-    { type: "never", label: "Never" },
-    { type: "on", label: "On" },
-    { type: "after", label: "After" },
-  ];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -479,186 +723,36 @@ function CustomRecurrenceDialog({
         </DialogDescription>
 
         <div className="flex flex-col gap-4">
-          <div className="flex items-center gap-2">
-            <span className="w-12 shrink-0 text-foreground">Every</span>
-            <NumberField
-              label="Interval"
-              value={interval}
-              onChange={setRepeatInterval}
-            />
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={`Unit: ${unit}`}
-                  className={cn(
-                    "flex h-8 w-[87px] items-center justify-between px-2.5 data-[state=open]:bg-calendar-detail-focus data-popup-open:bg-calendar-detail-focus dark:data-[state=open]:bg-calendar-menu-accent dark:data-popup-open:bg-calendar-menu-accent",
-                    DIALOG_FIELD_CLASS,
-                  )}
-                >
-                  {unitLabel(frequency)}
-                  <ChevronDown
-                    className={cn("size-3.5", EVENT_DETAIL_MUTED_CLASS)}
-                  />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                className={cn(
-                  "min-w-[140px] rounded-lg",
-                  EVENT_DETAIL_MENU_CLASS,
-                )}
-                onKeyDown={stopEscapePropagation}
-              >
-                {FREQUENCIES.map((value) => (
-                  <DropdownMenuItem
-                    key={value}
-                    className={MENU_ITEM_CLASS}
-                    onClick={() => changeFrequency(value)}
-                  >
-                    {value === frequency && (
-                      <Check className="absolute left-2.5 size-3.5" />
-                    )}
-                    {unitLabel(value)}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          <RecurrenceInterval
+            interval={interval}
+            setRepeatInterval={setRepeatInterval}
+            frequency={frequency}
+            changeFrequency={changeFrequency}
+          />
 
           {frequency === "weekly" && (
-            <div className="flex items-center gap-2">
-              <span className="w-12 shrink-0 text-foreground">On</span>
-              <div className="flex gap-[9px]" role="group" aria-label="Days">
-                {DIALOG_WEEKDAYS.map((day) => {
-                  const selected = weekdays.includes(day);
-                  const date = new Date(start);
-                  date.setDate(start.getDate() - start.getDay() + day);
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      aria-pressed={selected}
-                      aria-label={format(date, "EEEE", { locale })}
-                      onClick={() => toggleWeekday(day)}
-                      className={cn(
-                        "flex size-[26px] items-center justify-center rounded-full text-[11px] font-semibold",
-                        selected
-                          ? SELECTED_DAY_CLASS
-                          : EVENT_DETAIL_DIALOG_BUTTON_CLASS,
-                      )}
-                    >
-                      {format(date, "EEEEEE", { locale })}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <RecurrenceWeekdays start={start} locale={locale} weekdays={weekdays} toggleWeekday={toggleWeekday} />
           )}
 
           {frequency === "monthly" && (
-            <div className="flex items-center gap-2">
-              <span className="w-12 shrink-0 text-foreground">On</span>
-              <div
-                role="radiogroup"
-                aria-label="Day of the month"
-                className={cn(
-                  "flex rounded-md p-0.5",
-                  EVENT_DETAIL_DIALOG_FILL_CLASS,
-                )}
-              >
-                {(
-                  [
-                    ["day-of-month", dayOfMonth],
-                    ["weekday-of-month", weekdayOfMonth],
-                  ] as const
-                ).map(([value, text]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="radio"
-                    aria-checked={monthlyBy === value}
-                    onClick={() => setMonthlyBy(value)}
-                    className={cn(
-                      "rounded-[5px] px-4 py-1.5 text-foreground",
-                      monthlyBy === value &&
-                        "bg-background shadow-sm dark:bg-calendar-menu",
-                    )}
-                  >
-                    {text}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <RecurrenceMonth
+              start={start}
+              locale={locale}
+              weekOfMonth={weekOfMonth}
+              monthlyBy={monthlyBy}
+              setMonthlyBy={setMonthlyBy}
+            />
           )}
 
-          <div className="flex flex-col gap-3">
-            <span className="text-foreground">Ends</span>
-            <div
-              role="radiogroup"
-              aria-label="Ends"
-              className="flex flex-col gap-2"
-            >
-              {ends.map(({ type, label }) => (
-                <div key={type} className="flex h-8 items-center">
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={endType === type}
-                    onClick={() => chooseEnd(type)}
-                    className="flex w-24 shrink-0 items-center gap-2.5 text-foreground outline-none"
-                  >
-                    <RadioDot checked={endType === type} />
-                    {label}
-                  </button>
-                  {type === "on" && (
-                    <div
-                      className={cn(
-                        "flex h-8 w-36 items-center px-2.5",
-                        DIALOG_FIELD_CLASS,
-                      )}
-                    >
-                      <input
-                        ref={endDateRef}
-                        type="text"
-                        aria-label="End date"
-                        value={endDateText}
-                        disabled={endType !== "on"}
-                        onChange={(e) => setEndDateText(e.target.value)}
-                        onBlur={commitEndDate}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") commitEndDate();
-                        }}
-                        className="min-w-0 flex-1 border-none bg-transparent p-0 outline-none"
-                      />
-                    </div>
-                  )}
-                  {type === "after" && (
-                    <div
-                      ref={endCountRef}
-                      className="flex items-center gap-2.5"
-                    >
-                      <NumberField
-                        label="Occurrences"
-                        value={endCount}
-                        onChange={setEndCount}
-                        disabled={endType !== "after"}
-                      />
-                      <span
-                        className={
-                          endType === "after"
-                            ? "text-foreground"
-                            : EVENT_DETAIL_MUTED_CLASS
-                        }
-                      >
-                        times
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
+          <RecurrenceEnds
+            endType={endType}
+            setEndType={setEndType}
+            endDateText={endDateText}
+            setEndDateText={setEndDateText}
+            commitEndDate={commitEndDate}
+            endCount={endCount}
+            setEndCount={setEndCount}
+          />
         </div>
 
         <DialogFooter className="flex-row justify-end gap-2">
@@ -685,6 +779,92 @@ function CustomRecurrenceDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RecurrenceMenuContent({
+  start,
+  locale,
+  rule,
+  label,
+  repeats,
+  close,
+  applyRule,
+  openCustom,
+}: {
+  start: Date;
+  locale: Locale;
+  rule: RecurrenceRule | null;
+  label: RecurrenceLabel | null;
+  repeats: boolean;
+  close: () => void;
+  applyRule: (rule: RecurrenceRule | null) => void;
+  openCustom: () => void;
+}) {
+  const presets = getRecurrencePresets(start);
+  const checkedPreset = rule
+    ? presets.findIndex((preset) => isSameRecurrenceRule(preset, rule, start))
+    : -1;
+
+  return (
+    <DropdownMenuContent
+      side="left"
+      align="start"
+      sideOffset={14}
+      className={cn(
+        "w-max min-w-[231px] rounded-lg",
+        EVENT_DETAIL_MENU_CLASS,
+      )}
+      onKeyDown={closeMenuOnEscape(close)}
+    >
+      {repeats && (
+        <>
+          <DropdownMenuItem
+            className={MENU_ITEM_CLASS}
+            onClick={() => applyRule(null)}
+          >
+            <RefreshCwOff className="absolute left-2.5 size-3.5 text-calendar-menu-foreground opacity-80" />
+            Does not repeat
+          </DropdownMenuItem>
+          <DropdownMenuSeparator className="bg-calendar-menu-border" />
+        </>
+      )}
+      {presets.map((preset, index) => (
+        <DropdownMenuItem
+          key={index}
+          className={MENU_ITEM_CLASS}
+          onClick={() => applyRule(preset)}
+        >
+          {index === checkedPreset && (
+            <Check className="absolute left-2.5 size-3.5 text-calendar-menu-foreground opacity-80" />
+          )}
+          <span>
+            <RecurrenceText
+              label={describeRecurrenceRule(preset, start, locale)}
+              detailClassName={cn("ml-1", MENU_DETAIL_CLASS)}
+            />
+          </span>
+        </DropdownMenuItem>
+      ))}
+      {label && checkedPreset === -1 && (
+        <DropdownMenuItem
+          className={MENU_ITEM_CLASS}
+          onClick={close}
+        >
+          <Check className="absolute left-2.5 size-3.5 text-calendar-menu-foreground opacity-80" />
+          <span>
+            <RecurrenceText
+              label={label}
+              detailClassName={cn("ml-1", MENU_DETAIL_CLASS)}
+            />
+          </span>
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator className="bg-calendar-menu-border" />
+      <DropdownMenuItem className={MENU_ITEM_CLASS} onClick={openCustom}>
+        Custom…
+      </DropdownMenuItem>
+    </DropdownMenuContent>
   );
 }
 
@@ -718,11 +898,6 @@ export function EventDetailRecurrence<
   const rule = getEventRecurrenceRule(seriesEvent);
   const repeats = Boolean(rule ?? event.recurrence);
   const label = getRecurrenceLabel(event, rule, start, locale);
-
-  const presets = getRecurrencePresets(start);
-  const checkedPreset = rule
-    ? presets.findIndex((preset) => isSameRecurrenceRule(preset, rule, start))
-    : -1;
 
   const applyRule = (next: RecurrenceRule | null) => {
     onEventChange?.({
@@ -795,70 +970,19 @@ export function EventDetailRecurrence<
               </button>
             </DropdownMenuTrigger>
           </HoverTooltip>
-          <DropdownMenuContent
-            side="left"
-            align="start"
-            sideOffset={14}
-            className={cn(
-              "w-max min-w-[231px] rounded-lg",
-              EVENT_DETAIL_MENU_CLASS,
-            )}
-            onKeyDown={closeMenuOnEscape(() => setMenuOpen(false))}
-          >
-            {repeats && (
-              <>
-                <DropdownMenuItem
-                  className={MENU_ITEM_CLASS}
-                  onClick={() => applyRule(null)}
-                >
-                  <RefreshCwOff className="absolute left-2.5 size-3.5 text-calendar-menu-foreground opacity-80" />
-                  Does not repeat
-                </DropdownMenuItem>
-                <DropdownMenuSeparator className="bg-calendar-menu-border" />
-              </>
-            )}
-            {presets.map((preset, index) => (
-              <DropdownMenuItem
-                key={index}
-                className={MENU_ITEM_CLASS}
-                onClick={() => applyRule(preset)}
-              >
-                {index === checkedPreset && (
-                  <Check className="absolute left-2.5 size-3.5 text-calendar-menu-foreground opacity-80" />
-                )}
-                <span>
-                  <RecurrenceText
-                    label={describeRecurrenceRule(preset, start, locale)}
-                    detailClassName={cn("ml-1", MENU_DETAIL_CLASS)}
-                  />
-                </span>
-              </DropdownMenuItem>
-            ))}
-            {label && checkedPreset === -1 && (
-              <DropdownMenuItem
-                className={MENU_ITEM_CLASS}
-                onClick={() => setMenuOpen(false)}
-              >
-                <Check className="absolute left-2.5 size-3.5 text-calendar-menu-foreground opacity-80" />
-                <span>
-                  <RecurrenceText
-                    label={label}
-                    detailClassName={cn("ml-1", MENU_DETAIL_CLASS)}
-                  />
-                </span>
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuSeparator className="bg-calendar-menu-border" />
-            <DropdownMenuItem
-              className={MENU_ITEM_CLASS}
-              onClick={() => {
-                setCustomKey((key) => key + 1);
-                setCustomOpen(true);
-              }}
-            >
-              Custom…
-            </DropdownMenuItem>
-          </DropdownMenuContent>
+          <RecurrenceMenuContent
+            start={start}
+            locale={locale}
+            rule={rule}
+            label={label}
+            repeats={repeats}
+            close={() => setMenuOpen(false)}
+            applyRule={applyRule}
+            openCustom={() => {
+              setCustomKey((key) => key + 1);
+              setCustomOpen(true);
+            }}
+          />
         </DropdownMenu>
 
         {repeats && (

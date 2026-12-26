@@ -228,9 +228,9 @@ export class CoreSource implements WorkSource {
       const cursor = await this.list({ op: "list", kind: "thread", limit: 200, ...past })
       this.past = cursor ? { cursor } : undefined
       this.changed()
-      if (this.copy.all("project").length) await Promise.all((["run", "result"] as const).map((kind) => {
+      if (this.copy.all("project").length) await Promise.all((["run", "result"] as const).flatMap((kind) => {
         const cursor = this.history[kind]
-        return cursor && this.list({ op: "list", kind, limit: 200, cursor })
+        return cursor ? [this.list({ op: "list", kind, limit: 200, cursor })] : []
       }))
       void this.count()
     } : undefined

@@ -1,5 +1,5 @@
-import { memo, useContext, useEffect, useId, useRef } from "react"
-import { animate, motion, useMotionValue, useReducedMotionConfig, useTransform, type MotionValue } from "motion/react"
+import { memo, useContext, useEffect, useId, useRef, useState } from "react"
+import { animate, motion, motionValue, useMotionValue, useReducedMotionConfig, useTransform, type MotionValue } from "motion/react"
 import { useAwake } from "@/hooks/use-awake"
 import { outOfView } from "@/lib/out-of-view"
 import { cn } from "@/lib/utils"
@@ -129,11 +129,14 @@ function Character({ state = "idle", level = 0, size = 28, className, label }: C
   const id = useId().replace(/:/g, "")
   const reduce = Boolean(useReducedMotionConfig())
   const awake = useAwake()
-  const pose = { dx: useMotionValue(rest.dx), cy: useMotionValue(rest.cy), rx: useMotionValue(rest.rx), top: useMotionValue(rest.top), bottom: useMotionValue(rest.bottom) }
+  const [pose] = useState(() => ({
+    dx: motionValue(rest.dx), cy: motionValue(rest.cy), rx: motionValue(rest.rx),
+    top: motionValue(rest.top), bottom: motionValue(rest.bottom),
+  }))
   const eyesRef = useRef<SVGPathElement>(null)
   const glanceRef = useRef<SVGGElement>(null)
-  const presses = [useMotionValue(0), useMotionValue(0), useMotionValue(0), useMotionValue(0)]
-  const offsets = arms.map(() => ({ x: useMotionValue(0), y: useMotionValue(0) }))
+  const [presses] = useState(() => arms.map(() => motionValue(0)))
+  const [offsets] = useState(() => arms.map(() => ({ x: motionValue(0), y: motionValue(0) })))
   const listening = useMotionValue(0)
   const waving = useMotionValue(0)
   const signal = useMotionValue(0)
@@ -146,18 +149,15 @@ function Character({ state = "idle", level = 0, size = 28, className, label }: C
   const d = useTransform([pose.dx, pose.cy, pose.rx, pose.top, pose.bottom] as MotionValue<number>[], (v: number[]) => eyes(v[0], v[1], v[2], v[3], v[4]))
   const squash = useTransform(stretch, (s) => 2 - s)
 
-  const to = (p: Pose, transition: object) => {
-    const t = reduce ? gentle : transition
-    for (const key of Object.keys(p) as (keyof Pose)[]) animate(pose[key], p[key], t)
-  }
-
   useEffect(() => {
     const live = state === "listening" || state === "speaking"
     animate(signal, state === "listening" ? 1 : 0, { duration: live ? 0.12 : 0.3, ease: "easeOut" })
     animate(listening, live ? 1 : 0, { duration: live ? 0.12 : 0.3, ease: "easeOut" })
     animate(waving, state === "thinking" && !reduce ? 1 : 0, { duration: 0.3, ease: "easeOut" })
     if (state !== "error") presses.forEach((p) => animate(p, 0, { type: "spring", duration: 0.4, bounce: 0 }))
-    to(poses[state], state === "listening" || state === "speaking" ? listen : state === "done" || state === "error" ? settle : glance)
+    const p = poses[state]
+    const transition = reduce ? gentle : live ? listen : state === "done" || state === "error" ? settle : glance
+    for (const key of Object.keys(p) as (keyof Pose)[]) animate(pose[key], p[key], transition)
     if (state === "done" && !reduce) {
       animate(lift, [0, 4, 0, 0], { duration: 0.62, times: [0, 0.27, 0.52, 1], ease: "easeInOut" })
       animate(stretch, [1, 1.04, 1, 0.9], { duration: 0.32, times: [0, 0.31, 0.84, 1], ease: "easeInOut" }).then(() => animate(stretch, 1, { type: "spring", duration: 0.3, bounce: 0.35 }))
@@ -166,17 +166,17 @@ function Character({ state = "idle", level = 0, size = 28, className, label }: C
       animate(shake, [0, -3, 3, -2, 2, 0], { duration: 0.44, times: [0, 0.14, 0.32, 0.5, 0.66, 1] })
       presses.forEach((p) => animate(p, 1.4, { duration: 0.25, ease: "easeOut" }))
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, reduce])
+  }, [state, reduce, signal, listening, waving, presses, pose, lift, stretch, shake])
 
   useEffect(() => {
     if (reduce || !awake) return
+    const glanceGroup = glanceRef.current
     const timers: ReturnType<typeof setTimeout>[] = []
     const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms))
     if (state === "idle") {
       const look = () => later(9000 + Math.random() * 7000, () => {
-        glanceTo(glanceRef.current, Math.random() < 0.5 ? -2.6 : 2.6)
-        later(600 + Math.random() * 500, () => { glanceTo(glanceRef.current, 0); look() })
+        glanceTo(glanceGroup, Math.random() < 0.5 ? -2.6 : 2.6)
+        later(600 + Math.random() * 500, () => { glanceTo(glanceGroup, 0); look() })
       })
       look()
     }
@@ -190,11 +190,10 @@ function Character({ state = "idle", level = 0, size = 28, className, label }: C
     }
     return () => {
       timers.forEach(clearTimeout)
-      if (state === "idle") glanceTo(glanceRef.current, 0)
+      if (state === "idle") glanceTo(glanceGroup, 0)
       if (state === "acting") animate(presses[1], 0, { duration: 0.16, ease: "easeOut" })
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, reduce, awake])
+  }, [state, reduce, awake, presses])
 
   useEffect(() => {
     if (state === "done" || state === "error" || reduce || !awake) return
@@ -207,8 +206,7 @@ function Character({ state = "idle", level = 0, size = 28, className, label }: C
     }
     blink(3500 + Math.random() * 3500)
     return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, reduce, awake])
+  }, [state, reduce, awake, pose.cy])
 
   useEffect(() => {
     const weights = [1, 0.8, 0.6, 0.8]
@@ -230,8 +228,7 @@ function Character({ state = "idle", level = 0, size = 28, className, label }: C
     }
     id = requestAnimationFrame(frame)
     return () => { cancelAnimationFrame(id); clearTimeout(wait) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, reduce, awake, level])
+  }, [state, reduce, awake, level, offsets, listening, waving])
 
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" className={className} style={{ overflow: "visible" }} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>

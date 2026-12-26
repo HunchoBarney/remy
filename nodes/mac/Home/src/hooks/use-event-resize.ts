@@ -3,6 +3,17 @@
 import { isSameDay, startOfDay, subDays } from "date-fns";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type GestureHandlers,
+  useGestureListeners,
+  useGestureValue,
+} from "@/hooks/use-gesture-listeners";
+import {
+  addMinutesToDate,
+  clamp,
+  useEdgeNavigation,
+  useGridAutoScroll,
+} from "@/hooks/use-grid-gesture";
+import {
   isPrimaryPress,
   suppressNextClick,
   usePointerGesture,
@@ -49,22 +60,6 @@ interface UseEventResizeReturn {
 }
 
 const DRAG_THRESHOLD_PX = 4;
-const EDGE_ZONE_PX = 40;
-const EDGE_NAV_DELAY_MS = 500;
-const EDGE_NAV_REPEAT_MS = 800;
-
-function addMinutesToDate(date: Date, minutes: number): Date {
-  const result = new Date(date);
-  result.setHours(0, 0, 0, 0);
-  result.setMinutes(minutes);
-  return result;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  if (value < min) return min;
-  if (value > max) return max;
-  return value;
-}
 
 interface ResizeInfo {
   eventId: string;
@@ -89,165 +84,217 @@ interface ResizeInfo {
   currentEnd: Date;
 }
 
-export function useEventResize({
-  hourHeight,
-  scrollContainerRef,
-  events,
-  days,
-  dayColumnWidth,
-  timeAxisWidth,
-  snapMinutes,
-  dayStartHour,
-  dayEndHour,
-  edgeNavigationDays,
-  onEventChange,
-  onEventClick,
-  onResizeNavigate,
-}: UseEventResizeOptions): UseEventResizeReturn {
-  const [resizeState, setResizeState] = useState<EventResizeState | null>(null);
-  const { startGesture } = usePointerGesture({
-    containerRef: scrollContainerRef,
-  });
+function beginResizeInfo(
+  { clientX, clientY, pointerId, pointerType }: PointerGestureStart,
+  event: CalendarEvent,
+  edge: ResizeInfo["edge"],
+  container: HTMLDivElement,
+): ResizeInfo {
+  const originalStartMinutes =
+    event.start.getHours() * 60 + event.start.getMinutes();
+  let originalEndMinutes = event.end.getHours() * 60 + event.end.getMinutes();
 
-  const resizeRef = useRef<ResizeInfo | null>(null);
-  const onEventChangeRef = useRef(onEventChange);
-  const onEventClickRef = useRef(onEventClick);
-  const onResizeNavigateRef = useRef(onResizeNavigate);
-  const eventsRef = useRef(events);
-  const hourHeightRef = useRef(hourHeight);
-  const daysRef = useRef(days);
-  const dayColumnWidthRef = useRef(dayColumnWidth);
-  const timeAxisWidthRef = useRef(timeAxisWidth);
-  const snapMinutesRef = useRef(snapMinutes);
-  const dayStartHourRef = useRef(dayStartHour);
-  const dayEndHourRef = useRef(dayEndHour);
-  const edgeNavigationDaysRef = useRef(edgeNavigationDays);
+  const originalStartDate = startOfDay(event.start);
+  let originalEndDate = startOfDay(event.end);
 
-  useEffect(() => {
-    onEventChangeRef.current = onEventChange;
-  }, [onEventChange]);
-  useEffect(() => {
-    onEventClickRef.current = onEventClick;
-  }, [onEventClick]);
-  useEffect(() => {
-    onResizeNavigateRef.current = onResizeNavigate;
-  }, [onResizeNavigate]);
-  useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
-  useEffect(() => {
-    hourHeightRef.current = hourHeight;
-  }, [hourHeight]);
-  useEffect(() => {
-    daysRef.current = days;
-  }, [days]);
-  useEffect(() => {
-    dayColumnWidthRef.current = dayColumnWidth;
-  }, [dayColumnWidth]);
-  useEffect(() => {
-    timeAxisWidthRef.current = timeAxisWidth;
-  }, [timeAxisWidth]);
-  useEffect(() => {
-    snapMinutesRef.current = snapMinutes;
-  }, [snapMinutes]);
-  useEffect(() => {
-    dayStartHourRef.current = dayStartHour;
-  }, [dayStartHour]);
-  useEffect(() => {
-    dayEndHourRef.current = dayEndHour;
-  }, [dayEndHour]);
-  useEffect(() => {
-    edgeNavigationDaysRef.current = edgeNavigationDays;
-  }, [edgeNavigationDays]);
+  // An end at the next midnight is minute 1440 of the day before, so the
+  // resize starts within one day
+  if (originalEndMinutes === 0 && !isSameDay(event.start, event.end)) {
+    originalEndMinutes = 1440;
+    originalEndDate = subDays(originalEndDate, 1);
+  }
 
-  const autoScrollRAFRef = useRef<number | null>(null);
-  const autoScrollSpeedRef = useRef(0);
-  const lastMoveRef = useRef<PointerEvent | null>(null);
-  const edgeNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const edgeNavDirectionRef = useRef<number | null>(null);
+  return {
+    eventId: event.id,
+    event,
+    pointerId,
+    pointerType,
+    edge,
+    startClientX: clientX,
+    startClientY: clientY,
+    startY:
+      clientY - container.getBoundingClientRect().top + container.scrollTop,
+    isResizing: false,
+    originalStartMinutes,
+    originalEndMinutes,
+    originalStartDate,
+    originalEndDate,
+    currentStart: event.start,
+    currentEnd: event.end,
+  };
+}
 
-  const handlePointerMoveRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerUpRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerCancelRef = useRef<((e: PointerEvent) => void) | null>(
-    null,
-  );
+function resizePreview(
+  resize: ResizeInfo,
+  targetDay: Date,
+  snappedMinutes: number,
+  visibleStartMinutes: number,
+  visibleEndMinutes: number,
+  minDurationMinutes: number,
+): EventResizeState {
+  let newStartMinutes = resize.originalStartMinutes;
+  let newEndMinutes = resize.originalEndMinutes;
+  let startDate = resize.originalStartDate;
+  let endDate = resize.originalEndDate;
 
-  const cancelAutoScroll = useCallback(() => {
-    if (autoScrollRAFRef.current !== null) {
-      cancelAnimationFrame(autoScrollRAFRef.current);
-      autoScrollRAFRef.current = null;
+  // Unified anchor model: anchor is the opposite end of the grabbed edge
+  const anchorDate =
+    resize.edge === "bottom"
+      ? resize.originalStartDate
+      : resize.originalEndDate;
+  const anchorMinutes =
+    resize.edge === "bottom"
+      ? resize.originalStartMinutes
+      : resize.originalEndMinutes;
+
+  const cursorTimestamp = targetDay.getTime() + snappedMinutes * 60000;
+  const anchorTimestamp = anchorDate.getTime() + anchorMinutes * 60000;
+
+  let effectiveEdge: "top" | "bottom";
+
+  if (cursorTimestamp > anchorTimestamp) {
+    // Cursor is after anchor → effective bottom
+    effectiveEdge = "bottom";
+    startDate = anchorDate;
+    newStartMinutes = anchorMinutes;
+    endDate = targetDay;
+    newEndMinutes = clamp(
+      snappedMinutes,
+      visibleStartMinutes,
+      visibleEndMinutes,
+    );
+
+    // Cross-day edge case: cursor at minute 0 on day right after anchor → treat as end-of-anchor-day
+    if (!isSameDay(targetDay, anchorDate)) {
+      const dayAfterAnchor = new Date(anchorDate);
+      dayAfterAnchor.setDate(dayAfterAnchor.getDate() + 1);
+      dayAfterAnchor.setHours(0, 0, 0, 0);
+
+      if (isSameDay(targetDay, dayAfterAnchor) && snappedMinutes === 0) {
+        newEndMinutes = 1440;
+        endDate = anchorDate;
+      }
     }
-    autoScrollSpeedRef.current = 0;
-  }, []);
 
-  const cancelEdgeNav = useCallback(() => {
-    if (edgeNavTimerRef.current !== null) {
-      clearTimeout(edgeNavTimerRef.current);
-      edgeNavTimerRef.current = null;
-    }
-    edgeNavDirectionRef.current = null;
-  }, []);
-
-  const scheduleEdgeNav = useCallback(
-    (direction: number) => {
-      if (edgeNavDirectionRef.current === direction) return;
-
-      cancelEdgeNav();
-      edgeNavDirectionRef.current = direction;
-
-      const fireNav = () => {
-        onResizeNavigateRef.current?.(direction);
-        edgeNavTimerRef.current = setTimeout(fireNav, EDGE_NAV_REPEAT_MS);
-      };
-
-      edgeNavTimerRef.current = setTimeout(fireNav, EDGE_NAV_DELAY_MS);
-    },
-    [cancelEdgeNav],
-  );
-
-  const cleanup = useCallback(() => {
-    if (handlePointerMoveRef.current) {
-      window.removeEventListener("pointermove", handlePointerMoveRef.current);
-    }
-    if (handlePointerUpRef.current) {
-      window.removeEventListener("pointerup", handlePointerUpRef.current);
-    }
-    if (handlePointerCancelRef.current) {
-      window.removeEventListener(
-        "pointercancel",
-        handlePointerCancelRef.current,
+    // Same-day: enforce min duration
+    if (isSameDay(startDate, endDate)) {
+      newEndMinutes = clamp(
+        newEndMinutes,
+        anchorMinutes + minDurationMinutes,
+        1440,
       );
     }
-    cancelAutoScroll();
-    cancelEdgeNav();
-  }, [cancelAutoScroll, cancelEdgeNav]);
+  } else if (cursorTimestamp < anchorTimestamp) {
+    // Cursor is before anchor → effective top
+    effectiveEdge = "top";
+    endDate = anchorDate;
+    newEndMinutes = anchorMinutes;
+    startDate = targetDay;
+    newStartMinutes = clamp(
+      snappedMinutes,
+      visibleStartMinutes,
+      visibleEndMinutes,
+    );
 
-  const startAutoScrollLoop = useCallback(() => {
-    if (autoScrollRAFRef.current !== null) return;
+    // Cross-day edge case: cursor at minute 1440 on day right before anchor → treat as start-of-anchor-day
+    if (!isSameDay(targetDay, anchorDate)) {
+      const dayBeforeAnchor = new Date(anchorDate);
+      dayBeforeAnchor.setDate(dayBeforeAnchor.getDate() - 1);
+      dayBeforeAnchor.setHours(0, 0, 0, 0);
 
-    const tick = () => {
-      const container = scrollContainerRef.current;
-      if (!container) return;
-
-      const speed = autoScrollSpeedRef.current;
-      if (speed === 0) {
-        autoScrollRAFRef.current = null;
-        return;
+      if (isSameDay(targetDay, dayBeforeAnchor) && snappedMinutes >= 1440) {
+        newStartMinutes = 0;
+        startDate = anchorDate;
       }
+    }
 
-      container.scrollTop += speed;
-      // The grid moved under a pointer that may be held still
-      if (lastMoveRef.current) {
-        handlePointerMoveRef.current?.(lastMoveRef.current);
-      }
-      autoScrollRAFRef.current = requestAnimationFrame(tick);
-    };
+    // Same-day: enforce min duration
+    if (isSameDay(startDate, endDate)) {
+      newStartMinutes = clamp(
+        newStartMinutes,
+        0,
+        anchorMinutes - minDurationMinutes,
+      );
+    }
+  } else {
+    // Cursor at anchor → keep minimum duration in original edge direction (no flip)
+    effectiveEdge = resize.edge;
+    if (resize.edge === "bottom") {
+      startDate = anchorDate;
+      newStartMinutes = anchorMinutes;
+      endDate = anchorDate;
+      newEndMinutes = anchorMinutes + minDurationMinutes;
+    } else {
+      endDate = anchorDate;
+      newEndMinutes = anchorMinutes;
+      startDate = anchorDate;
+      newStartMinutes = anchorMinutes - minDurationMinutes;
+    }
+  }
 
-    autoScrollRAFRef.current = requestAnimationFrame(tick);
-  }, [scrollContainerRef]);
+  const isSameStart =
+    isSameDay(startDate, resize.originalStartDate) &&
+    newStartMinutes === resize.originalStartMinutes;
+  const isSameEnd =
+    isSameDay(endDate, resize.originalEndDate) &&
+    newEndMinutes === resize.originalEndMinutes;
+  const currentStart = isSameStart
+    ? resize.event.start
+    : addMinutesToDate(startDate, newStartMinutes);
+  const currentEnd = isSameEnd
+    ? resize.event.end
+    : addMinutesToDate(endDate, newEndMinutes);
 
-  useEffect(() => {
-    handlePointerMoveRef.current = (e: PointerEvent) => {
+  return {
+    eventId: resize.eventId,
+    event: resize.event,
+    originalStart: resize.event.start,
+    originalEnd: resize.event.end,
+    currentStart,
+    currentEnd,
+    edge: resize.edge,
+    effectiveEdge,
+    isResizing: true,
+    currentEndDate: endDate,
+    currentStartDate: startDate,
+  };
+}
+
+function useResizeMovement(
+  {
+    scrollContainerRef,
+    hourHeight,
+    days,
+    dayColumnWidth,
+    timeAxisWidth,
+    snapMinutes,
+    dayStartHour,
+    dayEndHour,
+    edgeNavigationDays,
+  }: UseEventResizeOptions,
+  resizeRef: React.RefObject<ResizeInfo | null>,
+  handlers: React.RefObject<GestureHandlers>,
+  setResizeState: (state: EventResizeState) => void,
+  onNavigateRef: React.RefObject<UseEventResizeOptions["onResizeNavigate"]>,
+) {
+  const hourHeightRef = useGestureValue(hourHeight);
+  const daysRef = useGestureValue(days);
+  const dayColumnWidthRef = useGestureValue(dayColumnWidth);
+  const timeAxisWidthRef = useGestureValue(timeAxisWidth);
+  const snapMinutesRef = useGestureValue(snapMinutes);
+  const dayStartHourRef = useGestureValue(dayStartHour);
+  const dayEndHourRef = useGestureValue(dayEndHour);
+  const { updateEdgeNav, cancelEdgeNav } = useEdgeNavigation(
+    onNavigateRef,
+    edgeNavigationDays,
+  );
+  const { lastMoveRef, startAutoScroll, cancelAutoScroll } = useGridAutoScroll(
+    scrollContainerRef,
+    handlers,
+  );
+
+  const move = useCallback(
+    (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
       lastMoveRef.current = e;
@@ -277,13 +324,6 @@ export function useEventResize({
         ((absoluteY - resize.startY) / hourHeightRef.current) * 60,
         snapStep,
       );
-      // Shortest event a resize can make: one snap step
-      const minDurationMinutes = snapStep;
-
-      let newStartMinutes = resize.originalStartMinutes;
-      let newEndMinutes = resize.originalEndMinutes;
-      let startDate = resize.originalStartDate;
-      let endDate = resize.originalEndDate;
 
       // Column detection (shared for both edges)
       const colWidth = dayColumnWidthRef.current;
@@ -301,130 +341,17 @@ export function useEventResize({
       // The day shown can carry a time of day, which would count as time moved
       const targetDay = startOfDay(visibleDays[columnIndex]);
 
-      // Unified anchor model: anchor is the opposite end of the grabbed edge
-      const anchorDate =
-        resize.edge === "bottom"
-          ? resize.originalStartDate
-          : resize.originalEndDate;
-      const anchorMinutes =
-        resize.edge === "bottom"
-          ? resize.originalStartMinutes
-          : resize.originalEndMinutes;
-
-      const cursorTimestamp = targetDay.getTime() + snappedMinutes * 60000;
-      const anchorTimestamp = anchorDate.getTime() + anchorMinutes * 60000;
-
-      let effectiveEdge: "top" | "bottom";
-
-      if (cursorTimestamp > anchorTimestamp) {
-        // Cursor is after anchor → effective bottom
-        effectiveEdge = "bottom";
-        startDate = anchorDate;
-        newStartMinutes = anchorMinutes;
-        endDate = targetDay;
-        newEndMinutes = clamp(
-          snappedMinutes,
-          visibleStartMinutes,
-          visibleEndMinutes,
-        );
-
-        // Cross-day edge case: cursor at minute 0 on day right after anchor → treat as end-of-anchor-day
-        if (!isSameDay(targetDay, anchorDate)) {
-          const dayAfterAnchor = new Date(anchorDate);
-          dayAfterAnchor.setDate(dayAfterAnchor.getDate() + 1);
-          dayAfterAnchor.setHours(0, 0, 0, 0);
-
-          if (isSameDay(targetDay, dayAfterAnchor) && snappedMinutes === 0) {
-            newEndMinutes = 1440;
-            endDate = anchorDate;
-          }
-        }
-
-        // Same-day: enforce min duration
-        if (isSameDay(startDate, endDate)) {
-          newEndMinutes = clamp(
-            newEndMinutes,
-            anchorMinutes + minDurationMinutes,
-            1440,
-          );
-        }
-      } else if (cursorTimestamp < anchorTimestamp) {
-        // Cursor is before anchor → effective top
-        effectiveEdge = "top";
-        endDate = anchorDate;
-        newEndMinutes = anchorMinutes;
-        startDate = targetDay;
-        newStartMinutes = clamp(
-          snappedMinutes,
-          visibleStartMinutes,
-          visibleEndMinutes,
-        );
-
-        // Cross-day edge case: cursor at minute 1440 on day right before anchor → treat as start-of-anchor-day
-        if (!isSameDay(targetDay, anchorDate)) {
-          const dayBeforeAnchor = new Date(anchorDate);
-          dayBeforeAnchor.setDate(dayBeforeAnchor.getDate() - 1);
-          dayBeforeAnchor.setHours(0, 0, 0, 0);
-
-          if (isSameDay(targetDay, dayBeforeAnchor) && snappedMinutes >= 1440) {
-            newStartMinutes = 0;
-            startDate = anchorDate;
-          }
-        }
-
-        // Same-day: enforce min duration
-        if (isSameDay(startDate, endDate)) {
-          newStartMinutes = clamp(
-            newStartMinutes,
-            0,
-            anchorMinutes - minDurationMinutes,
-          );
-        }
-      } else {
-        // Cursor at anchor → keep minimum duration in original edge direction (no flip)
-        effectiveEdge = resize.edge;
-        if (resize.edge === "bottom") {
-          startDate = anchorDate;
-          newStartMinutes = anchorMinutes;
-          endDate = anchorDate;
-          newEndMinutes = anchorMinutes + minDurationMinutes;
-        } else {
-          endDate = anchorDate;
-          newEndMinutes = anchorMinutes;
-          startDate = anchorDate;
-          newStartMinutes = anchorMinutes - minDurationMinutes;
-        }
-      }
-
-      const isSameStart =
-        isSameDay(startDate, resize.originalStartDate) &&
-        newStartMinutes === resize.originalStartMinutes;
-      const isSameEnd =
-        isSameDay(endDate, resize.originalEndDate) &&
-        newEndMinutes === resize.originalEndMinutes;
-      const currentStart = isSameStart
-        ? resize.event.start
-        : addMinutesToDate(startDate, newStartMinutes);
-      const currentEnd = isSameEnd
-        ? resize.event.end
-        : addMinutesToDate(endDate, newEndMinutes);
-
-      resize.currentStart = currentStart;
-      resize.currentEnd = currentEnd;
-
-      setResizeState({
-        eventId: resize.eventId,
-        event: resize.event,
-        originalStart: resize.event.start,
-        originalEnd: resize.event.end,
-        currentStart,
-        currentEnd,
-        edge: resize.edge,
-        effectiveEdge,
-        isResizing: true,
-        currentEndDate: endDate,
-        currentStartDate: startDate,
-      });
+      const preview = resizePreview(
+        resize,
+        targetDay,
+        snappedMinutes,
+        visibleStartMinutes,
+        visibleEndMinutes,
+        snapStep,
+      );
+      resize.currentStart = preview.currentStart;
+      resize.currentEnd = preview.currentEnd;
+      setResizeState(preview);
 
       // Auto-scroll at top/bottom edges
       const autoScrollSpeed = getAutoScrollSpeed(
@@ -432,28 +359,75 @@ export function useEventResize({
         resize.startClientY - containerRect.top,
         containerRect.height,
       );
-      autoScrollSpeedRef.current = autoScrollSpeed;
-      if (autoScrollSpeed !== 0) startAutoScrollLoop();
+      if (autoScrollSpeed !== 0) startAutoScroll(autoScrollSpeed);
       else cancelAutoScroll();
 
-      // Edge-of-view week navigation
-      const cursorXInGrid = e.clientX - gridLeftEdge;
-      const gridWidth = colWidth * visibleDays.length;
+      updateEdgeNav(
+        sideways,
+        e.clientX - gridLeftEdge,
+        colWidth * visibleDays.length,
+      );
+    },
+    [
+      resizeRef,
+      lastMoveRef,
+      scrollContainerRef,
+      dayStartHourRef,
+      dayEndHourRef,
+      snapMinutesRef,
+      hourHeightRef,
+      dayColumnWidthRef,
+      daysRef,
+      timeAxisWidthRef,
+      setResizeState,
+      startAutoScroll,
+      cancelAutoScroll,
+      updateEdgeNav,
+    ],
+  );
 
-      if (isSideways && sideways < 0 && cursorXInGrid < EDGE_ZONE_PX) {
-        scheduleEdgeNav(-edgeNavigationDaysRef.current);
-      } else if (
-        isSideways &&
-        sideways > 0 &&
-        cursorXInGrid > gridWidth - EDGE_ZONE_PX
-      ) {
-        scheduleEdgeNav(edgeNavigationDaysRef.current);
-      } else {
-        cancelEdgeNav();
-      }
-    };
+  return { move, cancelAutoScroll, cancelEdgeNav };
+}
 
-    handlePointerUpRef.current = (e: PointerEvent) => {
+export function useEventResize(
+  options: UseEventResizeOptions,
+): UseEventResizeReturn {
+  const {
+    scrollContainerRef,
+    events,
+    onEventChange,
+    onEventClick,
+    onResizeNavigate,
+  } = options;
+  const [resizeState, setResizeState] = useState<EventResizeState | null>(null);
+  const { startGesture } = usePointerGesture({
+    containerRef: scrollContainerRef,
+  });
+
+  const resizeRef = useRef<ResizeInfo | null>(null);
+  const onEventChangeRef = useGestureValue(onEventChange);
+  const onEventClickRef = useGestureValue(onEventClick);
+  const onResizeNavigateRef = useGestureValue(onResizeNavigate);
+  const eventsRef = useGestureValue(events);
+  const { handlers, listen, stopListening } = useGestureListeners();
+  const { move, cancelAutoScroll, cancelEdgeNav } = useResizeMovement(
+    options,
+    resizeRef,
+    handlers,
+    setResizeState,
+    onResizeNavigateRef,
+  );
+
+  const cleanup = useCallback(() => {
+    stopListening();
+    cancelAutoScroll();
+    cancelEdgeNav();
+  }, [stopListening, cancelAutoScroll, cancelEdgeNav]);
+
+  useEffect(() => {
+    handlers.current.move = move;
+
+    handlers.current.up = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
 
@@ -499,7 +473,7 @@ export function useEventResize({
 
     // The browser took the pointer over (e.g. for a system gesture): drop
     // the resize without committing it
-    handlePointerCancelRef.current = (e: PointerEvent) => {
+    handlers.current.cancel = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
 
@@ -507,60 +481,22 @@ export function useEventResize({
       resizeRef.current = null;
       setResizeState(null);
     };
-  }, [
-    scrollContainerRef,
-    cleanup,
-    cancelAutoScroll,
-    startAutoScrollLoop,
-    scheduleEdgeNav,
-    cancelEdgeNav,
-  ]);
+  }, [handlers, move, cleanup, onEventClickRef, eventsRef, onEventChangeRef]);
 
   const beginResize = useCallback(
     (
-      { clientX, clientY, pointerId, pointerType }: PointerGestureStart,
+      start: PointerGestureStart,
       event: CalendarEvent,
       edge: "top" | "bottom",
     ) => {
       // Mouse and pen select the event immediately
-      if (pointerType !== "touch") onEventClickRef.current?.(event);
+      if (start.pointerType !== "touch") onEventClickRef.current?.(event);
 
       const container = scrollContainerRef.current;
       if (!container) return;
 
-      const originalStartMinutes =
-        event.start.getHours() * 60 + event.start.getMinutes();
-      let originalEndMinutes =
-        event.end.getHours() * 60 + event.end.getMinutes();
-
-      const originalStartDate = startOfDay(event.start);
-      let originalEndDate = startOfDay(event.end);
-
-      // An end at the next midnight is minute 1440 of the day before, so the
-      // resize starts within one day
-      if (originalEndMinutes === 0 && !isSameDay(event.start, event.end)) {
-        originalEndMinutes = 1440;
-        originalEndDate = subDays(originalEndDate, 1);
-      }
-
-      resizeRef.current = {
-        eventId: event.id,
-        event,
-        pointerId,
-        pointerType,
-        edge,
-        startClientX: clientX,
-        startClientY: clientY,
-        startY:
-          clientY - container.getBoundingClientRect().top + container.scrollTop,
-        isResizing: false,
-        originalStartMinutes,
-        originalEndMinutes,
-        originalStartDate,
-        originalEndDate,
-        currentStart: event.start,
-        currentEnd: event.end,
-      };
+      const resize = beginResizeInfo(start, event, edge, container);
+      resizeRef.current = resize;
 
       setResizeState({
         eventId: event.id,
@@ -572,24 +508,13 @@ export function useEventResize({
         edge,
         effectiveEdge: edge,
         isResizing: false,
-        currentEndDate: originalEndDate,
-        currentStartDate: originalStartDate,
+        currentEndDate: resize.originalEndDate,
+        currentStartDate: resize.originalStartDate,
       });
 
-      if (handlePointerMoveRef.current) {
-        window.addEventListener("pointermove", handlePointerMoveRef.current);
-      }
-      if (handlePointerUpRef.current) {
-        window.addEventListener("pointerup", handlePointerUpRef.current);
-      }
-      if (handlePointerCancelRef.current) {
-        window.addEventListener(
-          "pointercancel",
-          handlePointerCancelRef.current,
-        );
-      }
+      listen();
     },
-    [scrollContainerRef],
+    [scrollContainerRef, onEventClickRef, listen],
   );
 
   const handleResizePointerDown = useCallback(

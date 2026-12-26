@@ -35,6 +35,8 @@ import { useDayRangeDraw } from "@/hooks/use-day-range-draw";
 import { useToday } from "@/hooks/use-now";
 import { useTimeZoneLabel } from "@/hooks/use-timezone-label";
 import type {
+  CalendarConfig,
+  CalendarContextValue,
   CalendarEvent,
   HourCycle,
   HourSlot,
@@ -166,100 +168,19 @@ function withIsToday(
   }));
 }
 
-/**
- * Hourly time grid behind DayView and WeekView: day headers, the all-day
- * row, the time axis and the timed-event columns, with horizontal scroll
- * navigation. `view` sets the column count (one day, or `numberOfDays`);
- * date, events and selection come from the surrounding CalendarProvider,
- * which adopts `view` and `numberOfDays` while it doesn't control them.
- *
- * Changing `view` re-lays out the same grid instead of remounting it, so
- * driving it from the provider (`<TimeGrid view={view} />`) keeps the
- * vertical scroll position across day/week switches.
- *
- * With the provider's `secondaryTimeZones` (or `secondaryTimeZone`), the
- * time axis gets a column per zone on its left: that zone's hours on the
- * same lines, its short label above them. While the calendar travels
- * (`travelToTimeZone`), the home zone gets a column too, and the zone
- * travelled to is filled in the primary color. The now line keeps its one
- * badge, in the calendar's column. Each label opens Notion Calendar's time
- * zone menu, and the "+" left of them adds a zone.
- *
- * With the provider's `timeZone`, the hours, today and the now line are
- * that zone's, and the time axis is labeled with it.
- *
- * Renders the same markup on the server and during hydration: everything that
- * depends on the viewer's clock (today, the current-time line, past events)
- * reads the shared `useNow` clock, which is unknown until hydration finishes.
- */
-export function TimeGrid({
-  view,
-  numberOfDays: numberOfDaysProp,
-  showEventPopover = true,
-  onEventPopoverExpand,
-  scrollToHour,
-  className,
-}: TimeGridProps) {
-  const {
-    view: providerView,
-    events,
-    currentDate,
-    viewSettings,
-    selectedEvent,
-    highlightedDate,
-    selectEvent,
-    clearSelection,
-    updateEvent,
-    goToDate,
-    numberOfDays: providerNumberOfDays,
-    weekStartsOn,
-    hourHeight: zoomedHourHeight,
-    loading,
-    timeZones,
-    travelTimeZone,
-  } = useCalendar();
-  const {
-    snapMinutes,
-    defaultEventDuration,
+function useTimeAxis(
+  { timeZones, travelTimeZone }: CalendarContextValue,
+  {
     dayStartHour,
     dayEndHour,
     hourCycle,
     locale,
     secondaryTimeZones,
     timeZone,
-  } = useCalendarConfig();
-  const {
-    reportView,
-    reportVisibleDays,
-    closeEventPopover,
-    reportPasteTarget,
-    drawEventDraft,
-    drawnEvents,
-    reportHourHeight,
-  } = useCalendarViewSync();
-  // Outside a SchedulingProvider, `null`: no open times to mark
-  const scheduling = useScheduling();
-  // While open times are marked, a press on empty space marks one: no
-  // event is drawn, in the all-day row either
-  const isMarkingTimes = scheduling?.isPicking ?? false;
-  const numberOfDays = numberOfDaysProp ?? providerNumberOfDays;
-  const { showWeekends, showDeclinedEvents } = viewSettings;
-  /** Day columns this grid pins the provider to (none in day view) */
-  const fixedNumberOfDays = view === "week" ? numberOfDaysProp : undefined;
-  /**
-   * Whether the provider navigates by this grid's type and day count. False
-   * for the commit before it adopts them (on mount, or right after a switch
-   * this grid doesn't follow).
-   */
-  const isProviderInSync =
-    providerView === view &&
-    (fixedNumberOfDays === undefined ||
-      providerNumberOfDays === fixedNumberOfDays);
-  // `null` on the server and during hydration. On the calendar's clock
-  const today = useToday(timeZone);
-  const selectedEventId = selectedEvent?.id;
-  const VISIBLE_DAYS = getVisibleDayCount(view, numberOfDays, showWeekends);
-  const visibleHourCount = dayEndHour - dayStartHour;
+  }: CalendarConfig,
+  baseDays: Omit<WeekDay, "isToday">[],
+  today: Date | null,
+) {
   /**
    * Zones of the columns left of the calendar's own: the additional ones,
    * then the home zone while travelling (`null`: the viewer's, unknown
@@ -278,28 +199,6 @@ export function TimeGrid({
   );
   /** Width of the time axis: one column per zone */
   const timeAxisWidth = TIME_AXIS_WIDTH * (extraZones.length + 1);
-  // A drag held at the grid's side edge moves by one prev/next step, in
-  // columns: a week is its five weekdays while weekends are hidden
-  const edgeNavigationStep =
-    view === "day" ? DAY_VIEW_EDGE_NAV_DAYS : getWeekViewStepDays(numberOfDays);
-  const edgeNavigationDays =
-    !showWeekends && edgeNavigationStep === DAYS_PER_WEEK
-      ? WEEKDAYS_PER_WEEK
-      : edgeNavigationStep;
-  const BUFFER_DAYS = BUFFER_DAYS_BY_VIEW[view];
-  const BUFFER_STEP = BUFFER_STEP_BY_VIEW[view];
-  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
-  const dayColumnsScrollRef = React.useRef<HTMLDivElement>(null);
-  const allDayScrollRef = React.useRef<HTMLDivElement>(null);
-  const allDayScrollContentRef = React.useRef<HTMLDivElement>(null);
-
-  // Visible days starting from currentDate
-  const baseDays = React.useMemo(
-    () => generateWeekDays(currentDate, VISIBLE_DAYS, showWeekends, locale),
-    [currentDate, VISIBLE_DAYS, showWeekends, locale],
-  );
-
-  const days = withIsToday(baseDays, today);
 
   const hours = React.useMemo(
     () => generateHours(dayStartHour, dayEndHour, hourCycle, locale),
@@ -361,26 +260,6 @@ export function TimeGrid({
     locale,
   ]);
 
-  // The stored events, for the drag and resize hooks to commit from, and
-  // the draft once it is drawn as an event: moving or resizing it saves it
-  const allDayEvents = React.useMemo(
-    () => drawnEvents.filter((e) => e.isAllDay || isMultiDayEvent(e)),
-    [drawnEvents],
-  );
-
-  const timedEvents = React.useMemo(
-    () => drawnEvents.filter((e) => !e.isAllDay && !isMultiDayEvent(e)),
-    [drawnEvents],
-  );
-
-  // Compute day column width and dynamic hour height from container
-  const [dayColumnWidth, setDayColumnWidth] = React.useState(0);
-  /** Hour height that fills the container: the default size */
-  const [fillHourHeight, setFillHourHeight] = React.useState(MIN_HOUR_HEIGHT);
-  /** Hour height drawn: the provider's zoomed one, else the default */
-  const hourHeight = zoomedHourHeight ?? fillHourHeight;
-  const [contextMenuOpen, setContextMenuOpen] = React.useState(false);
-  const [isAllDayResizing, setIsAllDayResizing] = React.useState(false);
   // Empty on the server and during hydration, the calendar's zone afterwards
   const timeZoneLabel = useTimeZoneLabel(timeZone);
   /** The calendar's own column, next to the days */
@@ -391,12 +270,32 @@ export function TimeGrid({
     label: timeZoneLabel,
   };
 
+  return { hours, timeAxisWidth, extraColumns, mainColumn };
+}
+
+function useGridDimensions(
+  { dayStartHour, dayEndHour }: CalendarConfig,
+  zoomedHourHeight: number | null,
+  visibleCount: number,
+  timeAxisWidth: number,
+  scrollToHour: number | undefined,
+  reportHourHeight: (height: number) => void,
+) {
+  const visibleHourCount = dayEndHour - dayStartHour;
+  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
+  // Compute day column width and dynamic hour height from container
+  const [dayColumnWidth, setDayColumnWidth] = React.useState(0);
+  /** Hour height that fills the container: the default size */
+  const [fillHourHeight, setFillHourHeight] = React.useState(MIN_HOUR_HEIGHT);
+  /** Hour height drawn: the provider's zoomed one, else the default */
+  const hourHeight = zoomedHourHeight ?? fillHourHeight;
+
   React.useEffect(() => {
     const updateDimensions = () => {
       const container = scrollContainerRef.current;
       if (!container) return;
       const availableWidth = container.clientWidth - timeAxisWidth;
-      setDayColumnWidth(availableWidth / VISIBLE_DAYS);
+      setDayColumnWidth(availableWidth / visibleCount);
       setFillHourHeight(
         Math.max(MIN_HOUR_HEIGHT, container.clientHeight / visibleHourCount),
       );
@@ -409,7 +308,7 @@ export function TimeGrid({
       observer.observe(scrollContainerRef.current);
     }
     return () => observer.disconnect();
-  }, [VISIBLE_DAYS, visibleHourCount, timeAxisWidth]);
+  }, [visibleCount, visibleHourCount, timeAxisWidth]);
 
   /** Whether `scrollToHour` has been applied; it only applies once */
   const hasScrolledToHourRef = React.useRef(false);
@@ -467,10 +366,63 @@ export function TimeGrid({
     reportHourHeight(hourHeight);
   }, [hourHeight, reportHourHeight]);
 
-  // Track whether navigation was initiated by scroll (to avoid double-animation)
-  const scrollNavigatedRef = React.useRef(false);
-  const prevDateRef = React.useRef(currentDate);
-  const wasProviderInSyncRef = React.useRef(isProviderInSync);
+  return { scrollContainerRef, dayColumnWidth, hourHeight };
+}
+
+function useGridLayout({
+  view,
+  numberOfDays: numberOfDaysProp,
+  scrollToHour,
+}: TimeGridProps) {
+  const calendar = useCalendar();
+  const config = useCalendarConfig();
+  const sync = useCalendarViewSync();
+  const {
+    view: providerView,
+    numberOfDays: providerNumberOfDays,
+    currentDate,
+  } = calendar;
+  const { showWeekends } = calendar.viewSettings;
+  const { locale, timeZone } = config;
+  const { reportView } = sync;
+  // Outside a SchedulingProvider, `null`: no open times to mark
+  const scheduling = useScheduling();
+  // While open times are marked, a press on empty space marks one: no
+  // event is drawn, in the all-day row either
+  const isMarkingTimes = scheduling?.isPicking ?? false;
+  const numberOfDays = numberOfDaysProp ?? providerNumberOfDays;
+  /** Day columns this grid pins the provider to (none in day view) */
+  const fixedNumberOfDays = view === "week" ? numberOfDaysProp : undefined;
+  /**
+   * Whether the provider navigates by this grid's type and day count. False
+   * for the commit before it adopts them (on mount, or right after a switch
+   * this grid doesn't follow).
+   */
+  const isProviderInSync =
+    providerView === view &&
+    (fixedNumberOfDays === undefined ||
+      providerNumberOfDays === fixedNumberOfDays);
+  // `null` on the server and during hydration. On the calendar's clock
+  const today = useToday(timeZone);
+  const visibleCount = getVisibleDayCount(view, numberOfDays, showWeekends);
+
+  // Visible days starting from currentDate
+  const baseDays = React.useMemo(
+    () => generateWeekDays(currentDate, visibleCount, showWeekends, locale),
+    [currentDate, visibleCount, showWeekends, locale],
+  );
+
+  const days = withIsToday(baseDays, today);
+
+  const axis = useTimeAxis(calendar, config, baseDays, today);
+  const dimensions = useGridDimensions(
+    config,
+    calendar.hourHeight,
+    visibleCount,
+    axis.timeAxisWidth,
+    scrollToHour,
+    sync.reportHourHeight,
+  );
 
   // Tell the provider which view is on screen. `reportView` changes with the
   // provider's state, so this also re-checks after every switch. A layout
@@ -479,14 +431,69 @@ export function TimeGrid({
     reportView({ view, numberOfDays: fixedNumberOfDays });
   }, [view, fixedNumberOfDays, reportView]);
 
-  // Both move by columns: over the weekend while it is hidden
-  const handleNavigate = React.useCallback(
-    (daysDelta: number) => {
-      scrollNavigatedRef.current = true;
-      goToDate(addShownDays(currentDate, daysDelta, showWeekends));
-    },
-    [currentDate, showWeekends, goToDate],
+  return {
+    calendar,
+    config,
+    sync,
+    view,
+    numberOfDays,
+    visibleCount,
+    isProviderInSync,
+    isMarkingTimes,
+    today,
+    days,
+    ...axis,
+    ...dimensions,
+  };
+}
+
+type GridLayout = ReturnType<typeof useGridLayout>;
+
+function useEventRows(events: CalendarEvent[]) {
+  const allDayEvents = React.useMemo(
+    () => events.filter((e) => e.isAllDay || isMultiDayEvent(e)),
+    [events],
   );
+  const timedEvents = React.useMemo(
+    () => events.filter((e) => !e.isAllDay && !isMultiDayEvent(e)),
+    [events],
+  );
+  return { allDayEvents, timedEvents };
+}
+
+function useGridGestures({
+  calendar,
+  config,
+  sync,
+  view,
+  numberOfDays,
+  days,
+  scrollContainerRef,
+  dayColumnWidth,
+  timeAxisWidth,
+  hourHeight,
+}: GridLayout) {
+  const { currentDate, goToDate, selectEvent, clearSelection, updateEvent } =
+    calendar;
+  const { showWeekends } = calendar.viewSettings;
+  const { snapMinutes, defaultEventDuration, dayStartHour, dayEndHour } =
+    config;
+  const { drawnEvents, drawEventDraft } = sync;
+  const allDayScrollRef = React.useRef<HTMLDivElement>(null);
+  const [contextMenuOpen, setContextMenuOpen] = React.useState(false);
+
+  // A drag held at the grid's side edge moves by one prev/next step, in
+  // columns: a week is its five weekdays while weekends are hidden
+  const edgeNavigationStep =
+    view === "day" ? DAY_VIEW_EDGE_NAV_DAYS : getWeekViewStepDays(numberOfDays);
+  const edgeNavigationDays =
+    !showWeekends && edgeNavigationStep === DAYS_PER_WEEK
+      ? WEEKDAYS_PER_WEEK
+      : edgeNavigationStep;
+
+  // The stored events, for the drag and resize hooks to commit from, and
+  // the draft once it is drawn as an event: moving or resizing it saves it
+  const { allDayEvents, timedEvents } = useEventRows(drawnEvents);
 
   const handleDragNavigate = React.useCallback(
     (daysDelta: number) => {
@@ -502,50 +509,37 @@ export function TimeGrid({
 
   const visibleDayDates = React.useMemo(() => days.map((d) => d.date), [days]);
 
-  const { resizeState, handleResizePointerDown } = useEventResize({
+  const grid = {
     hourHeight,
     scrollContainerRef,
-    events: timedEvents,
     days: visibleDayDates,
     dayColumnWidth,
     timeAxisWidth,
     snapMinutes,
     dayStartHour,
     dayEndHour,
+  };
+  const editing = {
+    ...grid,
+    events: timedEvents,
     edgeNavigationDays,
     onEventChange: updateEvent,
     onEventClick: handleEventClick,
+  };
+  const { resizeState, handleResizePointerDown } = useEventResize({
+    ...editing,
     onResizeNavigate: handleDragNavigate,
   });
-
   const { dragState, handleEventPointerDown } = useEventDrag({
-    hourHeight,
-    scrollContainerRef,
-    events: timedEvents,
-    days: visibleDayDates,
-    dayColumnWidth,
-    timeAxisWidth,
-    snapMinutes,
-    dayStartHour,
-    dayEndHour,
-    edgeNavigationDays,
-    onEventChange: updateEvent,
-    onEventClick: handleEventClick,
+    ...editing,
     onDragNavigate: handleDragNavigate,
   });
 
   // A press on empty grid space that drags draws a new event, as in Notion
   // Calendar. Escape mid-drag drops it.
   const { isDrawing, handleDrawPointerDown } = useEventDraw({
-    hourHeight,
-    scrollContainerRef,
-    days: visibleDayDates,
-    dayColumnWidth,
-    timeAxisWidth,
-    snapMinutes,
+    ...grid,
     defaultEventDuration,
-    dayStartHour,
-    dayEndHour,
     onDraw: drawEventDraft,
     onCancel: clearSelection,
   });
@@ -585,39 +579,43 @@ export function TimeGrid({
     [drawEventDraft],
   );
 
-  const { scrollOffset, slideOffset, isAnimating, triggerSlideAnimation } =
-    useHorizontalScroll({
-      containerRef: scrollContainerRef,
-      dayColumnWidth,
-      onNavigate: handleNavigate,
-      disabled:
-        dragState?.isDragging ||
-        resizeState?.isResizing ||
-        isAllDayResizing ||
-        isDrawing ||
-        isDrawingAllDay ||
-        contextMenuOpen,
-    });
+  return {
+    visibleDayDates,
+    allDayScrollRef,
+    allDayEvents,
+    setContextMenuOpen,
+    handleEventClick,
+    handleEventCreate,
+    handleAllDayDrawPointerDown,
+    handleDrawPointerDown,
+    handleEventPointerDown,
+    handleResizePointerDown,
+    dragState,
+    resizeState,
+    scrollDisabled:
+      dragState?.isDragging ||
+      resizeState?.isResizing ||
+      isDrawing ||
+      isDrawingAllDay ||
+      contextMenuOpen,
+  };
+}
 
-  // Compute how many days the scroll has shifted from center
-  const scrollDaysDelta =
-    dayColumnWidth > 0 ? Math.round(-scrollOffset / dayColumnWidth) : 0;
-
-  // Report visible days to the provider in real-time as scroll crosses day
-  // boundaries. Not while it is adopting this grid: it sets them itself, and
-  // these would be the days of the date it is moving away from.
-  React.useEffect(() => {
-    if (!isProviderInSync) return;
-    const start = addShownDays(currentDate, scrollDaysDelta, showWeekends);
-    reportVisibleDays(getShownDays(start, VISIBLE_DAYS, showWeekends));
-  }, [
-    isProviderInSync,
+function useBufferedDays(
+  { calendar, config, view, visibleCount, today, dayColumnWidth }: GridLayout,
+  {
+    scrollOffset,
+    slideOffset,
+    isAnimating,
+  }: ReturnType<typeof useHorizontalScroll>,
+) {
+  const {
     currentDate,
-    scrollDaysDelta,
-    showWeekends,
-    reportVisibleDays,
-    VISIBLE_DAYS,
-  ]);
+    viewSettings: { showWeekends },
+  } = calendar;
+  const { locale } = config;
+  const BUFFER_DAYS = BUFFER_DAYS_BY_VIEW[view];
+  const BUFFER_STEP = BUFFER_STEP_BY_VIEW[view];
 
   // Dynamic buffer: extends in BUFFER_STEP chunks based on scroll distance
   const extraScrollDays =
@@ -626,7 +624,7 @@ export function TimeGrid({
         BUFFER_STEP
       : 0;
   const dynamicBuffer = BUFFER_DAYS + extraScrollDays;
-  const totalDays = dynamicBuffer + VISIBLE_DAYS + dynamicBuffer;
+  const totalDays = dynamicBuffer + visibleCount + dynamicBuffer;
 
   // Extended buffered days for scroll (grows dynamically with scroll distance)
   const bufferedBaseDays = React.useMemo(
@@ -634,11 +632,11 @@ export function TimeGrid({
       generateBufferedDays(
         currentDate,
         dynamicBuffer,
-        VISIBLE_DAYS,
+        visibleCount,
         showWeekends,
         locale,
       ),
-    [currentDate, dynamicBuffer, VISIBLE_DAYS, showWeekends, locale],
+    [currentDate, dynamicBuffer, visibleCount, showWeekends, locale],
   );
 
   const bufferedDays = withIsToday(bufferedBaseDays, today);
@@ -648,6 +646,29 @@ export function TimeGrid({
     [bufferedBaseDays],
   );
 
+  // The base translateX centers on the visible days (skip dynamicBuffer columns)
+  const baseTranslateX = -(dynamicBuffer * dayColumnWidth);
+  const transformX = baseTranslateX + scrollOffset + slideOffset;
+
+  const scrollStyle: React.CSSProperties = {
+    width: `${(totalDays / visibleCount) * 100}%`,
+    transform: `translateX(${transformX}px)`,
+    transition: isAnimating ? `transform ${200}ms ease-out` : "none",
+  };
+
+  return { bufferedDays, bufferedDayDates, dynamicBuffer, scrollStyle };
+}
+
+function useDisplayedEvents(
+  { calendar, config, sync }: GridLayout,
+  bufferedDayDates: Date[],
+) {
+  const {
+    events,
+    viewSettings: { showDeclinedEvents },
+  } = calendar;
+  const { timeZone } = config;
+  const { drawnEvents } = sync;
   // What the grid draws: repeating events on each of their dates in the
   // buffered days, generated for them and never stored (ADR-007)
   const bufferStartTime = bufferedDayDates[0].getTime();
@@ -679,14 +700,7 @@ export function TimeGrid({
       showDeclinedEvents,
     ],
   );
-  const displayedAllDayEvents = React.useMemo(
-    () => displayedEvents.filter((e) => e.isAllDay || isMultiDayEvent(e)),
-    [displayedEvents],
-  );
-  const displayedTimedEvents = React.useMemo(
-    () => displayedEvents.filter((e) => !e.isAllDay && !isMultiDayEvent(e)),
-    [displayedEvents],
-  );
+  const { allDayEvents, timedEvents } = useEventRows(displayedEvents);
   // Other people's events beside yours, and the free time you all share.
   // The stored events decide it: a draft takes no free time until it is saved
   const bufferRange = React.useMemo(
@@ -699,6 +713,80 @@ export function TimeGrid({
     bufferedDayDates,
   );
 
+  return { allDayEvents, timedEvents, personEvents, freeTimes };
+}
+
+function useGridScroll(
+  layout: GridLayout,
+  {
+    allDayEvents,
+    handleEventClick,
+    scrollDisabled,
+  }: ReturnType<typeof useGridGestures>,
+) {
+  const {
+    calendar,
+    sync,
+    scrollContainerRef,
+    dayColumnWidth,
+    visibleCount,
+    isProviderInSync,
+  } = layout;
+  const {
+    currentDate,
+    goToDate,
+    updateEvent,
+    viewSettings: { showWeekends },
+  } = calendar;
+  const { reportVisibleDays } = sync;
+  const allDayScrollContentRef = React.useRef<HTMLDivElement>(null);
+  const [isAllDayResizing, setIsAllDayResizing] = React.useState(false);
+
+  // Track whether navigation was initiated by scroll (to avoid double-animation)
+  const scrollNavigatedRef = React.useRef(false);
+  const prevDateRef = React.useRef(currentDate);
+  const wasProviderInSyncRef = React.useRef(isProviderInSync);
+
+  // Move by columns: over the weekend while it is hidden
+  const handleNavigate = React.useCallback(
+    (daysDelta: number) => {
+      scrollNavigatedRef.current = true;
+      goToDate(addShownDays(currentDate, daysDelta, showWeekends));
+    },
+    [currentDate, showWeekends, goToDate],
+  );
+
+  const scroll = useHorizontalScroll({
+    containerRef: scrollContainerRef,
+    dayColumnWidth,
+    onNavigate: handleNavigate,
+    disabled: scrollDisabled || isAllDayResizing,
+  });
+  const { scrollOffset, triggerSlideAnimation } = scroll;
+
+  // Compute how many days the scroll has shifted from center
+  const scrollDaysDelta =
+    dayColumnWidth > 0 ? Math.round(-scrollOffset / dayColumnWidth) : 0;
+
+  // Report visible days to the provider in real-time as scroll crosses day
+  // boundaries. Not while it is adopting this grid: it sets them itself, and
+  // these would be the days of the date it is moving away from.
+  React.useEffect(() => {
+    if (!isProviderInSync) return;
+    const start = addShownDays(currentDate, scrollDaysDelta, showWeekends);
+    reportVisibleDays(getShownDays(start, visibleCount, showWeekends));
+  }, [
+    isProviderInSync,
+    currentDate,
+    scrollDaysDelta,
+    showWeekends,
+    reportVisibleDays,
+    visibleCount,
+  ]);
+
+  const buffer = useBufferedDays(layout, scroll);
+  const { bufferedDayDates } = buffer;
+  const events = useDisplayedEvents(layout, bufferedDayDates);
   const { allDayResizeState, handleAllDayResizePointerDown } = useAllDayResize({
     days: bufferedDayDates,
     dayColumnWidth,
@@ -736,15 +824,187 @@ export function TimeGrid({
     triggerSlideAnimation(daysDiff);
   }, [currentDate, isProviderInSync, showWeekends, triggerSlideAnimation]);
 
-  // The base translateX centers on the visible days (skip dynamicBuffer columns)
-  const baseTranslateX = -(dynamicBuffer * dayColumnWidth);
-  const transformX = baseTranslateX + scrollOffset + slideOffset;
-
-  const scrollStyle: React.CSSProperties = {
-    width: `${(totalDays / VISIBLE_DAYS) * 100}%`,
-    transform: `translateX(${transformX}px)`,
-    transition: isAnimating ? `transform ${200}ms ease-out` : "none",
+  return {
+    ...buffer,
+    ...events,
+    allDayScrollContentRef,
+    allDayResizeState,
+    handleAllDayResizePointerDown,
   };
+}
+
+type GridScroll = ReturnType<typeof useGridScroll>;
+
+function renderHeader(
+  { calendar, extraColumns, mainColumn, timeAxisWidth }: GridLayout,
+  { bufferedDays, scrollStyle }: GridScroll,
+  calendarHeaderRef: React.RefObject<HTMLDivElement | null>,
+  allDayScrollRef: React.RefObject<HTMLDivElement | null>,
+  allDayRow: React.ReactNode,
+) {
+  const { highlightedDate, loading } = calendar;
+  return (
+    <div className="relative flex-shrink-0">
+      <div ref={calendarHeaderRef} className="overflow-hidden">
+        <div className="flex">
+          {/* Time zone labels, one per time axis column - rendered outside scroll container */}
+          {[...extraColumns, mainColumn].map((column, index) => (
+            <TimeZoneAxisLabel
+              key={`${column.kind}-${index}`}
+              column={column}
+              hasOtherZones={extraColumns.length > 0}
+            />
+          ))}
+          <div className="min-w-0 flex-1 overflow-clip">
+            <div style={scrollStyle}>
+              <CalendarDayHeaders
+                days={bufferedDays}
+                standalone
+                highlightedDate={highlightedDate}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="relative overflow-hidden" ref={allDayScrollRef}>
+        {/* Adds a time zone, left of the "All-day" label */}
+        <AddTimeZoneButton />
+        {allDayRow}
+      </div>
+      {/* Under the day columns, along the header's bottom border */}
+      {loading && (
+        <div
+          className="absolute right-0 bottom-0"
+          style={{ left: timeAxisWidth }}
+        >
+          <CalendarLoadingBar />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function renderHours(
+  {
+    calendar,
+    hours,
+    hourHeight,
+    days,
+    scrollContainerRef,
+    extraColumns,
+    timeAxisWidth,
+    visibleCount,
+    isMarkingTimes,
+  }: GridLayout,
+  { bufferedDays, dynamicBuffer, scrollStyle }: GridScroll,
+  timedGrid: React.ReactNode,
+) {
+  const { travelTimeZone, selectedEvent } = calendar;
+  return (
+    <div
+      ref={scrollContainerRef}
+      className="flex-1 overflow-auto scrollbar-hide"
+    >
+      <div
+        className="relative flex"
+        style={{ height: hours.length * hourHeight }}
+      >
+        {extraColumns.map((column, index) => (
+          <WeekViewTimeAxis
+            key={`${column.kind}-${index}`}
+            hours={hours}
+            hourHeight={hourHeight}
+            labels={column.hourLabels}
+          />
+        ))}
+        <WeekViewTimeAxis
+          hours={hours}
+          hourHeight={hourHeight}
+          highlighted={travelTimeZone !== null}
+        />
+        {/* Buffer wrappers clip rather than hide: a hidden box can still be
+            scrolled by script or the browser (e.g. scrollIntoView before
+            an automated click), which would slide the grid out of line
+            with the day headers. The buffer only moves by scrollStyle. */}
+        <div className="relative min-w-0 flex-1 overflow-clip">
+          <div style={scrollStyle}>
+            {timedGrid}
+            {/* Marking open times while scheduling, over the events */}
+            {isMarkingTimes && (
+              <AvailabilityLayer
+                days={bufferedDays}
+                hourHeight={hourHeight}
+                visibleStartIndex={dynamicBuffer}
+                visibleCount={visibleCount}
+              />
+            )}
+          </div>
+        </div>
+        <WeekViewTimeIndicator
+          days={days}
+          hourHeight={hourHeight}
+          scrollDays={bufferedDays}
+          scrollStyle={scrollStyle}
+          behindSelection={!!selectedEvent?.id}
+          timeAxisWidth={timeAxisWidth}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Hourly time grid behind DayView and WeekView: day headers, the all-day
+ * row, the time axis and the timed-event columns, with horizontal scroll
+ * navigation. `view` sets the column count (one day, or `numberOfDays`);
+ * date, events and selection come from the surrounding CalendarProvider,
+ * which adopts `view` and `numberOfDays` while it doesn't control them.
+ *
+ * Changing `view` re-lays out the same grid instead of remounting it, so
+ * driving it from the provider (`<TimeGrid view={view} />`) keeps the
+ * vertical scroll position across day/week switches.
+ *
+ * With the provider's `secondaryTimeZones` (or `secondaryTimeZone`), the
+ * time axis gets a column per zone on its left: that zone's hours on the
+ * same lines, its short label above them. While the calendar travels
+ * (`travelToTimeZone`), the home zone gets a column too, and the zone
+ * travelled to is filled in the primary color. The now line keeps its one
+ * badge, in the calendar's column. Each label opens Notion Calendar's time
+ * zone menu, and the "+" left of them adds a zone.
+ *
+ * With the provider's `timeZone`, the hours, today and the now line are
+ * that zone's, and the time axis is labeled with it.
+ *
+ * Renders the same markup on the server and during hydration: everything that
+ * depends on the viewer's clock (today, the current-time line, past events)
+ * reads the shared `useNow` clock, which is unknown until hydration finishes.
+ */
+export function TimeGrid(props: TimeGridProps) {
+  const {
+    view,
+    showEventPopover = true,
+    onEventPopoverExpand,
+    className,
+  } = props;
+  const layout = useGridLayout(props);
+  const {
+    calendar,
+    sync,
+    numberOfDays,
+    scrollContainerRef,
+    dayColumnWidth,
+    timeAxisWidth,
+    visibleCount,
+    isMarkingTimes,
+    hours,
+    hourHeight,
+  } = layout;
+  const { goToDate, weekStartsOn, clearSelection, loading } = calendar;
+  const { showWeekends } = calendar.viewSettings;
+  const { reportPasteTarget } = sync;
+  const gestures = useGridGestures(layout);
+  const { visibleDayDates } = gestures;
+  const scroll = useGridScroll(layout, gestures);
 
   // Ref for the popover collision boundary (constrains popovers within the calendar area)
   const calendarBoundaryRef = React.useRef<HTMLDivElement>(null);
@@ -778,6 +1038,54 @@ export function TimeGrid({
     revealDay,
   });
 
+  const shared = {
+    days: scroll.bufferedDays,
+    visibleStartIndex: scroll.dynamicBuffer,
+    visibleCount,
+    highlightedDate: calendar.highlightedDate,
+    selectedEventId: calendar.selectedEvent?.id,
+    onEventClick: gestures.handleEventClick,
+    onEventCreate: isMarkingTimes ? undefined : gestures.handleEventCreate,
+    onEventChange: calendar.updateEvent,
+    onContextMenuOpenChange: gestures.setContextMenuOpen,
+    showEventPopover,
+    onEventPopoverExpand,
+    onEventPopoverClose: sync.closeEventPopover,
+  };
+  const allDayRow = (
+    <WeekViewAllDayRow
+      {...shared}
+      allDayEvents={scroll.allDayEvents}
+      onEventDrawPointerDown={
+        isMarkingTimes ? undefined : gestures.handleAllDayDrawPointerDown
+      }
+      scrollStyle={scroll.scrollStyle}
+      allDayResizeState={scroll.allDayResizeState ?? undefined}
+      onAllDayResizePointerDown={scroll.handleAllDayResizePointerDown}
+      allDayScrollContentRef={scroll.allDayScrollContentRef}
+      dayColumnWidth={dayColumnWidth}
+      timeAxisWidth={timeAxisWidth}
+    />
+  );
+  const timedGrid = (
+    <WeekViewGrid
+      {...shared}
+      hours={hours}
+      hourHeight={hourHeight}
+      events={scroll.timedEvents}
+      onEventDrawPointerDown={
+        isMarkingTimes ? undefined : gestures.handleDrawPointerDown
+      }
+      onSlotHover={handleSlotHover}
+      dragState={gestures.dragState ?? undefined}
+      onEventDragPointerDown={gestures.handleEventPointerDown}
+      resizeState={gestures.resizeState ?? undefined}
+      onEventResizePointerDown={gestures.handleResizePointerDown}
+      personEvents={scroll.personEvents}
+      freeTimes={scroll.freeTimes}
+    />
+  );
+
   return (
     <CalendarPopoverBoundaryProvider
       boundaryRef={calendarBoundaryRef}
@@ -795,153 +1103,15 @@ export function TimeGrid({
         }}
       >
         {/* Header - day columns and all-day row with synchronized scroll */}
-        <div className="relative flex-shrink-0">
-          <div
-            ref={(el) => {
-              (
-                dayColumnsScrollRef as React.MutableRefObject<HTMLDivElement | null>
-              ).current = el;
-              (
-                calendarHeaderRef as React.MutableRefObject<HTMLDivElement | null>
-              ).current = el;
-            }}
-            className="overflow-hidden"
-          >
-            <div className="flex">
-              {/* Time zone labels, one per time axis column - rendered outside scroll container */}
-              {[...extraColumns, mainColumn].map((column, index) => (
-                <TimeZoneAxisLabel
-                  key={`${column.kind}-${index}`}
-                  column={column}
-                  hasOtherZones={extraColumns.length > 0}
-                />
-              ))}
-              <div className="min-w-0 flex-1 overflow-clip">
-                <div style={scrollStyle}>
-                  <CalendarDayHeaders
-                    days={bufferedDays}
-                    standalone
-                    highlightedDate={highlightedDate}
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-          <div className="relative overflow-hidden" ref={allDayScrollRef}>
-            {/* Adds a time zone, left of the "All-day" label */}
-            <AddTimeZoneButton />
-            <WeekViewAllDayRow
-              days={bufferedDays}
-              allDayEvents={displayedAllDayEvents}
-              onEventClick={handleEventClick}
-              selectedEventId={selectedEventId}
-              onEventCreate={isMarkingTimes ? undefined : handleEventCreate}
-              onEventDrawPointerDown={
-                isMarkingTimes ? undefined : handleAllDayDrawPointerDown
-              }
-              scrollStyle={scrollStyle}
-              allDayResizeState={allDayResizeState ?? undefined}
-              onAllDayResizePointerDown={handleAllDayResizePointerDown}
-              onEventChange={updateEvent}
-              onContextMenuOpenChange={setContextMenuOpen}
-              allDayScrollContentRef={allDayScrollContentRef}
-              showEventPopover={showEventPopover}
-              onEventPopoverExpand={onEventPopoverExpand}
-              onEventPopoverClose={closeEventPopover}
-              visibleStartIndex={dynamicBuffer}
-              visibleCount={VISIBLE_DAYS}
-              dayColumnWidth={dayColumnWidth}
-              highlightedDate={highlightedDate}
-              timeAxisWidth={timeAxisWidth}
-            />
-          </div>
-          {/* Under the day columns, along the header's bottom border */}
-          {loading && (
-            <div
-              className="absolute right-0 bottom-0"
-              style={{ left: timeAxisWidth }}
-            >
-              <CalendarLoadingBar />
-            </div>
-          )}
-        </div>
-
+        {renderHeader(
+          layout,
+          scroll,
+          calendarHeaderRef,
+          gestures.allDayScrollRef,
+          allDayRow,
+        )}
         {/* Scrollable grid area \u2014 also serves as the collision boundary for popovers */}
-        <div
-          ref={scrollContainerRef}
-          className="flex-1 overflow-auto scrollbar-hide"
-        >
-          <div
-            className="relative flex"
-            style={{ height: hours.length * hourHeight }}
-          >
-            {extraColumns.map((column, index) => (
-              <WeekViewTimeAxis
-                key={`${column.kind}-${index}`}
-                hours={hours}
-                hourHeight={hourHeight}
-                labels={column.hourLabels}
-              />
-            ))}
-            <WeekViewTimeAxis
-              hours={hours}
-              hourHeight={hourHeight}
-              highlighted={travelTimeZone !== null}
-            />
-            {/* Buffer wrappers clip rather than hide: a hidden box can still be
-                scrolled by script or the browser (e.g. scrollIntoView before
-                an automated click), which would slide the grid out of line
-                with the day headers. The buffer only moves by scrollStyle. */}
-            <div className="relative min-w-0 flex-1 overflow-clip">
-              <div style={scrollStyle}>
-                <WeekViewGrid
-                  days={bufferedDays}
-                  hours={hours}
-                  hourHeight={hourHeight}
-                  events={displayedTimedEvents}
-                  onEventClick={handleEventClick}
-                  selectedEventId={selectedEventId}
-                  onEventCreate={isMarkingTimes ? undefined : handleEventCreate}
-                  onEventDrawPointerDown={
-                    isMarkingTimes ? undefined : handleDrawPointerDown
-                  }
-                  onSlotHover={handleSlotHover}
-                  dragState={dragState ?? undefined}
-                  onEventDragPointerDown={handleEventPointerDown}
-                  resizeState={resizeState ?? undefined}
-                  onEventResizePointerDown={handleResizePointerDown}
-                  onEventChange={updateEvent}
-                  onContextMenuOpenChange={setContextMenuOpen}
-                  showEventPopover={showEventPopover}
-                  onEventPopoverExpand={onEventPopoverExpand}
-                  onEventPopoverClose={closeEventPopover}
-                  highlightedDate={highlightedDate}
-                  personEvents={personEvents}
-                  freeTimes={freeTimes}
-                  visibleStartIndex={dynamicBuffer}
-                  visibleCount={VISIBLE_DAYS}
-                />
-                {/* Marking open times while scheduling, over the events */}
-                {isMarkingTimes && (
-                  <AvailabilityLayer
-                    days={bufferedDays}
-                    hourHeight={hourHeight}
-                    visibleStartIndex={dynamicBuffer}
-                    visibleCount={VISIBLE_DAYS}
-                  />
-                )}
-              </div>
-            </div>
-            <WeekViewTimeIndicator
-              days={days}
-              hourHeight={hourHeight}
-              scrollDays={bufferedDays}
-              scrollStyle={scrollStyle}
-              behindSelection={!!selectedEventId}
-              timeAxisWidth={timeAxisWidth}
-            />
-          </div>
-        </div>
+        {renderHours(layout, scroll, timedGrid)}
         {/* The details of the event being created, when they open in a popover */}
         {showEventPopover && (
           <EventDraftPopover onExpand={onEventPopoverExpand} />

@@ -170,7 +170,7 @@ export class PhoneLine {
     const calls = this.state.phone?.calls ?? []
     const dismissed = [...new Set([...this.state.dismissed, call])].filter((id) => calls.some((c) => c.id === id))
     this.set({ dismissed })
-    if (this.dismissedKey) try { localStorage.setItem(this.dismissedKey, JSON.stringify(dismissed)) } catch {}
+    if (this.dismissedKey) try { localStorage.setItem(this.dismissedKey, JSON.stringify(dismissed)) } catch { return }
   }
 
   private remembered(): string[] {

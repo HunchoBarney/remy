@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { ArrowUp, Forward, Paperclip, RotateCw, Trash2, Undo2, X } from "lucide-react"
 import { RemyMark } from "@/components/remy-mark"
 import { InlineError } from "@/components/inline-error"
@@ -80,14 +80,14 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
     el.style.overflow = overflow
   }, [composer.text, card])
 
-  useEffect(() => {
+  const focusComposer = useEffectEvent(() => {
     if (passing || composer.to.length === 0 && composer.kind !== "reply" && composer.kind !== "all") return
     const el = area.current
     el?.focus({ preventScroll: true })
     el?.setSelectionRange(composer.text.length, composer.text.length)
     if (!card) box.current?.scrollIntoView({ block: "nearest" })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  })
+  useEffect(() => { focusComposer() }, [key])
 
   const drafting = useRef(false)
   useEffect(() => {

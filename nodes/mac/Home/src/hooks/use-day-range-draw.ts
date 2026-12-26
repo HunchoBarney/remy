@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  useGestureListeners,
+  useGestureValue,
+} from "@/hooks/use-gesture-listeners";
+import {
   isPrimaryPress,
   suppressNextClick,
   usePointerGesture,
@@ -82,44 +86,11 @@ export function useDayRangeDraw({
   const { startGesture } = usePointerGesture({ containerRef });
 
   const drawRef = useRef<DayDrawInfo | null>(null);
-  const getDayAtPointRef = useRef(getDayAtPoint);
-  const onDrawRef = useRef(onDraw);
-  const onCancelRef = useRef(onCancel);
+  const getDayAtPointRef = useGestureValue(getDayAtPoint);
+  const onDrawRef = useGestureValue(onDraw);
+  const onCancelRef = useGestureValue(onCancel);
 
-  useEffect(() => {
-    getDayAtPointRef.current = getDayAtPoint;
-  }, [getDayAtPoint]);
-  useEffect(() => {
-    onDrawRef.current = onDraw;
-  }, [onDraw]);
-  useEffect(() => {
-    onCancelRef.current = onCancel;
-  }, [onCancel]);
-
-  const handlePointerMoveRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerUpRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerCancelRef = useRef<((e: PointerEvent) => void) | null>(
-    null,
-  );
-  const handleKeyDownRef = useRef<((e: KeyboardEvent) => void) | null>(null);
-
-  const cleanup = useCallback(() => {
-    if (handlePointerMoveRef.current) {
-      window.removeEventListener("pointermove", handlePointerMoveRef.current);
-    }
-    if (handlePointerUpRef.current) {
-      window.removeEventListener("pointerup", handlePointerUpRef.current);
-    }
-    if (handlePointerCancelRef.current) {
-      window.removeEventListener(
-        "pointercancel",
-        handlePointerCancelRef.current,
-      );
-    }
-    if (handleKeyDownRef.current) {
-      window.removeEventListener("keydown", handleKeyDownRef.current, true);
-    }
-  }, []);
+  const { handlers, listen, stopListening: cleanup } = useGestureListeners();
 
   /** Ends the gesture without a draft: Escape, or the browser took the pointer */
   const cancelDraw = useCallback(() => {
@@ -129,10 +100,10 @@ export function useDayRangeDraw({
     drawRef.current = null;
     setIsDrawing(false);
     if (draw.isDrawing) onCancelRef.current?.();
-  }, [cleanup]);
+  }, [cleanup, onCancelRef]);
 
   useEffect(() => {
-    handlePointerMoveRef.current = (e: PointerEvent) => {
+    handlers.current.move = (e: PointerEvent) => {
       const draw = drawRef.current;
       if (!draw || e.pointerId !== draw.pointerId) return;
 
@@ -164,7 +135,7 @@ export function useDayRangeDraw({
       if (!isSameRange) onDrawRef.current?.(range, "move");
     };
 
-    handlePointerUpRef.current = (e: PointerEvent) => {
+    handlers.current.up = (e: PointerEvent) => {
       const draw = drawRef.current;
       if (!draw || e.pointerId !== draw.pointerId) return;
 
@@ -181,7 +152,7 @@ export function useDayRangeDraw({
 
     // The browser took the pointer over (e.g. for a system gesture): drop
     // the draft
-    handlePointerCancelRef.current = (e: PointerEvent) => {
+    handlers.current.cancel = (e: PointerEvent) => {
       const draw = drawRef.current;
       if (!draw || e.pointerId !== draw.pointerId) return;
       cancelDraw();
@@ -189,11 +160,11 @@ export function useDayRangeDraw({
 
     // Escape mid-drag drops the draft, as in Notion Calendar. The key goes
     // on to the calendar's own Escape, which clears the selection anyway.
-    handleKeyDownRef.current = (e: KeyboardEvent) => {
+    handlers.current.keyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       cancelDraw();
     };
-  }, [cleanup, cancelDraw]);
+  }, [cleanup, cancelDraw, handlers, getDayAtPointRef, onDrawRef]);
 
   const beginDraw = useCallback(
     (
@@ -220,23 +191,9 @@ export function useDayRangeDraw({
         onDrawRef.current?.(draw.range, "start");
       }
 
-      if (handlePointerMoveRef.current) {
-        window.addEventListener("pointermove", handlePointerMoveRef.current);
-      }
-      if (handlePointerUpRef.current) {
-        window.addEventListener("pointerup", handlePointerUpRef.current);
-      }
-      if (handlePointerCancelRef.current) {
-        window.addEventListener(
-          "pointercancel",
-          handlePointerCancelRef.current,
-        );
-      }
-      if (handleKeyDownRef.current) {
-        window.addEventListener("keydown", handleKeyDownRef.current, true);
-      }
+      listen();
     },
-    [],
+    [listen, onDrawRef],
   );
 
   const handleDrawPointerDown = useCallback(

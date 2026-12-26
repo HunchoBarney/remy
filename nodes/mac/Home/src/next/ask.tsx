@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
 import { ArrowUp, CircleDot, Clock, Cloud, Folder, Gauge, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -145,6 +145,18 @@ function Matches<M extends { key: string; label: string; hint?: string; icon: Re
   )
 }
 
+function useAskDraft(client: RemyClient, place: string) {
+  const kept = useMemo(() => drafts(client), [client])
+  const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
+  const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
+  // An early press lasts only while its box stays on screen. After that it is words for him to send.
+  useEffect(() => () => {
+    const now = kept.get(place)
+    if (now.pressed) kept.set(place, { ...now, pressed: undefined })
+  }, [kept, place])
+  return { kept, draft, setDraft }
+}
+
 /** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
 export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, stopping, onStop, onStarted, onAddDevice, silent, team, extra, bar, onPlanned, onProject, onNewProject }: {
   place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean; quiet?: boolean; placeholder?: string
@@ -165,19 +177,12 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const store = useStore()
   const client = useClient()
   const { features } = useRemyState()
-  const kept = useMemo(() => drafts(client), [client])
-  const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
-  const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
+  const { kept, draft, setDraft } = useAskDraft(client, place)
   const [sending, setSending] = useState(false)
   const [mention, setMention] = useState<{ query: string; from: number } | null>(null)
   const [at, setAt] = useState(0)
   const area = useRef<HTMLTextAreaElement>(null)
   useBox(place, area)
-  // An early press lasts only while its box stays on screen. After that it is words for him to send.
-  useEffect(() => () => {
-    const now = kept.get(place)
-    if (now.pressed) kept.set(place, { ...now, pressed: undefined })
-  }, [kept, place])
   useGrow(area, draft.text, 180)
 
   const text = draft.text
@@ -246,12 +251,13 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
   }
 
-  useEffect(() => {
+  const sendPressed = useEffectEvent(() => {
     // Read again, so it goes once even when this runs twice.
     if (opening || !kept.get(place).pressed) return
     setDraft((d) => ({ ...d, pressed: undefined }))
     void send()
-  }, [opening, draft.pressed])
+  })
+  useEffect(() => { sendPressed() }, [opening, draft.pressed])
 
   const gone = thread ? agentOf(work, here?.agent) : undefined
   if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>

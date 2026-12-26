@@ -9,7 +9,7 @@ import { type DeskScene, deskScenes, withMailDesk } from "@/bridge/mock-mail-des
 import { RemyClient } from "@/bridge/client"
 import type { Bridge } from "@/bridge/types"
 import { setHour } from "@/lib/clock"
-import { useClientFor } from "@/lib/use-client-for"
+import { useStartedClient } from "@/lib/use-started-client"
 import { mailSlot } from "@/next/mail"
 import { codeClient } from "@/bridge/code"
 import { CodeHere } from "@/next/code/here"
@@ -72,12 +72,13 @@ export default function NextPreview() {
     route.subscribe(() => { const p = route.read(); history.replaceState(null, "", "#/" + [p.area, p.page ?? (p.id && "-"), p.id].filter(Boolean).map((x) => encodeURIComponent(x!)).join("/")) })
     return route
   })
-  const client = useClientFor(() => {
+  const [client] = useState(() => {
     const mock = new MockBrain()
     mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")
     const bridge = withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty"))
     return new RemyClient(withWhoopFixtures(withPhoneFixtures(desk ? withMailDesk(bridge, desk) : bridge, params.get("phone") ?? ""), params.get("whoop") ?? ""))
-  }, [])
+  })
+  useStartedClient(client)
   source.carry = (file) => client.files.read(file.id)
   const [store] = useState(() => new WorkStore(goal ? new LiveGoals(source) : source, sayRefused(() => route, client), undefined, () => client.words))
   const [code] = useState(() => (import.meta.env.DEV && codeHere(params.get("code") ?? "")) || codeClient)

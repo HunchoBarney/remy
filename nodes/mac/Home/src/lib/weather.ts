@@ -16,7 +16,7 @@ export function cachedWeather(now = Date.now()): Weather | null {
 }
 
 export function cacheWeather(w: Weather) {
-  try { localStorage.setItem(KEY, JSON.stringify(w)) } catch {}
+  try { localStorage.setItem(KEY, JSON.stringify(w)) } catch { return }
 }
 
 const kinds: Record<number, string> = {

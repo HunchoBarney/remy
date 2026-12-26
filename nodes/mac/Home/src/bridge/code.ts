@@ -298,7 +298,7 @@ export class LocalCode implements CodeClient {
     this.awake = true
     try {
       await this.post({ command: { type: "wake" }, revision: this.state.revision })
-    } catch {}
+    } catch { return }
   }
 
   sleep = () => { this.awake = false }

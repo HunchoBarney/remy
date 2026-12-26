@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { addDays } from "date-fns"
 import { ArrowUpRight, Car, CarTaxiFront, Check, Circle, Mail, MapPinned, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
@@ -118,16 +118,46 @@ function SnoozeOptions({ snooze }: { snooze: (until: number, said: string) => vo
   )
 }
 
-function Thread({ item: latest, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
+function useThreadDetail(latest: FeedItem, open: boolean, { unavailableFeedDetails, features, stale, connection }: ReturnType<typeof useRemyState>) {
   const client = useClient()
-  const detail = useDetail()
-  const state = useRemyState()
-  const { apps, errors, features, foundMail, writing, replyEdits, newerMail, unavailableFeedDetails, stale, mail, connection } = state
   const unavailable = unavailableFeedDetails[latest.id]?.reason
   /** A refreshed list brings back only the first lines, so what was read stays on screen while it is read again. */
   const [read, setRead] = useState(latest)
   if (latest.thread && latest !== read) setRead(latest)
   const item = latest.thread || !read.thread || unavailable ? latest : { ...latest, thread: read.thread, files: read.files, history: read.history }
+  const hasThread = Boolean(latest.thread)
+  const canLoadDetail = stale.feed === undefined && features.includes("feed.detail")
+  useEffect(() => {
+    // The Mac drops a read it can't pass on, and one left waiting would block the next
+    if (open && canLoadDetail && !unavailable && connection === "online") client.loadFeedDetail(item.id)
+  }, [client, open, canLoadDetail, unavailable, item.id, hasThread, connection])
+  return { item, unavailable, canLoadDetail }
+}
+
+function ThreadAside({ item, from, name }: { item: FeedItem; from: FeedItem["from"]; name: string }) {
+  return (
+    <>
+      {from && (
+        <div className="flex items-center gap-2.5">
+          <PersonAvatar person={from} size="lg" />
+          <div className="min-w-0">
+            <p className="truncate text-body font-medium">{from.name}</p>
+            <p className="truncate text-small text-muted-foreground">{from.email ?? from.handle ?? name}</p>
+          </div>
+        </div>
+      )}
+      {item.files?.length ? <Group title="Attachments"><div className="space-y-2">{item.files.map((f) => <FileTile key={f.name} file={f} />)}</div></Group> : null}
+      {item.history?.length ? <Group title={from ? `Recent with ${from.name.split(" ")[0]}` : "Recent"}><RelatedList items={item.history} /></Group> : null}
+    </>
+  )
+}
+
+function Thread({ item: latest, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
+  const client = useClient()
+  const detail = useDetail()
+  const state = useRemyState()
+  const { apps, errors, features, foundMail, writing, replyEdits, newerMail, stale, mail, connection } = state
+  const { item, unavailable, canLoadDetail } = useThreadDetail(latest, open, state)
   const from = useKnown()(item.from)
   const app = apps.find((a) => a.slug === item.app)
   const listed = mail?.find((row) => row.id === item.id)
@@ -143,14 +173,9 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const invite = feedInvite(item, features)
   const draftTarget = `draft-${item.id}`
   const detailError = errors[feedDetailTarget(item.id)]
-  const canLoadDetail = stale.feed === undefined && features.includes("feed.detail")
   const sending = writing[target]
   const drafting = replyExpected && writing[draftTarget]
   const offline = connection !== "online"
-  useEffect(() => {
-    // The Mac drops a read it can't pass on, and one left waiting would block the next
-    if (open && canLoadDetail && !unavailable && connection === "online") client.loadFeedDetail(item.id)
-  }, [client, open, canLoadDetail, unavailable, item.id, Boolean(latest.thread), connection])
   const act = async (action: "done" | "mute") => {
     const result = await client.write({ type: "feed.act", item: item.id, action }, target, "feed")
     if (result) closeDetail(detail)
@@ -219,23 +244,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           </More>
         </>
       )}
-      aside={
-        (item.files?.length || item.history?.length || item.from) && (
-          <>
-            {from && (
-              <div className="flex items-center gap-2.5">
-                <PersonAvatar person={from} size="lg" />
-                <div className="min-w-0">
-                  <p className="truncate text-body font-medium">{from.name}</p>
-                  <p className="truncate text-small text-muted-foreground">{from.email ?? from.handle ?? name}</p>
-                </div>
-              </div>
-            )}
-            {item.files?.length ? <Group title="Attachments"><div className="space-y-2">{item.files.map((f) => <FileTile key={f.name} file={f} />)}</div></Group> : null}
-            {item.history?.length ? <Group title={from ? `Recent with ${from.name.split(" ")[0]}` : "Recent"}><RelatedList items={item.history} /></Group> : null}
-          </>
-        )
-      }
+      aside={(item.files?.length || item.history?.length || item.from) && <ThreadAside item={item} from={from} name={name} />}
     >
       <InlineError
         message={unavailable ? unavailableFeedCopy[unavailable] : detailError ? (item.app === "gmail" ? "Gmail couldn’t load this email" : "Couldn’t load these details") : undefined}
@@ -406,12 +415,15 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
   const answered = Boolean(found && (found.facts.length || found.options.length))
   const lookUp = () => client.send({ type: "task.errand", task: ref }, target)
   const [started, setStarted] = useState(false)
+  const hasResult = Boolean(found)
+  const lookupMissing = useEffectEvent(lookUp)
   useEffect(() => {
-    if (looks && !found) lookUp()
-  }, [task.id, looks, Boolean(found)])
+    if (looks && !hasResult) lookupMissing()
+  }, [task.id, looks, hasResult])
+  const helpError = errors[helping]
   useEffect(() => {
-    if (errors[helping]) setStarted(false)
-  }, [errors[helping]])
+    if (helpError) setStarted(false)
+  }, [helpError])
   const next = answered ? found?.next?.label : undefined
   const more = Boolean(task.notes || subtasks.length || task.source)
   return (

@@ -91,8 +91,7 @@ function DatePickerCaption({ calendarMonth }: MonthCaptionProps) {
  */
 function DatePickerDayButton({
   // Kept off the button; DayPicker labels it
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  day,
+  day: _day,
   modifiers,
   className,
   ...props
@@ -144,6 +143,47 @@ const DATE_PICKER_CLASS_NAMES = {
   hidden: "invisible",
 };
 
+function DateFieldCalendar({
+  pickerId, value, onSelect, minDate, month, onMonthChange,
+}: {
+  pickerId: string;
+  value: Date;
+  onSelect: (day: Date) => void;
+  minDate?: Date;
+  month: Date;
+  onMonthChange: (month: Date) => void;
+}) {
+  const { locale, weekStartsOn, timeZone } = useCalendarConfig();
+  // The picker marks today on the calendar's clock
+  const today = useToday(timeZone);
+  return (
+    <Calendar
+      id={pickerId}
+      // With onSelect, DayPicker follows `selected` (the marked day) as it changes
+      mode="single"
+      required
+      selected={value}
+      onSelect={onSelect}
+      disabled={minDate ? { before: minDate } : undefined}
+      month={month}
+      onMonthChange={onMonthChange}
+      showOutsideDays
+      today={today ?? undefined}
+      fixedWeeks
+      hideNavigation
+      locale={locale}
+      // The calendar's first day; the locale's outside a provider
+      weekStartsOn={weekStartsOn ?? locale.options?.weekStartsOn ?? 0}
+      formatters={{
+        formatWeekdayName: (date) => format(date, "EEEEEE", { locale }),
+      }}
+      components={DATE_PICKER_COMPONENTS}
+      classNames={DATE_PICKER_CLASS_NAMES}
+      className="bg-transparent p-0"
+    />
+  );
+}
+
 /**
  * A date field with Notion Calendar's date picker beside the panel. Typing
  * a date ("Nov 12") or the arrow keys mark a day in the picker; Enter or
@@ -161,9 +201,7 @@ export function EventDetailDateField({
   readOnly = false,
   className,
 }: EventDetailDateFieldProps) {
-  const { locale, weekStartsOn, timeZone } = useCalendarConfig();
-  // The picker marks today on the calendar's clock
-  const today = useToday(timeZone);
+  const { locale } = useCalendarConfig();
   const pickerId = React.useId();
   const inputRef = React.useRef<HTMLInputElement>(null);
 
@@ -311,29 +349,13 @@ export function EventDetailDateField({
       onReturnFocus={noteReturnFocus}
       className="w-[272px] p-2"
     >
-      <Calendar
-        id={pickerId}
-        // With onSelect, DayPicker follows `selected` (the marked day) as it changes
-        mode="single"
-        required
-        selected={markedDay ?? value}
+      <DateFieldCalendar
+        pickerId={pickerId}
+        value={markedDay ?? value}
         onSelect={handleDayClick}
-        disabled={minDate ? { before: minDate } : undefined}
+        minDate={minDate}
         month={month}
         onMonthChange={setMonth}
-        showOutsideDays
-        today={today ?? undefined}
-        fixedWeeks
-        hideNavigation
-        locale={locale}
-        // The calendar's first day; the locale's outside a provider
-        weekStartsOn={weekStartsOn ?? locale.options?.weekStartsOn ?? 0}
-        formatters={{
-          formatWeekdayName: (date) => format(date, "EEEEEE", { locale }),
-        }}
-        components={DATE_PICKER_COMPONENTS}
-        classNames={DATE_PICKER_CLASS_NAMES}
-        className="bg-transparent p-0"
       />
     </EventDetailFieldPopover>
   );

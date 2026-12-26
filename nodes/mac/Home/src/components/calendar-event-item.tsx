@@ -237,60 +237,38 @@ function useEventDetailsToggle({
   };
 }
 
-export function CalendarEventItem({
-  positionedEvent,
-  hourHeight,
-  isPast: isPastProp,
-  isSelected: isSelectedProp,
-  onClick,
-  dragVariant = "default",
-  isResizing = false,
-  overrideStart,
-  overrideEnd,
-  onDragPointerDown,
-  onResizePointerDown,
-  onEventChange,
-  cursorY,
-  cursorX,
-  fixedWidth,
-  fixedHeight,
-  onContextMenuOpenChange,
-  showEventPopover,
-  onEventPopoverExpand,
-  onEventPopoverClose,
-  className,
-}: CalendarEventItemProps) {
-  const { event, segmentPosition = "full" } = positionedEvent;
+function useEventItem(
+  event: CalendarEvent,
+  {
+    isPast: isPastProp,
+    isSelected: isSelectedProp,
+    dragVariant = "default",
+    onClick,
+    onEventChange,
+    onContextMenuOpenChange,
+    showEventPopover,
+    onEventPopoverExpand,
+    onEventPopoverClose,
+  }: CalendarEventItemProps | AllDayEventItemProps,
+) {
   // One of several selected events looks selected but opens no details.
   // Drag and resize copies keep their own look
   const isInSelection =
     useIsEventInSelection(event.id) && dragVariant === "default";
   const isSelected = isSelectedProp || isInSelection;
-  const { calendars, dayStartHour, dayEndHour, hourCycle, locale, timeZone } =
-    useCalendarConfig();
-  const colorStyle = resolveEventColorStyle(event, calendars);
-  const styles = EVENT_COLOR_CLASSES;
+  const config = useCalendarConfig();
+  const colorStyle = resolveEventColorStyle(event, config.calendars);
   /** Declined by the viewer: an outline only, struck-through text */
   const isDeclined = isDeclinedByViewer(event);
   const showsDeclined = isDeclined && !isSelected;
   // `false` on the server and during hydration, so the markup matches
-  const endIsPast = useIsPast(overAt(event), timeZone);
+  const endIsPast = useIsPast(overAt(event), config.timeZone);
   const eventIsPast = isPastProp ?? endIsPast;
   const { view, boundaryRight, headerBottom } = useCalendarPopoverBoundary();
   const isDayView = view === "day";
 
   /** Ref to the event button element, used to measure its viewport rect. */
   const eventRef = React.useRef<HTMLDivElement>(null);
-
-  /**
-   * Viewport-relative top & height of the event element.
-   * Used to vertically align the day-view popover anchor with the event
-   * so the popover appears beside the event rather than at a fixed position.
-   */
-  const [anchorRect, setAnchorRect] = React.useState<{
-    top: number;
-    height: number;
-  } | null>(null);
 
   const showPopover = isSelectedProp && showEventPopover;
   // The event being created keeps its details in the view's own popover
@@ -304,6 +282,102 @@ export function CalendarEventItem({
     close: () => onEventPopoverClose?.(event.id),
   });
 
+  const [contextMenu, setContextMenu] = React.useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const closeContextMenu = React.useCallback(() => {
+    setContextMenu(null);
+    onContextMenuOpenChange?.(false);
+  }, [onContextMenuOpenChange]);
+
+  function handleClick(e: React.MouseEvent) {
+    e.stopPropagation();
+    onClick?.(event);
+    detailsToggle.closeIfToggled();
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    onClick?.(event);
+  }
+
+  function handleContextMenu(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ x: e.clientX, y: e.clientY });
+    onContextMenuOpenChange?.(true);
+  }
+
+  function renderWithPopovers(
+    eventElement: React.ReactElement,
+    dayViewAnchor: PopoverAnchorRect,
+    align?: "start",
+  ) {
+    return (
+      <>
+        {eventElement}
+        {rendersPopover && (
+          <EventDetailPopover
+            event={event}
+            id={detailsToggle.detailsId}
+            anchor={isDayView ? dayViewAnchor : eventRef}
+            triggerRef={eventRef}
+            onEventChange={onEventChange}
+            onClose={() => onEventPopoverClose?.(event.id)}
+            onExpand={onEventPopoverExpand}
+            side={isDayView ? "left" : "right"}
+            align={align}
+            collisionPaddingTop={isDayView ? headerBottom : undefined}
+          />
+        )}
+        {contextMenu && (
+          <EventContextMenu
+            event={event}
+            position={contextMenu}
+            onClose={closeContextMenu}
+            onEventChange={onEventChange}
+          />
+        )}
+      </>
+    );
+  }
+
+  return {
+    config,
+    view,
+    boundaryRight,
+    isDayView,
+    eventRef,
+    showPopover,
+    detailsToggle,
+    isSelected,
+    isDeclined,
+    showsDeclined,
+    eventIsPast,
+    colorStyle,
+    onClick: handleClick,
+    onKeyDown: handleKeyDown,
+    onContextMenu: handleContextMenu,
+    renderWithPopovers,
+  };
+}
+
+type EventItem = ReturnType<typeof useEventItem>;
+
+function useTimeGridAnchor({ eventRef, showPopover, isDayView, boundaryRight }: EventItem) {
+  /**
+   * Viewport-relative top & height of the event element.
+   * Used to vertically align the day-view popover anchor with the event
+   * so the popover appears beside the event rather than at a fixed position.
+   */
+  const [anchorRect, setAnchorRect] = React.useState<{
+    top: number;
+    height: number;
+  } | null>(null);
+
   // Measure the event element's viewport position when the popover opens in
   // day view. useLayoutEffect ensures the measurement happens before paint so
   // the popover anchor is positioned correctly on first frame.
@@ -314,7 +388,7 @@ export function CalendarEventItem({
     }
     const rect = eventRef.current.getBoundingClientRect();
     setAnchorRect({ top: rect.top, height: rect.height });
-  }, [showPopover, isDayView]);
+  }, [showPopover, isDayView, eventRef]);
 
   /**
    * In day view the event spans the full grid width, so there is no room for
@@ -322,7 +396,7 @@ export function CalendarEventItem({
    * of the calendar boundary, level with the event, and open it leftward
    * (side="left") — matching Notion Calendar.
    */
-  const dayViewAnchor = React.useMemo<PopoverAnchorRect>(
+  return React.useMemo<PopoverAnchorRect>(
     () => ({
       getBoundingClientRect: () =>
         new DOMRect(
@@ -334,26 +408,14 @@ export function CalendarEventItem({
     }),
     [boundaryRight, anchorRect],
   );
+}
 
-  const hasTopRounding =
-    segmentPosition === "start" || segmentPosition === "full";
-  const hasBottomRounding =
-    segmentPosition === "end" || segmentPosition === "full";
-  const showTopResize =
-    segmentPosition === "start" || segmentPosition === "full";
-  const showBottomResize =
-    segmentPosition === "end" || segmentPosition === "full";
-
-  const [contextMenu, setContextMenu] = React.useState<{
-    x: number;
-    y: number;
-  } | null>(null);
-
-  const closeContextMenu = React.useCallback(() => {
-    setContextMenu(null);
-    onContextMenuOpenChange?.(false);
-  }, [onContextMenuOpenChange]);
-
+function getTimeGridLayout(
+  { positionedEvent, hourHeight, overrideStart, overrideEnd, dragVariant, isResizing = false }: CalendarEventItemProps,
+  { config, isSelected, eventIsPast, view }: EventItem,
+) {
+  const { event } = positionedEvent;
+  const { dayStartHour, dayEndHour, hourCycle, locale } = config;
   const displayStart = overrideStart ?? event.start;
   const displayEnd = overrideEnd ?? event.end;
 
@@ -395,7 +457,6 @@ export function CalendarEventItem({
    * day's segment), not an event the user can focus
    */
   const isPreview = isResizing || Boolean(overrideStart && overrideEnd);
-  const hasTitle = event.title.trim() !== "";
   const timeRangeLabel = formatTimeRange(
     displayEvent.start,
     displayEvent.end,
@@ -415,66 +476,73 @@ export function CalendarEventItem({
     timeLabel: timeRangeLabel,
   };
 
-  if (dragVariant === "ghost") {
-    return (
-      <div
-        aria-hidden
-        className={cn(
-          "absolute rounded-sm pr-1 pl-2 pointer-events-none opacity-30 overflow-hidden",
-          isCompact ? "py-0" : "py-1",
-          className,
-        )}
-        style={{
-          ...colorStyle,
-          top: `${positionedEvent.top}%`,
-          height: `${positionedEvent.height}%`,
-          left: `${positionedEvent.left}%`,
-          width: `${positionedEvent.width}%`,
-          minHeight: "20px",
-          zIndex: 15,
-        }}
-      >
-        <div className="absolute inset-0 rounded-sm bg-background" />
-        <div className={cn("absolute inset-0 rounded-sm", styles.bg)} />
-        <div
-          className={cn(
-            "absolute left-0 top-0 bottom-0 w-[4px] rounded-l-md dark:bg-event-foreground dark:mix-blend-overlay",
-            styles.border,
-          )}
-        />
-        <EventContentSlot
-          {...contentProps}
-          className={TIME_GRID_SLOT_CLASS}
-          fallback={
-            <div
-              className={getTimeGridTextClass(heightInPixels)}
-            >
-              <span
-                {...getTimeGridTitleProps(heightInPixels, cn(
-                  styles.text,
-                  "dark:text-event-foreground/80"))}
-              >
-                <SeriesChangeDot eventId={event.id} />
-                {event.title}
-              </span>
-              {!isCompact && (
-                <span
-                  className={cn(
-                    TIME_GRID_TIME_CLASS,
-                    styles.text,
-                    "dark:text-event-foreground dark:mix-blend-overlay",
-                  )}
-                >
-                  {formatTimeRange(event.start, event.end, hourCycle, locale)}
-                </span>
-              )}
-            </div>
-          }
-        />
-      </div>
-    );
-  }
+  return { defaultStyle, posStyle, heightInPixels, isPreview, displayStart, displayEnd, contentProps };
+}
 
+type TimeGridLayout = ReturnType<typeof getTimeGridLayout>;
+
+function getEventTextClasses(
+  { isSelected, isDeclined, showsDeclined, eventIsPast }: EventItem,
+  placement: "time-grid" | "all-day",
+) {
+  const styles = EVENT_COLOR_CLASSES;
+  return {
+    title: cn(
+      isSelected
+        ? "text-event-foreground dark:text-event-foreground"
+        : cn(styles.text, "dark:text-event-foreground/80", eventIsPast && "opacity-60"),
+      isDeclined && "line-through",
+      showsDeclined && DECLINED_EVENT_TEXT_CLASS,
+    ),
+    time: cn(
+      isSelected
+        ? "text-event-foreground dark:text-event-foreground"
+        : cn(
+            styles.text,
+            "dark:text-event-foreground dark:mix-blend-overlay",
+            eventIsPast && (placement === "time-grid" ? "opacity-60 dark:opacity-100" : "opacity-60"),
+          ),
+      isDeclined && "line-through",
+      showsDeclined && cn(DECLINED_EVENT_TEXT_CLASS, "dark:mix-blend-normal"),
+    ),
+  };
+}
+
+function renderTimeGridContent(
+  contentProps: EventContentProps,
+  height: number,
+  title: string | false,
+  time: string | null,
+  classes: { title: string; time: string },
+) {
+  return (
+    <EventContentSlot
+      {...contentProps}
+      className={TIME_GRID_SLOT_CLASS}
+      fallback={
+        <div className={getTimeGridTextClass(height)}>
+          <span {...getTimeGridTitleProps(height, classes.title)}>
+            <SeriesChangeDot eventId={contentProps.event.id} />
+            {title}
+          </span>
+          {time !== null && (
+            <span className={cn(TIME_GRID_TIME_CLASS, classes.time)}>{time}</span>
+          )}
+        </div>
+      }
+    />
+  );
+}
+
+function renderTimeGridDrag(
+  { positionedEvent, hourHeight, fixedHeight, fixedWidth, cursorX, cursorY, className, dragVariant }: CalendarEventItemProps,
+  { config, colorStyle }: EventItem,
+  { defaultStyle, posStyle, heightInPixels, displayStart, displayEnd, contentProps }: TimeGridLayout,
+) {
+  const { event } = positionedEvent;
+  const { hourCycle, locale } = config;
+  const styles = EVENT_COLOR_CLASSES;
+  const { isCompact } = contentProps;
   if (dragVariant === "placeholder") {
     return (
       <div
@@ -495,16 +563,15 @@ export function CalendarEventItem({
     );
   }
 
-  const isDraggingCopy = dragVariant === "dragging";
-
-  if (isDraggingCopy) {
-    const durationMinutes =
-      (displayEnd.getTime() - displayStart.getTime()) / 60000;
-    const heightPx = fixedHeight ?? (durationMinutes / 60) * hourHeight;
-
-    const useFixed = cursorX != null && cursorY != null;
-
-    const draggingStyle: React.CSSProperties = useFixed
+  const isGhost = dragVariant === "ghost";
+  const durationMinutes = (displayEnd.getTime() - displayStart.getTime()) / 60000;
+  const heightPx = isGhost
+    ? heightInPixels
+    : fixedHeight ?? (durationMinutes / 60) * hourHeight;
+  const useFixed = cursorX != null && cursorY != null;
+  const style: React.CSSProperties = isGhost
+    ? { ...colorStyle, ...defaultStyle, zIndex: 15 }
+    : useFixed
       ? {
           ...colorStyle,
           position: "fixed",
@@ -525,65 +592,82 @@ export function CalendarEventItem({
           zIndex: 30,
         };
 
-    return (
+  const foreground = "text-event-foreground dark:text-event-foreground";
+  return (
+    <div
+      tabIndex={isGhost ? undefined : -1}
+      aria-hidden
+      className={
+        isGhost
+          ? cn(
+              "absolute rounded-sm pr-1 pl-2 pointer-events-none opacity-30 overflow-hidden",
+              isCompact ? "py-0" : "py-1",
+              className,
+            )
+          : cn(
+              "absolute rounded-sm pr-1 pl-2",
+              heightPx < EVENT_TIME_MIN_HEIGHT ? "py-0" : "py-1",
+              "pointer-events-none cursor-grabbing",
+              "overflow-hidden select-none opacity-80 shadow-lg",
+              className,
+            )
+      }
+      style={style}
+    >
+      <div className="absolute inset-0 rounded-sm bg-background" />
+      <div className={cn("absolute inset-0 rounded-sm", styles.bg)} />
       <div
-        tabIndex={-1}
-        aria-hidden
         className={cn(
-          "absolute rounded-sm pr-1 pl-2",
-          heightPx < EVENT_TIME_MIN_HEIGHT ? "py-0" : "py-1",
-          "pointer-events-none cursor-grabbing",
-          "overflow-hidden select-none opacity-80 shadow-lg",
-          className,
+          "absolute left-0 top-0 bottom-0 w-[4px] rounded-l-md dark:bg-event-foreground dark:mix-blend-overlay",
+          styles.border,
         )}
-        style={draggingStyle}
-      >
-        <div className="absolute inset-0 rounded-sm bg-background" />
-        <div className={cn("absolute inset-0 rounded-sm", styles.bg)} />
-        <div
-          className={cn(
-            "absolute left-0 top-0 bottom-0 w-[4px] rounded-l-md dark:bg-event-foreground dark:mix-blend-overlay",
-            styles.border,
+      />
+      {isGhost
+        ? renderTimeGridContent(
+            contentProps,
+            heightPx,
+            event.title,
+            isCompact ? null : formatTimeRange(event.start, event.end, hourCycle, locale),
+            {
+              title: cn(styles.text, "dark:text-event-foreground/80"),
+              time: cn(styles.text, "dark:text-event-foreground dark:mix-blend-overlay"),
+            },
+          )
+        : renderTimeGridContent(
+            { ...contentProps, isCompact: heightPx < EVENT_TIME_MIN_HEIGHT },
+            heightPx,
+            event.title,
+            heightPx >= EVENT_TIME_MIN_HEIGHT ? contentProps.timeLabel : null,
+            { title: foreground, time: foreground },
           )}
-        />
-        <EventContentSlot
-          {...contentProps}
-          isCompact={heightPx < EVENT_TIME_MIN_HEIGHT}
-          className={TIME_GRID_SLOT_CLASS}
-          fallback={
-            <div
-              className={getTimeGridTextClass(heightPx)}
-            >
-              <span
-                {...getTimeGridTitleProps(heightPx, cn(
-                  "text-event-foreground dark:text-event-foreground"))}
-              >
-                <SeriesChangeDot eventId={event.id} />
-                {event.title}
-              </span>
-              {heightPx >= EVENT_TIME_MIN_HEIGHT && (
-                <span
-                  className={cn(
-                    TIME_GRID_TIME_CLASS,
-                    "text-event-foreground dark:text-event-foreground",
-                  )}
-                >
-                  {timeRangeLabel}
-                </span>
-              )}
-            </div>
-          }
-        />
-      </div>
-    );
-  }
+    </div>
+  );
+}
+
+export function CalendarEventItem(props: CalendarEventItemProps) {
+  const { positionedEvent, dragVariant = "default", onDragPointerDown, onResizePointerDown, className } = props;
+  const { event, segmentPosition = "full" } = positionedEvent;
+  const item = useEventItem(event, props);
+  const dayViewAnchor = useTimeGridAnchor(item);
+  const layout = getTimeGridLayout(props, item);
+  if (dragVariant !== "default") return renderTimeGridDrag(props, item, layout);
+
+  const { eventRef, detailsToggle, isSelected, isDeclined, showsDeclined, colorStyle, eventIsPast } = item;
+  const { hourCycle, locale } = item.config;
+  const { isPreview, contentProps, heightInPixels, posStyle } = layout;
+  const { isCompact } = contentProps;
+  const styles = EVENT_COLOR_CLASSES;
+  const hasTopRounding =
+    segmentPosition === "start" || segmentPosition === "full";
+  const hasBottomRounding =
+    segmentPosition === "end" || segmentPosition === "full";
 
   /** The edge a press here stretches: only one this piece of the event ends at */
   function getResizeEdge(e: React.MouseEvent<HTMLElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
     const edge = getPressedEdge(e.clientY - rect.top, rect.height);
-    if (edge === "top") return showTopResize ? edge : null;
-    return showBottomResize ? edge : null;
+    if (edge === "top") return hasTopRounding ? edge : null;
+    return hasBottomRounding ? edge : null;
   }
 
   function handleMouseMove(e: React.MouseEvent<HTMLElement>) {
@@ -607,25 +691,11 @@ export function CalendarEventItem({
     onDragPointerDown?.(e, event);
   }
 
-  function handleClick(e: React.MouseEvent) {
-    e.stopPropagation();
-    onClick?.(event);
-    detailsToggle.closeIfToggled();
-  }
-
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    onClick?.(event);
-  }
-
-  function handleContextMenu(e: React.MouseEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    setContextMenu({ x: e.clientX, y: e.clientY });
-    onContextMenuOpenChange?.(true);
-  }
-
+  // An untitled event shows its time in the title's place, as in Notion
+  // Calendar: the start alone on a short block
+  const title = event.title.trim() !== ""
+    ? event.title
+    : isCompact && formatTime(contentProps.event.start, hourCycle, locale);
   const eventElement = (
     <div
       ref={eventRef}
@@ -638,9 +708,9 @@ export function CalendarEventItem({
       data-event-id={isPreview ? undefined : event.id}
       onPointerDown={handlePointerDown}
       onMouseMove={handleMouseMove}
-      onClick={handleClick}
-      onKeyDown={handleKeyDown}
-      onContextMenu={handleContextMenu}
+      onClick={item.onClick}
+      onKeyDown={item.onKeyDown}
+      onContextMenu={item.onContextMenu}
       className={cn(
         "absolute pr-1 pl-2",
         isCompact ? "py-0" : "py-1",
@@ -697,84 +767,17 @@ export function CalendarEventItem({
           )}
         />
       )}
-      <EventContentSlot
-        {...contentProps}
-        className={TIME_GRID_SLOT_CLASS}
-        fallback={
-          <div
-            className={getTimeGridTextClass(heightInPixels)}
-          >
-            <span
-              {...getTimeGridTitleProps(heightInPixels, cn(
-                isSelected
-                  ? "text-event-foreground dark:text-event-foreground"
-                  : cn(
-                      styles.text,
-                      "dark:text-event-foreground/80",
-                      eventIsPast && "opacity-60",
-                    ),
-                isDeclined && "line-through",
-                showsDeclined && DECLINED_EVENT_TEXT_CLASS))}
-            >
-              <SeriesChangeDot eventId={event.id} />
-              {/* An untitled event shows its time in the title's place, as
-                  in Notion Calendar: the start alone on a short block */}
-              {hasTitle
-                ? event.title
-                : isCompact &&
-                  formatTime(displayEvent.start, hourCycle, locale)}
-            </span>
-            {!isCompact && (
-              <span
-                className={cn(
-                  TIME_GRID_TIME_CLASS,
-                  isSelected
-                    ? "text-event-foreground dark:text-event-foreground"
-                    : cn(
-                        styles.text,
-                        "dark:text-event-foreground dark:mix-blend-overlay",
-                        eventIsPast && "opacity-60 dark:opacity-100",
-                      ),
-                  isDeclined && "line-through",
-                  showsDeclined &&
-                    cn(DECLINED_EVENT_TEXT_CLASS, "dark:mix-blend-normal"),
-                )}
-              >
-                {timeRangeLabel}
-              </span>
-            )}
-          </div>
-        }
-      />
+      {renderTimeGridContent(
+        contentProps,
+        heightInPixels,
+        title,
+        isCompact ? null : contentProps.timeLabel,
+        getEventTextClasses(item, "time-grid"),
+      )}
     </div>
   );
 
-  return (
-    <>
-      {eventElement}
-      {rendersPopover && (
-        <EventDetailPopover
-          event={event}
-          id={detailsToggle.detailsId}
-          anchor={isDayView ? dayViewAnchor : eventRef}
-          triggerRef={eventRef}
-          onEventChange={onEventChange}
-          onClose={() => onEventPopoverClose?.(event.id)}
-          onExpand={onEventPopoverExpand}
-          side={isDayView ? "left" : "right"}
-          collisionPaddingTop={isDayView ? headerBottom : undefined}
-        />
-      )}
-      {contextMenu && (
-        <EventContextMenu
-          event={event}
-          position={contextMenu}
-          onClose={closeContextMenu}
-          onEventChange={onEventChange}
-        />
-      )}
-    </>
-  );
+  return item.renderWithPopovers(eventElement, dayViewAnchor);
 }
 
 /** Drag visual variant for all-day events */
@@ -821,54 +824,177 @@ const ALL_DAY_RESIZE_HOTZONE_PX = 6;
 const ALL_DAY_SLOT_CLASS =
   "relative flex h-full min-w-0 flex-1 items-center overflow-hidden";
 
-export function AllDayEventItem({
-  event,
-  isPast: isPastProp,
-  isSelected: isSelectedProp,
-  onClick,
-  className,
-  spanStart = true,
-  spanEnd = true,
-  onResizePointerDown,
-  onEventChange,
-  onContextMenuOpenChange,
-  showEventPopover,
-  onEventPopoverExpand,
-  onEventPopoverClose,
-  titleOffsetPercent = 0,
-  dragVariant,
-  isResizing = false,
-}: AllDayEventItemProps) {
-  // One of several selected events looks selected but opens no details
-  const isInSelection =
-    useIsEventInSelection(event.id) && (dragVariant ?? "default") === "default";
-  const isSelected = isSelectedProp || isInSelection;
-  const { calendars, hourCycle, locale, timeZone } = useCalendarConfig();
-  const colorStyle = resolveEventColorStyle(event, calendars);
+function renderAllDayDrag(
+  { spanStart = true, spanEnd = true, className, dragVariant, event }: AllDayEventItemProps,
+  colorStyle: React.CSSProperties,
+  contentProps: EventContentProps,
+  slotClassName: string,
+) {
   const styles = EVENT_COLOR_CLASSES;
-  const { view, boundaryRight, headerBottom } = useCalendarPopoverBoundary();
-  const isDayView = view === "day";
-  // `false` on the server and during hydration, so the markup matches
-  const endIsPast = useIsPast(overAt(event), timeZone);
-  const eventIsPast = isPastProp ?? endIsPast;
-  /** Declined by the viewer: an outline only, struck-through text */
-  const isDeclined = isDeclinedByViewer(event);
-  const showsDeclined = isDeclined && !isSelected;
+  // Placeholder: border-only outline at target position
+  if (dragVariant === "placeholder") {
+    return (
+      <div
+        aria-hidden
+        className={cn(
+          "relative h-6 pointer-events-none border-2 rounded-sm",
+          styles.borderLine,
+          className,
+        )}
+        style={colorStyle}
+      />
+    );
+  }
 
-  /** The event element: anchors and toggles its details popover */
-  const eventRef = React.useRef<HTMLDivElement>(null);
-  const showPopover = isSelectedProp && showEventPopover;
-  // The event being created keeps its details in the view's own popover
-  // (EventDraftPopover), which stays open while the draft is saved. This
-  // element still toggles them.
-  const { event: createdEvent } = useCalendarEventDraft();
-  const rendersPopover = showPopover && createdEvent?.id !== event.id;
-  const detailsToggle = useEventDetailsToggle({
-    showPopover: showPopover ?? false,
-    showEventPopover: showEventPopover ?? false,
-    close: () => onEventPopoverClose?.(event.id),
-  });
+  const content = (
+    <EventContentSlot
+      {...contentProps}
+      className={slotClassName}
+      fallback={
+        <span
+          className={cn(
+            "relative min-w-0 truncate font-medium text-small leading-tight",
+            (dragVariant === "dragging" || spanStart) && "pl-1",
+            styles.text,
+            "dark:text-event-foreground/80",
+          )}
+        >
+          <SeriesChangeDot eventId={event.id} />
+          {event.title}
+        </span>
+      }
+    />
+  );
 
+  if (dragVariant === "ghost") {
+    const rounding = cn(spanStart && "rounded-l-md", spanEnd && "rounded-r-md");
+    return (
+      <div
+        aria-hidden
+        className={cn(
+          "relative h-6 px-2 py-0.5 pointer-events-none opacity-30",
+          "overflow-hidden select-none flex items-center gap-1",
+          rounding,
+          className,
+        )}
+        style={colorStyle}
+      >
+        <div className={cn("absolute inset-0 bg-background", rounding)} />
+        <div className={cn("absolute inset-0", styles.bg, rounding)} />
+        {spanStart && (
+          <div
+            className={cn(
+              "absolute left-0 top-0 bottom-0 w-[4px] dark:bg-event-foreground dark:mix-blend-overlay",
+              "rounded-l-md",
+              styles.border,
+            )}
+          />
+        )}
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      aria-hidden
+      className={cn(
+        "h-6 px-2 py-0.5 pointer-events-none cursor-grabbing",
+        "overflow-hidden select-none flex items-center gap-1",
+        "rounded-sm opacity-80 shadow-lg",
+        className,
+      )}
+      style={colorStyle}
+    >
+      <div className="absolute inset-0 rounded-sm bg-background" />
+      <div className={cn("absolute inset-0 rounded-sm", styles.bg)} />
+      <div
+        className={cn(
+          "absolute left-0 top-0 bottom-0 w-[4px] rounded-l-md dark:bg-event-foreground dark:mix-blend-overlay",
+          styles.border,
+        )}
+      />
+      {content}
+    </div>
+  );
+}
+
+function getAllDayPointerHandlers(
+  { event, spanStart = true, spanEnd = true, onResizePointerDown }: AllDayEventItemProps,
+  notePress: () => void,
+) {
+  function getEdge(e: React.MouseEvent<HTMLElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const offsetX = e.clientX - rect.left;
+    if (spanStart && offsetX <= ALL_DAY_RESIZE_HOTZONE_PX) return "left";
+    if (spanEnd && offsetX >= rect.width - ALL_DAY_RESIZE_HOTZONE_PX) return "right";
+    return "move";
+  }
+
+  return {
+    onMouseMove(e: React.MouseEvent<HTMLElement>) {
+      if (getEdge(e) !== "move") {
+        e.currentTarget.style.setProperty("--cursor", "col-resize");
+        return;
+      }
+      e.currentTarget.style.removeProperty("--cursor");
+    },
+    onPointerDown(e: React.PointerEvent<HTMLElement>) {
+      notePress();
+      if (!onResizePointerDown) return;
+      const edge = getEdge(e);
+      e.stopPropagation();
+      onResizePointerDown(e, event, edge);
+    },
+  };
+}
+
+function renderAllDayContent(
+  contentProps: EventContentProps,
+  item: EventItem,
+  spanStart: boolean,
+  slotClassName: string,
+  hasStartTime: boolean,
+) {
+  const { event, timeLabel } = contentProps;
+  const classes = getEventTextClasses(item, "all-day");
+  return (
+    <EventContentSlot
+      {...contentProps}
+      className={slotClassName}
+      fallback={
+        <>
+          <span
+            className={cn(
+              "relative min-w-0 truncate font-medium text-small leading-tight",
+              spanStart && "pl-1",
+              classes.title,
+            )}
+          >
+            <SeriesChangeDot eventId={event.id} />
+            {event.title}
+          </span>
+          {hasStartTime && (
+            <span className={cn("relative text-small leading-tight whitespace-nowrap shrink-0", classes.time)}>
+              {timeLabel}
+            </span>
+          )}
+        </>
+      }
+    />
+  );
+}
+
+export function AllDayEventItem(props: AllDayEventItemProps) {
+  const {
+    event, className, spanStart = true, spanEnd = true, titleOffsetPercent = 0, dragVariant, isResizing = false,
+  } = props;
+  const item = useEventItem(event, props);
+  const {
+    view, eventRef, detailsToggle, isSelected, eventIsPast, isDeclined, showsDeclined, colorStyle, boundaryRight,
+  } = item;
+  const { hourCycle, locale } = item.config;
+  const styles = EVENT_COLOR_CLASSES;
   /**
    * In day view, all-day events span the full width. Anchor the popover to
    * the calendar boundary's right edge (a zero-width line the height of the
@@ -882,16 +1008,6 @@ export function AllDayEventItem({
     }),
     [boundaryRight],
   );
-
-  const [contextMenu, setContextMenu] = React.useState<{
-    x: number;
-    y: number;
-  } | null>(null);
-
-  const closeContextMenu = React.useCallback(() => {
-    setContextMenu(null);
-    onContextMenuOpenChange?.(false);
-  }, [onContextMenuOpenChange]);
 
   // Check if event has a specific start time (not midnight)
   const hasStartTime =
@@ -914,185 +1030,7 @@ export function AllDayEventItem({
   };
   const slotClassName = cn(ALL_DAY_SLOT_CLASS, spanStart && "pl-1");
 
-  // Ghost: faded version at original position during move
-  if (dragVariant === "ghost") {
-    return (
-      <div
-        aria-hidden
-        className={cn(
-          "relative h-6 px-2 py-0.5 pointer-events-none opacity-30",
-          "overflow-hidden select-none flex items-center gap-1",
-          spanStart && "rounded-l-md",
-          spanEnd && "rounded-r-md",
-          className,
-        )}
-        style={colorStyle}
-      >
-        <div
-          className={cn(
-            "absolute inset-0 bg-background",
-            spanStart && "rounded-l-md",
-            spanEnd && "rounded-r-md",
-          )}
-        />
-        <div
-          className={cn(
-            "absolute inset-0",
-            styles.bg,
-            spanStart && "rounded-l-md",
-            spanEnd && "rounded-r-md",
-          )}
-        />
-        {spanStart && (
-          <div
-            className={cn(
-              "absolute left-0 top-0 bottom-0 w-[4px] dark:bg-event-foreground dark:mix-blend-overlay",
-              spanStart && "rounded-l-md",
-              styles.border,
-            )}
-          />
-        )}
-        <EventContentSlot
-          {...contentProps}
-          className={slotClassName}
-          fallback={
-            <span
-              className={cn(
-                "relative min-w-0 truncate font-medium text-small leading-tight",
-                spanStart && "pl-1",
-                styles.text,
-                "dark:text-event-foreground/80",
-              )}
-            >
-              <SeriesChangeDot eventId={event.id} />
-              {event.title}
-            </span>
-          }
-        />
-      </div>
-    );
-  }
-
-  // Placeholder: border-only outline at target position
-  if (dragVariant === "placeholder") {
-    return (
-      <div
-        aria-hidden
-        className={cn(
-          "relative h-6 pointer-events-none border-2 rounded-sm",
-          styles.borderLine,
-          className,
-        )}
-        style={colorStyle}
-      />
-    );
-  }
-
-  // Dragging copy: floating replica following cursor
-  if (dragVariant === "dragging") {
-    return (
-      <div
-        aria-hidden
-        className={cn(
-          "h-6 px-2 py-0.5 pointer-events-none cursor-grabbing",
-          "overflow-hidden select-none flex items-center gap-1",
-          "rounded-sm opacity-80 shadow-lg",
-          className,
-        )}
-        style={colorStyle}
-      >
-        <div className="absolute inset-0 rounded-sm bg-background" />
-        <div className={cn("absolute inset-0 rounded-sm", styles.bg)} />
-        <div
-          className={cn(
-            "absolute left-0 top-0 bottom-0 w-[4px] rounded-l-md dark:bg-event-foreground dark:mix-blend-overlay",
-            styles.border,
-          )}
-        />
-        <EventContentSlot
-          {...contentProps}
-          className={slotClassName}
-          fallback={
-            <span
-              className={cn(
-                "relative min-w-0 truncate font-medium text-small leading-tight pl-1",
-                styles.text,
-                "dark:text-event-foreground/80",
-              )}
-            >
-              <SeriesChangeDot eventId={event.id} />
-              {event.title}
-            </span>
-          }
-        />
-      </div>
-    );
-  }
-
-  function handleClick(e: React.MouseEvent) {
-    e.stopPropagation();
-    onClick?.(event);
-    detailsToggle.closeIfToggled();
-  }
-
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key !== "Enter" && e.key !== " ") {
-      return;
-    }
-    e.preventDefault();
-    onClick?.(event);
-  }
-
-  function handleAllDayMouseMove(e: React.MouseEvent) {
-    const target = e.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const offsetX = e.clientX - rect.left;
-    const width = rect.width;
-
-    if (spanStart && offsetX <= ALL_DAY_RESIZE_HOTZONE_PX) {
-      target.style.setProperty("--cursor", "col-resize");
-      return;
-    }
-
-    if (spanEnd && offsetX >= width - ALL_DAY_RESIZE_HOTZONE_PX) {
-      target.style.setProperty("--cursor", "col-resize");
-      return;
-    }
-
-    target.style.removeProperty("--cursor");
-  }
-
-  function handleAllDayPointerDown(e: React.PointerEvent<HTMLElement>) {
-    detailsToggle.notePress();
-    if (!onResizePointerDown) return;
-
-    const rect = e.currentTarget.getBoundingClientRect();
-    const offsetX = e.clientX - rect.left;
-    const width = rect.width;
-
-    if (spanStart && offsetX <= ALL_DAY_RESIZE_HOTZONE_PX) {
-      e.stopPropagation();
-      onResizePointerDown(e, event, "left");
-      return;
-    }
-
-    if (spanEnd && offsetX >= width - ALL_DAY_RESIZE_HOTZONE_PX) {
-      e.stopPropagation();
-      onResizePointerDown(e, event, "right");
-      return;
-    }
-
-    // Middle area: initiate drag (move)
-    e.stopPropagation();
-    onResizePointerDown(e, event, "move");
-  }
-
-  function handleContextMenu(e: React.MouseEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    setContextMenu({ x: e.clientX, y: e.clientY });
-    onContextMenuOpenChange?.(true);
-  }
+  if (dragVariant) return renderAllDayDrag(props, colorStyle, contentProps, slotClassName);
 
   const eventElement = (
     <div
@@ -1103,11 +1041,10 @@ export function AllDayEventItem({
       aria-pressed={isSelected ?? false}
       {...detailsToggle.triggerProps}
       data-event-id={event.id}
-      onClick={handleClick}
-      onKeyDown={handleKeyDown}
-      onContextMenu={handleContextMenu}
-      onMouseMove={handleAllDayMouseMove}
-      onPointerDown={handleAllDayPointerDown}
+      onClick={item.onClick}
+      onKeyDown={item.onKeyDown}
+      onContextMenu={item.onContextMenu}
+      {...getAllDayPointerHandlers(props, detailsToggle.notePress)}
       className={cn(
         "relative h-6 px-2 py-0.5 cursor-default",
         "hover:z-10 focus:outline-none",
@@ -1160,79 +1097,9 @@ export function AllDayEventItem({
           )}
         />
       )}
-      <EventContentSlot
-        {...contentProps}
-        className={slotClassName}
-        fallback={
-          <>
-            <span
-              className={cn(
-                "relative min-w-0 truncate font-medium text-small leading-tight",
-                spanStart && "pl-1",
-                isSelected
-                  ? "text-event-foreground dark:text-event-foreground"
-                  : cn(
-                      styles.text,
-                      "dark:text-event-foreground/80",
-                      eventIsPast && "opacity-60",
-                    ),
-                isDeclined && "line-through",
-                showsDeclined && DECLINED_EVENT_TEXT_CLASS,
-              )}
-            >
-              <SeriesChangeDot eventId={event.id} />
-              {event.title}
-            </span>
-            {hasStartTime && (
-              <span
-                className={cn(
-                  "relative text-small leading-tight whitespace-nowrap shrink-0",
-                  isSelected
-                    ? "text-event-foreground dark:text-event-foreground"
-                    : cn(
-                        styles.text,
-                        "dark:text-event-foreground dark:mix-blend-overlay",
-                        eventIsPast && "opacity-60",
-                      ),
-                  isDeclined && "line-through",
-                  showsDeclined &&
-                    cn(DECLINED_EVENT_TEXT_CLASS, "dark:mix-blend-normal"),
-                )}
-              >
-                {startTimeLabel}
-              </span>
-            )}
-          </>
-        }
-      />
+      {renderAllDayContent(contentProps, item, spanStart, slotClassName, hasStartTime)}
     </div>
   );
 
-  return (
-    <>
-      {eventElement}
-      {rendersPopover && (
-        <EventDetailPopover
-          event={event}
-          id={detailsToggle.detailsId}
-          anchor={isDayView ? dayViewAnchor : eventRef}
-          triggerRef={eventRef}
-          onEventChange={onEventChange}
-          onClose={() => onEventPopoverClose?.(event.id)}
-          onExpand={onEventPopoverExpand}
-          side={isDayView ? "left" : "right"}
-          align="start"
-          collisionPaddingTop={isDayView ? headerBottom : undefined}
-        />
-      )}
-      {contextMenu && (
-        <EventContextMenu
-          event={event}
-          position={contextMenu}
-          onClose={closeContextMenu}
-          onEventChange={onEventChange}
-        />
-      )}
-    </>
-  );
+  return item.renderWithPopovers(eventElement, dayViewAnchor, "start");
 }
