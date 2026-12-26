@@ -30,9 +30,7 @@
     "nodes/mac/Home/src/next/shell.tsx NextShell": 174,
     "nodes/mac/Home/src/views/code/harness-fixture.ts createHarnessFixture": 245,
     "nodes/mac/Home/src/views/code/workspace.tsx CodeWorkspace": 359,
-    "nodes/mac/Home/src/views/memory-graph.tsx Graph": 269,
-    "nodes/mac/Home/src/work/mock.ts run": 241,
-    "nodes/mac/Home/src/work/mock.ts seed": 247
+    "nodes/mac/Home/src/views/memory-graph.tsx Graph": 269
   },
   "problems": {
     "brain": {},

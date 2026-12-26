@@ -99,6 +99,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
     })
     case "pull.merge": return { ...work, threads: work.threads.map((t) => (t.id === command.thread ? { ...t, merge: { state: "asking" as const } } : t)) }
     case "thread.set": return { ...work, threads: work.threads.map((t) => (t.id !== command.thread ? t : { ...t, ...chosenFor(command) })) }
+    case "thread.rename": return { ...work, threads: work.threads.map(t => t.id === command.thread ? { ...t, title: command.title } : t) }
     case "thread.unsay": return { ...work, threads: work.threads.map((t) => (t.id !== command.thread ? t : { ...t, held: t.held?.filter(({ run }) => run !== command.run) })) }
     case "thread.archive": {
       if (command.away) return without(work, work.threads.filter((t) => command.threads.includes(t.id)))
@@ -106,6 +107,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
     }
     case "thread.delete": return without(work, withHelpers(work.threads, command.thread))
     case "plan.update": return { ...work, plans: work.plans?.map((p) => (p.id === command.plan ? { ...p, pieces: command.pieces } : p)) }
+    case "plan.rename": return { ...work, plans: work.plans?.map(p => p.id === command.plan ? { ...p, title: command.title } : p) }
     case "plan.delete": {
       const plan = work.plans?.find((p) => p.id === command.plan)
       return { ...(plan && command.everything ? without(work, withPlan(work.threads, plan)) : work), plans: work.plans?.filter((p) => p !== plan) }
@@ -118,6 +120,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
     }) }
     case "project.repo": return { ...work, projects: work.projects.map((p) => (p.id === command.project ? editRepo(p, command.repo, command.remove) : p)) }
+    case "project.rename": return { ...work, projects: work.projects.map(p => p.id === command.project ? { ...p, name: command.name } : p) }
     case "contact.update": return { ...work, contacts: work.contacts?.map((c) => {
       if (c.id !== command.contact) return c
       const { photo, ...set } = command.set
