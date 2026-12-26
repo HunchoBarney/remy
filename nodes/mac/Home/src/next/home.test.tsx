@@ -186,8 +186,10 @@ it("says nothing needs him only once everything was read and no card waits", asy
 it("keeps the space its requests, work and to-dos took last time until the core is read, then fills it", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-ask]") ? 84 : 0 })
   try {
-    const shown = source.read(), feed = { type: "feed", items: [] }
-    const before = await open(undefined, source, gmail, feed)
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 23, 9) })
+    const initial = new MockWork("live")
+    const shown = initial.read(), feed = { type: "feed", items: [] }
+    const before = await open(undefined, initial, gmail, feed)
     const listed = before.querySelectorAll('[aria-label$="to-dos with a due date"] li').length
     expect(listed).toBeGreaterThan(0)
     await vi.waitFor(() => expect(localStorage.getItem(ROOM_KEY)).not.toBeNull())
@@ -210,7 +212,10 @@ it("keeps the space its requests, work and to-dos took last time until the core 
     await act(async () => { await work.run({ type: "issue.create", title: "Someday" }) })
     expect(["Needs you", "Working on", "To do"].map((name) => spaces(`section[aria-label="${name}"]`))).toEqual([0, 0, 0])
     expect(el.querySelectorAll("main [data-ask]")).toHaveLength(shown.requests.length)
-  } finally { height.mockRestore() }
+  } finally {
+    vi.useRealTimers()
+    height.mockRestore()
+  }
 })
 
 it("puts nothing below what needs him until that is known, and after a moment says his bots' work is late instead of waiting", async () => {
