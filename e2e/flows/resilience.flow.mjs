@@ -62,6 +62,7 @@ export async function run({ createSession, checkState }) {
   await card.waitFor({ state: "hidden" })
   const details = page.getByRole("region", { name: "Contact details" })
   await details.getByRole("heading", { name: "Nadia Osei", exact: true }).waitFor({ state: "visible" })
+  await session.waitForContactMail("nadia@example.com")
   await checkState(session, "people-contact-created", { expectArea: "contacts" })
 
   // 3. Bots flow: create a bot, verify its page
@@ -93,9 +94,19 @@ export async function run({ createSession, checkState }) {
   page = session.page
 
   await session.area("People")
-  await page.getByRole("navigation", { name: "Contact groups" }).getByRole("button", { name: /^All/ }).click()
+  const groups = page.getByRole("navigation", { name: "Contact groups" })
+  const today = page.getByRole("listbox", { name: "Contacts" }).getByRole("heading", { name: "Today" })
+  const deadline = Date.now() + 5000
+  while (!await today.isVisible() && Date.now() < deadline) {
+    await groups.getByRole("button", { name: /^Recent/ }).click()
+  }
+  await today.waitFor()
+  await groups.getByRole("button", { name: /^All/ }).click()
+  await page.getByRole("textbox", { name: "Find a contact" }).fill("Nadia Osei")
   await page.getByRole("option", { name: /^Nadia Osei/ }).click()
-  await page.getByRole("region", { name: "Contact details" }).getByText("Harbour Books").waitFor({ state: "visible" })
+  const reopened = page.getByRole("region", { name: "Contact details" })
+  await reopened.getByText("Harbour Books").waitFor({ state: "visible" })
+  await session.waitForContactMail("nadia@example.com")
   await checkState(session, "reopen-contact-retained", { expectArea: "contacts" })
 
   await session.area("Bots")

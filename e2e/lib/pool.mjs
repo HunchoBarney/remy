@@ -4,11 +4,13 @@ import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { cpus, tmpdir } from "node:os"
 import { join } from "node:path"
+import { offset, setClock, shiftDate } from "./clock.mjs"
 import { cache, from, holdAddress, install, repo, startCloud } from "./cloud.mjs"
 import { ME, macPlanner } from "./life.mjs"
 import { Mac } from "./mac.mjs"
 import { makeModel } from "./model.mjs"
 import { makeServices } from "./services.mjs"
+import { makeWhoop } from "./whoop.mjs"
 import { buildHome } from "../rig.mjs"
 
 const CHROMES = [
@@ -76,16 +78,22 @@ export async function startPool({
   const cachedHome = join(cache, "home")
   const pages = noBuild && existsSync(join(cachedHome, "index.html")) ? cachedHome : buildHome()
   const buildMs = Math.round(performance.now() - buildStart)
+  setClock()
 
   // 2. Per-session isolation maps for multiplexing ONE warm workerd cloud safely across concurrent flows.
   let nextId = 0
+  let ownerUsed = false
   const byId = new Map()
   const byAccount = new Map()
   const byInstallHash = new Map()
   const activeSessions = new Set()
 
+  const address = await holdAddress()
+  const cloudURL = address.url
+  const publicURL = "https://brain.remy.example"
+  const whoop = makeWhoop(publicURL)
   const defaultModel = makeModel({ thinks: 20 })
-  const defaultServices = await makeServices({ model: defaultModel, prefix: "s0_", streamMs: 5, cachedWorld: true, log: (line) => log("net[0] " + line) })
+  const defaultServices = await makeServices({ model: defaultModel, whoop, prefix: "s0_", streamMs: 5, cachedWorld: true, log: (line) => log("net[0] " + line) })
 
   const resolveServices = (url, body) => {
     if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") {
@@ -126,8 +134,6 @@ export async function startPool({
   }
 
   // 3. Boot ONE warm workerd cloud and ONE warm Playwright browser concurrently.
-  const address = await holdAddress()
-  const cloudURL = address.url
   const { chromium, webkit } = createRequire(join(repo, "nodes/mac/Home/package.json"))("playwright")
 
   const cloudPromise = (async () => {
@@ -137,7 +143,7 @@ export async function startPool({
       address,
       outbound,
       log: (line) => log("worker " + line),
-      brainVars: { BRAIN_URL: cloudURL, ...NEXT_VARS, ...brainVars },
+      brainVars: { BRAIN_URL: publicURL, ...NEXT_VARS, ...whoop.brainVars, ...brainVars },
       keysVars: { ...DEFAULT_KEYS_VARS, ...keysVars },
     })
     return { cloud, ms: Math.round(performance.now() - t0) }
@@ -202,7 +208,11 @@ export async function startPool({
     timeout = 15_000,
     local = macPlanner(),
     talk = false,
+    owner = false,
+    tv,
   } = {}) {
+    if (owner && ownerUsed) throw new Error("Only one owner session is available per pool")
+    if (owner) ownerUsed = true
     const t0 = performance.now()
     const id = ++nextId
     const sessionDir = join(dir, "s" + id)
@@ -211,10 +221,10 @@ export async function startPool({
     const model = makeModel({ thinks })
     const [services, inviteRes] = await Promise.all([
       makeServices({ model, mailbox, prefix: `s${id}_`, streamMs, cachedWorld: true, log: (line) => log(`net[${id}] ${line}`) }),
-      cloud.admin("/admin/invites", { method: "POST", body: { name } }),
+      owner ? cloud.admin("/admin/owner-code", { method: "POST" }) : cloud.admin("/admin/invites", { method: "POST", body: { name } }),
     ])
     if (inviteRes.status !== 201) throw new Error("Failed to mint invite for session " + id + ": " + inviteRes.text)
-    const { code: ticket, account } = inviteRes.json
+    const { code: ticket, account = { id: "owner" } } = inviteRes.json
 
     const opened = []
     const listeners = new Set()
@@ -248,6 +258,7 @@ export async function startPool({
       talk,
       log: (line) => log(`mac[${id}] ${line}`),
     })
+    mac.tv = tv
 
     const rec = { id, account: account.id, mac, services, model }
     byId.set(id, rec)
@@ -281,6 +292,7 @@ export async function startPool({
       return p
     }
 
+    await context.addInitScript(shiftDate, offset)
     let page = attach(await context.newPage())
 
     // Wait for Mac features & page navigation concurrently.
@@ -326,12 +338,21 @@ export async function startPool({
     }
 
     let closed = false
+    let pageStart = 0
     const session = {
       id,
       account: account.id,
       mac,
       services,
       model,
+      async allowWhoop() {
+        const start = await fetch(opened.at(-1).replace(publicURL, cloudURL), { redirect: "manual" })
+        const callback = whoop.server.allow(start.headers.get("location"), "yes")
+        const reply = await fetch(callback.replace(publicURL, cloudURL), {
+          headers: { cookie: start.headers.get("set-cookie").split(";")[0] },
+        })
+        return reply.text()
+      },
       cloud,
       context,
       opened,
@@ -351,6 +372,20 @@ export async function startPool({
         const start = Date.now()
         await page.getByText(what).filter({ visible: true }).first().waitFor({ state: "visible", timeout: waitMs })
         return Date.now() - start
+      },
+      async waitForContactMail(email) {
+        const deadline = Date.now() + timeout
+        while (Date.now() < deadline) {
+          const frames = mac.pageFrames.slice(pageStart)
+          const request = frames.find(({ message }) => message.type === "mail.list" && message.view.query?.includes(email))
+          if (request && frames.some(({ message }) => message.type === "mail.page" && message.id === request.message.id && !message.left)) {
+            const details = page.getByRole("region", { name: "Contact details" })
+            await details.locator('[aria-busy="true"]').first().waitFor({ state: "hidden" })
+            return
+          }
+          await sleep(25)
+        }
+        throw new Error(`Contact mail never loaded for ${email}`)
       },
       async click(label) {
         await page.getByRole("button", { name: label }).or(page.getByRole("link", { name: label })).first().click()
@@ -377,6 +412,7 @@ export async function startPool({
       },
       async reopen() {
         await page.close()
+        pageStart = mac.pageFrames.length
         page = attach(await context.newPage())
         await page.goto(mac.url)
         await page.locator("[data-shell=next]").waitFor({ state: "visible", timeout })

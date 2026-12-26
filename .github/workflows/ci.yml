@@ -43,6 +43,7 @@ jobs:
     outputs:
       include: ${{ steps.plan.outputs.include }}
       any: ${{ steps.plan.outputs.any }}
+      flows: ${{ steps.flows.outputs.needed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +54,14 @@ jobs:
           sparse-checkout: |
             /*
             !/vendor/t3code/
+      # Use the same inputs as journeys, even when that job already passed on these files.
+      - id: flows
+        run: |
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'JS'
+          import { affected, filesOf } from "./scripts/ci/check.mjs"
+          const needed = process.env.GITHUB_EVENT_NAME !== "pull_request" || affected(filesOf("HEAD^1"), filesOf("HEAD")).includes("journeys")
+          console.log(`needed=${needed}`)
+          JS
       - id: plan
         run: scripts/check --ci-plan
         env:
@@ -134,6 +143,39 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  flows:
+    name: flows
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result != 'cancelled' && needs.plan.outputs.flows == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: check-${{ github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}-flows
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install screenshot fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-inter fonts-noto-color-emoji
+      - name: Verify PNG comparison and diff output
+        run: node --test e2e/lib/visual.test.mjs
+      - name: Install locked dependencies, build Home and Workers, and check UI flows
+        run: node e2e/flow-runner.mjs --visual-check --concurrency 5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: flow-failures
+          path: e2e/shots/flows/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
   # A closed pull request gives its Mac, or its place in the queue for one, to the others. Its Linux checks end by themselves.
   stop:
     name: stop
@@ -149,7 +191,7 @@ jobs:
   # The one check to require: it passes only when everything the plan asked for did.
   checks:
     name: checks
-    needs: [plan, check]
+    needs: [plan, check, flows]
     # On main, a commit that a newer one overtook has no result of its own, and its run shows as cancelled.
     if: >-
       always() && !(github.event_name == 'workflow_dispatch' && inputs.source-pins) && github.event.action != 'closed' &&
@@ -158,13 +200,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: |
-          echo "plan: $PLAN, checks: $CHECKS, asked for: $ANY"
+          echo "plan: $PLAN, checks: $CHECKS, asked for: $ANY, flows: $FLOWS, requested: $NEED_FLOWS"
           [ "$PLAN" = success ]
-          if [ "$ANY" = true ]; then [ "$CHECKS" = success ]; else [ "$ANY" = false ] && [ "$CHECKS" = skipped ]; fi
+          case "$ANY:$CHECKS" in true:success|false:skipped) ;; *) exit 1 ;; esac
+          case "$NEED_FLOWS:$FLOWS" in true:success|false:skipped) ;; *) exit 1 ;; esac
         env:
           PLAN: ${{ needs.plan.result }}
           CHECKS: ${{ needs.check.result }}
           ANY: ${{ needs.plan.outputs.any }}
+          FLOWS: ${{ needs.flows.result }}
+          NEED_FLOWS: ${{ needs.plan.outputs.flows }}
 
   source-pins:
     name: source-pins

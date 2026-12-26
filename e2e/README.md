@@ -51,6 +51,10 @@ Every `checkState(session, name)` call runs `lib/visual.mjs`:
 - Hit-test reachability for visible textboxes/composers and caller-specified selectors
 - Per-step timing budgets and optional zero-dependency PNG pixel-diffing (writing failure screenshots and highlighted diff PNGs to `e2e/shots/flows/`)
 
+CI runs `node e2e/flow-runner.mjs --visual-check --concurrency 5` on the same inputs as `journeys`, independently of cached journey results. A missing baseline, a different image size, or more than 1% of pixels differing by over 12 in any channel fails `checks`. Download `flow-failures` to inspect the screenshots. The clock starts on the same Tuesday in Node, workerd and Chromium. Screenshots hide transient toasts after the layout audit and mask the randomly generated pairing code and QR.
+
+For intentional visual changes, regenerate only the affected flows on Ubuntu 24.04 with Chrome, `fonts-inter` and `fonts-noto-color-emoji` installed. For example, run `node e2e/flow-runner.mjs --filter calendar-interactions --update-baselines`, review the changed PNGs, then run `node e2e/flow-runner.mjs --no-build --visual-check` before committing them.
+
 ## Testing your branch
 
 Put `e2e/` on your branch (merge main once this lands) and run the journeys: they build whatever Home, Brain and jarvis-keys are checked out. A journey marked `todo` describes how Remy should behave and fails today. Remove the mark in the change that makes it pass; a passing journey still marked `todo` shows as ✔ with its old reason.

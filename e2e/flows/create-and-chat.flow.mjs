@@ -88,6 +88,7 @@ export async function run({ createSession, checkState }) {
     session.services.outbox.some((m) => m.to === "priya.shah@acme.co" && m.body.includes("Friday at 7")),
     "approved email never reached outbox"
   )
+  await session.sees("Sent the note to Priya.")
   session.model.override = undefined
   await checkState(session, "approval-card-sent", { expectArea: "home" })
 
