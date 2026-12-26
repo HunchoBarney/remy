@@ -4,9 +4,11 @@ import { clearSnapshot } from "@/bridge/snapshot"
 import type { Inbound, Outbound } from "@/bridge/types"
 import type { CoreInbound, Issue } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
-import { REMINDERS } from "./features"
+import { CONTACTS, DELETE, PLAN, REMINDERS, TELL } from "./features"
 import { createIndexedDbStorage, WORK_CACHE_STORE, WorkLocalCache } from "./local-cache"
+import type { Command } from "./model"
 import { OUTBOX_STORE, type OutboxEntry } from "./outbox"
+import { OFFLINE } from "./refused"
 import { WorkStore } from "./store"
 
 type Change = Extract<CoreInbound, { type: "core.change" }>
@@ -258,12 +260,90 @@ describe("Home mutation outbox", () => {
     const db = database(), h = open(db)
     await h.connect()
     h.drop()
-    const comment = { type: "issue.comment", issue: "REM-1", text: "Hello", key: "once" } as const
-    await h.store.run(comment)
-    await h.store.run(comment)
+    const key = crypto.randomUUID()
+    const ids = vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(key).mockReturnValueOnce(key)
+    try {
+      await h.change("Edited")
+      await h.change("Edited")
+    } finally { ids.mockRestore() }
     expect(await h.store.run({ type: "stop" })).toEqual({ unreached: true })
-    expect(db.pending()).toHaveLength(1)
-    expect(h.store.read().issues[0].comments).toMatchObject([{ text: "Hello" }])
+    expect(db.pending()).toMatchObject([{ id: key }])
+    expect(h.store.read().issues[0].title).toBe("Edited")
+  })
+
+  it("keeps offline composer submissions unsent until manually submitted again", async () => {
+    const db = database(), h = open(db)
+    await h.connect([CORE, PLAN, TELL])
+    h.drop()
+    const drafts: Command[] = [
+      { type: "issue.create", title: "Water the ferns" },
+      { type: "issue.comment", issue: "REM-1", text: "The washer is worn" },
+      { type: "thread.start", agent: "remy", text: "Plan the offsite" },
+      { type: "thread.say", thread: "thr_1", text: "Use the garden" },
+      { type: "plan.create", key: "plan", project: "p", goal: "Repair the tap" },
+      { type: "tell", key: "tell", project: "p", runs: ["run_1"], text: "Check the valve" },
+    ]
+    for (const draft of drafts) {
+      expect(await h.store.run(draft)).toBeUndefined()
+      expect(h.store.failure(draft)).toBe("unsent")
+      expect(h.error).toHaveBeenLastCalledWith(OFFLINE)
+    }
+    expect(db.pending()).toEqual([])
+    expect(h.store.read().issues[0].comments).toBeUndefined()
+    await h.connect([CORE, PLAN, TELL])
+    await vi.waitFor(() => expect(h.store.read().syncing).toBe(false))
+    expect(h.changes).toEqual([])
+    expect(await h.store.run(drafts[1])).toEqual({})
+    expect(h.changes).toMatchObject([{ command: { op: "issue.comment", text: "The washer is worn" } }])
+  })
+
+  it("does not turn a failed live submission into a queued edit", async () => {
+    const db = database(), h = open(db)
+    await h.connect()
+    h.mac.send = ({ id }) => h.push({ type: "error", id, error: "offline" })
+    expect(await h.store.run({ type: "thread.say", thread: "thr_1", text: "Draft" })).toBeUndefined()
+    expect(db.pending()).toEqual([])
+    h.drop()
+    await h.connect()
+    await vi.waitFor(() => expect(h.store.read().syncing).toBe(false))
+    expect(h.changes).toHaveLength(1)
+  })
+
+  it("restores edits, toggles, archives and contact undo on a cold start, then replays only those edits", async () => {
+    const db = database(), first = open(db)
+    const features = [CORE, CONTACTS, DELETE]
+    await first.connect(features)
+    const row = { revision: 2, created_at: 1, updated_at: 2 }
+    const thread = { ...row, agent: "remy", state: "done", active: 0, last_at: 2 }
+    first.push({ type: "core.changed", revision: 2, events: [], changes: [
+      { kind: "thread", object: { ...thread, id: "thr_1", title: "Before" } },
+      { kind: "thread", object: { ...thread, id: "thr_2", title: "Put away" } },
+      { kind: "project", object: { ...row, id: "p", name: "One", prefix: "ONE", folders: [], repos: [] } },
+      { kind: "contact", object: { ...row, id: "con_1", name: "Lee", emails: [], phones: [] } },
+    ] })
+    first.drop()
+    await first.store.run({ type: "issue.update", issue: "REM-1", patch: { state: "done", priority: 3 } })
+    await first.store.run({ type: "thread.set", thread: "thr_1", pinned: true })
+    await first.store.run({ type: "thread.rename", thread: "thr_1", title: "After", was: "Before" })
+    await first.store.run({ type: "thread.archive", threads: ["thr_2"], away: true })
+    await first.store.run({ type: "project.rename", project: "p", name: "Two", was: "One" })
+    const removed = await first.store.run({ type: "contact.delete", contact: "con_1" })
+    expect(first.store.read().contacts).toEqual([])
+    await first.store.run(removed!.undo!)
+    expect(first.error).not.toHaveBeenCalled()
+    const ops = db.pending().map(entry => entry.op)
+    expect(ops.map(op => op.command.op)).toEqual([
+      "issue.update", "thread.update", "thread.update", "thread.update", "project.update", "contact.delete", "contact.restore",
+    ])
+    first.close()
+    const second = open(db)
+    await vi.waitFor(() => expect(second.store.read()).toMatchObject({
+      issues: [{ state: "done", priority: 3 }], threads: [{ title: "After", pinned: true }],
+      projects: [{ name: "Two" }], contacts: [{ name: "Lee" }], pendingCount: 7,
+    }))
+    await second.connect(features)
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    expect(second.changes).toMatchObject(ops)
   })
 
   it("isolates homes and removes queued edits on key switch and clearSnapshot even without a key change", async () => {

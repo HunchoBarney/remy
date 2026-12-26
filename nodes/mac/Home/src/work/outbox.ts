@@ -6,6 +6,14 @@ import { ahead } from "./store"
 export const OUTBOX_STORE = "outbox"
 export type Mutation = Omit<Extract<CoreInbound, { type: "core.change" }>, "id">
 
+const edits = new Set<Mutation["command"]["op"]>([
+  "issue.update", "issue.remind", "issue.delete",
+  "thread.update", "thread.delete", "project.update",
+  "contact.update", "contact.delete", "contact.restore", "agent.update",
+])
+
+export const canQueue = (command: Mutation["command"]) => edits.has(command.op)
+
 export interface OutboxEntry {
   id: string
   homeKey: string
@@ -14,7 +22,6 @@ export interface OutboxEntry {
   attempts: number
   lastError?: string
   intent: Command
-  last?: string
 }
 
 type Edit = (entries: OutboxEntry[]) => OutboxEntry[]
@@ -35,7 +42,7 @@ export function indexedOutbox(open: () => Promise<IDBDatabase>): OutboxStorage {
         read.onsuccess = () => {
           if (Array.isArray(read.result)) entries = read.result.filter((entry: OutboxEntry) =>
             entry?.homeKey === key && entry.op?.type === "core.change" && entry.id === entry.op.key &&
-            typeof entry.op.command?.op === "string" && typeof entry.intent?.type === "string")
+            entry.op.command && canQueue(entry.op.command) && typeof entry.intent?.type === "string")
           if (!edit) return
           entries = edit(entries)
           if (entries.length) store.put(entries, key)
@@ -80,7 +87,7 @@ export class Outbox {
   project(base: Work): Work {
     if (!this.count) return { ...base, pendingCount: 0 }
     const projected = this.entries.reduce((work, entry) =>
-      ahead(work, { command: entry.intent, at: entry.createdAt, last: entry.last }), base)
+      ahead(work, { command: entry.intent, at: entry.createdAt }), base)
     return { ...projected, pendingCount: this.count }
   }
 
@@ -102,10 +109,11 @@ export class Outbox {
     await this.update().catch(() => undefined)
   }
 
-  async enqueue(op: Mutation, intent: Command, last?: string, failure?: Error) {
+  async enqueue(op: Mutation, intent: Command, failure?: Error) {
+    if (!canQueue(op.command)) throw new Refused(OFFLINE, "unsent")
     const command = "undone" in intent ? { ...intent, undone: undefined } : intent
     const entry: OutboxEntry = {
-      id: op.key, homeKey: this.key, op, createdAt: Date.now(), intent: structuredClone(command), last,
+      id: op.key, homeKey: this.key, op, createdAt: Date.now(), intent: structuredClone(command),
       attempts: failure ? 1 : 0, lastError: failure?.message,
     }
     try {

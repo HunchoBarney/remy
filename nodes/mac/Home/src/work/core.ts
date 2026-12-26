@@ -12,7 +12,7 @@ import * as from from "./from-core"
 import type { About as Open, Answer, Command, Entry, FileInfo, Invite, SavedContact, Work, Workspace } from "./model"
 import { emptyWork } from "./model"
 import { CorePress } from "./core-press"
-import { Outbox, transient, type Mutation } from "./outbox"
+import { canQueue, Outbox, transient, type Mutation } from "./outbox"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
 import { Seen } from "./seen"
@@ -423,6 +423,9 @@ export class CoreSource implements WorkSource {
   }
 
   run = (command: Command): Promise<Answer> => {
+    if (!this.synced && ["issue.create", "issue.comment", "thread.start", "thread.say", "plan.create", "tell"].includes(command.type)) {
+      return Promise.reject(new Refused(OFFLINE, "unsent"))
+    }
     const { copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, features, outbox } = this
     const current = () => this.copy === copy && this.outbox === outbox && this.cache.currentKey() === this.cacheKey
     return new CorePress({
@@ -741,7 +744,7 @@ export class CoreSource implements WorkSource {
   private get = (query: CoreQuery) => this.ask({ type: "core.get", query })
   private async change(command: CoreCommand, key: string = uuid(), limit?: number, intent?: Command): Promise<Reply> {
     const op: Mutation = { type: "core.change", key, command: JSON.parse(JSON.stringify(command)) as CoreCommand }
-    const outbox = intent && command.op !== "run.stop" && this.outbox?.active ? this.outbox : undefined
+    const outbox = intent && canQueue(command) && this.outbox?.active ? this.outbox : undefined
     let failure: Error | undefined
     if (this.synced && !outbox?.count) {
       try {
@@ -757,8 +760,7 @@ export class CoreSource implements WorkSource {
       throw new Refused(OFFLINE, "unsent")
     }
     if (!outbox || !intent) throw new Refused(OFFLINE, "unsent")
-    const last = intent.type === "issue.comment" ? this.read().issues.find(i => i.id === intent.issue)?.comments?.at(-1)?.id : undefined
-    await outbox.enqueue(op, intent, last, failure)
+    await outbox.enqueue(op, intent, failure)
     this.persist(undefined, true)
     await this.cache.flush()
     if (this.synced && outbox.active) this.retryOutbox()
