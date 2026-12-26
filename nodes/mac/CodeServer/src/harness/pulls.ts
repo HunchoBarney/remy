@@ -1,7 +1,7 @@
 import { fail } from "../protocol.ts";
 import type { Git } from "./git.ts";
 import { refuse, type Remote } from "./projects.ts";
-import type { Task } from "./state.ts";
+import type { Seen, Task } from "./state.ts";
 import { orStopped, type Need, type Tokens } from "./tokens.ts";
 
 export type CheckState = "pending" | "passing" | "failing";
@@ -33,11 +33,7 @@ export interface Comment {
   readonly at: string;
 }
 
-/** A pull request by its address, which also names its repository. */
-export interface Seen {
-  readonly number: number;
-  readonly url: string;
-}
+export type { Seen };
 
 export type MergeMethod = "squash" | "merge" | "rebase";
 

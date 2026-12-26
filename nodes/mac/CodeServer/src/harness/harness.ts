@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Diffs, changedFiles, changesMark, changesSize, changesStatus, commit, keptBecause, markOf, remoteName, unmergedCount, wholeDiff } from "./changes.ts";
-import type { Folder } from "../../../../../runner/src/protocol.ts";
-import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
+import { Diffs, changedFiles, changesMark, changesSize, changesStatus, commit, keptBecause, markOf, unmergedCount, wholeDiff } from "./changes.ts";
+import { OpenProjects, type Plan } from "./openProjects.ts";
+import { ProtocolError, fail, text, type TurnMode, type TurnOutcome } from "../protocol.ts";
+import { Git, GitError, engineEnvironment, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
-import { currentBranch, inspect, locate, pushRemote, refuse, repositoryAt, type Ignores, type ProjectInfo } from "./projects.ts";
+import { locate, pushRemote, refuse, repositoryAt, type Ignores } from "./projects.ts";
 import { mergeAgreed, mergeOutcome, proposeMerge, type MergeOffer } from "./merge.ts";
 import { propose, publish, type Offer } from "./publish.ts";
 import { fetchBranch, push } from "./push.ts";
@@ -18,46 +18,19 @@ import { newTurnId, State, type Check, type Child, type Left, type Queued, type 
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
-import { applyUncommitted, choosePlace, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
+import { applyUncommitted, choosePlace, createWorktree, removeWorktree, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
 
-export interface Plan {
-  readonly projectId: string;
-  readonly root: string;
-  readonly commonDir: string;
-  /** The only repository its worktree may be made in. */
-  readonly repository?: string;
-  readonly path: string;
-  readonly branch: string;
-  readonly base: string;
-  readonly baseCommit: string;
-  readonly title: string;
-  readonly lfs: boolean;
-  readonly includeUncommitted: boolean;
-  /** The remote's branch to bring up to date before the task starts from it. */
-  readonly fetch?: string;
-  /** An earlier helper ended while making this task's worktree. */
-  readonly again?: boolean;
-  /** His uncommitted work, when that helper had already copied it. */
-  readonly copied?: string;
-}
+export type { Plan };
 
 export type SetupStage = (stage: "worktree" | "uncommitted" | "install", status: "running" | "done" | "skipped" | "failed", detail?: string) => void;
 
 export type ThreadStatus = "idle" | "queued" | "running" | "waiting" | "completed" | "failed" | "stopped";
 
-const TITLE_LENGTH = 60;
-const MAX_BRANCHES = 200;
 const MAX_THREADS = 1_000;
 const MAX_COMMAND_CHARS = 2_000;
 const INSTALL_MS = 20 * 60_000;
 const TEST_MS = 60 * 60_000;
 const NOTE_CHARS = 4_000;
-
-const text = (value: unknown, name: string): string | undefined => {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string" || value.trim() === "" || value.includes("\0")) return fail("invalid", `${name} must be a string.`);
-  return value;
-};
 
 const quoteParameter = (entry: readonly [string, string]) => `'${entry.join("=").replaceAll("'", "'\\''")}'`;
 
@@ -71,7 +44,7 @@ export class Harness {
   private readonly git: Git;
   readonly state: State;
   private readonly globalConfig: string;
-  private readonly projects = new Map<string, ProjectInfo>();
+  private readonly projects: OpenProjects;
   private readonly inFlight = new Map<string, Promise<Record<string, unknown>>>();
   private recovered: Promise<void> | undefined;
   private readonly log: (message: string) => void;
@@ -125,6 +98,10 @@ export class Harness {
     const programs = new Programs(join(folder, "programs.gitconfig"), this.tools.find("git-lfs"));
     this.git = new Git({ path: this.tools.path, globalConfig: this.globalConfig, programs, home: input.baseDir });
     this.state = new State(join(folder, "state.json"));
+    this.projects = new OpenProjects({
+      git: this.git, state: this.state, worktrees: this.worktrees, tools: this.tools,
+      log: this.log, ignores: (root) => this.ignores(root),
+    });
     this.packages = join(folder, "packages");
     this.codex = input.codex ?? (() => undefined);
     this.commands = new Commands(join(folder, "commands"));
@@ -253,9 +230,9 @@ export class Harness {
   async handle(method: string, params: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
     switch (method) {
       case "project.open":
-        return this.open(params);
+        return this.projects.open(params);
       case "project.branches":
-        return this.branches(params);
+        return this.projects.branches(params);
       case "project.setup.set":
         return this.saveSetup(params);
       case "checks.run":
@@ -434,7 +411,7 @@ export class Harness {
   // ---- the project's own commands
 
   private async saveSetup(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const { projectId, root } = this.project(params.projectId);
+    const { projectId, root } = this.projects.get(params.projectId);
     const line = (name: "install" | "test") => {
       const command = text(params[name], name)?.trim();
       if (command !== undefined && (command.length > MAX_COMMAND_CHARS || /[\0\r\n]/.test(command))) return fail("invalid", `${name} must be one line.`);
@@ -633,69 +610,8 @@ export class Harness {
     return { path: task.path, branch: task.branch };
   }
 
-  // ---- projects
-
-  private async open(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (!this.tools.find("git")) return refuse("gitMissing", "Git isn't installed on this Mac. Install Apple's command line tools, then try again.");
-    let project: ProjectInfo;
-    try {
-      project = await inspect(this.git, params.path, (id) => this.state.setup(id), () => this.tools.find("git-lfs") !== undefined, (root) => this.ignores(root));
-    } catch (error) {
-      if (!(error instanceof GitError)) throw error;
-      this.log(`project.open: ${error.message}`);
-      return refuse("unreadableRepository", "Git can't read this repository. Open it in Terminal and run git status to see why.");
-    }
-    if (inside(project.root, this.worktrees)) return refuse("taskWorktree", "This folder belongs to one of Remy's own tasks. Choose the project it came from.");
-    this.projects.set(project.projectId, project);
-    const { commonDir: _, ...shown } = project;
-    return shown;
-  }
-
-  /**
-   * Open projects as the Brain may name them, each looked at now: another repository can be in its folder since. To the
-   * Brain that one is another folder, so work for the one before never reaches it.
-   */
-  async offered(projectIds: readonly unknown[]): Promise<Array<{ readonly projectId: string; readonly repository: string; readonly folder: Folder }>> {
-    const looked = await Promise.all(
-      projectIds.map(async (projectId) => {
-        try {
-          const { root, commonDir } = this.project(projectId);
-          // Before the look, so that one put there during it isn't taken for the one that was seen.
-          const repository = repositoryAt(commonDir) ?? refuse("notFound", "That folder isn't there any more.");
-          return { ...((await this.open({ path: root })) as unknown as Omit<ProjectInfo, "commonDir">), repository };
-        } catch (error) {
-          this.log(`folder: ${error instanceof Error ? error.message : "error"}`);
-          return undefined;
-        }
-      }),
-    );
-    return looked.flatMap((project, at) => {
-      if (project?.projectId !== projectIds[at]) return [];
-      const { projectId, repository, name, remote, branch } = project!;
-      return [{ projectId, repository, folder: { folder: `${projectId}.${repository}`, name, ...(remote?.host === "github.com" ? { repo: `${remote.owner}/${remote.name}` } : {}), ...(branch === undefined ? {} : { branch }) } }];
-    });
-  }
-
-  private project(projectId: unknown): ProjectInfo {
-    const project = typeof projectId === "string" ? this.projects.get(projectId) : undefined;
-    return project ?? fail("stale", "Open this project first.", { reason: "projectClosed", detail: "This project isn't open. Open it again." });
-  }
-
-  private async branches(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const project = this.project(params.projectId);
-    const query = text(params.query, "query")?.toLowerCase();
-    const [current, refs] = await Promise.all([
-      currentBranch(this.git, project.root),
-      this.git.run(project.root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"]),
-    ]);
-    const branches = refs.text
-      .split("\n")
-      .filter((ref) => ref !== "" && !/^refs\/remotes\/[^/]+\/HEAD$/.test(ref))
-      .map((ref) => ({ remote: ref.startsWith("refs/remotes/"), name: ref.replace(/^refs\/(?:heads|remotes)\//, "") }))
-      .filter(({ name }) => query === undefined || name.toLowerCase().includes(query))
-      .map(({ name, remote }) => ({ name, remote, current: !remote && name === current, default: !remote && name === project.defaultBranch }));
-    branches.sort((a, b) => Number(b.current) - Number(a.current) || Number(b.default) - Number(a.default) || Number(a.remote) - Number(b.remote));
-    return { branches: branches.slice(0, MAX_BRANCHES) };
+  offered(projectIds: readonly unknown[]) {
+    return this.projects.offered(projectIds);
   }
 
   // ---- tasks
@@ -703,35 +619,7 @@ export class Harness {
   /** Checks everything a new task needs before anything is made. */
   async plan(workspace: unknown, prompt: string, titled: unknown): Promise<Plan> {
     await this.recover();
-    if (typeof workspace !== "object" || workspace === null || Array.isArray(workspace)) return fail("invalid", "workspace must be an object.");
-    const wanted = workspace as Record<string, unknown>;
-    const project = this.project(wanted.projectId);
-    if (!existsSync(project.root)) return refuse("notFound", "That folder isn't there any more.");
-    const title = (text(titled, "title") ?? prompt.split("\n").find((line) => line.trim())?.trim() ?? "Task").slice(0, TITLE_LENGTH).trim();
-    const fromOrigin = wanted.startFromOrigin === true;
-    const named = text(wanted.base, "workspace.base") ?? (fromOrigin ? project.defaultBranch : undefined);
-    const remote = fromOrigin ? ((await remoteName(this.git, project.root)) ?? refuse("noRemote", "This project has no remote to start from.")) : undefined;
-    const remoteBranch = remote === undefined ? undefined : (named ?? "").startsWith(`${remote}/`) ? named!.slice(remote.length + 1) : (named ?? refuse("unknownBase", "This project's remote has no default branch. Choose a branch."));
-    const { base, commit } = await resolveBase(this.git, project.root, remoteBranch === undefined ? named : `${remote}/${remoteBranch}`, remote !== undefined);
-    const includeUncommitted = wanted.includeUncommitted === true;
-    if (includeUncommitted && commit !== (await this.git.line(project.root, ["rev-parse", "HEAD"]))) {
-      return refuse("uncommittedNeedsCurrent", "Your uncommitted changes can only come along when the task starts from the commit you have open.");
-    }
-    const place = await choosePlace(this.git, { root: project.root, projectId: project.projectId, worktrees: this.worktrees, title });
-    return {
-      ...place,
-      projectId: project.projectId,
-      root: project.root,
-      commonDir: project.commonDir,
-      ...(typeof wanted.repository === "string" ? { repository: wanted.repository } : {}),
-      base,
-      baseCommit: commit,
-      title,
-      lfs: project.lfs === "ready",
-      includeUncommitted,
-      // His uncommitted work fits only the commit he has open, so that one stays.
-      ...(remoteBranch === undefined || includeUncommitted ? {} : { fetch: remoteBranch }),
-    };
+    return this.projects.plan(workspace, prompt, titled);
   }
 
   /** Remembers a task before its worktree exists, so a helper that dies meanwhile can undo it. */
