@@ -75,8 +75,11 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
 
 function sentThread(result: unknown, mail: MailCompose): string | undefined {
   const sent = result as Raw | undefined;
-  if (!sent || !gmailLabels(sent).has("SENT")) throw new UnconfirmedWrite();
-  return threadId(sent) ?? mail.thread;
+  if (!sent) throw new UnconfirmedWrite();
+  const thread = threadId(sent);
+  const confirmed = sent.labelIds == null ? messageId(sent) && thread : gmailLabels(sent).has("SENT");
+  if (!confirmed) throw new UnconfirmedWrite();
+  return thread ?? mail.thread;
 }
 
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
