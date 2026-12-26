@@ -84,6 +84,7 @@ export class Outbox {
   private entries: OutboxEntry[] = []
   private state: "unread" | "loaded" | "denied" = "unread"
   private loading?: Promise<void>
+  private appending = 0
   private flight?: Promise<void>
   private closed = false
 
@@ -91,7 +92,7 @@ export class Outbox {
 
   get active() { return !this.closed && this.key === this.keyOf() }
   get count() { return this.active ? this.entries.length : 0 }
-  get canSendDirectly() { return this.state !== "unread" && !this.count }
+  get canSendDirectly() { return this.state !== "unread" && !this.appending && !this.count }
 
   project(base: Work): Work {
     if (!this.count) return { ...base, pendingCount: 0 }
@@ -131,10 +132,13 @@ export class Outbox {
       id: op.key, homeKey: this.key, op, createdAt: Date.now(), intent: structuredClone(intent),
       attempts: failure ? 1 : 0, lastError: failure?.message,
     }
+    this.appending++
     try {
       await this.update((entries) => entries.some(({ id }) => id === op.key) ? entries : [...entries, entry])
     } catch {
       throw new Refused("Couldn’t save that offline. Try again when connected.", "unsent")
+    } finally {
+      this.appending--
     }
     if (!this.active) throw new Refused("That was for another home.", "unsent")
   }

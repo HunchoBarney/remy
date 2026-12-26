@@ -16,9 +16,9 @@ type Change = Extract<CoreInbound, { type: "core.change" }>
 function database() {
   const stores = new Map<string, Map<string, unknown>>([[WORK_CACHE_STORE, new Map()]])
   const delayed = new Map<string, Promise<void>>()
-  const delayRead = (name: string) => {
+  const delay = (name: string, mode: IDBTransactionMode) => {
     let release!: () => void
-    delayed.set(name, new Promise(resolve => { release = resolve }))
+    delayed.set(`${name}:${mode}`, new Promise(resolve => { release = resolve }))
     return release
   }
   let version = 1
@@ -40,9 +40,9 @@ function database() {
           clear: () => rows.clear(),
         }),
       }
-      const wait = mode === "readonly" && delayed.get(name)
+      const wait = delayed.get(`${name}:${mode}`)
       if (wait) {
-        delayed.delete(name)
+        delayed.delete(`${name}:${mode}`)
         void wait.then(() => tx.oncomplete())
       } else queueMicrotask(() => queueMicrotask(() => tx.oncomplete()))
       return tx
@@ -59,7 +59,7 @@ function database() {
     },
   } as unknown as IDBFactory
   const pending = (key = "a") => (stores.get(OUTBOX_STORE)?.get(key) ?? []) as OutboxEntry[]
-  return { factory, pending, stores, delayRead }
+  return { factory, pending, stores, delayRead: (name: string) => delay(name, "readonly"), delayWrite: (name: string) => delay(name, "readwrite") }
 }
 
 const stops: (() => void)[] = []
@@ -197,6 +197,46 @@ describe("Home mutation outbox", () => {
     expect(titles).not.toContain("First")
     expect(h.changes).toMatchObject(ops)
     expect(h.store.read()).toMatchObject({ issues: [{ title: "Second" }], pendingCount: 0 })
+  })
+
+  it("keeps an unpin behind a pin still saving when the initial read returns empty", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), read = db.delayRead(OUTBOX_STORE), commit = db.delayWrite(OUTBOX_STORE)
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    h.shop()
+    const set = (pinned: boolean) => h.store.run({ type: "thread.set", thread: "thr_1", pinned })
+    const pin = set(true)
+    await vi.advanceTimersByTimeAsync(0)
+    read()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().pendingCount).toBe(0)
+    const unpin = set(false)
+    expect(h.changes).toEqual([])
+    commit()
+    expect(await Promise.all([pin, unpin])).toEqual([{}, {}])
+    await vi.advanceTimersByTimeAsync(2_000)
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    expect(h.changes).toMatchObject([
+      { command: { op: "thread.update", thread: "thr_1", set: { pinned: true } } },
+      { command: { op: "thread.update", thread: "thr_1", set: { pinned: null } } },
+    ])
+  })
+
+  it("allows live sends again after a failed append to an empty outbox", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), release = db.delayRead(OUTBOX_STORE)
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.spyOn(h.cache.outbox!, "update").mockRejectedValueOnce(new Error("Write failed"))
+    expect(await h.change("Not saved")).toBeUndefined()
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    await h.change("Live")
+    expect(h.changes).toMatchObject([{ command: { set: { title: "Live" } } }])
+    expect(db.pending()).toEqual([])
   })
 
   it("ignores a late outbox after sign-out and a new home opening", async () => {
