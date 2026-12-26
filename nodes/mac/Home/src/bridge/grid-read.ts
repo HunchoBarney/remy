@@ -63,7 +63,7 @@ export class GridRead {
   private borrowed = new Set<Part>()
   /** The days he has seen, kept while the app runs so they show at once, and stay readable offline. */
   private seen = { spans: [] as Span[], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
-  private moves = new WeakMap<CalEvent, number>()
+  private moves = new WeakMap<CalEvent, { at: number; account?: string }>()
   /** How often he, Remy or another window changed an event since Home opened. */
   private changes = 0
   private readAt?: number
@@ -92,11 +92,16 @@ export class GridRead {
     const spans = this.seen.spans.filter(span => !online || span.changes === this.changes)
     const reached = spans.sort((a, b) => a.from - b.from).reduce((end, span) => span.from <= end ? Math.max(end, span.to) : end, from)
     if (!online || !again) {
-      const calendars = this.seen.calendars.length ? this.seen.calendars : shown.calendars
+      const calendars = this.seen.spans.length && this.seen.calendars.length ? this.seen.calendars : shown.calendars
       const within = (e: CalEvent) => e.start < to && e.end > from
       const waiting = online && reached < to
       const fresh = clock() - FRESH_FOR
-      const here = events.filter(e => within(e) && (!waiting || (this.moves.get(e) ?? -Infinity) >= fresh))
+      const here = events.filter(e => {
+        if (!within(e)) return false
+        if (!waiting) return true
+        const move = this.moves.get(e)
+        return move && move.at >= fresh && calendars.some(c => c.id === e.calendar && c.connection_key === move.account)
+      })
       const onMac = (id: string) => id.startsWith("mac:")
       let saved: Part[] | undefined = waiting && here.length ? [...new Set<Part>(here.map(e => onMac(e.calendar) ? "mac" : "brain"))] : undefined
       // Until any days are read here, the ones Home already shows
@@ -130,8 +135,20 @@ export class GridRead {
   changed() { this.changes++ }
 
   moved({ calendar, id }: CalEvent) {
-    const row = this.seen.events.find(e => e.calendar === calendar && e.id === id)
-    if (row) this.moves.set(row, clock())
+    const part = calendar.startsWith("mac:") ? "mac" : "brain"
+    const days = this.parts[part]
+    const source = days?.calendars.find(c => c.id === calendar) ?? this.seen.calendars.find(c => c.id === calendar)
+    if (!source?.writable) return
+    const sameEvent = (e: CalEvent) => e.calendar === calendar && e.id === id
+    let row = this.seen.events.find(sameEvent)
+    if (!row && this.borrowed.has(part)) {
+      row = days?.events.find(sameEvent)
+      if (row) {
+        this.seen.events.push(row)
+        if (!this.seen.calendars.some(c => c.id === calendar)) this.seen.calendars = [...this.seen.calendars, source]
+      }
+    }
+    if (row) this.moves.set(row, { at: clock(), account: source.connection_key })
   }
 
   private stop() {
@@ -171,7 +188,12 @@ export class GridRead {
     if (message.type !== "calendar" || grid.from !== message.from || grid.to !== message.to ||
         !Array.isArray(message.events) || !Array.isArray(message.calendars)) return
     const part = message.part ?? "brain"
-    for (const event of this.parts[part]?.events ?? []) this.moves.delete(event)
+    const to = Math.min(grid.to, grid.from + MOST_DAYS)
+    for (const event of this.seen.events) {
+      const move = this.moves.get(event)
+      if (!move || event.start >= to || event.end <= grid.from) continue
+      if (message.calendars.some(c => c.id === event.calendar && c.connection_key === move.account)) this.moves.delete(event)
+    }
     this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together(message, this.parts.brain) : { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
     this.borrowed.delete(part)
@@ -184,7 +206,7 @@ export class GridRead {
     const now = this.show({ loading: grid.loading && loading, saved: grid.saved?.filter(half => half !== part), ...(read && { unseen: false }) })!
     if (read) {
       // A moved event keeps its id, so its old time goes even from days not read now
-      const moved = new Set(now.events.map(e => e.calendar + "\n" + e.id)), { from } = grid, to = Math.min(grid.to, from + MOST_DAYS)
+      const moved = new Set(now.events.map(e => e.calendar + "\n" + e.id)), { from } = grid
       this.seen = {
         spans: [...this.seen.spans.filter(span => span.from < from || span.to > to), { from, to, at: this.readAt, changes: this.changesAsked }],
         calendars: now.calendars,

@@ -313,6 +313,33 @@ it("stops borrowing a move once its source answers, even if the other half hasn'
   expect(titles()).toEqual([])
 })
 
+it("doesn't bring a move back after a month refresh contradicts it before the local half arrives", () => {
+  const { client, go, answer, asked, push, titles } = home()
+  go(MONTH)
+  answer([standup])
+  act(() => { client.edits.saved(standup, { start: at(28, 15), end: at(28, 16) }); client.refreshCalendar() })
+  const read = asked().find(m => m.from === MONTH[0])!
+  push({ ...read, type: "calendar", part: "brain", calendars: [work], events: [] })
+  expect(titles()).toEqual([])
+  go(NEXT)
+  push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+  expect(titles()).toEqual([])
+})
+
+it("keeps a confirmed move from Home when neither the first grid read nor the destination loads", () => {
+  const { client, go, answer, asked, push, titles } = home()
+  go(THIS)
+  push({ type: "error", id: asked()[0].id, error: "Not available" })
+  expect(titles()).toEqual(["Standup"])
+  act(() => { client.edits.saved(standup, { start: at(28, 15), end: at(28, 16) }); client.refreshCalendar() })
+  answer([])
+  go(NEXT)
+  const [read] = asked()
+  push({ ...read, type: "calendar", part: "mac", calendars: [], events: [] })
+  push({ type: "error", id: read.id, error: "Not available" })
+  expect(client.shown.calendarGrid).toMatchObject({ loading: false, saved: ["brain"], events: [{ ...standup, start: at(28, 15), end: at(28, 16) }] })
+})
+
 it("doesn't borrow an old move or unrelated events from an invalidated range", () => {
   const { client, go, answer, pass, titles } = home()
   go(NEXT)
