@@ -194,10 +194,14 @@ export function conversation(entries: Entry[], goal: Goal, told: Told[] = []): S
   }, [])
 }
 
-/** What its runs reported so far. `more` when some haven't yet, so the figure never passes for the whole. */
 export function spentOn(threads: Thread[]) {
-  return { tokens: threads.reduce((sum, t) => sum + (t.spent?.tokens ?? 0), 0), more: threads.some((t) => !t.spent || t.spent.reported < t.spent.runs) }
+  let tokens = 0, runs = 0, reported = 0, counting = false
+  for (const { spent } of threads) {
+    if (!spent) { counting = true; continue }
+    tokens += spent.tokens
+    runs += spent.runs
+    reported += spent.reported
+  }
+  return { tokens, runs, reported, counting, more: counting || reported < runs }
 }
 export const short = (n: number) => (n < 1000 ? String(n) : n < 999_500 ? Math.round(n / 1000) + "k" : (n / 1_000_000).toFixed(1) + "M")
-/** Said beside a figure of tokens, for whoever asks what is in it. */
-export const NOTE = "Input and output tokens its runs reported so far, cached input included. + means some haven’t reported yet."

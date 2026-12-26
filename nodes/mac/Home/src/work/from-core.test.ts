@@ -33,23 +33,42 @@ it("keeps a helper with its lead while words of his wait for the work it does th
 const used = (id: string, input: number, output: number, session?: string): Run => ({ ...original, id, started_at: 1, usage: { input, output, cached: input / 2, session } })
 
 it("adds up a task's runs, and only the highest total of those that went on in one conversation", () => {
-  expect(spent([used("a", 100, 20), used("b", 300, 40)])).toEqual({ tokens: 460, runs: 2, reported: 2 })
-  expect(spent([used("a", 100, 20, "talk"), used("b", 300, 40, "talk"), used("c", 10, 5, "other")])).toEqual({ tokens: 355, runs: 3, reported: 3 })
+  expect(spent([used("a", 100, 20), used("b", 300, 40)])).toEqual({ tokens: 460, runs: 2, reported: 2, breakdown: { input: 400, output: 60, cached: 200 } })
+  expect(spent([used("a", 100, 20, "talk"), used("b", 300, 40, "talk"), used("c", 10, 5, "other")])).toEqual({ tokens: 355, runs: 3, reported: 3, breakdown: { input: 310, output: 45, cached: 155 } })
   // The first run's last report came after the next one's, and a run that ended at once only repeated what was there.
-  expect(spent([used("b", 300, 40, "talk"), used("a", 120, 20, "talk"), used("c", 300, 40, "talk")])).toEqual({ tokens: 340, runs: 3, reported: 3 })
+  expect(spent([used("b", 300, 40, "talk"), used("a", 120, 20, "talk"), used("c", 300, 40, "talk")])).toEqual({ tokens: 340, runs: 3, reported: 3, breakdown: { input: 300, output: 40, cached: 150 } })
 })
 
 it("says which runs reported nothing, and leaves out those that never started", () => {
   const silent = { ...used("b", 0, 0), usage: undefined }
-  expect(spent([used("a", 100, 20), silent, { ...used("c", 0, 0) }])).toEqual({ tokens: 120, runs: 3, reported: 1 })
+  expect(spent([used("a", 100, 20), silent, { ...used("c", 0, 0) }])).toEqual({ tokens: 120, runs: 3, reported: 1, breakdown: { input: 100, output: 20, cached: 50 } })
   expect(spent([{ ...silent, started_at: undefined, state: "queued" }])).toEqual({ tokens: 0, runs: 0, reported: 0 })
   expect(thread(task, [used("a", 100, 20)], [], new Map(), { get: () => undefined }, false, false).spent).toBeUndefined()
 })
 
 it("leaves out what a computer reported without naming the conversation, because earlier runs may be in it", () => {
   const pc = (run: Run) => ({ ...run, runner: "dev_pc" })
-  expect(spent([pc(used("a", 20, 10)), pc(used("b", 30, 15, "talk"))])).toEqual({ tokens: 45, runs: 2, reported: 1 })
+  expect(spent([pc(used("a", 20, 10)), pc(used("b", 30, 15, "talk"))])).toEqual({ tokens: 45, runs: 2, reported: 1, breakdown: { input: 30, output: 15, cached: 15 } })
   expect(spent([pc(used("a", 20, 10)), pc(used("b", 30, 15))])).toEqual({ tokens: 0, runs: 2, reported: 0 })
+})
+
+it("takes the breakdown from one whole snapshot, even after a retry, and keeps missing cache unknown", () => {
+  const old = { ...used("first", 210, 10, "talk"), state: "stopped" as const }
+  const retry = { ...used("next", 190, 60, "talk"), usage: { input: 190, output: 60, session: "talk" } }
+  const repeated = { ...retry, id: "again" }
+  const separate = used("talk", 20, 10)
+  for (const runs of [[old, retry, repeated, separate], [repeated, separate, retry, old]]) {
+    expect(spent(runs)).toEqual({ tokens: 280, runs: 4, reported: 4, breakdown: { input: 210, output: 70 } })
+  }
+})
+
+it("distinguishes a computer's reported zero from an old report, a silent run and the brain's placeholder", () => {
+  const zero = { ...used("a", 0, 0, "talk"), runner: "dev_pc" }
+  const legacy = { ...used("b", 50, 10), runner: "dev_pc" }
+  const running = { ...used("c", 0, 0), state: "running" as const, usage: undefined }
+  expect(spent([zero, legacy, running, used("d", 0, 0)])).toEqual({
+    tokens: 0, runs: 4, reported: 1, breakdown: { input: 0, output: 0, cached: 0 },
+  })
 })
 
 it("names the work a message reaches now, not what starts after it or what is stopping", () => {
