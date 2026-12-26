@@ -60,10 +60,15 @@ export const usedBy = async (
       if (childThreadId === root || (prior && (prior.parent !== id || prior.provider !== providerThreadId))) return undefined;
       threads.set(childThreadId, { parent: id, provider: providerThreadId });
     }
+    const firstHelper = new Map<string, number>();
+    for (const { nodeId, providerThreadId, ordinal } of providerTurns) {
+      if (nativeParents.has(nodeId)) firstHelper.set(providerThreadId, Math.min(firstHelper.get(providerThreadId) ?? Infinity, ordinal));
+    }
     let counted = false;
-    for (const { startedAt, status, nodeId, providerThreadId, turnTokenUsage: usage } of providerTurns) {
+    for (const { startedAt, status, ordinal, providerThreadId, turnTokenUsage: usage } of providerTurns) {
       if (startedAt === null && !usage && (status === "cancelled" || status === "failed")) continue;
-      if (status !== "completed" || usage?.usageStatus !== "complete" || (usage.hasSubagents && !nativeParents.has(nodeId))) return undefined;
+      if (status !== "completed" || usage?.usageStatus !== "complete") return undefined;
+      if (usage.hasSubagents && ordinal < (firstHelper.get(providerThreadId) ?? Infinity)) return undefined;
       if (child?.provider && child.provider !== providerThreadId) return undefined;
       if (owners.has(providerThreadId) && owners.get(providerThreadId) !== id) return undefined;
       owners.set(providerThreadId, id);

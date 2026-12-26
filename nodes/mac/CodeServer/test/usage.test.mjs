@@ -20,6 +20,7 @@ const tokens = ([inputTokens, cachedInputTokens, outputTokens]) => ({
 
 const replay = (providerThreadId) => {
   const state = makeCodexTurnTokenUsageState();
+  let ordinal = 0;
   return (id, updates, { status = "completed", children = false } = {}) => {
     state.activeTurnId = id;
     getCodexTurnAccumulator(state, id).hasSubagents = children;
@@ -27,7 +28,7 @@ const replay = (providerThreadId) => {
       accumulateCodexTurnTokenUsage(state, id, { total: tokens(total), last: tokens(last) });
     }
     const turnTokenUsage = completeCodexTurnTokenUsage(state, id, status === "completed");
-    return { id, providerThreadId, nodeId: id, startedAt: 1, status, turnTokenUsage };
+    return { id, providerThreadId, nodeId: id, ordinal: ++ordinal, startedAt: 1, status, turnTokenUsage };
   };
 };
 
@@ -128,6 +129,18 @@ test("aliases of the same provider session cannot count it twice", async () => {
   const tree = family();
   tree.worker.subagents.push({ ...child("b", "alias"), providerThreadId: "leaf" });
   tree.alias = tree.leaf;
+  assert.equal(await count(tree), undefined);
+});
+
+test("a later parent turn can interact with a helper still linked to the original turn", async () => {
+  const tree = family();
+  const turn = replay("root");
+  const spawn = turn("a", [[[100, 40, 10]]], { children: true });
+  const interact = turn("again", [[[110, 42, 13], [10, 2, 3]]], { children: true });
+  tree.root.providerTurns = [interact, spawn];
+  tree.root.subagents = [child("a", "worker")];
+  assert.deepEqual(await count(tree), { input: 142, cached: 54, output: 19 });
+  interact.providerThreadId = "other";
   assert.equal(await count(tree), undefined);
 });
 
