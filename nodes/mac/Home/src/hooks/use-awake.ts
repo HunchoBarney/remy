@@ -45,7 +45,8 @@ const read = <T,>(value: () => T) => () => {
   watchAwake()
   return value()
 }
-const isAwake = read(() => awake)
+/** Whether the window is shown and focused. */
+export const isAwake = read(() => awake)
 /** Whether the window is on screen. */
 export const isShown = read(() => shown)
 

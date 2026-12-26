@@ -106,6 +106,16 @@ it("counts a call that needs his yes once everywhere, and shows its card above t
   }
 }, 30_000)
 
+it("keeps notices off every row and button in his lists, on Home and on the Needs you page", async () => {
+  for (const page of [undefined, "needs"]) {
+    const el = await open(page, source, gmail, { type: "feed", items: [mail(1), mail(2, { kind: "promised", reply_expected: false })] })
+    const listed = [...el.querySelectorAll("main section :is(button, [data-press-row])")]
+    expect(listed.length).toBeGreaterThan(3)
+    expect(listed.filter((one) => !one.closest("[data-above-notices], .day-column")).map((one) => one.textContent)).toEqual([])
+    close()
+  }
+})
+
 it("keeps the total and the way to the page on Home when only request cards wait", async () => {
   const el = await open(undefined, source, gmail, { type: "feed", items: [] })
   const needs = el.querySelector('main section[aria-label="Needs you"]')!
