@@ -119,6 +119,8 @@ export interface AppAction {
   tool: string; arguments: Record<string, unknown>; account?: AccountRoute;
   /** On a reply: the messages its conversation had when he was asked. */
   seen?: string[];
+  /** On a reply in Chat: his own unsent drafts there, by message, that he was told stay when he says yes. */
+  drafts?: string[];
   /** On a reply in Chat: when he was asked. Any mail that came later isn't covered by his yes until he's shown it, in `seen`. */
   asked?: number;
   /** The connections its words may have come from, as the record names them (src/did.ts). It never chooses where the action goes. */
@@ -515,6 +517,8 @@ export interface SessionStore {
   working?: (accounts: AccountRoute[]) => void;
   /** Hears of an account as soon as its delete is confirmed, whatever is read after it. */
   removed?: (account: AccountRoute) => void;
+  /** Hears what Gmail said of a draft Remy wrote, or changed (`again`), through its own tools. */
+  drafted?: (data: unknown, again: boolean) => void;
 }
 
 /** A connected account's display name, only when it reads as a person's name, email or handle: never an id, a URL or anything long. */
@@ -1112,6 +1116,7 @@ export class ComposioApps implements Apps {
     checkWriteResult(action.tool, args, done);
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
     if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };
+    if (action.tool === "GMAIL_CREATE_EMAIL_DRAFT" || action.tool === "GMAIL_UPDATE_DRAFT") this.store.drafted?.(done.data, action.tool === "GMAIL_UPDATE_DRAFT");
     return { ok: true, text: shown(done.data), data: done.data };
   }
 }

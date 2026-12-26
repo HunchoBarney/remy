@@ -2211,7 +2211,7 @@ async function replying(t: TestContext, call: Record<string, unknown>, first?: {
     const during = reading;
     reading = undefined;
     await during?.();
-    return Response.json({ result_type: "completed", data: { messages: threads[JSON.parse(String(init.body)).arguments.thread_id] } });
+    return Response.json({ result_type: "completed", data: { messages: threads[JSON.parse(String(init.body)).arguments.thread_id] ?? [] } });
   });
   const model = f.hooks.model;
   f.hooks.model = async (input) => {
@@ -2229,7 +2229,7 @@ async function replying(t: TestContext, call: Record<string, unknown>, first?: {
     else await f.frame(f.ws, "request", { id: `yes${++asked}`, text: "Yes", via });
     await f.drain();
   };
-  return { ...f, wrote, cards, yes, fail: (now: boolean) => { broken = now; }, whileReading: (run: () => Promise<unknown>) => { reading = run; }, said: () => f.ws.last("turn")!.turn.text as string };
+  return { ...f, wrote, threads, cards, yes, fail: (now: boolean) => { broken = now; }, whileReading: (run: () => Promise<unknown>) => { reading = run; }, said: () => f.ws.last("turn")!.turn.text as string };
 }
 const HI = { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18a", recipient_email: "ada@example.test", message_body: "Hi" } };
 
@@ -2292,6 +2292,39 @@ for (const via of ["tap", "voice", "typed"]) {
     wrote("18a", "18a2", "Kay <kay@example.test>", "One moment.", { labelIds: ["SENT"] });
     await yes(via);
     assert.deepEqual([sent, cards().length], [["ada@example.test"], 1]);
+  });
+
+  test(`a reply he said yes to by ${via} waits for a draft he began in Gmail, and goes once on his next yes, which says that draft stays`, async (t) => {
+    const { cards, yes, wrote, sent, threads } = await replying(t, HI);
+    const draft = (id: string) => wrote("18a", id, "Kay <kay@example.test>", "Not finished", { labelIds: ["DRAFT"] });
+    draft("18d1");
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [[], 2]);
+    assert.match(cards()[1].prompt, /^You have an unsent draft in that conversation, so nothing was sent\. If you send this, that draft stays\. Gmail: reply to thread .*message body Hi/);
+    assert.equal(cards()[1].kind, "send");
+    threads["18a"]!.pop();
+    draft("18d2");
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [[], 3], "he has changed it since he was told");
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [["ada@example.test"], 3]);
+  });
+
+  test(`a draft he has sent or thrown away doesn't hold a reply he said yes to by ${via}`, async (t) => {
+    const { cards, yes, wrote, sent } = await replying(t, HI);
+    wrote("18a", "18d1", "Kay <kay@example.test>", "Not finished", { labelIds: ["DRAFT", "TRASH"] });
+    wrote("18a", "18d2", "Kay <kay@example.test>", "Finished", { labelIds: ["SENT"] });
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [["ada@example.test"], 1]);
+  });
+
+  test(`one yes by ${via} to several replies leaves out the conversation he has begun a draft in, and says so`, async (t) => {
+    const { yes, wrote, sent, said } = await replying(t, { action: "bulk", tool: "GMAIL_REPLY_TO_THREAD", id_arg: "thread_id", arguments: { message_body: "Hi" }, noun: "emails", verb: "sent", plan: "Send 2 emails to Ada and Bea?",
+      groups: [["18a", "Ada"], ["18b", "Bea"]].map(([id, label]) => ({ ids: [id], label, arguments: { recipient_email: `${label.toLowerCase()}@example.test` } })) });
+    wrote("18a", "18d1", "Kay <kay@example.test>", "Not finished", { labelIds: ["DRAFT"] });
+    await yes(via);
+    assert.deepEqual(sent, ["bea@example.test"]);
+    assert.match(said(), /1 of 2 emails\..* You have an unsent draft in that conversation, so your reply to Ada wasn't sent\./);
   });
 
   test(`one yes by ${via} to several replies leaves out the conversation someone has written in since, and says so`, async (t) => {

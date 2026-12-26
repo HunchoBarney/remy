@@ -1,4 +1,5 @@
 import type { MailCompose, MailOutState } from "./mail-contract.ts";
+import type { UnsentDraft } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
 
 /** Longer replies are left for Mail to show. */
@@ -82,6 +83,35 @@ export class SavedReplies {
     if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_saved') WHERE name = 'copies'").toArray().length) sql.exec("ALTER TABLE feed_saved ADD COLUMN copies TEXT");
     sql.exec(`CREATE TABLE IF NOT EXISTS feed_over (id INTEGER PRIMARY KEY, mailbox TEXT NOT NULL, thread TEXT NOT NULL, draft TEXT, composer TEXT,
       person TEXT, copies TEXT NOT NULL, refused INTEGER NOT NULL, live INTEGER NOT NULL, at INTEGER NOT NULL)`);
+    sql.exec("CREATE TABLE IF NOT EXISTS feed_made (draft TEXT PRIMARY KEY, message TEXT NOT NULL, remys INTEGER NOT NULL, at INTEGER NOT NULL)");
+  }
+
+  /**
+   * This draft was saved from here as `message`; changed in Gmail, it's another one. Remy wrote it for him in Chat, or changed
+   * one (`again`, whose words stay whose they were), unless it was saved as his reply (`saved`).
+   */
+  made(draft: string, message: string, how: "written" | "again" | "saved"): void {
+    this.sql.exec("DELETE FROM feed_made WHERE at < ?", this.now() - OVER_MS);
+    if (how === "again") this.sql.exec("UPDATE feed_made SET message = ?, at = ? WHERE draft = ?", message, this.now(), draft);
+    else this.sql.exec("INSERT OR REPLACE INTO feed_made (draft, message, remys, at) VALUES (?, ?, ?, ?)", draft, message, how === "written" ? 1 : 0, this.now());
+  }
+
+  /** The drafts there that Remy didn't write in Chat, or that he has changed since. */
+  notMade<T extends UnsentDraft>(drafts: T[]): T[] {
+    return drafts.filter(({ id }) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys = 1", id).toArray().length);
+  }
+
+  private messageIn(draft: string | undefined): string | undefined {
+    const row = draft === undefined ? undefined : this.sql.exec("SELECT message FROM feed_made WHERE draft = ?", draft).toArray()[0];
+    return row && String(row.message);
+  }
+
+  /** The drafts in a conversation that he began himself: none of Remy's or an agent's that he hasn't changed, none that is over, and not the reply kept here if he `picked` that one. */
+  his(mailbox: string | undefined, thread: string, drafts: UnsentDraft[], picked = false): UnsentDraft[] {
+    const row = mailbox === undefined ? undefined : this.find(mailbox, thread), over = mailbox === undefined ? [] : this.over(mailbox, thread);
+    const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
+    const message = this.messageIn(known?.draft);
+    return this.notMade(drafts).filter(({ id, text }) => !(known && (id === message || known.copies.some((copy) => unchanged(copy, text)))) && !over.some((one) => isOver(one, undefined, text)));
   }
 
   any(mailbox: string): boolean {
@@ -256,6 +286,7 @@ export class SavedReplies {
       if (mailbox) this.sql.exec(`DELETE FROM ${table} WHERE mailbox = ?`, mailbox);
       else this.sql.exec(`DELETE FROM ${table}`);
     }
+    if (!mailbox) this.sql.exec("DELETE FROM feed_made");
   }
 
   private put(mailbox: string, thread: string, reply: { text: string; to?: string; draft?: string; composer?: string; state: SavedReply["state"]; copies: string[] }): number {

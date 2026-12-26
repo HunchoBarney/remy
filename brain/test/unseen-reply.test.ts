@@ -57,7 +57,7 @@ async function kay(t: TestContext) {
   const rows = async () => (await say({ type: "feed.get", mail: true })).mail.filter((one: any) => one.title === "Contract");
   const [{ id: item }] = await rows();
   return {
-    composio, inside, item, logged, say, writes, rows,
+    composio, mine, inside, item, logged, say, writes, rows,
     /** Home hears of new mail, as it does when Gmail tells it. */
     arrives: async (...message: Parameters<typeof writes>) => { writes(...message); inside.mailChanged("owner"); await settle(); },
     card: (seen?: string[], of = item, text = YES) => say({ type: "feed.send", replies: [{ item: of, text, ...(seen && { seen }) }] }),
@@ -112,10 +112,10 @@ test("Mail: new mail, a forward and a reply from an older Home are sent without 
 for (const where of ["Mail", "Home"] as const) {
   const send = ({ mail, card }: Awaited<ReturnType<typeof kay>>) => where === "Mail" ? mail("reply-0001", ["a1"]).then((one) => one.state) : card(["a1"]).then((one) => one.sent?.length ? "sent" : "failed");
 
-  test(`${where}: his own newer message, and an unsent draft, don't hold his reply`, async (t) => {
+  test(`${where}: his own newer message${where === "Mail" ? ", and an unsent draft, don't" : " doesn't"} hold his reply`, async (t) => {
     const it = await kay(t);
     it.writes("a2", "Kay <kay@work.example>", "One moment.", { labels: ["SENT"] });
-    it.writes("a3", "Kay <kay@work.example>", "Not finished", { labels: ["DRAFT"] });
+    if (where === "Mail") it.writes("a3", "Kay <kay@work.example>", "Not finished", { labels: ["DRAFT"] });
     assert.equal(await send(it), "sent");
     assert.deepEqual(it.replies(), [YES]);
   });
@@ -132,7 +132,6 @@ for (const where of ["Mail", "Home"] as const) {
   });
 
   for (const [what, answer] of [
-    ["an answer without its messages", () => ({ historyId: "7" })],
     ["a conversation too long to read to its end", (page: number) => ({ messages: [{ messageId: "a1", threadId: "a", sender: DANA, labelIds: ["INBOX"] }], nextPageToken: `p${page}` })],
     ["messages without a sender, a date or labels", () => ({ messages: [{ messageId: "a1", threadId: "a" }] })],
   ] as const) test(`${where}: ${what} doesn't hold his reply`, async (t) => {
@@ -146,6 +145,15 @@ for (const where of ["Mail", "Home"] as const) {
     assert.equal(await send(it), "sent");
     assert.deepEqual(it.replies(), [YES]);
     assert.equal(it.logged.some((line) => line.includes("gmail_thread_unproven")), !what.startsWith("messages"));
+  });
+
+  test(`${where}: an answer without its messages ${where === "Mail" ? "doesn't hold his reply" : "sends nothing, as a draft of his may be there"}`, async (t) => {
+    const it = await kay(t);
+    const real = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => String(url).endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
+      ? Response.json({ result_type: "completed", data: { historyId: "7" } }) : real(url, init)) as typeof fetch);
+    assert.equal(await send(it), where === "Mail" ? "sent" : "failed");
+    assert.deepEqual(it.replies(), where === "Mail" ? [YES] : []);
   });
 }
 
@@ -208,4 +216,127 @@ test("Home: the card he is answering can still be opened and sent once a newer e
   assert.deepEqual([opened.id, opened.seen, opened.thread.map((one: any) => one.text)], [item, ["a1", "a2"], ["Can you confirm the 60 day exit?", "Still sure?"]]);
   assert.deepEqual((await card(opened.seen)).sent, [item]);
   assert.deepEqual((await rows()).filter((row: any) => row.matters), []);
+});
+
+const HIS = "You have an unsent draft in that conversation, so nothing was sent. Finish or delete it in Gmail first";
+const TO = { thread_id: "a", recipient_email: "dana@acme.example" };
+const write = (it: Awaited<ReturnType<typeof kay>>, body = "Not finished") => it.mine.run("GMAIL_CREATE_EMAIL_DRAFT", { ...TO, body }) as { id: string };
+
+for (const [which, seen] of [["the new", ["a1"]], ["an older", undefined]] as const) test(`Home: a draft he began in Gmail holds his reply in ${which} app, and it goes once that draft is gone`, async (t) => {
+  const it = await kay(t);
+  await it.say({ type: "feed.detail", item: it.item });
+  const { id } = write(it);
+  const held = await it.card(seen && [...seen]);
+  assert.equal(held.failed?.[0].error ?? held.error, HIS);
+  assert.deepEqual([it.replies(), it.mine.drafts.size, (await it.rows()).length], [[], 1, 1]);
+  it.mine.run("GMAIL_DELETE_DRAFT", { draft_id: id });
+  await it.card(seen && [...seen]);
+  assert.deepEqual(it.replies(), [YES]);
+});
+
+test("Home: a held card points to the draft he began, and he can choose his reply on Home over it", async (t) => {
+  const it = await kay(t);
+  write(it);
+  const over = async () => (await it.rows())[0].saved_reply?.version;
+  assert.equal(await over(), undefined);
+  await it.card(["a1"]);
+  const version = await over();
+  assert.ok(version);
+  await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], over: version }] });
+  assert.deepEqual(it.replies(), [YES]);
+});
+
+test("Home: a draft he changes after he chose to send over it holds that reply", async (t) => {
+  const it = await kay(t);
+  const { id } = write(it);
+  await it.card(["a1"]);
+  const [{ saved_reply: { version } }] = await it.rows();
+  it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: id, body: "No, 30 days." });
+  const held = await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], over: version }] });
+  assert.equal(held.failed[0].error, HIS);
+  assert.deepEqual(it.replies(), []);
+});
+
+test("Home: a draft Remy wrote from Chat doesn't hold his reply until he changes it", async (t) => {
+  for (const change of [undefined, "remy", "him"]) {
+    const it = await kay(t);
+    const apps = await it.inside.apps("owner");
+    const account = { app: "gmail", id: "ca_work" };
+    const made = await apps.run({ tool: "GMAIL_CREATE_EMAIL_DRAFT", account, arguments: { ...TO, body: "From Remy" } });
+    assert.equal(made.ok, true);
+    const words = { ...TO, draft_id: [...it.mine.drafts.keys()][0], body: "Changed" };
+    if (change === "remy") await apps.run({ tool: "GMAIL_UPDATE_DRAFT", account, arguments: words });
+    if (change === "him") it.mine.run("GMAIL_UPDATE_DRAFT", words);
+    await it.card(["a1"]);
+    assert.deepEqual(it.replies(), change === "him" ? [] : [YES], change);
+  }
+});
+
+test("Home: the reply he saved goes although Gmail gives its words back differently, but not once he has changed it there", async (t) => {
+  for (const changed of [false, true]) {
+    const it = await kay(t);
+    await it.say({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a" } });
+    const [id] = it.mine.drafts.keys();
+    if (changed) it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: id, body: "No, 30 days." });
+    else it.mine.get(it.mine.drafts.get(id)!)!.text = `${YES}\n--\nKay`;
+    const [{ saved_reply: { version } }] = await it.rows();
+    await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], saved: version, key: "compose-1" }] });
+    assert.deepEqual(it.replies(), changed ? [] : [YES]);
+  }
+});
+
+test("Home: a draft that already went, and that Gmail wouldn't delete, doesn't hold his next reply", async (t) => {
+  const it = await kay(t);
+  await it.say({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a" } });
+  const [{ saved_reply: { version } }] = await it.rows();
+  it.composio.fault = (tool) => tool === "GMAIL_DELETE_DRAFT" ? { status: 500 } : undefined;
+  await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], saved: version }] });
+  assert.deepEqual([it.replies(), it.mine.drafts.size], [[YES], 1]);
+  await it.arrives("a2", DANA, "And the fee?", { at: Date.now() + 1_000 });
+  const [{ id }] = await it.rows();
+  await it.card(["a1", "a2"], id, "The fee is fine.");
+  assert.deepEqual(it.replies(), [YES, "The fee is fine."]);
+});
+
+test("Home: a draft among the messages Gmail did list holds his reply although the list isn't whole", async (t) => {
+  const it = await kay(t);
+  const real = globalThis.fetch;
+  let page = 0;
+  t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => String(url).endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
+    ? Response.json({ result_type: "completed", data: { nextPageToken: `p${++page}`, messages: [{ messageId: "a1", threadId: "a", sender: DANA, labelIds: ["INBOX"] }, { messageId: "d1", threadId: "a", labelIds: ["DRAFT"], messageText: "Not finished" }] } }) : real(url, init)) as typeof fetch);
+  await it.card(["a1"]);
+  assert.deepEqual(it.replies(), []);
+});
+
+test("Home: two windows send nothing over his draft, and one reply once it is gone", async (t) => {
+  const it = await kay(t);
+  const { id } = write(it);
+  await Promise.all([it.card(["a1"]), it.card(["a1"])]);
+  assert.deepEqual(it.replies(), []);
+  it.mine.run("GMAIL_DELETE_DRAFT", { draft_id: id });
+  await Promise.all([it.card(["a1"]), it.card(["a1"])]);
+  assert.deepEqual(it.replies(), [YES]);
+});
+
+test("Home: a reply whose answer was lost isn't sent again after a draft of his held the next press", async (t) => {
+  for (const went of [true, false]) {
+    const it = await kay(t);
+    let sending = false;
+    it.composio.fault = (tool) => {
+      if (tool === "GMAIL_REPLY_TO_THREAD") { sending = true; return went ? "lost" : { status: 504 }; }
+      return sending && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
+    };
+    assert.equal((await it.card(["a1"])).failed[0].maybe_sent, true);
+    it.composio.fault = undefined;
+    const { id } = write(it);
+    const second = await it.card(["a1"]);
+    if (went) assert.deepEqual([second.sent, it.replies().length], [[it.item], 1]);
+    else {
+      assert.deepEqual([second.failed[0].maybe_sent, it.replies().length], [true, 1]);
+      assert.match(second.failed[0].error, /You have an unsent draft in that conversation/);
+      it.mine.run("GMAIL_DELETE_DRAFT", { draft_id: id });
+      assert.deepEqual((await it.card(["a1"])).sent, [it.item]);
+      assert.equal(it.mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
+    }
+  }
 });

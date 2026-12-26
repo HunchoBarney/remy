@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -217,7 +217,10 @@ export class MailDesk {
     return async (tool, args) => {
       const apps = await this.host.apps();
       if (!apps) throw new Refusal("Cloud apps aren't available");
-      return apps.execute(tool, args, undefined, { app: route.app, id: route.id });
+      const data = await apps.execute(tool, args, undefined, { app: route.app, id: route.id });
+      const made = tool === "GMAIL_CREATE_EMAIL_DRAFT" || tool === "GMAIL_UPDATE_DRAFT" ? draftMade(data) : undefined;
+      if (made) this.replies.made(made.draft, made.message, "saved");
+      return data;
     };
   }
 
@@ -241,7 +244,8 @@ export class MailDesk {
     const { thread, seen, shown } = mail;
     if (mail.draft_files && await this.rewritten(route, mail)) throw new Refusal("You changed this draft somewhere else. Open it again to check it, then send");
     if (thread && seen) {
-      const unsent = await unseen(this.reader(route), thread, seen);
+      const mailbox = await sha256(route.id);
+      const unsent = await unseen(this.reader(route), thread, seen, undefined, undefined, (drafts) => this.replies.his(mailbox, thread, drafts));
       if (unsent) throw new Refusal(unsent.text);
     } else if (thread && shown) {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });

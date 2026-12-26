@@ -64,7 +64,7 @@ import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TA
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailAnswer, type MailOut, type MailRequest, ONE_DRAFT, OVER_ERROR } from "./mail-contract.ts";
-import { addresses, gmailId, mailWords, messageAt, type Raw, unseen } from "./mail-read.ts";
+import { addresses, draftMade, gmailId, type HisDrafts, mailWords, messageAt, type Raw, unseen } from "./mail-read.ts";
 import { HELP_MS, MailDesk, mailLooks, type Over } from "./mail-desk.ts";
 import { type SavedReply, staleReply, unchanged } from "./saved-replies.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
@@ -1780,6 +1780,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       suspended: () => this.removals.unresolved(home),
       working: (accounts) => this.recorded((record) => record.connected(accounts)),
       removed: ({ app, id }) => this.recorded((record) => record.forgetAccount(app, id)),
+      drafted: (data, again) => {
+        const made = draftMade(data);
+        if (made) this.feed.saved.made(made.draft, made.message, again ? "again" : "written");
+      },
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
     const github = this.gitHub(home);
     return github ? withGitHub(apps, github, this.gitHubGuard(canDispatch, send)) : apps;
@@ -4683,7 +4687,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private agentHome(): AgentHome {
     const appsFor = async (job: Parameters<AgentHome["client"]>[0]) => {
       const apps = usesApps(job.agent) ? await this.apps((await this.coreSeat()).home) : undefined;
-      return apps && new GrantedApps(apps, job.agent, job.readOnly);
+      return apps && new GrantedApps(apps, job.agent, job.readOnly, (thread, account) => this.hisDrafts(apps, thread, account));
     };
     const client: AgentHome["client"] = async ({ run, scheduled, his }, waiting) => {
       const { home, install } = await this.coreSeat();
@@ -5655,7 +5659,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           let went = false;
           this.sending.add(item.id);
           try {
-            const unsent = this.feed.unsent(item.id);
+            const unsent = this.feed.unsent(item.id), before = this.feed.savedFor(item);
             const earlier = unsent ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
               const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
@@ -5677,7 +5681,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
             const thread = item.ref?.thread;
             const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-              { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }) : undefined;
+              { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => this.feed.hisDrafts(item, reply, drafts)) : undefined;
             const saved = this.feed.savedFor(item);
             const shown = saved && this.feed.reply(item).draft;
             const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
@@ -5693,6 +5697,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             }
             if (unshown) {
               refused ||= reply.shows;
+              if (unshown.drafts && reply.shows) this.feed.heldForDraft(item, unshown.drafts);
+              if (unshown.drafts && unsent) {
+                // Nothing went this time, but the one before it still may have.
+                this.feed.unsure(item.id, unsent.text, unsent.at);
+                if (before?.tried === item.id) this.feed.saved.tried(before.mailbox, before.thread, before.version, item.id);
+                failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
+                continue;
+              }
               if (reply.shows && unshown.newer.length) this.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
               failed.push({ item: item.id, error: replies.length > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
               continue;
@@ -7093,21 +7105,31 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Mail he hasn't been told of in a conversation he answers from Chat. Whoever tells him notes it as read, so it doesn't hold his next reply. */
-  private unseenInChat(run: Parameters<typeof unseen>[0], thread: string, asked = Date.now(), seen?: string[], signal?: AbortSignal) {
-    return unseen(run, thread, seen, signal, { after: "you were asked", at: Math.min(asked, this.feed.newestInChat(thread) ?? asked), asked });
+  private unseenInChat(run: Parameters<typeof unseen>[0], thread: string, drafts: HisDrafts, asked = Date.now(), seen?: string[], signal?: AbortSignal) {
+    return unseen(run, thread, seen, signal, { after: "you were asked", at: Math.min(asked, this.feed.newestInChat(thread) ?? asked), asked }, drafts);
+  }
+
+  /** Tells the drafts he began in a conversation from Remy's, but for those he was `told` of, for a reply that doesn't come from Home. */
+  private hisDrafts(apps: ComposioApps, thread: string, account?: string, told: string[] = []): HisDrafts {
+    return async (drafts) => {
+      const id = account ?? await apps.connectedAccount("gmail").catch(() => undefined);
+      return this.feed.saved.his(id && await sha256(id), thread, drafts).filter((one) => !told.includes(one.id));
+    };
   }
 
   /** What to ask him instead when the reply he said yes to can't go yet. It says who wrote and what, so his next yes covers that too. */
   private async heldReply(apps: ComposioApps, action: AppAction, signal?: AbortSignal): Promise<{ text: string; question: string; app: string; newer: Raw[] } | undefined> {
-    const held = await this.unseenInChat((tool, args, stop) => apps.execute(tool, args, stop, action.account), String(action.arguments.thread_id), action.asked, action.seen, signal);
+    const thread = String(action.arguments.thread_id);
+    const held = await this.unseenInChat((tool, args, stop) => apps.execute(tool, args, stop, action.account), thread, this.hisDrafts(apps, thread, action.account?.id, action.drafts), action.asked, action.seen, signal);
     if (!held) return undefined;
+    if (held.drafts) action.drafts = held.drafts.map(({ id }) => id);
     if (held.newer.length) action.seen = held.seen;
     const app = await apps.appOf(action.tool).catch(() => undefined) ?? { slug: "gmail", name: "Gmail" };
     const said = held.newer.slice(-3).map((raw) => {
       const { from, text } = mailMessage(raw), words = text.replace(/\s+/g, " ").trim();
       return `${from.name}: “${words.length > 200 ? `${words.slice(0, 200)}…` : words}”`;
     });
-    return { text: held.text, question: [`${held.text}.`, ...said, question(action, app)].join(" "), app: app.name, newer: held.newer };
+    return { text: held.text, question: [held.drafts ? `${held.why}, so nothing was sent. If you send this, that draft stays.` : `${held.text}.`, ...said, question(action, app)].join(" "), app: app.name, newer: held.newer };
   }
 
   private ask(ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: NonNullable<Home["pendingConfirm"]>, run?: Home["pendingRun"]): void {
@@ -7237,7 +7259,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const unshown = async (tool: string, args: Record<string, unknown>) => {
       if (bulk.asked === undefined || !repliesByMail({ tool, arguments: args })) return;
       const thread = String(args.thread_id);
-      const found = await this.unseenInChat((tool, args, signal) => apps.execute(tool, args, signal), thread, bulk.asked, undefined, context.signal);
+      const found = await this.unseenInChat((tool, args, signal) => apps.execute(tool, args, signal), thread, this.hisDrafts(apps, thread), bulk.asked, undefined, context.signal);
       if (!found) return;
       const { why } = found;
       newer.push(...found.newer);

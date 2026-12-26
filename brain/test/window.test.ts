@@ -79,6 +79,7 @@ test("a forget reaches words kept only in an answer's Markdown, such as a link's
 
 const NOW = Date.UTC(2026, 10, 25, 18);
 const DATA: Record<string, unknown> = {
+  GMAIL_FETCH_MESSAGE_BY_THREAD_ID: { messages: [{ messageId: "m1", threadId: "t1", labelIds: ["INBOX"] }] },
   GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString(),
     payload: { headers: [{ name: "From", value: "Priya Shah <priya@example.com>" }] } }] },
   SLACK_WHO_AM_I: { data: { user_id: "UME" } },
@@ -1780,7 +1781,7 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     answer = sent.pop();
     assert.deepEqual(answer.failed, [{ item: `gmail:${gmailFixtureKey}:m1`, error: "It may already have sent. Check Gmail before sending again.", maybe_sent: true }]);
 
-    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ labelIds: ["INBOX"], messageTimestamp: new Date().toISOString(), messageText: "Yes, still on!" }] });
+    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ messageId: "m1", threadId: "t1", labelIds: ["INBOX"], messageTimestamp: new Date().toISOString(), messageText: "Yes, still on!" }] });
     answers.GMAIL_REPLY_TO_THREAD = () => ({ id: "m9", threadId: "t1", labelIds: ["SENT"] });
     executed.length = 0;
     await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on! See you at 7." }] });

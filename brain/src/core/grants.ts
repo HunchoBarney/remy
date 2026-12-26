@@ -1,6 +1,6 @@
 import { type AccountRoute, type App, type AppAction, appRead, type Apps, type AppStatus, connectionKey, type Connection } from "../apps.ts";
 import type { Agent, ToolGroup } from "../core-contract.ts";
-import { unseen } from "../mail-read.ts";
+import { type HisDrafts, unseen } from "../mail-read.ts";
 
 /** What grants need from the home's apps (ComposioApps). */
 export interface HomeApps extends Apps {
@@ -31,7 +31,7 @@ export const usesApps = (agent: Agent) => (["mail", "calendar", "tasks", "apps"]
  * call is checked when it runs, so taking an account away works at once, even for something he already said yes to.
  */
 export class GrantedApps implements Apps {
-  constructor(private readonly apps: HomeApps, private readonly agent: Agent, private readonly readOnly = false) {}
+  constructor(private readonly apps: HomeApps, private readonly agent: Agent, private readonly readOnly = false, private readonly drafts?: (thread: string, account?: string) => HisDrafts) {}
 
   /** Why this agent may not run `tool`, or undefined when it may. */
   private refusal(tool: string, args: Record<string, unknown>): string | undefined {
@@ -95,7 +95,7 @@ export class GrantedApps implements Apps {
     const refused = this.refusal(action.tool, action.arguments);
     if (refused) return { ok: false, text: refused };
     const account = action.account ? await this.route(action.tool, action.arguments, await connectionKey(action.account.app, action.account.id)) : await this.route(action.tool, action.arguments);
-    const unsent = action.tool === "GMAIL_REPLY_TO_THREAD" ? await unseen((tool, args, signal) => this.apps.execute(tool, args, signal, account), String(action.arguments.thread_id), action.seen, signal) : undefined;
+    const unsent = action.tool === "GMAIL_REPLY_TO_THREAD" ? await unseen((tool, args, signal) => this.apps.execute(tool, args, signal, account), String(action.arguments.thread_id), action.seen, signal, undefined, this.drafts?.(String(action.arguments.thread_id), account?.id)) : undefined;
     if (unsent) return { ok: false, text: unsent.text, unsent: unsent.text };
     return this.apps.run({ tool: action.tool, arguments: action.arguments, ...(account ? { account } : {}) }, signal);
   }
