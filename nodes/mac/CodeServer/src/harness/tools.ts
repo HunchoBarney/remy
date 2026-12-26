@@ -45,10 +45,12 @@ const newest = (folder: string, prefix = ""): string | undefined => {
 /** The version nvm's default alias names, or the newest one it installed. */
 const nvmVersion = (home: string): string | undefined => {
   const versions = join(home, ".nvm", "versions", "node");
-  let alias = "";
+  let alias: string;
   try {
     alias = readFileSync(join(home, ".nvm", "alias", "default"), "utf8").trim();
-  } catch {}
+  } catch {
+    return newest(versions);
+  }
   return (/^v?\d/.test(alias) ? newest(versions, alias.replace(/^v/, "")) : undefined) ?? newest(versions);
 };
 

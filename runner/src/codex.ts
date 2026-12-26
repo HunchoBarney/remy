@@ -32,8 +32,33 @@ export interface CodexOptions {
 const OFF = ["hooks", "plugins", "remote_plugin", "apps", "skill_mcp_dependency_install", "multi_agent", "multi_agent_v2", "shell_snapshot",
   "browser_use", "browser_use_external", "computer_use", "in_app_browser", "daemon_auto_start"].map((name) => `features.${name}=false`);
 
-type Json = Record<string, any>;
-interface Thread { notify(method: string, params: Json): void; lost(error: Error): void }
+type Json = Record<string, unknown>;
+interface Turn { id: string; status: string; error?: { message: string; codexErrorInfo?: unknown } | null }
+type Execution = { type: "commandExecution"; id: string; command: string; exitCode?: number | null; durationMs?: number; aggregatedOutput?: string | null };
+type Item =
+  | Execution
+  | { type: "userMessage"; content: { text?: string }[] }
+  | { type: "agentMessage"; text: string }
+  | { type: "fileChange"; changes: { path: string }[] };
+type Notification = { id?: never; params: { threadId: string } } & (
+  | { method: "turn/completed"; params: { turn: Turn } }
+  | { method: "thread/tokenUsage/updated"; params: { tokenUsage: { total: Json } } }
+  | { method: "error"; params: { willRetry: boolean } }
+  | { method: "item/started" | "item/completed"; params: { item: Item } }
+  | { method: "item/commandExecution/outputDelta"; params: { itemId: string; delta: string } }
+);
+type Incoming =
+  | Notification
+  | { id: number | string; method: string }
+  | { id: number; method?: never; error?: { message: string }; result: Json };
+interface Results {
+  "config/read": { config: Json };
+  "thread/start": { thread: { id: string } };
+  "thread/resume": { thread: { id: string } };
+  "turn/start": { turn: Turn };
+}
+type Result<M extends string> = M extends keyof Results ? Results[M] : Json;
+interface Thread { notify(message: Notification): void; lost(error: Error): void }
 
 const REPLY_MS = 60_000;
 /** How long the model may stay out of reach before the run fails. */
@@ -81,26 +106,26 @@ class AppServer {
     this.process.once("exit", (code, signal) => lost(`Codex stopped (${code ?? signal}).`));
   }
 
-  request(method: string, params: Json, ms = REPLY_MS): Promise<Json> {
+  request<M extends string>(method: M, params: Json, ms = REPLY_MS): Promise<Result<M>> {
     if (this.gone) return Promise.reject(this.gone);
     const id = ++this.id;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => settle(() => reject(new Error(`Codex didn't answer ${method}.`))), ms);
       const settle = (then: () => void) => { clearTimeout(timer); this.replies.delete(id); then(); };
-      this.replies.set(id, { resolve: (result) => settle(() => resolve(result)), reject: (error) => settle(() => reject(error)) });
+      this.replies.set(id, { resolve: (result) => settle(() => resolve(result as Result<M>)), reject: (error) => settle(() => reject(error)) });
       this.send({ id, method, params });
     });
   }
   send(message: Json): void { this.process.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`); }
 
-  private receive(message: Json): void {
+  private receive(message: Incoming): void {
     if (message.method === undefined) {
       const reply = this.replies.get(message.id);
       if (message.error) reply?.reject(new Error(String(message.error.message)));
       else reply?.resolve(message.result);
       return;
     }
-    if (message.id === undefined) this.threads.get(message.params?.threadId)?.notify(message.method, message.params);
+    if (message.id === undefined) this.threads.get(message.params?.threadId)?.notify(message);
     else this.send({ id: message.id, error: { code: -32_000, message: "Remy's runner doesn't answer that yet." } });
   }
 }
@@ -134,7 +159,7 @@ export class Codex implements Engine {
     stopped.catch(() => {});
     const aborted = () => stop(run.signal.reason);
     run.signal.addEventListener("abort", aborted, { once: true });
-    const request = (method: string, params: Json) => Promise.race([server.request(method, params), stopped]);
+    const request = <M extends string>(method: M, params: Json) => Promise.race([server.request(method, params), stopped]);
     try {
       run.signal.throwIfAborted();
       await request("environment/add", { environmentId: place(run.spec), execServerUrl: commands.url, authBearerToken: commands.token });
@@ -143,7 +168,7 @@ export class Codex implements Engine {
       const thread = run.session === undefined
         ? await request("thread/start", { ...common, environments: [{ environmentId: place(run.spec), cwd: run.cwd }] })
         : await request("thread/resume", { ...common, threadId: run.session, excludeTurns: true });
-      threadId = thread.thread.id as string;
+      threadId = thread.thread.id;
       run.saveSession(threadId);
       return { summary: await this.converse(server, threadId, run) };
     } finally {
@@ -200,7 +225,7 @@ export class Codex implements Engine {
 
   private async turn(server: AppServer, threadId: string, run: EngineRun, talk: Talk, text: string): Promise<string> {
     const { signal, spec } = run;
-    const done = Promise.withResolvers<Json>();
+    const done = Promise.withResolvers<Turn>();
     // It can end before anything waits for it.
     done.promise.catch(() => {});
     let turnId = "";
@@ -212,7 +237,7 @@ export class Codex implements Engine {
     signal.addEventListener("abort", interrupt, { once: true });
     server.threads.set(threadId, {
       lost: done.reject,
-      notify: (method, params) => {
+      notify: ({ method, params }) => {
         // A short turn can complete in the same read as the answer that names it.
         if (method === "turn/completed" && (!turnId || params.turn.id === turnId)) done.resolve(params.turn);
         else if (method === "thread/tokenUsage/updated") run.emit("usage", { ...usage(params.tokenUsage.total), session: threadId });
@@ -225,7 +250,7 @@ export class Codex implements Engine {
         else if (method === "item/completed") {
           const { item } = params;
           if (item.type === "userMessage") {
-            if (item.content.some((part: Json) => part.text === talk.unsaid[talk.shown])) talk.shown++;
+            if (item.content.some((part) => part.text === talk.unsaid[talk.shown])) talk.shown++;
           } else {
             Object.assign(talk, { waiting: false, reached: Date.now() });
             talk.unsaid.splice(0, talk.shown);
@@ -236,7 +261,7 @@ export class Codex implements Engine {
             (talk.commands.get(item.id) ?? run.began(bare(String(item.command)))).ended({ code: item.exitCode, ms: item.durationMs, all: item.aggregatedOutput });
             talk.commands.delete(item.id);
           }
-          else if (item.type === "fileChange") run.emit("step", { title: "Edited files", files: item.changes.slice(0, 50).map((change: Json) => change.path) });
+          else if (item.type === "fileChange") run.emit("step", { title: "Edited files", files: item.changes.slice(0, 50).map((change) => change.path) });
         }
       },
     });
@@ -337,7 +362,7 @@ export function ownHome(home: string, self?: Identity): void {
 function outOfReach(info: unknown): boolean {
   if (info === "serverOverloaded" || info === "internalServerError") return true;
   if (typeof info !== "object" || info === null) return false;
-  const [[kind, detail] = []] = Object.entries(info as Record<string, Json | undefined>);
+  const [[kind, detail] = []] = Object.entries(info as Record<string, { httpStatusCode?: number } | undefined>);
   const status = detail?.httpStatusCode ?? 500;
   return ["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"].includes(kind!) && status >= 500;
 }
