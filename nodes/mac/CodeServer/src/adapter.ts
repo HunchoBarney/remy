@@ -27,7 +27,7 @@ import {
   type TurnOutcome,
 } from "./protocol.ts";
 import type { T3Client } from "./t3client.ts";
-import { messageOf, usedBy } from "./t3results.ts";
+import { messageOf } from "./t3results.ts";
 import { findCodex } from "./t3server.ts";
 import { TurnEngine, type Handled } from "./turnEngine.ts";
 import { type Turn, isTerminalRun } from "./turns.ts";
@@ -422,7 +422,7 @@ export class Adapter extends TurnEngine {
       diff: (threadId) => harness.wholeDiff(threadId),
       step: (threadId, id) => this.call((client) => readStep(client, threadId, id, (text) => this.diagnostics.hide(text)), "Remy couldn't read that on this computer."),
       hide: (text) => this.diagnostics.hide(text),
-      usage: async (threadId) => (harness.state.children(threadId).length > 0 ? undefined : usedBy(await this.countedTurns(threadId))),
+      usage: (threadId) => this.usage(harness, threadId),
       propose: async (threadId, input, signal) => {
         const found = await harness.propose(threadId, input, signal);
         return found && "pullRequest" in found ? { pull: pullOf(found.pullRequest) } : found;
