@@ -249,20 +249,24 @@ async function precheckFeedReply(
   source: NonNullable<typeof SOURCES[string]>,
   run: Execute,
   reply: FeedReplyInput,
+  approval: string | undefined,
   totalReplies: number,
   name: string,
   failed: FeedSendFailure[],
   answered: (proof: Proof, text: string, used: SavedReply | undefined, recorded?: boolean, done?: boolean) => void,
 ): Promise<{ stop: true; refused: boolean } | { stop: false; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
   const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
-  const earlier = unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
+  const replay = approval ? desk?.outbox.homeAttempt(approval) : undefined;
+  const earlier = replay ?? unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
     const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
-    if (!found) {
+    const conflict = replay && (replay.text !== reply.text || (unsent && unsent.text !== replay.text));
+    if (!found || (replay && !found.proof) || conflict) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
     }
     if (found.proof) {
+      replay?.confirm();
       const his = host.feed.savedFor(item);
       answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text);
       if (earlier.text !== reply.text) {
@@ -375,11 +379,12 @@ async function sendSingleFeedReply(
   const refused = false;
   host.sending.add(item.id);
   try {
-    const checked = await precheckFeedReply(host, apps, desk, item, source, run, reply, totalReplies, name, failed, answered);
+    const approval = desk && item.app === "gmail" ? await sha256(JSON.stringify([item.id, reply.key ? "compose" : "request", reply.key ?? messageId])) : undefined;
+    const checked = await precheckFeedReply(host, apps, desk, item, source, run, reply, approval, totalReplies, name, failed, answered);
     if (checked.stop) return checked.refused;
     const { mailbox, thread, used } = checked;
     const started = Date.now();
-    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft) : undefined;
+    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval) : undefined;
     work = source.reply(run, item, reply.text);
     let proof: Proof | undefined;
     try {

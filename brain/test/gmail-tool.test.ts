@@ -138,6 +138,34 @@ test("after his yes exactly that email goes, once, and only while the agent may 
   assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 1);
 });
 
+test("the same approval can confirm a delayed Sent copy but cannot send it again", async (t) => {
+  const { composio, mine, give, asked, ask, desk } = asking();
+  await give("all", undefined, undefined, { ask })!.use({ action: "send", to: "sam@acme.example", subject: "Meeting", body: "Friday works" }).catch(() => {});
+  const approve = () => sendApproved(desk, "all", asked[0].action.arguments);
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  assert.equal((await approve()).unsure, true);
+  assert.equal(mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
+  composio.fault = undefined;
+  assert.equal((await approve()).unsure, true);
+  hidden.mock.restore();
+  assert.equal((await approve()).ok, true);
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+});
+
+test("an empty send receipt does not confirm an approval or cause another write on replay", async (t) => {
+  const { composio, mine, give, asked, ask, desk } = asking();
+  await give("all", undefined, undefined, { ask })!.use({ action: "send", id: `${W}:w`, body: "Friday works" }).catch(() => {});
+  const yes = asked[0].action.arguments;
+  const run = mine.run.bind(mine);
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_REPLY_TO_THREAD" ? {} : run(tool, args));
+  const first = await sendApproved(desk, "all", yes);
+  assert.deepEqual([first.ok, first.unsure, desk.outbox.items()[0].compose?.text], [false, true, "Friday works"]);
+  assert.equal((await sendApproved(desk, "all", yes)).unsure, true);
+  assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 1);
+});
+
 test("an approved email that Gmail refuses failed, and one it never answered for is unsure", async () => {
   const { composio, give, asked, ask, desk } = asking();
   const agent = give("all", undefined, undefined, { ask })!;

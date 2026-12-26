@@ -268,6 +268,37 @@ test("no answer and nothing in Sent is unsure, never sent again on its own, and 
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
 });
 
+test("a repeated send after a restart only checks Sent while the accepted copy is delayed", async (t) => {
+  const { composio, mine, ask, send, rest, restart } = setup();
+  const { draft } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send({ draft });
+  assert.equal((await rest())[0].state, "unsure");
+  assert.equal(mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
+  restart();
+  composio.fault = undefined;
+  await send({ draft });
+  const [out] = await rest();
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, out.state, out.compose?.text, mine.drafts.has(draft)], [1, "unsure", "Noon?", true]);
+  hidden.mock.restore();
+  await send({ draft });
+  assert.deepEqual([(await rest())[0].state, mine.drafts.size, composio.of("GMAIL_SEND_EMAIL").length], ["sent", 0, 1]);
+});
+
+test("Mail does not deliver a reply Home may already have sent while Sent is empty", async () => {
+  const { composio, mine, desk, send, rest, restart } = setup();
+  mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Lunch" });
+  desk().outbox.sendingFromHome(work, "a", "priya@acme.example", "Noon?")(false, true);
+  restart();
+  await send({ thread: "a" });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], ["unsure", 0]);
+  mine.add({ thread: "a", from: mine.address, to: "priya@acme.example", text: "Noon?", labels: ["SENT"], at: Date.now() });
+  await send({ thread: "a" });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], ["sent", 0]);
+});
+
 test("an app that only says it wasn't successful is unsure, looked for before a second try; so is one whose Sent can't be read", async () => {
   const { composio, mine, send, rest } = setup();
   composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "refused" : undefined;

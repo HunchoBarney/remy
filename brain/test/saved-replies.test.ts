@@ -934,6 +934,28 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
 
 const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
 
+for (const keyed of [true, false]) test(`replaying a Home ${keyed ? "compose key" : "request"} after restart waits for the accepted reply to appear in Sent`, async (t) => {
+  const { item, say, sent, mine, composio, restart, replies, out } = await both(t);
+  const press = async (id = "write-replay") => {
+    const start = sent.length;
+    await say({ id, ...fromHome(item, NEW, keyed ? {} : { key: undefined }) });
+    return sent.slice(start).find((one) => one.id === id);
+  };
+  const thread = mine.thread.bind(mine);
+  const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+  assert.equal((await press()).failed[0].maybe_sent, true);
+  assert.deepEqual(out(), [NEW]);
+  restart();
+  composio.fault = undefined;
+  const again = await press();
+  assert.deepEqual([replies().length, again.sent, again.failed?.[0].maybe_sent], [1, [], true]);
+  if (keyed) assert.equal((await press("write-reconnect")).failed?.[0].maybe_sent, true);
+  hidden.mock.restore();
+  assert.deepEqual((await press()).sent, [item]);
+  assert.deepEqual(replies(), [NEW]);
+});
+
 test("a reply that may have gone isn't sent again from her next email, also when Home never heard of a draft of it", async (t) => {
   for (const drafted of [false, true]) {
     const { save, say, composio, asksAgain, replies, item } = await both(t);

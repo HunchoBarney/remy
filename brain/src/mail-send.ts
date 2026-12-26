@@ -1,3 +1,4 @@
+import { UnconfirmedWrite } from "./apps.ts";
 import { Refusal } from "./calendar-store.ts";
 import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
@@ -72,22 +73,26 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
   return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
 };
 
+function sentThread(result: unknown, mail: MailCompose): string | undefined {
+  const sent = result as Raw | undefined;
+  if (!sent || !gmailLabels(sent).has("SENT")) throw new UnconfirmedWrite();
+  return threadId(sent) ?? mail.thread;
+}
+
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
 export async function deliver(run: MailRun, mail: MailCompose, timezone?: string): Promise<string | undefined> {
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
     await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
-    const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
-    return gmailId(thread) ? thread : undefined;
+    return sentThread(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }), mail);
   }
   const said = { is_html: false, include_signature: !mail.signed, ...attachment(mail.files) };
   const sent = await (mail.forward
     ? run("GMAIL_FORWARD_MESSAGE", { message_id: mail.forward, recipients: mail.to, ...(mail.cc ? { cc: mail.cc } : {}), ...(mail.bcc ? { bcc: mail.bcc } : {}), ...(mail.text.trim() ? { additional_text: mail.text } : {}), include_signature: true })
     : mail.thread
       ? run("GMAIL_REPLY_TO_THREAD", { thread_id: mail.thread, ...people(mail), message_body: mail.text, ...(timezone ? { timezone } : {}), ...said })
-      : run("GMAIL_SEND_EMAIL", { ...people(mail), subject: mail.subject, body: mail.text, ...said })) as Raw | undefined;
-  const thread = threadId(sent ?? {}) ?? mail.thread;
-  return gmailId(thread) ? thread : undefined;
+      : run("GMAIL_SEND_EMAIL", { ...people(mail), subject: mail.subject, body: mail.text, ...said }));
+  return sentThread(sent, mail);
 }
 
 const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
