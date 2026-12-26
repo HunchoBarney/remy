@@ -179,7 +179,7 @@ enum TV {
         } catch let error as TVError {
             return .failed(error.errorDescription ?? "The TV didn't answer.")
         } catch {
-            return .failed(TVError.lost.errorDescription!)
+            return .failed(TVError.lost.localizedDescription)
         }
     }
 
@@ -250,8 +250,8 @@ enum TV {
         }
         let titled = found.filter { $0.title != nil }
         guard let best = titled.first(where: { $0.active && $0.state == 3 }) ?? titled.first(where: { $0.active && $0.state == 2 })
-                ?? titled.first(where: { $0.state == 3 }) else { return nil }
-        return (best.package, best.state == 3, best.title!)
+                ?? titled.first(where: { $0.state == 3 }), let title = best.title else { return nil }
+        return (best.package, best.state == 3, title)
     }
 
     // MARK: apps
@@ -351,17 +351,20 @@ enum TV {
         let names = (args["keys"]?.array?.compactMap(\.string) ?? [args["key"]?.string].compactMap { $0 })
             .map { $0.lowercased().replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: "-", with: "_") }
         guard !names.isEmpty else { return .failed("Say which button: \(keys.keys.sorted().joined(separator: ", ")).") }
-        if let unknown = names.first(where: { keys[$0] == nil }) {
-            return .failed("The remote has no \(unknown) button. It has \(keys.keys.sorted().joined(separator: ", ")).")
-        }
         let times = min(max(args["times"]?.integer ?? 1, 1), 20)
+        var codes: [String] = []
+        for name in names {
+            guard let key = keys[name] else {
+                return .failed("The remote has no \(name) button. It has \(keys.keys.sorted().joined(separator: ", ")).")
+            }
+            codes.append(contentsOf: repeatElement(String(key), count: times))
+        }
         if names.contains(where: presses.contains) {
             guard names.count == 1, times == 1 else {
                 return .failed("Press select on its own, once, after the arrows have moved the focus, so I can check what it chooses.")
             }
             if let question = try await pressCheck(tv), let ask = confirm(question) { return ask }
         }
-        let codes = names.flatMap { name in Array(repeating: String(keys[name]!), count: times) }
         let long = args["long"]?.bool == true && codes.count == 1
         _ = try await tv.shell("input keyevent " + (long ? "--longpress " : "") + codes.joined(separator: " "))
         try await Task.sleep(for: .milliseconds(300))

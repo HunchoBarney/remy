@@ -109,7 +109,7 @@ extension HarnessSessions {
                 return .failure(GitHubTokenRefusal(error: "timeout", detail: "Remy couldn’t reach GitHub in time. Try again."))
             }
             defer { group.cancelAll() }
-            return await group.next()!
+            return await group.next() ?? .failure(GitHubTokenRefusal(error: "unavailable", detail: "Remy couldn’t reach GitHub. Try again."))
         }
     }
 

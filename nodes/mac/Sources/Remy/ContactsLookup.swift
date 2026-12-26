@@ -176,7 +176,8 @@ enum ContactsLookup {
     /// "A", "A or B", "A, B or C".
     static func choices(_ names: [String]) -> String {
         let shown = Array(names.prefix(3))
-        return shown.count == 1 ? shown[0] : shown.dropLast().joined(separator: ", ") + " or " + shown.last!
+        guard let last = shown.last else { return "" }
+        return shown.count == 1 ? last : shown.dropLast().joined(separator: ", ") + " or " + last
     }
 
     /// A name's words, ignoring case, accents, punctuation and a leading "the".

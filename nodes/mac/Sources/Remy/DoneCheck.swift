@@ -105,10 +105,10 @@ enum DoneCheck {
         AXUIElementSetMessagingTimeout(app, 0.25)
         for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             var window: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(app, attribute as CFString, &window) == .success, let window,
-                  CFGetTypeID(window) == AXUIElementGetTypeID() else { continue }
+            guard AXUIElementCopyAttributeValue(app, attribute as CFString, &window) == .success,
+                  let window = axElement(window) else { continue }
             var title: CFTypeRef?
-            if AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success,
+            if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
                let text = title as? String, !text.isEmpty { return text }
         }
         return nil

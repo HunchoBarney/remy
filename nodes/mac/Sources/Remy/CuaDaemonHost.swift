@@ -16,7 +16,8 @@ enum CuaSocketDirectory {
         var template = Array(URL(fileURLWithPath: parent, isDirectory: true)
             .appendingPathComponent("jarvis-cua-XXXXXXXXXX").path.utf8CString)
         return template.withUnsafeMutableBufferPointer { buffer in
-            mkdtemp(buffer.baseAddress!).map { String(cString: $0) }
+            guard let base = buffer.baseAddress else { return nil }
+            return mkdtemp(base).map { String(cString: $0) }
         }
     }
 

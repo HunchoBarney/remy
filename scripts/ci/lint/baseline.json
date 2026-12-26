@@ -5,13 +5,7 @@
     "nodes/mac/Home/src/bridge/mock.ts": 1873,
     "nodes/mac/Home/src/components/calendar-event-item.tsx": 1010,
     "nodes/mac/Home/src/lib/event-utils.ts": 1533,
-    "nodes/mac/Home/src/lib/recurrence.ts": 1473,
-    "nodes/mac/Sources/Remy/BrainLink.swift": 1124,
-    "nodes/mac/Sources/Remy/HomeLink.swift": 1237,
-    "nodes/mac/Sources/Remy/NodeTools.swift": 2780,
-    "nodes/mac/Sources/Remy/Onboarding.swift": 1351,
-    "nodes/mac/Sources/Remy/RemyApp.swift": 1242,
-    "nodes/mac/Sources/Remy/Voice.swift": 1033
+    "nodes/mac/Home/src/lib/recurrence.ts": 1473
   },
   "functions": {
     "nodes/mac/Home/src/bridge/mock-mail-desk.ts withMailDesk": 268,
@@ -75,12 +69,7 @@
     "nodes/mac/Home/src/views/code/workspace.tsx CodeWorkspace": 359,
     "nodes/mac/Home/src/views/memory-graph.tsx Graph": 269,
     "nodes/mac/Home/src/work/mock.ts run": 241,
-    "nodes/mac/Home/src/work/mock.ts seed": 247,
-    "nodes/mac/Sources/Remy/BrainLink.swift handle": 157,
-    "nodes/mac/Sources/Remy/HomeHarness.swift checkWindow": 169,
-    "nodes/mac/Sources/Remy/HomeLink.swift receive": 322,
-    "nodes/mac/Sources/Remy/NodeTools.swift typeFocused": 312,
-    "nodes/mac/Sources/Remy/RemyApp.swift applicationDidFinishLaunching": 208
+    "nodes/mac/Home/src/work/mock.ts seed": 247
   },
   "problems": {
     "brain": {},
@@ -96,14 +85,6 @@
       "rules-of-hooks": 2,
       "text-size": 74
     },
-    "mac": {
-      "discarded_notification_center_observer": 2,
-      "force_cast": 23,
-      "force_try": 5,
-      "force_unwrapping": 72,
-      "unhandled_throwing_task": 2,
-      "unowned_variable_capture": 11,
-      "weak_delegate": 1
-    }
+    "mac": {}
   }
 }

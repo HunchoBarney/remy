@@ -25,7 +25,7 @@ final class CrashReportUploader: @unchecked Sendable {
     static let scrubbedKeys: Set<String> = ["composedMessage", "formatString", "arguments"]
     /// A home folder in system-written text such as `virtualMemoryRegionInfo`
     /// and `terminationReason`, which can name files and so the account.
-    private static let homeFolder = try! NSRegularExpression(pattern: "/Users/[^/\n]+")
+    private static let homeFolder = try? NSRegularExpression(pattern: "/Users/[^/\n]+")
     /// What the endpoint answers for a report it will never take.
     static let rejected: Set<Int> = [400, 413, 415, 422]
 
@@ -203,6 +203,6 @@ final class CrashReportUploader: @unchecked Sendable {
     static func redactingHomeFolders(_ text: String, home: String = NSHomeDirectory()) -> String {
         var text = text
         if home.count > 1 { text = text.replacingOccurrences(of: home + "/", with: "~/") }
-        return homeFolder.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "~")
+        return homeFolder?.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "~") ?? "[redacted]"
     }
 }

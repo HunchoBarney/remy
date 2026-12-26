@@ -11,10 +11,10 @@ enum ScamSignals {
         "ca", "au", "nz", "ie", "de", "fr", "es", "it", "nl", "in", "me", "app", "online", "site",
     ]
 
-    private static let domainPattern = try! NSRegularExpression(
+    private static let domainPattern = try? NSRegularExpression(
         pattern: #"(?i)(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?![\w-])"#)
-    private static let hrefPattern = try! NSRegularExpression(pattern: #"(?i)\bhref=(\S+)"#)
-    private static let phonePattern = try! NSRegularExpression(
+    private static let hrefPattern = try? NSRegularExpression(pattern: #"(?i)\bhref=(\S+)"#)
+    private static let phonePattern = try? NSRegularExpression(
         pattern: #"(?<!\d)(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)"#)
 
     /// A link whose words name one website while its address goes to
@@ -22,6 +22,7 @@ enum ScamSignals {
     /// comes from `url`, or from an `href=` the browser lane folds into the
     /// element text.
     static func linkMismatch(text: String, url: String?) -> (shown: String, actual: String)? {
+        guard let hrefPattern, let domainPattern else { return nil }
         let href = url ?? firstMatch(hrefPattern, in: text, group: 1)
         guard let href, let actual = host(of: href) else { return nil }
         let words = hrefPattern.stringByReplacingMatches(
@@ -45,6 +46,7 @@ enum ScamSignals {
     static func alarmPhoneNumber(in text: String) -> String? {
         let words = " " + CuaPolicy.normalize(text.lowercased()) + " "
         guard alarmPhrases.contains(where: { words.contains(" " + CuaPolicy.normalize($0) + " ") }) else { return nil }
+        guard let phonePattern else { return nil }
         return firstMatch(phonePattern, in: text, group: 0)
     }
 
@@ -62,7 +64,7 @@ enum ScamSignals {
         let labels = host.lowercased().split(separator: ".").map(String.init)
         guard labels.count > 2 else { return labels.joined(separator: ".") }
         let secondLevel = labels[labels.count - 2]
-        let keep = labels.last!.count == 2 && ["co", "com", "org", "net", "gov", "ac", "edu"].contains(secondLevel) ? 3 : 2
+        let keep = labels.last?.count == 2 && ["co", "com", "org", "net", "gov", "ac", "edu"].contains(secondLevel) ? 3 : 2
         return labels.suffix(keep).joined(separator: ".")
     }
 

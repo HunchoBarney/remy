@@ -852,8 +852,11 @@ private final class BundledFiles: NSObject, WKURLSchemeHandler {
             return task.didFailWithError(URLError(.fileDoesNotExist))
         }
         let type = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-        task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                                        headerFields: ["Content-Type": type, "Content-Length": String(data.count)])!)
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                             headerFields: ["Content-Type": type, "Content-Length": String(data.count)]) else {
+            return task.didFailWithError(URLError(.badServerResponse))
+        }
+        task.didReceive(response)
         task.didReceive(data)
         task.didFinish()
     }
