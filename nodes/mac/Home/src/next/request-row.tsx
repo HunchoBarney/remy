@@ -104,7 +104,7 @@ export function RequestRow({ request, route }: { request: Request; route: Route 
       </Row>
       <DetailCard open={open && present} onOpenChange={setOpen} container={root ?? null} layoutId={"request-" + request.id} title={request.title}
         eyebrow={<>{asker}{agent && <span className="font-medium text-foreground">{agent.name}</span>}<span className="tabular">{when}</span></>}>
-        <div inert={at.late} className={cn("transition-opacity", at.late && "opacity-60")}><RequestCard key={request.id} request={request} route={route} inCard leave={() => setOpen(false)} /></div>
+        <div data-request={request.id} inert={at.late} className={cn("transition-opacity", at.late && "opacity-60")}><RequestCard key={request.id} request={request} route={route} inCard leave={() => setOpen(false)} /></div>
       </DetailCard>
     </article>
   )
