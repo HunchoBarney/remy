@@ -1,5 +1,5 @@
 import { AudioLines, BellDot, History, ListTodo, Search, Sun } from "lucide-react"
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { NewButton } from "@/components/new-button"
 import { later } from "@/components/later"
@@ -8,7 +8,7 @@ import { InlineError } from "@/components/inline-error"
 import { HeldAsks, HeldWorking, useHeld } from "@/components/held"
 import { Row } from "@/components/row"
 import { useMailFallback } from "@/lib/mail-fallback"
-import { useRemyState } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
 import { outOfView } from "@/lib/out-of-view"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -19,7 +19,7 @@ import { useRun, useStore, useWork } from "@/work/store"
 import { atWork, closed, live, type IssueState } from "@/work/model"
 import { isTask } from "@/work/from-core"
 import { hasTime } from "@/lib/format"
-import { Ask } from "./ask"
+import { Ask, hasDraft } from "./ask"
 import { Issues, matching } from "./code/issues"
 import { agentOf, Dot, Face, Since, statusOf, useClockAt, useMinute } from "./bits"
 import { useNeeds, useNeedsCount } from "./calls"
@@ -67,6 +67,15 @@ export function HomeSide({ route }: { route: Route }) {
   )
 }
 
+function HomeAsk({ route, place }: { route: Route; place: "home" | "new" }) {
+  const client = useClient()
+  const visit = useSyncExternalStore(route.subscribe, route.visit, route.visit)
+  return <Ask place={place} quiet={place === "home"} autoFocus={place === "new"} onAddDevice={() => route.go(addDevice)}
+    onStarted={(thread) => {
+      if (route.visit() === visit && !hasDraft(client, place)) route.go(threadPlace(thread))
+    }} />
+}
+
 function NewChat({ route }: { route: Route }) {
   const work = useWork()
   const active = work.threads.filter((t) => !t.parent && live(t.state)).slice(0, 5)
@@ -74,7 +83,7 @@ function NewChat({ route }: { route: Route }) {
     <div className="flex h-full flex-col items-center overflow-y-auto px-6 pt-[13vh] pb-8">
       <div className="w-full max-w-[640px]">
         <h2 className="mb-4 text-center text-display font-semibold">What needs doing?</h2>
-        <Ask place="new" autoFocus onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />
+        <HomeAsk route={route} place="new" />
         {active.length > 0 && <section aria-label="In progress" className="mt-8">
           <h3 className="mb-1 px-2.5 text-small font-semibold">In progress</h3>
           {active.map((t) => <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, t.agent)} size={20} /><span className="min-w-0 shrink truncate font-medium">{t.title}</span><span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{statusOf(t)}</span><Dot state={t.state!} /></button>)}
@@ -148,7 +157,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const { paused } = useRemyState()
   const held = useHeld({ loading: work.loading, offline: work.offline, paused }, { asks: requests.map((r) => r.id), working: running.length, todos: todos.flatMap((t): [string, number][] => t.done || t.due === undefined ? [] : [[t.id, t.due]]) })
   return (
-    <Home dayRight held={held} todos={todos} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+    <Home dayRight held={held} todos={todos} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<HomeAsk route={route} place="home" />}
       decided={requests.filter((r) => !r.closed).length + waiting + due.length} clear={!due.length && !requests.length && !calls && !held}
       decisions={<><Reminders due={due} />{held && (held.state !== "reading" || held.room?.asks.length) ? <HeldAsks held={held} /> : cards}</>}
       working={held?.room?.working ? <HeldWorking held={held} /> : running.length ? running.map((t) => (
