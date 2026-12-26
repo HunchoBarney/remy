@@ -452,7 +452,10 @@ export interface UnsentDraft { id: string; text: string }
 /** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
 /** Whether he took everything out of a draft, going by all Gmail gives of it. */
-const emptied = (raw: Raw) => [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !carries(raw);
+const emptied = (raw: Raw) => {
+  const { text: plain, html = "" } = message(raw, true) ?? {};
+  return [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !plain?.trim() && !htmlText(html).trim() && !carries(raw);
+};
 /** Why a reply can't go: `why` alone, or as a sentence in `text`. `seen` is every message there is now and `newer` the ones he wasn't shown, oldest first. `drafts` is every unsent one, when it waits for his. */
 export interface Held { why: string; text: string; seen: string[]; newer: Raw[]; drafts?: UnsentDraft[] }
 const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ why, text: `${why}, so nothing was sent`, seen, newer });

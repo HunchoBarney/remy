@@ -7287,7 +7287,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (send.withdrawn) throw new Refusal("That approval is no longer available.");
         checkRecipients(send);
         await unshown(tool, args);
-        return await apps.execute(tool, args, signal ?? context.signal, account);
+        const data = await apps.execute(tool, args, signal ?? context.signal, account);
+        this.draftedInChat({ tool, arguments: args }, data);
+        return data;
       } finally {
         send.refresh = undefined;
         send.batch = undefined;

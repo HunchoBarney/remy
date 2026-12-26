@@ -2208,6 +2208,12 @@ async function replying(t: TestContext, call: Record<string, unknown>, first?: {
     if (init.method === "GET" && input.endsWith(`/tools/${READ}`)) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" }, tags: ["readOnlyHint"] });
     if (init.method === "GET" && input.endsWith("/tools/GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" }, tags: ["readOnlyHint"] });
     if (String(init.body).includes("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID")) return Response.json({ result_type: "completed", data: { successful: true, data: threads["18a"]![0] } });
+    if (input.endsWith("/tools/GMAIL_CREATE_EMAIL_DRAFT")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+    if (input.endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_CREATE_EMAIL_DRAFT") {
+      const { thread_id: thread, body } = JSON.parse(String(init.body)).arguments;
+      wrote(thread, `${thread}d`, "Kay <kay@example.test>", body, { labelIds: ["DRAFT"] });
+      return Response.json({ result_type: "completed", data: { id: `r-${thread}`, message: { id: `${thread}d`, threadId: thread } } });
+    }
     if (!input.endsWith("/execute") || !reads(init)) return fetch(input, init);
     if (broken) return Response.json({ error: { message: "unavailable" } }, { status: 503 });
     const during = reading;
@@ -2263,6 +2269,19 @@ for (const via of ["tap", "voice", "typed"]) test(`a reply held while another ca
   assert.ok(f.ws.sent.some((one) => one.type === "turn" && /Bea Green wrote after you were asked, so nothing was sent/.test(JSON.stringify([one.turn.text, one.turn.actions]))));
   await f.yes("tap");
   assert.deepEqual(f.sent.map((to) => to.toLowerCase()), ["bea@example.test"]);
+});
+
+for (const via of ["tap", "voice", "typed"]) test(`drafts Remy saved with one yes by ${via} don't hold his reply there`, async (t) => {
+  const f = await replying(t, { action: "bulk", tool: "GMAIL_CREATE_EMAIL_DRAFT", id_arg: "thread_id", arguments: { body: "From Remy" }, noun: "drafts", verb: "saved", plan: "Save 2 drafts to Ada and Bea?",
+    groups: [["18a", "Ada"], ["18b", "Bea"]].map(([id, label]) => ({ ids: [id], label, arguments: { recipient_email: `${label.toLowerCase()}@example.test` } })) });
+  await f.yes(via);
+  assert.deepEqual(Object.values(f.threads).map((thread) => thread!.at(-1)!.messageText), ["From Remy", "From Remy"]);
+  const model = f.hooks.model;
+  let again = true;
+  f.hooks.model = async (input) => again ? (again = false, appsCall(HI, f.models())) : model(input);
+  await f.say("again", "Reply to the email from Ada");
+  await f.yes(via);
+  assert.deepEqual(f.sent.map((to) => to.toLowerCase()), ["ada@example.test"]);
 });
 
 for (const via of ["tap", "voice", "typed"]) {

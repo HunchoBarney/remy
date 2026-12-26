@@ -413,6 +413,15 @@ test("Home: a draft he has emptied doesn't hold his reply, but one with only a f
   }
 });
 
+test("Home: a draft whose words Gmail gives only among its parts holds his reply", async (t) => {
+  const it = await kay(t);
+  const payload = { mimeType: "multipart/alternative", parts: [{ mimeType: "text/plain", body: { data: Buffer.from("Not finished").toString("base64url") } }] };
+  answering(t, { messages: [{ messageId: "a1", threadId: "a", sender: DANA, labelIds: ["INBOX"], messageText: "Can you confirm?", messageTimestamp: new Date(Date.now() - HOUR).toISOString() },
+    { messageId: "d1", threadId: "a", sender: "kay@work.example", labelIds: ["DRAFT"], messageText: "", preview: { body: "" }, payload, messageTimestamp: new Date().toISOString() }] });
+  assert.equal((await it.card(["a1"])).failed[0].error, HIS);
+  assert.deepEqual(it.replies(), []);
+});
+
 test("Home: an agent's draft he never touched doesn't hold his reply five weeks later", async (t) => {
   const it = await kay(t);
   const desk = await it.inside.homeMailDesk();
@@ -432,4 +441,14 @@ for (const [below, holds] of [["", false], ["\n\nAnd one more thing.", true]] as
   const [{ saved_reply: { version } }] = await it.rows();
   await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], saved: version, key: "compose-1" }] });
   assert.deepEqual([it.replies(), it.mine.drafts.size], holds ? [[], 1] : [[YES], 0]);
+});
+
+test("Home: a sentence of his that only looks like the start of a quoted email holds his reply", async (t) => {
+  const it = await kay(t);
+  await it.say({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a" } });
+  const [id] = it.mine.drafts.keys();
+  it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: id, body: `${YES}\n\nOn second thought no, please ignore what Sam wrote:\n> 60 days` });
+  const [{ saved_reply: { version } }] = await it.rows();
+  await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], saved: version, key: "compose-1" }] });
+  assert.deepEqual([it.replies(), it.mine.drafts.size], [[], 1]);
 });
