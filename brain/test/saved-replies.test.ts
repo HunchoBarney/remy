@@ -934,6 +934,23 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
 
 const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
 
+test("a refused second approval doesn't erase the first while Gmail's Sent copy is delayed", async (t) => {
+  const { item, say, mine, composio, restart, replies, out } = await both(t);
+  const thread = mine.thread.bind(mine);
+  const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+  assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+  assert.equal((await say(fromHome(item, NEW, { key: "compose-2" }))).type, "error");
+  restart();
+  composio.fault = undefined;
+  assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+  assert.deepEqual([replies(), out()], [[NEW, NEW], [NEW]]);
+  hidden.mock.restore();
+  assert.deepEqual((await say(fromHome(item, NEW))).sent, [item]);
+  assert.equal(replies().length, 2);
+});
+
 for (const keyed of [true, false]) test(`replaying a Home ${keyed ? "compose key" : "request"} after restart waits for the accepted reply to appear in Sent`, async (t) => {
   const { item, say, sent, mine, composio, restart, replies, out } = await both(t);
   const press = async (id = "write-replay") => {

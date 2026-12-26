@@ -3,7 +3,7 @@ import { Refusal } from "./calendar-store.ts";
 import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, sentReceipt, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -75,11 +75,8 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
 
 function sentThread(result: unknown, mail: MailCompose): string | undefined {
   const sent = result as Raw | undefined;
-  if (!sent) throw new UnconfirmedWrite();
-  const thread = threadId(sent);
-  const confirmed = sent.labelIds == null ? messageId(sent) && thread : gmailLabels(sent).has("SENT");
-  if (!confirmed) throw new UnconfirmedWrite();
-  return thread ?? mail.thread;
+  if (!sentReceipt(sent, mail.forward ? undefined : mail.thread)) throw new UnconfirmedWrite();
+  return threadId(sent) ?? mail.thread;
 }
 
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
@@ -101,13 +98,14 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
 const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
 
 /** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts; throws when some may be. With `pressed`, a reply from before the last email he had by then answered something else. */
-export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number): Promise<{ thread?: string } | undefined> {
+export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number): Promise<{ thread?: string } | "earlier" | undefined> {
   if (mail.thread && !mail.forward) {
     const all = await threadMessages(run, mail.thread);
     const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
     const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
-    const copies = all.filter((raw) => gmailLabels(raw).has("SENT") && later(messageAt(raw)) && (!mail.text.trim() || same(raw.messageText ?? raw.preview?.body, mail.text)));
-    return sentProof(copies, mail, since) ? { thread: mail.thread } : undefined;
+    const copies = all.filter((raw) => gmailLabels(raw).has("SENT") && (!mail.text.trim() || same(raw.messageText ?? raw.preview?.body, mail.text)));
+    if (sentProof(copies.filter((raw) => later(messageAt(raw))), mail, since)) return { thread: mail.thread };
+    return asked > since && sentProof(copies, mail, since) ? "earlier" : undefined;
   }
   const about = plain(mail.forward ? await mailSubject(run, mail.forward) : mail.subject);
   const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent to:${mail.to[0]}`, max_results: 20, include_payload: false, verbose: true }) as Raw | null;

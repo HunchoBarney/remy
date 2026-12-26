@@ -25,6 +25,7 @@ export class MailDesk extends MailReader {
   private held = false
   private heard = false
   private sends = new Set<string>()
+  private checkingSent = new Set<string>()
   private stopFallback?: () => void
   private unsent: UnsentMail
   private one = false
@@ -143,6 +144,7 @@ export class MailDesk extends MailReader {
     for (const map of [this.takingBack, this.unheard, this.unsent.told, this.sentFrom]) map.clear()
     this.writing.clear()
     this.sends.clear()
+    this.checkingSent.clear()
     this.started = this.heard = false
     this.untoast()
     for (const key of this.told) toast.dismiss("mail-send-" + key)
@@ -262,7 +264,8 @@ export class MailDesk extends MailReader {
     if (out.state === "held" && out.due === out.at) toast.dismiss(id)
     else if (out.state === "held") toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: () => { void this.takeBack(out.key) } } })
     else if (out.state === "sent") toast("Sent", { id, description: to, duration: 2_500, action: undefined })
-    else if (out.state !== "sending") toast.error(out.state === "failed" ? "Not sent" : "Gmail didn’t say it was sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { this.reopen(out.key) } } })
+    else if (out.state === "unsure") toast.error("Delivery unconfirmed", { id, description: "Check Sent without sending again.", duration: 12_000, action: { label: "Check Sent", onClick: () => { void this.checkSent(out.key) } } })
+    else if (out.state === "failed") toast.error("Not sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { this.reopen(out.key) } } })
     if (out.state === "sent") this.sentFrom.delete(out.key)
   }
 
@@ -405,14 +408,33 @@ export class MailDesk extends MailReader {
     return this.state.outbox.find((out) => out.key === key && (out.state === "failed" || out.state === "unsure"))
   }
 
-  /** Sends a message that didn't go once more, as it is and with its own key: the brain looks in Sent first for one that may have gone, so there's nothing to undo. */
+  async checkSent(key: string) {
+    if (this.stuck(key)?.state !== "unsure" || this.checkingSent.has(key)) return
+    const session = this.session
+    const id = "mail-send-" + key
+    this.checkingSent.add(key)
+    this.told.add(key)
+    toast("Checking Sent…", { id, action: undefined })
+    try {
+      const { items, checked } = await this.ask({ type: "mail.outbox", check: key }, "mail.outbox")
+      if (session !== this.session || this.stuck(key)?.state !== "unsure") return
+      if (items.some((one) => one.key === key && one.state === "sent")) return this.takeOutbox(items)
+      const description = checked === key ? "No match in Sent yet. Nothing was resent." : "Check Sent in Gmail. Remy couldn’t verify delivery."
+      toast.error("Delivery unconfirmed", { id, description })
+    } catch (error) {
+      if (session === this.session && this.stuck(key)?.state === "unsure" && (error as MailError).kind !== "gone") toast.error("Couldn’t check Sent", { id, description: "Nothing was resent. Check Sent in Gmail." })
+    } finally {
+      if (session === this.session) this.checkingSent.delete(key)
+    }
+  }
+
   sendAgain(key: string) {
     const out = this.stuck(key)
-    if (!out) return
+    if (out?.state !== "failed") return
     const compose = this.wordsOf(out)
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
     const { thread, shown, account } = compose, { open } = this.state
-    const away = thread && shown && out.state === "failed" && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
+    const away = thread && shown && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
     if (!away) return this.sendStuck(key, compose)
     // Someone may have written since. He sees that first, and this message waits there for his next press.
     void this.thread(account, thread).then((read) => {
@@ -423,9 +445,9 @@ export class MailDesk extends MailReader {
   }
 
   private sendStuck(key: string, compose: MailCompose) {
-    const unsure = this.stuck(key)?.state === "unsure"
+    if (this.stuck(key)?.state !== "failed") return
     this.sends.delete(key)
-    void this.sendMail(this.withShown(compose), unsure ? 0 : undefined)
+    void this.sendMail(this.withShown(compose))
   }
 
   /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */

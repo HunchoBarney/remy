@@ -95,6 +95,13 @@ const line = (value: string, max: number) => unescape(value).replace(/[\p{Cc}\p{
 export const messageId = (raw: Raw) => [raw.messageId, raw.message_id, raw.id].find(gmailId);
 export const threadId = (raw: Raw) => [raw.threadId, raw.thread_id].find(gmailId);
 
+export function sentReceipt(raw: unknown, expected?: string): raw is Raw {
+  if (!isGmailRow(raw)) return false;
+  const thread = threadId(raw);
+  if (expected && thread && thread !== expected) return false;
+  return raw.labelIds == null ? Boolean(messageId(raw) && thread) : gmailLabels(raw).has("SENT");
+}
+
 function header(raw: Raw, name: string): unknown {
   const headers = list(raw.payload?.headers ?? raw.headers);
   return headers.find((one) => text(one.name).toLowerCase() === name)?.value;
@@ -507,6 +514,23 @@ export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<
     const message = [draft.message?.id, draft.message?.messageId, draft.messageId, draft.message_id].find(gmailId);
     return message && typeof draft.id === "string" ? [[message, draft.id] as [string, string]] : [];
   }));
+}
+
+export async function sameDraft(run: MailRun, draft: string, mail: MailCompose): Promise<boolean> {
+  if (mail.draft && draft !== mail.draft) return false;
+  const ids = [...await draftIds(run)].filter(([, id]) => id === draft);
+  if (ids.length !== 1) return false;
+  const [[id]] = ids;
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  const current = raw && message(raw, true);
+  if (!raw || !current || current.id !== id || !current.labels.includes("DRAFT") || !hasParts(raw) || current.clipped || current.html !== undefined || carries(raw)) return false;
+  if (current.text?.replace(/\r\n/g, "\n") !== mail.text.replace(/\r\n/g, "\n") || headerText(header(raw, "subject") ?? raw.subject) !== mail.subject) return false;
+  for (const field of ["to", "cc", "bcc"] as const) {
+    const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
+    const actual = shown(raw, field).map((email) => email.toLowerCase());
+    if (actual.some((email) => !expected.includes(email)) || expected.some((email) => !actual.includes(email))) return false;
+  }
+  return (await draftIds(run)).get(id) === draft;
 }
 
 /** The draft Gmail says it has just written, and the message in it, when it names both. */

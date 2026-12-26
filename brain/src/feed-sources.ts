@@ -2,7 +2,7 @@ import { type AppRead, automated, DAY, type Detail, endOfDay, type Execute, feed
   type Kept, line, list, mailbox, type Message, own, person, type Proof, recipient, type Related, same, sender, type SlackMatch, type SlackSearch, slackUser, time } from "./feed-core.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
 import { gmailMailKind } from "./mail-kind.ts";
-import { gmailId, type Raw, sentProof, type UnsentDraft } from "./mail-read.ts";
+import { gmailId, type Raw, sentProof, sentReceipt, type UnsentDraft } from "./mail-read.ts";
 import { type IncomingMail, mailBody, MAIL_HISTORY_DAYS, mailSettled, type MailSource } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
@@ -219,8 +219,8 @@ export const SOURCES: Record<string, {
     async reply(run, item, text) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
       const sent = await run("GMAIL_REPLY_TO_THREAD", { thread_id: item.ref.thread, recipient_email: item.from.handle, message_body: text, is_html: false, include_signature: false }) as Raw | null;
-      const thread = String(sent?.threadId ?? item.ref.thread);
-      return { verified: list([sent]).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")),
+      const thread = item.ref.thread;
+      return { verified: sentReceipt(sent, thread),
         ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
     },
     async sent(run, item, text, since) {

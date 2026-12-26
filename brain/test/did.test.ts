@@ -71,6 +71,32 @@ const mailbox = (reply: unknown): FakeAccount => ({ app: "gmail", id: "box", mai
 ], tools: { GMAIL_REPLY_TO_THREAD: reply } });
 const ITEM = `gmail:${hash("box")}:m1`;
 
+test("without Mail, a replay after restart still checks an uncertain approval without another write", async (t) => {
+  const box = mailbox({});
+  const { start, composio } = home(t, [box]);
+  const send = { type: "feed.send", id: "same-request", replies: [{ item: ITEM, text: "Yes" }] };
+  const first = start().open();
+  await first.say({ type: "feed.get", id: "feed" });
+  assert.equal((await first.say(send)).failed[0].maybe_sent, true);
+  const { open, instance } = start();
+  assert.equal((await open().say(send)).failed[0].maybe_sent, true);
+  assert.deepEqual(instance.feed.sql.exec("SELECT name FROM sqlite_master WHERE name = 'mail_outbox'").toArray(), []);
+  box.mail!.push({ id: "m9", thread: "t1", from: "me@example.test", to: "dana@example.test", subject: "Re: Kitchen quote", text: "Yes", at: Date.now(), labels: ["SENT"] });
+  assert.deepEqual((await open().say(send)).sent, [ITEM]);
+  assert.equal(composio.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 1);
+});
+
+test("Home accepts a label-free Gmail send receipt only for the right conversation", async (t) => {
+  for (const [threadId, went] of [["t1", true], ["other", false]] as const) {
+    const { start } = home(t, [mailbox({ id: "m9", threadId })]);
+    const window = start().open();
+    await window.say({ type: "feed.get", id: "feed" });
+    const answer = await window.say({ type: "feed.send", id: "send", replies: [{ item: ITEM, text: "Yes" }] });
+    assert.deepEqual([answer.sent, answer.failed?.[0].maybe_sent], went ? [[ITEM], undefined] : [[], true]);
+    assert.equal((await window.did())[0].state, went ? "done" : "unconfirmed");
+  }
+});
+
 test("a sent reply is in the record once, with no word of it, and still there after the home restarts", async (t) => {
   const { start } = home(t, [mailbox({ id: "m9", threadId: "t1", labelIds: ["SENT"] })]);
   const first = start().open();

@@ -180,7 +180,7 @@ test("sending, changing and drafting need a device that proved its key; reading 
   const { composio, mine, say } = brain(t, { MAIL_VIEW: "on", DEVICE_KEYS: "required" });
   mine.add({ id: "a", from: "a@b.example" });
   for (const message of [{ type: "mail.send", compose: letter }, { type: "mail.change", account: work, threads: ["a"], change: "trash" }, { type: "mail.draft.save", compose: letter },
-    { type: "mail.draft.discard", account: work, draft: "r-1" }, { type: "mail.upload", account: work, name: "a.pdf", mime: "application/pdf", md5: "0".repeat(32), size: 1 }, { type: "mail.unsend", key: letter.key }, { type: "mail.outbox.clear", key: letter.key }]) {
+    { type: "mail.draft.discard", account: work, draft: "r-1" }, { type: "mail.upload", account: work, name: "a.pdf", mime: "application/pdf", md5: "0".repeat(32), size: 1 }, { type: "mail.unsend", key: letter.key }, { type: "mail.outbox.clear", key: letter.key }, { type: "mail.outbox", check: letter.key }]) {
     assert.deepEqual(await say({ id: "1", ...message }), [{ type: "error", id: "1", error: "device_key_required" }], message.type);
   }
   assert.equal(composio.calls.length, 0);

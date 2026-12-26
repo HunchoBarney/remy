@@ -256,11 +256,13 @@ async function precheckFeedReply(
   answered: (proof: Proof, text: string, used: SavedReply | undefined, recorded?: boolean, done?: boolean) => void,
 ): Promise<{ stop: true; refused: boolean } | { stop: false; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
   const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
-  const replay = approval ? desk?.outbox.homeAttempt(approval) : undefined;
+  const marker = approval && host.feed.unsent(`approval:${approval}`);
+  const replay = marker ? { at: marker.at, text: reply.text, confirm: () => host.feed.sure(`approval:${approval}`) }
+    : approval ? desk?.outbox.homeAttempt(approval) : undefined;
   const earlier = replay ?? unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
     const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
-    const conflict = replay && (replay.text !== reply.text || (unsent && unsent.text !== replay.text));
+    const conflict = replay && (replay.text !== reply.text || (unsent && unsent.text !== replay.text) || (marker && marker.text !== await sha256(reply.text)));
     if (!found || (replay && !found.proof) || conflict) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
@@ -275,7 +277,7 @@ async function precheckFeedReply(
       }
       return { stop: true, refused: false };
     }
-    host.feed.sure(item.id);
+    if (!approval) host.feed.sure(item.id);
   }
   const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
   const thread = item.ref?.thread;
@@ -316,9 +318,9 @@ async function precheckFeedReply(
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
     }
-    unsure?.settle(Boolean(found.proof));
-    if (used?.tried) host.feed.sure(used.tried);
     if (found.proof) {
+      unsure?.confirm();
+      if (used?.tried) host.feed.sure(used.tried);
       answered(found.proof, doubt.text, used && unchanged(used.copies[0], doubt.text) ? used : undefined, false, false);
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
@@ -379,12 +381,17 @@ async function sendSingleFeedReply(
   const refused = false;
   host.sending.add(item.id);
   try {
-    const approval = desk && item.app === "gmail" ? await sha256(JSON.stringify([item.id, reply.key ? "compose" : "request", reply.key ?? messageId])) : undefined;
+    const approval = item.app === "gmail" ? await sha256(JSON.stringify([item.id, reply.key ? "compose" : "request", reply.key ?? messageId])) : undefined;
+    const marker = approval && !desk ? { id: `approval:${approval}`, words: await sha256(reply.text) } : undefined;
     const checked = await precheckFeedReply(host, apps, desk, item, source, run, reply, approval, totalReplies, name, failed, answered);
     if (checked.stop) return checked.refused;
     const { mailbox, thread, used } = checked;
     const started = Date.now();
     settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval) : undefined;
+    if (marker) {
+      host.feed.unsure(marker.id, marker.words, started);
+      settled = (refused, unsure) => { if (refused || !unsure) host.feed.sure(marker.id); };
+    }
     work = source.reply(run, item, reply.text);
     let proof: Proof | undefined;
     try {

@@ -287,6 +287,70 @@ test("a repeated send after a restart only checks Sent while the accepted copy i
   assert.deepEqual([(await rest())[0].state, mine.drafts.size, composio.of("GMAIL_SEND_EMAIL").length], ["sent", 0, 1]);
 });
 
+test("finding a delayed send never deletes a new draft revision in Gmail", async (t) => {
+  for (const change of [{ body: "Later?" }, { subject: "Dinner" }, { bcc: ["sam@acme.example"] }, { attachment: [{ name: "new.pdf", mimetype: "application/pdf", s3key: "file" }] }]) {
+    const { composio, mine, ask, send, rest, restart } = setup();
+    const { draft } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+    const run = mine.run.bind(mine);
+    const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+    composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await send({ draft });
+    assert.equal((await rest())[0].state, "unsure");
+    hidden.mock.restore();
+    mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, recipient_email: "priya@acme.example", body: "Noon?", subject: "Lunch", ...change });
+    const edited = mine.drafts.get(draft);
+    assert.ok(edited);
+    restart();
+    const answer = await ask({ type: "mail.outbox", check: "compose-1" });
+    assert.deepEqual([answer.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length], ["sent", edited, 0, 1]);
+  }
+});
+
+test("Check Sent looks up only an uncertain key, never delivering it or a refused message", async () => {
+  const { composio, mine, ask, send, rest } = setup();
+  const check = (key: string) => ask({ type: "mail.outbox", check: key });
+  assert.equal((await check("unknown")).checked, undefined);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 400 } : undefined;
+  await send({ key: "rejected-1" });
+  assert.equal((await rest())[0].state, "failed");
+  assert.equal((await check("rejected-1")).checked, undefined);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  await send();
+  await rest();
+  composio.fault = undefined;
+  const reads = composio.of("GMAIL_FETCH_EMAILS").length;
+  const missing = await check("compose-1");
+  assert.equal(missing.checked, "compose-1");
+  assert.equal(missing.items.find((item: MailOut) => item.key === "compose-1").state, "unsure");
+  assert.equal(composio.of("GMAIL_FETCH_EMAILS").length, reads + 1);
+  mine.add({ from: mine.address, to: "priya@acme.example", subject: "Lunch", text: "Noon?", labels: ["SENT"], at: Date.now() });
+  const confirmed = await check("compose-1");
+  assert.equal(confirmed.items.find((item: MailOut) => item.key === "compose-1").state, "sent");
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
+});
+
+test("Mail distinguishes two questions answered with the same words, even if a Home receipt was lost", async () => {
+  for (const secondUnclear of [true, false]) {
+    const { composio, mine, desk, send, rest, restart, sql, ask } = setup();
+    const now = Date.now(), to = "priya@acme.example";
+    const answer = (at: number) => mine.add({ thread: "a", from: mine.address, to, text: "Yes", labels: ["SENT"], at });
+    mine.add({ thread: "a", from: to, text: "Lunch?", at: now - 90_000 });
+    answer(now - 60_000);
+    desk().outbox.sendingFromHome(work, "a", to, "Yes")(false, !secondUnclear);
+    sql.exec("UPDATE mail_from_home SET at = ?", now - 61_000);
+    mine.add({ thread: "a", from: to, text: "Noon?", at: now - 30_000 });
+    if (secondUnclear) desk().outbox.sendingFromHome(work, "a", to, "Yes")(false, true);
+    restart();
+    await send({ thread: "a", text: "Yes" });
+    assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_REPLY_TO_THREAD").length], secondUnclear ? ["unsure", 0] : ["sent", 1]);
+    if (secondUnclear) {
+      answer(Date.now());
+      assert.equal((await ask({ type: "mail.outbox", check: "compose-1" })).items[0].state, "sent");
+      assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 0);
+    }
+  }
+});
+
 test("Mail does not deliver a reply Home may already have sent while Sent is empty", async () => {
   const { composio, mine, desk, send, rest, restart } = setup();
   mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Lunch" });

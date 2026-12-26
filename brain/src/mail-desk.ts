@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -41,7 +41,7 @@ const SENT_MS = 5 * 60_000;
 export const MAIL_READS = ["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file"] as const;
 export type MailRead = Extract<MailRequest, { type: (typeof MAIL_READS)[number] }>;
 /** Whether a message only looks. Everything else, and anything added later, needs a socket that proved its device key. */
-export const mailLooks = (message: { type: string }) => isMailRead(message) || ["mail.outbox", "mail.outbox.item", "mail.help"].includes(message.type);
+export const mailLooks = (message: { type: string; check?: unknown }) => isMailRead(message) || (message.type === "mail.outbox" && message.check === undefined) || ["mail.outbox.item", "mail.help"].includes(message.type);
 const isMailRead = (message: { type: string }): message is MailRead => (MAIL_READS as readonly string[]).includes(message.type);
 
 interface Mailboxes {
@@ -272,6 +272,7 @@ export class MailDesk {
     if (his && (his.state === "native" || his.draft === draft)) return false;
     try {
       const route = await this.route(mail.account);
+      if ((!mail.thread || mail.forward) && !await sameDraft(this.reader(route), draft, mail)) return false;
       if (over) {
         const now = await this.says(route, mail.thread!, draft);
         if (now !== undefined && ![mail.text, ...over.copies].some((text) => unchanged(now, text))) return false;
@@ -582,7 +583,7 @@ export class MailDesk {
 
   private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void): Promise<void> {
     const { id } = message;
-    const outbox = (keys?: unknown, writing?: unknown) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
+    const outbox = (keys?: unknown, writing?: unknown, checked?: string) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(checked && { checked }), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
       ...(Array.isArray(writing) ? { over: writing.slice(0, WRITING_MAX).filter((one) => typeof one === "string" && this.replies.ended(one)) } : {}) });
     switch (message.type) {
       case "mail.change": {
@@ -619,6 +620,7 @@ export class MailDesk {
         this.outbox.clear(String(message.key));
         return outbox();
       case "mail.outbox":
+        if (typeof message.check === "string" && await this.outbox.check(message.check)) return outbox(message.keys, message.writing, message.check);
         return outbox(message.keys, message.writing);
       case "mail.outbox.item":
         return send({ type: "mail.outbox.item", id, item: this.outbox.item(String(message.key)) });
