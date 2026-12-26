@@ -164,11 +164,15 @@ jobs:
         run: |
           if ! test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf || ! test -f /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-mono
+            sudo apt-get install -y --no-install-recommends fonts-dejavu-core fontconfig
           fi
           export FONTCONFIG_FILE="$PWD/e2e/lib/fontconfig.conf"
-          test "$(fc-match -f '%{family}' sans-serif)" = "DejaVu Sans"
-          test "$(fc-match -f '%{family}' Inter)" = "DejaVu Sans"
+          fc-cache -f /usr/share/fonts/truetype/dejavu
+          echo "sans-serif -> $(fc-match sans-serif)"
+          echo "Inter -> $(fc-match Inter)"
+          echo "monospace -> $(fc-match monospace)"
+          fc-match -f '%{family}\n' sans-serif | grep -Fx "DejaVu Sans"
+          fc-match -f '%{family}\n' Inter | grep -Fx "DejaVu Sans"
       - name: Verify PNG comparison and diff output
         run: node --test e2e/lib/visual.test.mjs
       - name: Install locked dependencies, build Home and Workers, and check UI flows
