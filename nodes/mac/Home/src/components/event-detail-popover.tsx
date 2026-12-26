@@ -133,35 +133,12 @@ interface EventDetailPopoverProps {
   collisionPaddingTop?: number;
 }
 
-/**
- * The event details in a popover beside `anchor`. It renders its own
- * floating layer instead of the shadcn/ui Popover, so it works the same
- * with the Radix and the Base UI styles.
- */
-export function EventDetailPopover({
-  event,
-  id,
-  anchor,
-  triggerRef,
-  onEventChange,
-  onTitlePreview,
-  onClose,
-  onExpand,
-  side = "right",
-  align = "center",
-  collisionPaddingTop,
+function useEventPopover({
+  event, anchor, triggerRef, onTitlePreview, onClose,
+  side = "right", align = "center", collisionPaddingTop,
 }: EventDetailPopoverProps) {
   const { boundary, headerHeight, view } = useCalendarPopoverBoundary();
-  const { pendingEventId, clearPending } = useEventTitleFocus();
-  const { renderEventDetails } = useCalendarRenderSlots();
-  const series = useCalendarSeries();
-  const { editEvent } = useCalendarSeriesScope();
-  const eventActions = useCalendarEventActions();
-  const home = React.useContext(HomeEventDetails);
-  const copies = home?.refreshing?.(event.id) ? null : eventActions;
   const panelRef = React.useRef<HTMLDivElement>(null);
-  /** Just created, as a draft or by `addEventFromRange`: its title should be focused */
-  const isNew = pendingEventId === event.id;
 
   /**
    * In day view the event trigger spans the full grid width, leaving no room
@@ -283,6 +260,27 @@ export function EventDetailPopover({
     document.addEventListener("keydown", enterDetails);
     return () => document.removeEventListener("keydown", enterDetails);
   }, [triggerRef, event.id]);
+
+  return { boundary, setPanel, placedAt, floatingStyles, dismissHandlers };
+}
+
+/**
+ * The event details in a popover beside `anchor`. It renders its own
+ * floating layer instead of the shadcn/ui Popover, so it works the same
+ * with the Radix and the Base UI styles.
+ */
+export function EventDetailPopover(props: EventDetailPopoverProps) {
+  const { event, id, onEventChange, onTitlePreview, onClose, onExpand } = props;
+  const { boundary, setPanel, placedAt, floatingStyles, dismissHandlers } = useEventPopover(props);
+  const { pendingEventId, clearPending } = useEventTitleFocus();
+  const { renderEventDetails } = useCalendarRenderSlots();
+  const series = useCalendarSeries();
+  const { editEvent } = useCalendarSeriesScope();
+  const eventActions = useCalendarEventActions();
+  const home = React.useContext(HomeEventDetails);
+  const copies = home?.refreshing?.(event.id) ? null : eventActions;
+  /** Just created, as a draft or by `addEventFromRange`: its title should be focused */
+  const isNew = pendingEventId === event.id;
 
   // Custom details get `isNew` for one render; the default panel clears the
   // request itself once it has focused the title

@@ -285,16 +285,7 @@ function ReminderSuggestions({
   );
 }
 
-/**
- * A "Reminders" input, then one row per reminder, from the one closest to
- * the start. Focusing the input lists presets beside the panel, typing a
- * number offers it in minutes, hours, days and weeks; picking one adds it
- * unless a reminder firing at the same moment is set ("60min" and "1hour").
- * As in Notion, adding one closes the list and keeps the input focused and
- * empty: typing, or focusing the input again, opens it. Escape closes the
- * list and clears the input. Hovering a reminder shows an × that removes it.
- */
-export function EventDetailReminders<
+function useReminderInput<
   TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
 >({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
   const { hourCycle, locale } = useCalendarConfig();
@@ -425,6 +416,31 @@ export function EventDetailReminders<
     },
     [open, suggestions.length, highlighted, handlePick],
   );
+
+  return {
+    setSection, section, listId, inputRef, readOnly, open, shownText, highlightedIndex,
+    handleChange, handleFocus, handleBlur, handleKeyDown, highlightAndPreview, handlePick,
+    suggestions, reminders, removeReminder, hourCycle, locale,
+  };
+}
+
+/**
+ * A "Reminders" input, then one row per reminder, from the one closest to
+ * the start. Focusing the input lists presets beside the panel, typing a
+ * number offers it in minutes, hours, days and weeks; picking one adds it
+ * unless a reminder firing at the same moment is set ("60min" and "1hour").
+ * As in Notion, adding one closes the list and keeps the input focused and
+ * empty: typing, or focusing the input again, opens it. Escape closes the
+ * list and clears the input. Hovering a reminder shows an × that removes it.
+ */
+export function EventDetailReminders<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>(props: EventDetailSectionProps<TEvent>) {
+  const {
+    setSection, section, listId, inputRef, readOnly, open, shownText, highlightedIndex,
+    handleChange, handleFocus, handleBlur, handleKeyDown, highlightAndPreview, handlePick,
+    suggestions, reminders, removeReminder, hourCycle, locale,
+  } = useReminderInput(props);
 
   const bell = (
     <span className="flex w-4 shrink-0 items-center justify-center">

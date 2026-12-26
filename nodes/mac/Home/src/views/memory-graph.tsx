@@ -25,22 +25,15 @@ export function MemoryGraph(props: Props) {
   return <Graph key={props.focus} {...props} />
 }
 
-function Graph({ notes, facts, focus, onNote, onFact }: Props) {
-  const graph = useMemo(() => noteGraph(notes, facts), [notes, facts])
-  const [local, setLocal] = useState(focus ? `note:${focus}` : "")
-  const [full, setFull] = useState(false)
-  const [settings, setSettings] = useState(defaults)
-  const center = graph.get(local)
-  const { query, depth, topics, notes: showNotes, facts: showFacts, repel, distance } = settings
-  const scene = useMemo(() => layoutGraph(graph, center, { query, depth, topics, notes: showNotes, facts: showFacts, repel, distance }),
-    [graph, center, query, depth, topics, showNotes, showFacts, repel, distance])
+type Scene = ReturnType<typeof layoutGraph>
+
+function useGraphViewport(scene: Scene, full: boolean) {
   const [camera, setCamera] = useState(origin)
   const [positions, setPositions] = useState(new Map<string, Point>())
   const [hover, setHover] = useState("")
   const [keyboard, setKeyboard] = useState("")
   const [size, setSize] = useState({ width: 760, height: 510 })
   const svg = useRef<SVGSVGElement>(null)
-  const expand = useRef<HTMLButtonElement>(null)
   const drag = useRef<{ id: number; key?: string; start: Point; initial: Point; moved: boolean } | null>(null)
   const reduced = usePrefersReducedMotion()
   const [playing, setPlaying] = useState(false)
@@ -97,23 +90,23 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
     return () => animations.forEach(animation => animation.cancel())
   }, [playing, reduced, scene])
 
-  function activate(node: GraphNode) {
-    setPlaying(false)
-    if (node.kind === "topic") {
-      setLocal(node.key)
-      setSettings({ ...settings, depth: 1, query: "" })
-    } else {
-      setFull(false)
-      if (node.kind === "note") onNote(node.id)
-      else onFact(node.id)
-    }
+  return {
+    camera, setCamera, positions, setPositions, hover, setHover, keyboard, setKeyboard,
+    size, svg, drag, reduced, playing, setPlaying, fit, zoom,
   }
+}
+
+type Viewport = ReturnType<typeof useGraphViewport>
+
+function projectGraph(
+  scene: Scene, settings: typeof defaults, { size, camera, positions }: Viewport,
+  active: GraphNode | undefined, center: GraphNode | undefined,
+) {
 
   const { width, height } = size
   const sx = Math.min(2.6, Math.max(1, width - 95) / Math.max(1, scene.width))
   const sy = Math.min(2.6, Math.max(1, height - 85) / Math.max(1, scene.height))
   const density = Math.max(0.52, Math.min(1, Math.sqrt(width * height / scene.nodes.length) / 61))
-  const active = graph.get(hover || keyboard)
   const hub = scene.nodes[0]?.node
   const highlight = active ?? center ?? (!settings.color && !settings.groups.length && hub?.neighbors.size >= 6 ? hub : undefined)
   const nodes = scene.nodes.map(({ node, x, y }, index) => {
@@ -159,6 +152,19 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
       )
     })
 
+  return { nodes, byKey, labels, density, active }
+}
+
+function GraphCanvas({ scene, settings, viewport, projection, activate }: {
+  scene: Scene; settings: typeof defaults; viewport: Viewport; projection: ReturnType<typeof projectGraph>
+  activate: (node: GraphNode) => void
+}) {
+  const {
+    svg, drag, camera, setCamera, setPositions, setPlaying, setHover, keyboard, setKeyboard, zoom, fit, size,
+  } = viewport
+  const { width, height } = size
+  const { nodes, byKey, labels, density, active } = projection
+
   function pointerDown(event: PointerEvent<SVGSVGElement>) {
     if (event.button !== 0) return
     event.preventDefault()
@@ -181,6 +187,87 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
     else setCamera({ zoom: camera.zoom, x: initial.x + dx, y: initial.y + dy })
   }
 
+  return (
+    <svg ref={svg} role="group" aria-label="Memory graph" className="absolute inset-0 size-full touch-none cursor-grab active:cursor-grabbing"
+      onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerCancel={() => { drag.current = null }}
+      onPointerUp={() => { if (drag.current) drag.current.id = -1 }}
+      onPointerLeave={() => setHover("")}>
+      <g aria-hidden="true" pointerEvents="none" strokeWidth={settings.thickness}>
+        {scene.links.map(({ source, target }, i) => {
+          const a = byKey.get(source.node.key)!, b = byKey.get(target.node.key)!
+          const lit = a.selected || b.selected
+          return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} data-order={Math.max(a.index, b.index)}
+            stroke={lit ? accent : "var(--foreground)"} strokeWidth={lit ? settings.thickness * 1.55 : undefined} strokeOpacity={lit ? 0.86 : active ? 0.035 : 0.21} />
+        })}
+      </g>
+      {nodes.map(({ node, x, y, r, color, selected, dim, index }) => (
+        <g key={node.key} role="button" aria-label={node.label} aria-description={node.kind} data-key={node.key} data-order={index}
+          tabIndex={(keyboard ? keyboard === node.key : index === 0) ? 0 : -1}
+          className="cursor-pointer outline-none focus-visible:[&>circle:last-child]:stroke-ring"
+          transform={`translate(${x} ${y})`}
+          onPointerEnter={() => setHover(node.key)} onPointerLeave={() => setHover("")}
+          onFocus={() => {
+            setKeyboard(node.key)
+            setPlaying(false)
+            if (x < 32 || y < 32 || x > width - 48 || y > height - 40) {
+              setCamera({ ...camera, x: camera.x + width / 2 - x, y: camera.y + height / 2 - y })
+            }
+          }}
+          onBlur={() => setKeyboard("")}
+          onClick={e => { if (!e.detail || !drag.current?.moved) activate(node) }}
+          onKeyDown={e => {
+            if (e.metaKey || e.ctrlKey || e.altKey) return
+            if (e.key === "Enter" || e.key === " ") {
+              if (!e.repeat) activate(node)
+            } else if (e.key.startsWith("Arrow")) {
+              const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1
+              const next = (index + step + nodes.length) % nodes.length
+              svg.current?.querySelectorAll<SVGGElement>("[data-key]")[next]?.focus()
+            } else if (e.key === "+" || e.key === "=") zoom(1.3)
+            else if (e.key === "-") zoom(1 / 1.3)
+            else if (e.key === "0") fit()
+            else return
+            e.preventDefault()
+            e.stopPropagation()
+          }}>
+          <title>{node.label}</title>
+          <circle r={r} fill={selected ? accent : color}
+            fillOpacity={dim ? 0.12 : selected || color !== "var(--foreground)" ? 1 : Math.min(0.84, 0.4 + node.neighbors.size * 0.055)} />
+          <circle r={Math.max(11 * density, r + 3)} fill="transparent" strokeWidth={2} />
+        </g>
+      ))}
+      <g aria-hidden="true" pointerEvents="none">{labels}</g>
+    </svg>
+  )
+}
+
+function Graph({ notes, facts, focus, onNote, onFact }: Props) {
+  const graph = useMemo(() => noteGraph(notes, facts), [notes, facts])
+  const [local, setLocal] = useState(focus ? `note:${focus}` : "")
+  const [full, setFull] = useState(false)
+  const [settings, setSettings] = useState(defaults)
+  const center = graph.get(local)
+  const { query, depth, topics, notes: showNotes, facts: showFacts, repel, distance } = settings
+  const scene = useMemo(() => layoutGraph(graph, center, { query, depth, topics, notes: showNotes, facts: showFacts, repel, distance }),
+    [graph, center, query, depth, topics, showNotes, showFacts, repel, distance])
+  const expand = useRef<HTMLButtonElement>(null)
+  const viewport = useGraphViewport(scene, full)
+  const { camera, fit, hover, keyboard, playing, setPlaying, reduced, zoom } = viewport
+  const projection = projectGraph(scene, settings, viewport, graph.get(hover || keyboard), center)
+  const { nodes } = projection
+
+  function activate(node: GraphNode) {
+    setPlaying(false)
+    if (node.kind === "topic") {
+      setLocal(node.key)
+      setSettings({ ...settings, depth: 1, query: "" })
+    } else {
+      setFull(false)
+      if (node.kind === "note") onNote(node.id)
+      else onFact(node.id)
+    }
+  }
+
   function control(label: string, icon: React.ReactNode, action: () => void, disabled = false) {
     return (
       <Button variant="ghost" size="icon" aria-label={label} title={label} onClick={action} disabled={disabled}>{icon}</Button>
@@ -195,56 +282,7 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
           setLocal("")
         }
       }}>
-      <svg ref={svg} role="group" aria-label="Memory graph" className="absolute inset-0 size-full touch-none cursor-grab active:cursor-grabbing"
-        onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerCancel={() => { drag.current = null }}
-        onPointerUp={() => { if (drag.current) drag.current.id = -1 }}
-        onPointerLeave={() => setHover("")}>
-        <g aria-hidden="true" pointerEvents="none" strokeWidth={settings.thickness}>
-          {scene.links.map(({ source, target }, i) => {
-            const a = byKey.get(source.node.key)!, b = byKey.get(target.node.key)!
-            const lit = a.selected || b.selected
-            return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} data-order={Math.max(a.index, b.index)}
-              stroke={lit ? accent : "var(--foreground)"} strokeWidth={lit ? settings.thickness * 1.55 : undefined} strokeOpacity={lit ? 0.86 : active ? 0.035 : 0.21} />
-          })}
-        </g>
-        {nodes.map(({ node, x, y, r, color, selected, dim, index }) => (
-          <g key={node.key} role="button" aria-label={node.label} aria-description={node.kind} data-key={node.key} data-order={index}
-            tabIndex={(keyboard ? keyboard === node.key : index === 0) ? 0 : -1}
-            className="cursor-pointer outline-none focus-visible:[&>circle:last-child]:stroke-ring"
-            transform={`translate(${x} ${y})`}
-            onPointerEnter={() => setHover(node.key)} onPointerLeave={() => setHover("")}
-            onFocus={() => {
-              setKeyboard(node.key)
-              setPlaying(false)
-              if (x < 32 || y < 32 || x > width - 48 || y > height - 40) {
-                setCamera({ ...camera, x: camera.x + width / 2 - x, y: camera.y + height / 2 - y })
-              }
-            }}
-            onBlur={() => setKeyboard("")}
-            onClick={e => { if (!e.detail || !drag.current?.moved) activate(node) }}
-            onKeyDown={e => {
-              if (e.metaKey || e.ctrlKey || e.altKey) return
-              if (e.key === "Enter" || e.key === " ") {
-                if (!e.repeat) activate(node)
-              } else if (e.key.startsWith("Arrow")) {
-                const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1
-                const next = (index + step + nodes.length) % nodes.length
-                svg.current?.querySelectorAll<SVGGElement>("[data-key]")[next]?.focus()
-              } else if (e.key === "+" || e.key === "=") zoom(1.3)
-              else if (e.key === "-") zoom(1 / 1.3)
-              else if (e.key === "0") fit()
-              else return
-              e.preventDefault()
-              e.stopPropagation()
-            }}>
-            <title>{node.label}</title>
-            <circle r={r} fill={selected ? accent : color}
-              fillOpacity={dim ? 0.12 : selected || color !== "var(--foreground)" ? 1 : Math.min(0.84, 0.4 + node.neighbors.size * 0.055)} />
-            <circle r={Math.max(11 * density, r + 3)} fill="transparent" strokeWidth={2} />
-          </g>
-        ))}
-        <g aria-hidden="true" pointerEvents="none">{labels}</g>
-      </svg>
+      <GraphCanvas scene={scene} settings={settings} viewport={viewport} projection={projection} activate={activate} />
       {!nodes.length && <div className="pointer-events-none absolute inset-0 grid place-items-center text-body text-muted-foreground">
         {graph.size ? "No matches" : "Nothing yet"}
       </div>}

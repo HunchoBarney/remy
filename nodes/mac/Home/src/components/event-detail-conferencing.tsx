@@ -201,17 +201,7 @@ function ConferencingMenuContent({
   );
 }
 
-/**
- * The event's video call, as in Notion Calendar. Without one, a muted
- * "Conferencing" row opens the services menu; an option whose
- * `createConference` is async shows as pending until its call arrives.
- * With one, the service's icon and name (a link that joins the call) and
- * its meeting code, with a copy link button and the menu (switch service,
- * "No conferencing") on hover. Services come from `CalendarProvider`'s
- * `conferenceProviders`; without any, the row is hidden unless the event
- * already has a call.
- */
-export function EventDetailConferencing<
+function useConference<
   TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
 >({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
   const { conferenceProviders: providers } = useCalendarConfig();
@@ -263,8 +253,6 @@ export function EventDetailConferencing<
     : undefined;
   const pendingOption =
     pending?.eventId === event.id ? pending.option : undefined;
-
-  if (!conference && providers.length === 0) return null;
 
   const handleOpenChange = (open: boolean) => {
     if (open && pendingOption) return;
@@ -318,7 +306,89 @@ export function EventDetailConferencing<
     });
   };
 
+  return {
+    providers, conference, currentOption, pendingOption, preview, setPreview,
+    menuOpen, handleOpenChange, sectionRef, joinRef, copied, copyLink, pick, setCall,
+  };
+}
+
+function ConferenceTrigger({ menuOpen, enabled, pendingOption, preview }: {
+  menuOpen: boolean;
+  enabled: boolean;
+  pendingOption?: ConferenceProviderOption;
+  preview: ConferenceProviderOption | null;
+}) {
   const shown = pendingOption ?? preview;
+  return (
+    <DropdownMenuTrigger asChild>
+      <button
+        type="button"
+        disabled={!enabled}
+        aria-busy={pendingOption ? true : undefined}
+        aria-label={
+          pendingOption
+            ? `Creating ${pendingOption.label} call`
+            : undefined
+        }
+        data-testid="event-conferencing-trigger"
+        className={cn(
+          "group/conferencing text-left",
+          ROW_BOX_CLASS,
+          EVENT_DETAIL_HOVER_BORDER_CLASS,
+          menuOpen && PANEL_TRIGGER_OPEN_CLASS,
+        )}
+      >
+        <ProviderIcon icon={shown?.icon} />
+        <span
+          className={cn(
+            "flex-1 truncate",
+            shown
+              ? EVENT_DETAIL_TEXT_CLASS
+              : EVENT_DETAIL_PLACEHOLDER_CLASS,
+          )}
+        >
+          {shown ? shown.label : "Conferencing"}
+        </span>
+        {pendingOption ? (
+          <LoaderCircle
+            className={cn(
+              "size-4 shrink-0 animate-spin",
+              EVENT_DETAIL_MUTED_CLASS,
+            )}
+          />
+        ) : (
+          <ChevronDown
+            className={cn(
+              "size-4 shrink-0 opacity-0 group-hover/conferencing:opacity-100",
+              menuOpen && "opacity-100",
+              EVENT_DETAIL_MUTED_CLASS,
+            )}
+          />
+        )}
+      </button>
+    </DropdownMenuTrigger>
+  );
+}
+
+/**
+ * The event's video call, as in Notion Calendar. Without one, a muted
+ * "Conferencing" row opens the services menu; an option whose
+ * `createConference` is async shows as pending until its call arrives.
+ * With one, the service's icon and name (a link that joins the call) and
+ * its meeting code, with a copy link button and the menu (switch service,
+ * "No conferencing") on hover. Services come from `CalendarProvider`'s
+ * `conferenceProviders`; without any, the row is hidden unless the event
+ * already has a call.
+ */
+export function EventDetailConferencing<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+  const {
+    providers, conference, currentOption, pendingOption, preview, setPreview,
+    menuOpen, handleOpenChange, sectionRef, joinRef, copied, copyLink, pick, setCall,
+  } = useConference({ event, onEventChange });
+  if (!conference && providers.length === 0) return null;
+
   /** The call the row shows: none while a new one is being created */
   const shownCall = pendingOption ? undefined : conference;
   const callLabel = shownCall
@@ -404,53 +474,12 @@ export function EventDetailConferencing<
               )}
             </div>
           ) : (
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                disabled={!onEventChange}
-                aria-busy={pendingOption ? true : undefined}
-                aria-label={
-                  pendingOption
-                    ? `Creating ${pendingOption.label} call`
-                    : undefined
-                }
-                data-testid="event-conferencing-trigger"
-                className={cn(
-                  "group/conferencing text-left",
-                  ROW_BOX_CLASS,
-                  EVENT_DETAIL_HOVER_BORDER_CLASS,
-                  menuOpen && PANEL_TRIGGER_OPEN_CLASS,
-                )}
-              >
-                <ProviderIcon icon={shown?.icon} />
-                <span
-                  className={cn(
-                    "flex-1 truncate",
-                    shown
-                      ? EVENT_DETAIL_TEXT_CLASS
-                      : EVENT_DETAIL_PLACEHOLDER_CLASS,
-                  )}
-                >
-                  {shown ? shown.label : "Conferencing"}
-                </span>
-                {pendingOption ? (
-                  <LoaderCircle
-                    className={cn(
-                      "size-4 shrink-0 animate-spin",
-                      EVENT_DETAIL_MUTED_CLASS,
-                    )}
-                  />
-                ) : (
-                  <ChevronDown
-                    className={cn(
-                      "size-4 shrink-0 opacity-0 group-hover/conferencing:opacity-100",
-                      menuOpen && "opacity-100",
-                      EVENT_DETAIL_MUTED_CLASS,
-                    )}
-                  />
-                )}
-              </button>
-            </DropdownMenuTrigger>
+            <ConferenceTrigger
+              menuOpen={menuOpen}
+              enabled={Boolean(onEventChange)}
+              pendingOption={pendingOption}
+              preview={preview}
+            />
           )}
         </div>
         <ConferencingMenuContent

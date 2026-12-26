@@ -159,33 +159,10 @@ function getNowLineIndex(entries: AgendaEntry[], now: Date): number {
   return index === -1 ? entries.length : index;
 }
 
-/**
- * Scrolling list of the coming days' events, grouped by day: `AGENDA_DAYS`
- * days from the provider's date, skipping days without events (today is
- * always shown). Date, events, selection and view settings come from the
- * surrounding CalendarProvider.
- */
-export function AgendaView({
-  showEventPopover = true,
-  onEventPopoverExpand,
-  className,
-}: AgendaViewProps) {
-  const {
-    view,
-    currentDate,
-    events,
-    viewSettings,
-    weekStartsOn,
-    selectedEventId,
-    selectEvent,
-    clearSelection,
-    updateEvent,
-    goToDate,
-    loading,
-  } = useCalendar();
-  const { locale, timeZone } = useCalendarConfig();
-  const { reportView, reportVisibleDays, closeEventPopover } =
-    useCalendarViewSync();
+function useAgendaDays(showEventPopover: boolean) {
+  const { view, currentDate, events, viewSettings, selectedEventId, goToDate } = useCalendar();
+  const { timeZone } = useCalendarConfig();
+  const { reportView, reportVisibleDays } = useCalendarViewSync();
   // `null` on the server and during hydration, so no day is marked as today
   const today = useToday(timeZone);
   /**
@@ -195,16 +172,8 @@ export function AgendaView({
    */
   const isProviderInSync = view === "agenda";
   const boundaryRef = useRef<HTMLDivElement | null>(null);
-  /**
-   * Never attached: nothing sits above the list, so the details popover may
-   * use the agenda's full height
-   */
-  const headerRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-
-  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-
-  const { showWeekends, showDeclinedEvents, showWeekNumbers } = viewSettings;
+  const { showWeekends, showDeclinedEvents } = viewSettings;
 
   // Tell the provider which view is on screen. `reportView` changes with the
   // provider's state, so this also re-checks after every switch. A layout
@@ -281,19 +250,6 @@ export function AgendaView({
     return null;
   }, [listedDays, selectedEventId, showEventPopover]);
 
-  const handleSelect = useCallback(
-    (event: CalendarEvent) => selectEvent(event.id),
-    [selectEvent],
-  );
-
-  const handleContextMenu = useCallback(
-    (e: React.MouseEvent, event: CalendarEvent) => {
-      e.preventDefault();
-      setContextMenu({ x: e.clientX, y: e.clientY, event });
-    },
-    [],
-  );
-
   /** Whether a day is in the agenda's range */
   const isDayVisible = useCallback(
     (date: Date) => date >= rangeStart && date < addDays(rangeEnd, 1),
@@ -314,6 +270,50 @@ export function AgendaView({
     isDayVisible,
     revealDay,
   });
+  return {
+    boundaryRef, scrollContainerRef, handleEventKeyDown,
+    rangeStart, rangeEnd, today, months, hasEvents, popoverEntryKey,
+  };
+}
+
+/**
+ * Scrolling list of the coming days' events, grouped by day: `AGENDA_DAYS`
+ * days from the provider's date, skipping days without events (today is
+ * always shown). Date, events, selection and view settings come from the
+ * surrounding CalendarProvider.
+ */
+export function AgendaView({
+  showEventPopover = true,
+  onEventPopoverExpand,
+  className,
+}: AgendaViewProps) {
+  const { weekStartsOn, selectedEventId, selectEvent, clearSelection, updateEvent, loading, viewSettings } = useCalendar();
+  const { locale } = useCalendarConfig();
+  const { closeEventPopover } = useCalendarViewSync();
+  const { showWeekNumbers } = viewSettings;
+  const {
+    boundaryRef, scrollContainerRef, handleEventKeyDown,
+    rangeStart, rangeEnd, today, months, hasEvents, popoverEntryKey,
+  } = useAgendaDays(showEventPopover);
+  /**
+   * Never attached: nothing sits above the list, so the details popover may
+   * use the agenda's full height
+   */
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  const handleSelect = useCallback(
+    (event: CalendarEvent) => selectEvent(event.id),
+    [selectEvent],
+  );
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent, event: CalendarEvent) => {
+      e.preventDefault();
+      setContextMenu({ x: e.clientX, y: e.clientY, event });
+    },
+    [],
+  );
 
   const handleRootClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -426,6 +426,66 @@ export function AgendaView({
       {/* Asks "This event / This and following / All events" for a change to a repeating event's date */}
       <EventSeriesScopeDialog />
     </CalendarPopoverBoundaryProvider>
+  );
+}
+
+function AgendaEventSummary({ event, isSelected, isDeclined, timeLabel, details }: {
+  event: CalendarEvent;
+  isSelected: boolean;
+  isDeclined: boolean;
+  timeLabel: string;
+  details: string;
+}) {
+  const styles = EVENT_COLOR_CLASSES;
+  const showsDeclined = isDeclined && !isSelected;
+  const secondaryTextClass = isSelected
+    ? "text-event-foreground/85"
+    : cn(
+        styles.text,
+        "opacity-80 dark:text-event-foreground/70 dark:opacity-100",
+        showsDeclined && DECLINED_EVENT_TEXT_CLASS,
+      );
+  return (
+    <div
+      className={cn(
+        "grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] content-center gap-x-1 gap-y-0.5 px-2.5 py-1.5 text-xs",
+        "@xl/agenda:grid-cols-[8.5rem_minmax(0,1fr)_auto] @xl/agenda:items-center @xl/agenda:gap-x-4",
+      )}
+    >
+      <span
+        className={cn(
+          "col-span-2 truncate text-sm font-medium",
+          "@xl/agenda:col-span-1 @xl/agenda:col-start-2 @xl/agenda:row-start-1",
+          isSelected
+            ? "text-event-foreground"
+            : cn(styles.text, "dark:text-event-foreground/90"),
+          isDeclined && "line-through",
+          showsDeclined && DECLINED_EVENT_TEXT_CLASS,
+        )}
+      >
+        <SeriesChangeDot eventId={event.id} />
+        {event.title}
+      </span>
+      <span
+        className={cn(
+          "whitespace-nowrap tabular-nums",
+          "@xl/agenda:col-start-1 @xl/agenda:row-start-1",
+          secondaryTextClass,
+        )}
+      >
+        {timeLabel}
+      </span>
+      {details && (
+        <span
+          className={cn(
+            "truncate before:mr-1 before:content-['·'] @xl/agenda:col-start-3 @xl/agenda:row-start-1 @xl/agenda:max-w-56 @xl/agenda:text-right @xl/agenda:before:content-none",
+            secondaryTextClass,
+          )}
+        >
+          {details}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -578,14 +638,6 @@ function AgendaEventRow({
     onSelect(event);
   }
 
-  const secondaryTextClass = isSelected
-    ? "text-event-foreground/85"
-    : cn(
-        styles.text,
-        "opacity-80 dark:text-event-foreground/70 dark:opacity-100",
-        showsDeclined && DECLINED_EVENT_TEXT_CLASS,
-      );
-
   return (
     // The row stays first, so opening the details keeps this element (and
     // its focus) instead of re-creating it
@@ -641,46 +693,13 @@ function AgendaEventRow({
           timeLabel={timeLabel}
           className={AGENDA_SLOT_CLASS}
           fallback={
-            <div
-              className={cn(
-                "grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] content-center gap-x-1 gap-y-0.5 px-2.5 py-1.5 text-xs",
-                "@xl/agenda:grid-cols-[8.5rem_minmax(0,1fr)_auto] @xl/agenda:items-center @xl/agenda:gap-x-4",
-              )}
-            >
-              <span
-                className={cn(
-                  "col-span-2 truncate text-sm font-medium",
-                  "@xl/agenda:col-span-1 @xl/agenda:col-start-2 @xl/agenda:row-start-1",
-                  isSelected
-                    ? "text-event-foreground"
-                    : cn(styles.text, "dark:text-event-foreground/90"),
-                  isDeclined && "line-through",
-                  showsDeclined && DECLINED_EVENT_TEXT_CLASS,
-                )}
-              >
-                <SeriesChangeDot eventId={event.id} />
-                {event.title}
-              </span>
-              <span
-                className={cn(
-                  "whitespace-nowrap tabular-nums",
-                  "@xl/agenda:col-start-1 @xl/agenda:row-start-1",
-                  secondaryTextClass,
-                )}
-              >
-                {timeLabel}
-              </span>
-              {details && (
-                <span
-                  className={cn(
-                    "truncate before:mr-1 before:content-['·'] @xl/agenda:col-start-3 @xl/agenda:row-start-1 @xl/agenda:max-w-56 @xl/agenda:text-right @xl/agenda:before:content-none",
-                    secondaryTextClass,
-                  )}
-                >
-                  {details}
-                </span>
-              )}
-            </div>
+            <AgendaEventSummary
+              event={event}
+              isSelected={isSelected}
+              isDeclined={isDeclined}
+              timeLabel={timeLabel}
+              details={details}
+            />
           }
         />
       </div>

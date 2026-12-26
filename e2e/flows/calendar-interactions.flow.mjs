@@ -21,6 +21,7 @@ export async function run({ createSession, checkState }) {
   await session.area("Calendar")
   await session.sees("Lunch with Jordan")
   await session.sees("Vendor demo")
+  await page.getByText("3 h 45 min until Design review").waitFor()
   await check("week")
   await switchView("Week", "Day")
   await grid.getByRole("button", { name: /^Design review,/ }).waitFor()

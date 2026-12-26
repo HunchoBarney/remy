@@ -152,68 +152,13 @@ function makeNew(route: Route, work: Work, client: RemyClient, mail: boolean) {
   route.go(newChat)
 }
 
-export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
-  const client = useClient()
-  const work = useWork()
-  const run = useRun()
-  const store = useStore()
-  const [route] = useState(() => given ?? new Route())
-  const place = usePlace(route)
-  const [root, setRoot] = useState<HTMLElement | null>(null)
-  const [palette, setPalette] = useState(false)
-  const [dock, setDock] = useState(false)
-  const [visited, setVisited] = useState<Area[]>([place.area])
-  if (!visited.includes(place.area)) setVisited([...visited, place.area])
+function useShellSidebar(route: Route, place: Place, native: boolean, mail: MailSlot | undefined, root: HTMLElement | null) {
   const wide = sideChoice.use()
   const layout = layoutChoice.use()
   const narrow = useMediaQuery("(max-width: 940px)")
   const [peek, setPeek] = useState(false)
   const reduce = Boolean(useReducedMotionConfig())
   const dither = useDither()
-  const mail = slot?.useOn() ? slot : undefined
-  const openMail = useAsked(slot?.useOpen(), dock)
-  const waiting = slot?.useWaiting() ?? 0
-  const about = onScreen(place, work, openMail)
-  const { Hand, to } = useGiving(route, about, dock, setDock)
-  // On a page with its own box the panel stays away, and is back when he leaves.
-  const panel = dock && !ownBox(work, place)
-  /** Goes to the page's own box, and from Today to his latest chat with what he had typed there. False where there is none. */
-  const toBox = useCallback(() => {
-    const current = store.read(), box = ownBox(current, route.read())
-    if (!box) return false
-    const chat = box === "home" && !current.syncing ? latestChat(current) : undefined
-    const target = chat ? "thread:" + chat.id : box
-    if (chat) {
-      carry(client, box, target)
-      route.go(threadPlace(chat))
-    }
-    focusAsk(target)
-    return true
-  }, [client, route, store])
-  const beside = useRef<HTMLElement>(null)
-  useStoppedHere(codeClient)
-  useNativeViews(native, route, place, Boolean(mail))
-  const { link } = useRemyState()
-  const [feedback, setFeedback] = useState(false)
-  useEffect(() => {
-    const find = (event: Event) => {
-      event.preventDefault()
-      const { detail } = event as CustomEvent<string | { id: string } | { fact: string }>
-      route.go({ area: "notes", ...(typeof detail === "string" ? { page: "find", id: detail } : "fact" in detail ? { page: "fact", id: detail.fact } : { page: "note", id: detail.id }) })
-    }
-    window.addEventListener("remy:find-note", find)
-    return () => window.removeEventListener("remy:find-note", find)
-  }, [route])
-  useEffect(() => {
-    if (!mail) return
-    const show = () => route.go({ area: "mail" })
-    window.addEventListener(MAIL_EVENT, show)
-    return () => window.removeEventListener(MAIL_EVENT, show)
-  }, [mail, route])
-  useEffect(() => {
-    if (link?.error) toast(link.error === "unknown" ? "Remy couldn’t find that app" : link.error === "ambiguous" ? "More than one app matches " + (link.name ?? "that") : link.error === "unavailable" ? "Connecting apps isn’t available right now" : (link.name ?? "That app") + " isn’t available yet")
-  }, [link])
-
   // The areas follow the work themselves, so they are made once here, and one he left doesn't redraw behind the one he is in.
   const sides = useMemo<Partial<Record<Area, ReactNode>>>(() => ({ home: <Timely of={() => <HomeSide route={route} />} />, code: <Timely of={() => <GoalSide route={route} native={native} />} />, bots: <Timely of={() => <BotsSide route={route} />} />, ...(mail && { mail: <Timely of={() => <mail.Side />} /> }) }), [route, native, mail])
   const hasSide = Boolean(sides[place.area])
@@ -236,7 +181,28 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const sideX = useTransform(slide, (x) => (sideOpen ? x : x - SIDE))
   const pageX = useTransform(slide, (x) => (narrow ? 0 : x))
   const titleX = useTransform(slide, (x) => (narrow ? 0 : (x * TITLE) / SIDE))
+  return { wide, narrow, peek, setPeek, dither, sides, hasSide, sideOpen, toggleSide, sideX, pageX, titleX }
+}
 
+function useShellCommands(route: Route, native: boolean, mail: MailSlot | undefined, toggleSide: () => void) {
+  const client = useClient()
+  const run = useRun()
+  const store = useStore()
+  const [palette, setPalette] = useState(false)
+  const [dock, setDock] = useState(false)
+  /** Goes to the page's own box, and from Today to his latest chat with what he had typed there. False where there is none. */
+  const toBox = useCallback(() => {
+    const current = store.read(), box = ownBox(current, route.read())
+    if (!box) return false
+    const chat = box === "home" && !current.syncing ? latestChat(current) : undefined
+    const target = chat ? "thread:" + chat.id : box
+    if (chat) {
+      carry(client, box, target)
+      route.go(threadPlace(chat))
+    }
+    focusAsk(target)
+    return true
+  }, [client, route, store])
   const stop = useCallback(() => {
     const confirm = store.source.stopping?.(), pressed = { code: codeClient.getSnapshot(), runs: client.state.runs }
     const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
@@ -270,6 +236,55 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [client, mail, native, route, stop, store, toBox, toggleSide])
+  return { palette, setPalette, dock, setDock, stop, toBox }
+}
+
+function useShellLinks(route: Route, mail: MailSlot | undefined) {
+  const { link } = useRemyState()
+  useEffect(() => {
+    const find = (event: Event) => {
+      event.preventDefault()
+      const { detail } = event as CustomEvent<string | { id: string } | { fact: string }>
+      route.go({ area: "notes", ...(typeof detail === "string" ? { page: "find", id: detail } : "fact" in detail ? { page: "fact", id: detail.fact } : { page: "note", id: detail.id }) })
+    }
+    window.addEventListener("remy:find-note", find)
+    return () => window.removeEventListener("remy:find-note", find)
+  }, [route])
+  useEffect(() => {
+    if (!mail) return
+    const show = () => route.go({ area: "mail" })
+    window.addEventListener(MAIL_EVENT, show)
+    return () => window.removeEventListener(MAIL_EVENT, show)
+  }, [mail, route])
+  useEffect(() => {
+    if (link?.error) toast(link.error === "unknown" ? "Remy couldn’t find that app" : link.error === "ambiguous" ? "More than one app matches " + (link.name ?? "that") : link.error === "unavailable" ? "Connecting apps isn’t available right now" : (link.name ?? "That app") + " isn’t available yet")
+  }, [link])
+}
+
+export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
+  const client = useClient()
+  const work = useWork()
+  const store = useStore()
+  const [route] = useState(() => given ?? new Route())
+  const place = usePlace(route)
+  const [root, setRoot] = useState<HTMLElement | null>(null)
+  const [visited, setVisited] = useState<Area[]>([place.area])
+  if (!visited.includes(place.area)) setVisited([...visited, place.area])
+  const mail = slot?.useOn() ? slot : undefined
+  const { wide, narrow, peek, setPeek, dither, sides, hasSide, sideOpen, toggleSide, sideX, pageX, titleX } =
+    useShellSidebar(route, place, native, mail, root)
+  const { palette, setPalette, dock, setDock, stop, toBox } = useShellCommands(route, native, mail, toggleSide)
+  const openMail = useAsked(slot?.useOpen(), dock)
+  const waiting = slot?.useWaiting() ?? 0
+  const about = onScreen(place, work, openMail)
+  const { Hand, to } = useGiving(route, about, dock, setDock)
+  // On a page with its own box the panel stays away, and is back when he leaves.
+  const panel = dock && !ownBox(work, place)
+  const beside = useRef<HTMLElement>(null)
+  useStoppedHere(codeClient)
+  useNativeViews(native, route, place, Boolean(mail))
+  const [feedback, setFeedback] = useState(false)
+  useShellLinks(route, mail)
 
   // What he asked for in an area that never took it isn't made once he comes back
   useEffect(() => () => askNew(null), [place.area])

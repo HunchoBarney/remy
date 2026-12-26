@@ -86,11 +86,9 @@ const committed: CodeChanges = { ...changes, ahead: 1, uncommitted: 0 }
 const pushed: CodeChanges = { ...committed, pushed: true }
 const words = "The checkout page reads the total before the cart has loaded, so I am moving the read behind the same guard and checking each caller. ".split(" ")
 
-export function createHarnessFixture(scenario: HarnessScenario = "harness: new task") {
-  if (!import.meta.env.DEV) throw new Error("Development fixture only")
-  const is = (...names: string[]) => names.some(name => scenario === `harness: ${name}`)
-  const listeners = new Set<() => void>()
-  let id = 1
+type MatchesScenario = (...names: string[]) => boolean
+
+function harnessThreads(is: MatchesScenario) {
   let selected: CodeThread = task
   if (is("starting")) selected = { ...task, status: "starting", changes: undefined, size: undefined, path: undefined, steps: steps.slice(0, 1), setup: [
     { stage: "worktree", status: "done" }, { stage: "uncommitted", status: "done" }, { stage: "install", status: "running" }] }
@@ -136,7 +134,12 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
   const children: CodeThread[] = [["Read the checkout code", "completed"], ["Write the tests", "running"], ["Check the receipt email", "waiting"]].map(([title, status], i) => ({
     ...task, id: `child-${i}`, parentId: "cart", title, status: status as CodeThread["status"], changes: undefined, size: undefined,
     ...(status === "waiting" && { approval: { id: "child-q", kind: "command" as const, detail: "npm view mjml version" } }) }))
+  return { selected, streams, many, children }
+}
 
+function harnessState(is: MatchesScenario) {
+  const { selected, streams, many, children } = harnessThreads(is)
+  const listeners = new Set<() => void>()
   let state: CodeSnapshot = {
     harness: true, revision: 1, modes: ["ask", "edit"], codex: is("signed out") ? "signedOut" : "ready", codexAccount: is("signed out") ? undefined : "ChatGPT Plus",
     claude: "unavailable", offline: is("offline"), github: is("sign-out unconfirmed") ? { state: "signedOut", detail: "GitHub didn’t confirm that Remy signed out. Remove Remy in GitHub’s settings.", unconfirmed: true, unconfirmedId: "sign-out-1" } :
@@ -150,15 +153,12 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
       : [atlas, store],
     threads: is("empty", "refused folder", "parent folder") ? [] : is("streaming six") ? streams : is("many tasks") ? [...many, { ...task, status: "running" }, ...children] : is("new task", "signed out") ? [{ ...task, id: "receipt", title: "Receipt layout" }] : [selected],
   }
-  const kept: CodeKept = { drafts: {}, ...(is("new task", "signed out") && { target: { folderId: "store" } }) }
   const push = (update: Partial<CodeSnapshot>) => {
     state = { ...state, ...update, revision: state.revision + 1 }
     listeners.forEach(fn => fn())
   }
   const change = (threadId: string, patch: Partial<CodeThread> | ((thread: CodeThread) => Partial<CodeThread>)) =>
     push({ threads: state.threads.map(t => t.id === threadId ? { ...t, ...(typeof patch === "function" ? patch(t) : patch) } : t) })
-  const later = (ms: number, act: () => void) => { setTimeout(act, ms) }
-  const wait = (ms: number) => new Promise(done => { setTimeout(done, ms) })
   /** Writes one answer a word at a time, with a command now and then. */
   const stream = (threadId: string, turnId: string, length: number, every = 90) => {
     let n = 0
@@ -177,40 +177,53 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
   }
   if (is("streaming six")) later(50, () => streams.forEach(t => stream(t.id, t.turnId!, 100_000, 60)))
 
-  const terminal = (detail: CodeTerminalEvent) => { window.dispatchEvent(new CustomEvent("remy:code-terminal", { detail })) }
+  return { get state() { return state }, listeners, change, push, stream }
+}
+
+const later = (ms: number, act: () => void) => { setTimeout(act, ms) }
+const wait = (ms: number) => new Promise(done => { setTimeout(done, ms) })
+const terminal = (detail: CodeTerminalEvent) => { window.dispatchEvent(new CustomEvent("remy:code-terminal", { detail })) }
+
+export function createHarnessFixture(scenario: HarnessScenario = "harness: new task") {
+  if (!import.meta.env.DEV) throw new Error("Development fixture only")
+  const is = (...names: string[]) => names.some(name => scenario === `harness: ${name}`)
+  const fixture = harnessState(is)
+  const { listeners, change, push, stream } = fixture
+  let id = 1
+  const kept: CodeKept = { drafts: {}, ...(is("new task", "signed out") && { target: { folderId: "store" } }) }
   const send = async (cmd: CodeCommand): Promise<void> => {
     await wait(120)
     if (cmd.type === "refresh") return push({ offline: false })
     if (cmd.type === "wake") return
-    if (state.offline) throw new Error("Refresh Code first.")
+    if (fixture.state.offline) throw new Error("Refresh Code first.")
     if (is("disconnected mid-action") && ["merge", "commit", "push", "test", "message"].includes(cmd.type)) {
       await wait(500)
       push({ offline: true })
       throw new Error("No reply. Refresh to check the result.")
     }
     switch (cmd.type) {
-      case "chooseFolder": return push({ folders: [...state.folders, { ...atlas, id: `project-${++id}`, name: `Project ${id}`, path: `/Projects/Project ${id}` }] })
-      case "openRepository": return push({ folders: [...state.folders.filter(f => f.id !== cmd.folderId), { ...store, id: cmd.path, name: cmd.path.split("/").at(-1)!, path: cmd.path }] })
-      case "removeFolder": return push({ folders: state.folders.filter(f => f.id !== cmd.folderId), threads: state.threads.filter(t => t.folderId !== cmd.folderId) })
-      case "branches": return push({ folders: state.folders.map(f => f.id === cmd.folderId ? { ...f, branches: [
+      case "chooseFolder": return push({ folders: [...fixture.state.folders, { ...atlas, id: `project-${++id}`, name: `Project ${id}`, path: `/Projects/Project ${id}` }] })
+      case "openRepository": return push({ folders: [...fixture.state.folders.filter(f => f.id !== cmd.folderId), { ...store, id: cmd.path, name: cmd.path.split("/").at(-1)!, path: cmd.path }] })
+      case "removeFolder": return push({ folders: fixture.state.folders.filter(f => f.id !== cmd.folderId), threads: fixture.state.threads.filter(t => t.folderId !== cmd.folderId) })
+      case "branches": return push({ folders: fixture.state.folders.map(f => f.id === cmd.folderId ? { ...f, branches: [
         { name: "main", remote: false, current: true, default: true }, { name: "release/2.4", remote: false, current: false, default: false }, { name: "origin/redesign", remote: true, current: false, default: false }] } : f) })
-      case "saveSetup": return push({ folders: state.folders.map(f => f.id === cmd.folderId ? { ...f, setup: { ...f.setup, install: cmd.install, test: cmd.test } } : f) })
+      case "saveSetup": return push({ folders: fixture.state.folders.map(f => f.id === cmd.folderId ? { ...f, setup: { ...f.setup, install: cmd.install, test: cmd.test } } : f) })
       case "connect": return later(1500, () => push({ codex: "ready", codexAccount: "ChatGPT Plus" }))
       case "disconnect": return push({ codex: "signedOut", codexAccount: undefined })
       case "gitHubRemoved": return push({ github: { state: "signedOut" } })
       case "connectGitHub": return later(1500, () => push({ github: { state: "connected", login: "alex-example" } }))
       case "terminalWrite": return terminal({ terminalId: cmd.terminalId, data: cmd.data.replace(/\r/g, "\r\nstore % ") })
-      case "terminalClose": return push({ threads: state.threads.map(t => ({ ...t, terminals: t.terminals?.filter(x => x.id !== cmd.terminalId) })) })
+      case "terminalClose": return push({ threads: fixture.state.threads.map(t => ({ ...t, terminals: t.terminals?.filter(x => x.id !== cmd.terminalId) })) })
       case "terminalResize": case "mode": return
       case "send": {
         const next: CodeThread = { ...task, id: `task-${++id}`, turnId: `turn-${id}`, folderId: cmd.folderId, title: cmd.text.slice(0, 60), status: "starting", changes: undefined, size: undefined,
           mode: cmd.mode, model: cmd.model, effort: cmd.effort, steps: [{ kind: "user", text: cmd.text }], setup: [{ stage: "worktree", status: "running" }] }
-        push({ threads: [...state.threads, next] })
+        push({ threads: [...fixture.state.threads, next] })
         return later(1200, () => { change(next.id, { status: "running", setup: [{ stage: "worktree", status: "done" }] }); stream(next.id, next.turnId!, 120) })
       }
     }
     if (!("threadId" in cmd)) return
-    const thread = state.threads.find(t => t.id === cmd.threadId)
+    const thread = fixture.state.threads.find(t => t.id === cmd.threadId)
     if (!thread) throw new Error("This task changed. Review it again.")
     const active = ["starting", "running", "waiting", "stopping"].includes(thread.status)
     const work = async (busy: string, patch: Partial<CodeThread>) => {
@@ -253,7 +266,7 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
           return change(thread.id, { kept: { reason: thread.changes.uncommitted ? "uncommitted" : "unmerged", detail: thread.changes.uncommitted ? "3 files were changed and never committed." : "1 commit isn’t on any other branch or on GitHub: “Fix the empty cart total”." } })
         return change(thread.id, { workspaceMissing: true, kept: undefined, changes: undefined })
       case "restoreWorkspace": return work("restoreWorkspace", { workspaceMissing: false, changes: committed })
-      case "forget": return push({ threads: state.threads.filter(t => t.id !== thread.id) })
+      case "forget": return push({ threads: fixture.state.threads.filter(t => t.id !== thread.id) })
       case "terminalOpen": {
         const terminalId = cmd.terminalId ?? `shell-${++id}`
         if (!cmd.terminalId) change(thread.id, t => ({ terminals: [...t.terminals ?? [], { id: terminalId, running: true }] }))
@@ -262,8 +275,8 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
     }
   }
   return {
-    kept, getSnapshot: () => state, send, push,
+    kept, getSnapshot: () => fixture.state, send, push,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
-    consumeOpen: () => { if (state.open) push({ open: undefined }) },
+    consumeOpen: () => { if (fixture.state.open) push({ open: undefined }) },
   } satisfies CodeClient & { push: typeof push }
 }

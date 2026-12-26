@@ -198,11 +198,7 @@ function at(day: Date, minutes: number) {
   return date.getHours() * 60 + date.getMinutes() === minutes % 1440 ? date : undefined
 }
 
-/** Everything a line says about an event, and what it leaves out. Nothing unclear is settled by a guess. */
-export function readQuickEvent(line: string, now: number): QuickLine {
-  const today = startOfDay(now)
-  const missing = new Set<Missing>()
-  if (!Number.isFinite(today.getTime())) return { title: line.trim(), missing: ["day", "time"], unsure: [] }
+function eventWords(line: string, today: Date, missing: Set<Missing>) {
   const parts = new Set<string>()
   let text = tidy(line, today, parts)
   const take = (pattern: RegExp) => {
@@ -229,14 +225,19 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   const zone = zoneIn(text)
   if (zone) text = text.replace(zone, "")
 
+  return { text, parts, whole, length, lasting, never, soon, zone }
+}
+
+function eventDates(text: string, today: Date) {
   const hide = (words: string) => "_".repeat(words.length)
   const readable = text.replace(NOT_WHEN, hide).replace(re(ADDRESS, "g"), hide).replace(re(`\\b${PART}\\b`, "gi"), hide).replace(TITLE_NUMBER, (number, at: number, all: string) => hasYear(number, all.slice(at + number.length), today) ? number : hide(number))
   let found = parse(readable, today, { forwardDate: true }).filter(one => hasDay(one) || VAGUE.test(one.text) || one.start.isCertain("hour"))
   // "Friday report due Monday 3pm": the first day is part of the title
   if (found.length === 2 && found[0].index === 0 && hasDay(found[0]) && !found[0].start.isCertain("hour") && hasDay(found[1]) && found[1].start.isCertain("hour")) found = found.slice(1)
-  const days = found.filter(hasDay), times = found.filter(one => one.start.isCertain("hour"))
-  const when = days[0], clock = times[0]
+  return found
+}
 
+function titleAndPlace(text: string, found: ParsedResult[]) {
   const pieces: string[] = []
   let from = 0
   for (const one of found) { pieces.push(text.slice(from, one.index)); from = one.index + one.text.length }
@@ -252,6 +253,19 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   if (found.length > 0) said[said.length - 1] = other || address ? "" : last.slice(placed?.[0].length ?? 0).trim()
   const joined = said.filter(Boolean).join(" ").replace(/\s+/g, " ")
   const title = said[0] ? joined : joined.charAt(0).toUpperCase() + joined.slice(1)
+  return { title, place, odd, other }
+}
+
+/** Everything a line says about an event, and what it leaves out. Nothing unclear is settled by a guess. */
+export function readQuickEvent(line: string, now: number): QuickLine {
+  const today = startOfDay(now)
+  const missing = new Set<Missing>()
+  if (!Number.isFinite(today.getTime())) return { title: line.trim(), missing: ["day", "time"], unsure: [] }
+  const { text, parts, whole, length, lasting, never, soon, zone } = eventWords(line, today, missing)
+  const found = eventDates(text, today)
+  const days = found.filter(hasDay), times = found.filter(one => one.start.isCertain("hour"))
+  const when = days[0], clock = times[0]
+  const { title, place, odd, other } = titleAndPlace(text, found)
   if (!/[\p{L}\p{N}]/u.test(title)) missing.add("title")
   // What the line speaks of, whether or not it can be made out
   const dated = days.length > 0 || !!never && missing.has("day") || VAGUE.test(text) || PASSED.test(text)
