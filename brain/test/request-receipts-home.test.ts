@@ -140,6 +140,8 @@ const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
 /** What the home reads just before a reply goes, to see that nobody has written since. */
 const READ = "GMAIL_FETCH_MESSAGE_BY_THREAD_ID";
 const reads = (init: RequestInit) => JSON.parse(String(init.body)).tool_slug === READ;
+/** The email a reply answers, for a stand-in whose conversations are beside the point. */
+const ANSWERED = [{ messageId: "18f0", labelIds: ["INBOX"] }];
 
 async function mailFixture(t: TestContext, dispatched?: () => Promise<void>, capabilities: string[] = [], tool = "GMAIL_SEND_EMAIL") {
   const f = fixture(t, capabilities.includes(PIPELINE));
@@ -152,7 +154,7 @@ async function mailFixture(t: TestContext, dispatched?: () => Promise<void>, cap
     if (init.method === "GET" && path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
     assert.ok(path.endsWith("/execute"));
     const action = JSON.parse(String(init.body));
-    if (action.tool_slug === READ) return Response.json({ result_type: "completed", data: { messages: [] } });
+    if (action.tool_slug === READ) return Response.json({ result_type: "completed", data: { messages: ANSWERED } });
     assert.equal(action.tool_slug, tool);
     sent.push(action.arguments.recipient_email);
     await dispatched?.();
@@ -2211,7 +2213,7 @@ async function replying(t: TestContext, call: Record<string, unknown>, first?: {
     const during = reading;
     reading = undefined;
     await during?.();
-    return Response.json({ result_type: "completed", data: { messages: threads[JSON.parse(String(init.body)).arguments.thread_id] ?? [] } });
+    return Response.json({ result_type: "completed", data: { messages: threads[JSON.parse(String(init.body)).arguments.thread_id] ?? ANSWERED } });
   });
   const model = f.hooks.model;
   f.hooks.model = async (input) => {
@@ -8051,7 +8053,7 @@ for (const name of ["Bea", "Bea Green"]) for (const suffix of ["", " and send it
       if (input.includes("/tools/")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
       assert.ok(input.endsWith("/execute"));
       const call = JSON.parse(String(init.body));
-      if (reads(init)) return Response.json({ result_type: "completed", data: { messages: [] } });
+      if (reads(init)) return Response.json({ result_type: "completed", data: { messages: ANSWERED } });
       calls.push(call.tool_slug);
       return Response.json({ result_type: "completed", data: { successful: true, data: { id: call.tool_slug === create ? "d2" : "m2" } } });
     });

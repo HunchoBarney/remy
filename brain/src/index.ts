@@ -1780,10 +1780,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       suspended: () => this.removals.unresolved(home),
       working: (accounts) => this.recorded((record) => record.connected(accounts)),
       removed: ({ app, id }) => this.recorded((record) => record.forgetAccount(app, id)),
-      drafted: (data, again) => {
-        const made = draftMade(data);
-        if (made) this.feed.saved.made(made.draft, made.message, again ? "again" : "written");
-      },
+      drafted: (action, data) => this.draftedInChat(action, data),
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
     const github = this.gitHub(home);
     return github ? withGitHub(apps, github, this.gitHubGuard(canDispatch, send)) : apps;
@@ -5697,7 +5694,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             }
             if (unshown) {
               refused ||= reply.shows;
-              if (unshown.drafts && reply.shows) this.feed.heldForDraft(item, unshown.drafts);
+              if (unshown.drafts && reply.shows && (saved || reply.text !== this.feed.draft(item)?.trim())) this.feed.heldForDraft(item, unshown.drafts);
               if (unshown.drafts && unsent) {
                 // Nothing went this time, but the one before it still may have.
                 this.feed.unsure(item.id, unsent.text, unsent.at);
@@ -7117,6 +7114,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     };
   }
 
+  /** Remembers a draft Remy saved for him in Chat. One it only added a Cc or a file to holds the words he may have put in it since. */
+  private draftedInChat({ tool, arguments: args }: AppAction, data: unknown): void {
+    if (tool !== "GMAIL_CREATE_EMAIL_DRAFT" && tool !== "GMAIL_UPDATE_DRAFT") return;
+    const made = draftMade(data);
+    if (made) this.feed.saved.made(made.draft, made.message, tool === "GMAIL_CREATE_EMAIL_DRAFT" ? "written" : args.body ?? args.message_body ? "again" : "saved");
+  }
+
   /** What to ask him instead when the reply he said yes to can't go yet. It says who wrote and what, so his next yes covers that too. */
   private async heldReply(apps: ComposioApps, action: AppAction, signal?: AbortSignal): Promise<{ text: string; question: string; app: string; newer: Raw[] } | undefined> {
     const thread = String(action.arguments.thread_id);
@@ -7270,7 +7274,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const send = context.approval;
       if (!send?.batches || tool !== bulk.tool) {
         await unshown(tool, args);
-        return apps.execute(tool, args, signal ?? context.signal, account);
+        const data = await apps.execute(tool, args, signal ?? context.signal, account);
+        this.draftedInChat({ tool, arguments: args }, data);
+        return data;
       }
       const batch = send.batches.next();
       const body = JSON.stringify(args);

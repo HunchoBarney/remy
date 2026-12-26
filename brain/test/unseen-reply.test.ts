@@ -340,3 +340,96 @@ test("Home: a reply whose answer was lost isn't sent again after a draft of his 
     }
   }
 });
+
+/** Gmail answers every read of a conversation with this, or not at all until whoever asked gives up. */
+const answering = (t: TestContext, data?: unknown) => {
+  const real = globalThis.fetch;
+  return t.mock.method(globalThis, "fetch", ((url: string, init: RequestInit) => !String(url).endsWith("/execute") || JSON.parse(String(init.body)).tool_slug !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? real(url, init)
+    : data ? Promise.resolve(Response.json({ result_type: "completed", data }))
+    : new Promise((_, stop) => init.signal!.addEventListener("abort", () => stop(init.signal!.reason)))) as typeof fetch);
+};
+
+for (const [what, data] of [["no messages", { messages: [] }], ["messages it can't name", { messages: [{ labelIds: ["DRAFT"], messageText: "Not finished" }] }]] as const) test(`Home: a conversation Gmail says has ${what} sends nothing`, async (t) => {
+  const it = await kay(t);
+  answering(t, data);
+  await it.card(["a1"]);
+  assert.deepEqual(it.replies(), []);
+});
+
+test("Home: a Gmail too slow to say whether he has a draft sends nothing, and the next press sends once", async (t) => {
+  const it = await kay(t);
+  const limit = AbortSignal.timeout.bind(AbortSignal);
+  const quick = t.mock.method(AbortSignal, "timeout", (ms: number) => limit(ms === 10_000 ? 20 : ms));
+  const slow = answering(t);
+  const held = await it.card(["a1"]);
+  assert.equal(held.failed[0].error, "That conversation couldn't be read, so nothing was sent");
+  assert.deepEqual(it.replies(), []);
+  slow.mock.restore();
+  quick.mock.restore();
+  t.mock.method(globalThis, "fetch", it.composio.fetch as typeof fetch);
+  await it.card(["a1"]);
+  assert.deepEqual(it.replies(), [YES]);
+});
+
+test("Home: Remy's draft that he rewrote stays his when Remy only adds a Cc to it", async (t) => {
+  const it = await kay(t);
+  const apps = await it.inside.apps("owner");
+  const account = { app: "gmail", id: "ca_work" };
+  await apps.run({ tool: "GMAIL_CREATE_EMAIL_DRAFT", account, arguments: { ...TO, body: "From Remy" } });
+  const [id] = it.mine.drafts.keys();
+  it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: id, body: "His own long answer" });
+  assert.equal((await apps.run({ tool: "GMAIL_UPDATE_DRAFT", account, arguments: { ...TO, draft_id: id, cc: ["sam@acme.example"] } })).ok, true);
+  assert.equal(it.mine.get(it.mine.drafts.get(id)!)!.text, "His own long answer");
+  await it.card(["a1"]);
+  assert.deepEqual(it.replies(), []);
+});
+
+test("Home: drafts Remy made with one yes to several emails don't hold his reply", async (t) => {
+  const it = await kay(t);
+  const drafts = { app: "gmail", tool: "GMAIL_CREATE_EMAIL_DRAFT", idsArg: "thread_id", batch: 1, args: { body: "From Remy", recipient_email: "dana@acme.example" }, ids: ["a"], noun: "drafts", verb: "saved" };
+  assert.equal((await it.inside.bulk({ tool: "REMY_BULK", arguments: drafts }, { home: "owner" })).ok, true);
+  assert.equal(it.mine.drafts.size, 1);
+  await it.card(["a1"]);
+  assert.deepEqual(it.replies(), [YES]);
+});
+
+test("Home: Remy's suggestion stays on its card while a draft of his holds it, and goes once that draft is gone", async (t) => {
+  const it = await kay(t);
+  it.inside.feed.keepDraft(it.inside.feed.listed(it.item), YES);
+  const { id } = write(it);
+  assert.equal((await it.card(["a1"])).failed[0].error, HIS);
+  assert.equal((await it.rows())[0].draft, YES);
+  it.mine.run("GMAIL_DELETE_DRAFT", { draft_id: id });
+  await it.card(["a1"]);
+  assert.deepEqual(it.replies(), [YES]);
+});
+
+test("Home: a draft he has emptied doesn't hold his reply, but one with only a file in it does", async (t) => {
+  for (const attachment of [undefined, { name: "terms.pdf" }]) {
+    const it = await kay(t);
+    it.mine.run("GMAIL_CREATE_EMAIL_DRAFT", { ...TO, body: "", ...(attachment && { attachment }) });
+    await it.card(["a1"]);
+    assert.deepEqual(it.replies(), attachment ? [] : [YES]);
+  }
+});
+
+test("Home: an agent's draft he never touched doesn't hold his reply five weeks later", async (t) => {
+  const it = await kay(t);
+  const desk = await it.inside.homeMailDesk();
+  await desk.saveForAgent(work, { key: "k-agent-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: "From a bot", thread: "a" }, []);
+  it.inside.feed.sql.exec("DELETE FROM feed_saved");
+  await it.card(["a1"]);
+  assert.deepEqual(it.replies(), [YES]);
+});
+
+for (const [below, holds] of [["", false], ["\n\nAnd one more thing.", true]] as const) test(`Home: his reply with the email it answers quoted under it is still his reply${holds ? ", but not with words below that" : ""}`, async (t) => {
+  const it = await kay(t);
+  await it.say({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a" } });
+  const [id] = it.mine.drafts.keys();
+  it.mine.get(it.mine.drafts.get(id)!)!.text = `${YES}\r\n\r\nOn Fri, Dec 25, 2026 at 9:12 AM UTC, Dana Wu <dana@acme.example> wrote:\r\n\r\n> Can you confirm the 60 day exit?\r\n>\r\n${below}`;
+  // As one saved before the Brain kept the ids of what it saved.
+  it.inside.feed.sql.exec("DELETE FROM feed_made");
+  const [{ saved_reply: { version } }] = await it.rows();
+  await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], saved: version, key: "compose-1" }] });
+  assert.deepEqual([it.replies(), it.mine.drafts.size], holds ? [[], 1] : [[YES], 0]);
+});

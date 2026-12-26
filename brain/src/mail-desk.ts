@@ -213,13 +213,13 @@ export class MailDesk {
   }
 
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
-  private writer(route: Route): MailRun {
+  private writer(route: Route, agent = false): MailRun {
     return async (tool, args) => {
       const apps = await this.host.apps();
       if (!apps) throw new Refusal("Cloud apps aren't available");
       const data = await apps.execute(tool, args, undefined, { app: route.app, id: route.id });
       const made = tool === "GMAIL_CREATE_EMAIL_DRAFT" || tool === "GMAIL_UPDATE_DRAFT" ? draftMade(data) : undefined;
-      if (made) this.replies.made(made.draft, made.message, "saved");
+      if (made) this.replies.made(made.draft, made.message, agent ? "agent" : "saved");
       return data;
     };
   }
@@ -441,7 +441,7 @@ export class MailDesk {
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
     let draft: string | undefined;
     try {
-      draft = await this.saveDraft(this.writer(route), mail);
+      draft = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail);
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);

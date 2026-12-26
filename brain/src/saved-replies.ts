@@ -66,8 +66,10 @@ export function staleReply(reply: HomeReply, saved: SavedReply | undefined, show
 }
 
 const words = (text: string) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
-/** Whether a draft in Gmail still says exactly what was saved. */
-export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && words(copy) === words(text);
+/** The email a reply answers, quoted under it to the very end: anything he wrote below that isn't part of it. */
+const QUOTED = /\n *On [^\n]{1,300}wrote: *(?:\n *(?:>[^\n]*)?)*$/;
+/** Whether a draft in Gmail still says exactly what was saved, also with the email it answers quoted under it. */
+export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && [copy, copy.replace(/\r/g, "").replace(/&gt;/g, ">").replace(QUOTED, "")].some((one) => words(one) === words(text));
 /** Whether a draft with these words, and this id if Gmail gave one, is the reply that is over. */
 export const isOver = (over: OverReply, draft: string | undefined, copy: unknown) =>
   (!over.draft || !draft || draft === over.draft) && over.copies.some((text) => unchanged(copy, text));
@@ -87,13 +89,13 @@ export class SavedReplies {
   }
 
   /**
-   * This draft was saved from here as `message`; changed in Gmail, it's another one. Remy wrote it for him in Chat, or changed
-   * one (`again`, whose words stay whose they were), unless it was saved as his reply (`saved`).
+   * This draft was saved from here as `message`; changed in Gmail, it's another one. Remy wrote it for him in Chat, or gave
+   * one new words (`again`, which stays whose it was), or an agent did, unless it holds his own words (`saved`).
    */
-  made(draft: string, message: string, how: "written" | "again" | "saved"): void {
+  made(draft: string, message: string, how: "written" | "again" | "agent" | "saved"): void {
     this.sql.exec("DELETE FROM feed_made WHERE at < ?", this.now() - OVER_MS);
     if (how === "again") this.sql.exec("UPDATE feed_made SET message = ?, at = ? WHERE draft = ?", message, this.now(), draft);
-    else this.sql.exec("INSERT OR REPLACE INTO feed_made (draft, message, remys, at) VALUES (?, ?, ?, ?)", draft, message, how === "written" ? 1 : 0, this.now());
+    else this.sql.exec("INSERT OR REPLACE INTO feed_made (draft, message, remys, at) VALUES (?, ?, ?, ?)", draft, message, { written: 1, agent: 2, saved: 0 }[how], this.now());
   }
 
   /** The drafts there that Remy didn't write in Chat, or that he has changed since. */
@@ -111,7 +113,8 @@ export class SavedReplies {
     const row = mailbox === undefined ? undefined : this.find(mailbox, thread), over = mailbox === undefined ? [] : this.over(mailbox, thread);
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const message = this.messageIn(known?.draft);
-    return this.notMade(drafts).filter(({ id, text }) => !(known && (id === message || known.copies.some((copy) => unchanged(copy, text)))) && !over.some((one) => isOver(one, undefined, text)));
+    return drafts.filter(({ id, text }) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys > 0", id).toArray().length
+      && !(known && (id === message || known.copies.some((copy) => unchanged(text, copy)))) && !over.some((one) => isOver(one, undefined, text)));
   }
 
   any(mailbox: string): boolean {
