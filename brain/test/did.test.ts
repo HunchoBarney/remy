@@ -86,6 +86,26 @@ test("without Mail, a replay after restart still checks an uncertain approval wi
   assert.equal(composio.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 1);
 });
 
+for (const refused of [false, true]) test(`without Mail, an opened reply survives a lost window answer${refused ? " and a refused second approval" : ""}`, async (t) => {
+  const { start, composio } = home(t, [mailbox({ id: "m9", threadId: "t1" })]);
+  const window = start().open();
+  await window.say({ type: "feed.get", id: "feed", mail: true });
+  assert.equal((await window.say({ type: "feed.detail", id: "open", item: ITEM })).type, "feed.detail");
+  const send = { type: "feed.send", id: "approval-A", replies: [{ item: ITEM, text: "Yes", seen: [] }] };
+  assert.deepEqual((await window.say(send)).sent, [ITEM]);
+  if (refused) {
+    const fail = t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) =>
+      String(init?.body).includes("GMAIL_REPLY_TO_THREAD") ? Response.json({ error: { message: "no" } }, { status: 400 }) : composio.send(url, init)) as typeof fetch);
+    assert.equal((await window.say({ ...send, id: "approval-B" })).type, "error");
+    fail.mock.restore();
+  }
+  const { instance, open } = start();
+  assert.ok(instance.feed.wasAnswering(ITEM));
+  assert.equal((await open().say(send)).failed[0].maybe_sent, true);
+  assert.equal(composio.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 1);
+  assert.deepEqual(instance.feed.sql.exec("SELECT name FROM sqlite_master WHERE name = 'mail_outbox'").toArray(), []);
+});
+
 test("Home accepts a label-free Gmail send receipt only for the right conversation", async (t) => {
   for (const [threadId, went] of [["t1", true], ["other", false]] as const) {
     const { start } = home(t, [mailbox({ id: "m9", threadId })]);

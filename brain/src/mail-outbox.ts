@@ -25,7 +25,7 @@ export interface MailCourier {
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   sent(mail: MailCompose, since: number, asked?: number): Promise<{ thread?: string } | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
-  gone(mail: MailCompose): Promise<void>;
+  gone(mail: MailCompose, tried: number | undefined): Promise<void>;
   /** Whether a send that failed may have gone through all the same. */
   unclear(error: unknown): boolean;
   reason(error: unknown): string;
@@ -305,7 +305,7 @@ export class MailOutbox {
   }
 
   private async sent(mail: MailCompose, thread?: string): Promise<void> {
-    await this.courier.gone(mail);
+    await this.courier.gone(mail, this.row(mail.key)?.tried);
     this.set(mail.key, "sent", undefined, thread);
   }
 

@@ -127,7 +127,7 @@ export class MailDesk {
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail) => this.deliver(mail),
       sent: async (mail, since, pressed) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed),
-      gone: async (mail) => {
+      gone: async (mail, tried) => {
         const { account, thread = "" } = mail;
         const route = await this.route(account).catch(() => undefined);
         const mailbox = route && await sha256(route.id);
@@ -136,11 +136,12 @@ export class MailDesk {
         if (reply) this.host.replied?.();
         const draft = this.draftOf(mail);
         if (over) return this.later(draft.then(async (id) => {
-          if (await this.dropDraft(mail, id, undefined, over)) this.replies.deleted(id!);
+          if (await this.dropDraft(mail, id, { over })) this.replies.deleted(id!);
           await this.end(account, thread, over);
         }));
         const id = await draft;
-        if (!await this.dropDraft(mail, id, mailbox && reply ? this.replies.find(mailbox, thread) : undefined) || !mailbox) return;
+        const his = mailbox && reply ? this.replies.find(mailbox, thread) : undefined;
+        if (!await this.dropDraft(mail, id, { his, tried }) || !mailbox) return;
         this.replies.went(mailbox, mail, id!);
         this.host.over?.(account, thread, { draft: id });
       },
@@ -267,12 +268,15 @@ export class MailDesk {
   }
 
   /** Deletes a message's draft once the message itself is in Sent, but not the one that has `his` newer words, or others in Gmail than were saved in `over`. Answers with whether Gmail has it no more. */
-  private async dropDraft(mail: MailCompose, draft: string | undefined, his?: SavedReply, over?: SavedReply): Promise<boolean> {
+  private async dropDraft(mail: MailCompose, draft: string | undefined, { his, over, tried }: { his?: SavedReply; over?: SavedReply; tried?: number }): Promise<boolean> {
     if (!draft || mail.draft_files) return Boolean(draft);
     if (his && (his.state === "native" || his.draft === draft)) return false;
     try {
       const route = await this.route(mail.account);
-      if ((!mail.thread || mail.forward) && !await sameDraft(this.reader(route), draft, mail)) return false;
+      if (!mail.thread || mail.forward) {
+        const revision = tried === undefined ? undefined : this.replies.messageIn(draft, tried);
+        if (!revision || !await sameDraft(this.reader(route), draft, mail, revision)) return false;
+      }
       if (over) {
         const now = await this.says(route, mail.thread!, draft);
         if (now !== undefined && ![mail.text, ...over.copies].some((text) => unchanged(now, text))) return false;

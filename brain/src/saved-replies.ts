@@ -103,8 +103,8 @@ export class SavedReplies {
     return drafts.filter(({ id }) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys = 1", id).toArray().length);
   }
 
-  private messageIn(draft: string | undefined): string | undefined {
-    const row = draft === undefined ? undefined : this.sql.exec("SELECT message FROM feed_made WHERE draft = ?", draft).toArray()[0];
+  messageIn(draft: string | undefined, by = Number.MAX_SAFE_INTEGER): string | undefined {
+    const row = draft === undefined ? undefined : this.sql.exec("SELECT message FROM feed_made WHERE draft = ? AND at <= ?", draft, by).toArray()[0];
     return row && String(row.message);
   }
 

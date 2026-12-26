@@ -306,6 +306,37 @@ test("finding a delayed send never deletes a new draft revision in Gmail", async
   }
 });
 
+test("an uploaded file goes with a new message, but only its unchanged saved revision can be retired", async (t) => {
+  for (const scenario of ["immediate", "delayed", "removed", "replaced", "unknown"]) {
+    const { ask, send, mine, composio, restart, rest, sql } = setup();
+    const files = [{ key: "uploaded-1", name: "menu.pdf", mime: "application/pdf", size: 10 }];
+    const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", files };
+    const { draft } = await ask({ type: "mail.draft.save", compose });
+    const original = mine.drafts.get(draft)!;
+    assert.equal(mine.get(original)?.files?.length, 1);
+    const run = mine.run.bind(mine);
+    const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+    if (scenario !== "immediate") composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await send({ ...compose, draft });
+    const [out] = await rest();
+    hidden.mock.restore();
+    if (scenario !== "immediate") {
+      assert.deepEqual([out.state, mine.drafts.get(draft)], ["unsure", original]);
+      if (scenario === "removed" || scenario === "replaced") {
+        const edited = mine.add({ from: mine.address, to: compose.to[0], subject: compose.subject, text: compose.text, labels: ["DRAFT"],
+          files: scenario === "removed" ? [] : [{ id: "replacement", name: files[0].name, mime: files[0].mime, size: files[0].size }] });
+        mine.drafts.set(draft, edited.id);
+      }
+      if (scenario === "unknown") sql.exec("DELETE FROM feed_made WHERE draft = ?", draft);
+      restart();
+      assert.equal((await ask({ type: "mail.outbox", check: compose.key })).items[0].state, "sent");
+    } else assert.equal(out.state, "sent");
+    const unchanged = scenario === "immediate" || scenario === "delayed";
+    assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [!unchanged, unchanged ? 1 : 0], scenario);
+    assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_SEND_DRAFT").length], [1, 0]);
+  }
+});
+
 test("Check Sent looks up only an uncertain key, never delivering it or a refused message", async () => {
   const { composio, mine, ask, send, rest } = setup();
   const check = (key: string) => ask({ type: "mail.outbox", check: key });

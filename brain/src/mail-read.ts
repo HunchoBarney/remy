@@ -516,14 +516,17 @@ export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<
   }));
 }
 
-export async function sameDraft(run: MailRun, draft: string, mail: MailCompose): Promise<boolean> {
+export async function sameDraft(run: MailRun, draft: string, mail: MailCompose, revision: string): Promise<boolean> {
   if (mail.draft && draft !== mail.draft) return false;
   const ids = [...await draftIds(run)].filter(([, id]) => id === draft);
-  if (ids.length !== 1) return false;
+  if (ids.length !== 1 || ids[0][0] !== revision) return false;
   const [[id]] = ids;
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
   const current = raw && message(raw, true);
-  if (!raw || !current || current.id !== id || !current.labels.includes("DRAFT") || !hasParts(raw) || current.clipped || current.html !== undefined || carries(raw)) return false;
+  if (!raw || !current || current.id !== id || !current.labels.includes("DRAFT") || !hasParts(raw) || current.clipped || current.html !== undefined || current.inline) return false;
+  const files = mail.files ?? [];
+  if (current.files.length !== files.length || attached(raw).length > files.length) return false;
+  if (files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase() || current.files[i].size !== file.size)) return false;
   if (current.text?.replace(/\r\n/g, "\n") !== mail.text.replace(/\r\n/g, "\n") || headerText(header(raw, "subject") ?? raw.subject) !== mail.subject) return false;
   for (const field of ["to", "cc", "bcc"] as const) {
     const expected = (mail[field] ?? []).map((email) => email.toLowerCase());

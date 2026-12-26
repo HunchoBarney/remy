@@ -257,7 +257,7 @@ async function precheckFeedReply(
 ): Promise<{ stop: true; refused: boolean } | { stop: false; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
   const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
   const marker = approval && host.feed.unsent(`approval:${approval}`);
-  const replay = marker ? { at: marker.at, text: reply.text, confirm: () => host.feed.sure(`approval:${approval}`) }
+  const replay = marker ? { at: marker.at, text: reply.text, confirm: undefined }
     : approval ? desk?.outbox.homeAttempt(approval) : undefined;
   const earlier = replay ?? unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
@@ -268,7 +268,7 @@ async function precheckFeedReply(
       return { stop: true, refused: false };
     }
     if (found.proof) {
-      replay?.confirm();
+      replay?.confirm?.();
       const his = host.feed.savedFor(item);
       answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text);
       if (earlier.text !== reply.text) {
@@ -390,7 +390,7 @@ async function sendSingleFeedReply(
     settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval) : undefined;
     if (marker) {
       host.feed.unsure(marker.id, marker.words, started);
-      settled = (refused, unsure) => { if (refused || !unsure) host.feed.sure(marker.id); };
+      settled = (refused) => { if (refused) host.feed.sure(marker.id); };
     }
     work = source.reply(run, item, reply.text);
     let proof: Proof | undefined;
