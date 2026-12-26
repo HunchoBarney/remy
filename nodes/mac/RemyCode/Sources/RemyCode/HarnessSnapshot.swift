@@ -195,12 +195,14 @@ struct HarnessThread: Sendable {
     /// Adds a part of a diff, dropping other files' parts once they are too much to keep.
     mutating func read(_ part: HarnessDiff, path: String, offset: Int?) {
         var all = diffs ?? [:]
+        let current: HarnessDiff
         if let offset, offset > 0, let had = all[path], had.next == offset {
-            all[path] = HarnessDiff(diff: had.diff + part.diff, next: part.next)
+            current = HarnessDiff(diff: had.diff + part.diff, next: part.next)
         } else {
-            all[path] = part
+            current = part
         }
-        if all.values.reduce(0, { $0 + $1.diff.utf8.count }) > Self.diffLimit { all = [path: all[path]!] }
+        all[path] = current
+        if all.values.reduce(0, { $0 + $1.diff.utf8.count }) > Self.diffLimit { all = [path: current] }
         diffs = all
     }
 }

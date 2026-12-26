@@ -81,10 +81,15 @@ struct ADBKey: @unchecked Sendable {
 
     init(privateKey: SecKey) { self.privateKey = privateKey }
 
+    private static func keyError(_ error: Unmanaged<CFError>?) -> Error {
+        if let error { return error.takeRetainedValue() as Error }
+        return NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInternalComponent))
+    }
+
     static func generate() throws -> ADBKey {
         var error: Unmanaged<CFError>?
         let attributes: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits as String: 2048]
-        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else { throw error!.takeRetainedValue() as Error }
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else { throw keyError(error) }
         return ADBKey(privateKey: key)
     }
 
@@ -92,7 +97,7 @@ struct ADBKey: @unchecked Sendable {
     init(pkcs1: Data) throws {
         var error: Unmanaged<CFError>?
         let attributes: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeRSA, kSecAttrKeyClass as String: kSecAttrKeyClassPrivate]
-        guard let key = SecKeyCreateWithData(pkcs1 as CFData, attributes as CFDictionary, &error) else { throw error!.takeRetainedValue() as Error }
+        guard let key = SecKeyCreateWithData(pkcs1 as CFData, attributes as CFDictionary, &error) else { throw Self.keyError(error) }
         privateKey = key
     }
 
@@ -102,7 +107,7 @@ struct ADBKey: @unchecked Sendable {
     func sign(_ token: Data) throws -> Data {
         var error: Unmanaged<CFError>?
         guard let signature = SecKeyCreateSignature(privateKey, .rsaSignatureDigestPKCS1v15SHA1, token as CFData, &error) else {
-            throw error!.takeRetainedValue() as Error
+            throw Self.keyError(error)
         }
         return signature as Data
     }
@@ -349,7 +354,8 @@ final class TCPTransport: ADBTransport, @unchecked Sendable {
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = max(1, Int(timeout.components.seconds))
         tcp.noDelay = true
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: tls, tcp: tcp))
+        guard let endpointPort = NWEndpoint.Port(rawValue: port) else { throw ADBError.unreachable }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: NWParameters(tls: tls, tcp: tcp))
         let transport = TCPTransport(connection)
         let done = OSAllocatedUnfairLock(initialState: false)
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -416,7 +422,7 @@ final class TCPTransport: ADBTransport, @unchecked Sendable {
                     throw ADBError.timedOut
                 }
                 do {
-                    let first = try await group.next()!
+                    guard let first = try await group.next() else { throw ADBError.closed }
                     group.cancelAll()
                     return first
                 } catch {

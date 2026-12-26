@@ -112,7 +112,10 @@ enum ClaudeSpawn {
             let ready = poll(&poller, 1, 5_000)
             if ready == -1, errno == EINTR { continue }
             guard ready == 1 else { return nil }
-            let count = withUnsafeMutableBytes(of: &value) { Darwin.read(descriptor, $0.baseAddress! + read, $0.count - read) }
+            let count = withUnsafeMutableBytes(of: &value) { bytes in
+                guard let base = bytes.baseAddress else { return 0 }
+                return Darwin.read(descriptor, base + read, bytes.count - read)
+            }
             if count == -1, errno == EINTR { continue }
             guard count > 0 else { return nil }
             read += count
@@ -150,7 +153,10 @@ enum ClaudeSpawn {
               posix_spawn(&pid, arguments[2], &actions, &attributes, &argv, environ) == 0, pid > 0
         else { _exit(127) }
         var value = pid
-        _ = withUnsafeBytes(of: &value) { write(report, $0.baseAddress!, $0.count) }
+        withUnsafeBytes(of: &value) { bytes in
+            guard let base = bytes.baseAddress else { return }
+            _ = write(report, base, bytes.count)
+        }
         close(report)
         var status: Int32 = 0
         while waitpid(pid, &status, 0) == -1 {
@@ -165,6 +171,6 @@ enum ClaudeSpawn {
     private static func withCStrings<R>(_ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> R) -> R {
         let pointers: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) } + [nil]
         defer { pointers.forEach { free($0) } }
-        return pointers.withUnsafeBufferPointer { body($0.baseAddress!) }
+        return body(pointers)
     }
 }

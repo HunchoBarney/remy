@@ -201,11 +201,13 @@ final class StreamingMacTranscript {
     /// One chunk through a converter that keeps its state between chunks.
     private nonisolated static func convert(_ chunk: [Float], from source: AVAudioFormat,
                                             with converter: AVAudioConverter) -> AVAudioPCMBuffer? {
-        guard let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(chunk.count)),
+        guard !chunk.isEmpty,
+              let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(chunk.count)),
               let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: AVAudioFrameCount(
                   Double(chunk.count) * converter.outputFormat.sampleRate / source.sampleRate) + 1024) else { return nil }
         input.frameLength = input.frameCapacity
-        chunk.withUnsafeBufferPointer { input.floatChannelData![0].update(from: $0.baseAddress!, count: chunk.count) }
+        guard let channel = input.floatChannelData?[0] else { return nil }
+        channel.update(from: chunk, count: chunk.count)
         var supplied = false
         var error: NSError?
         let status = converter.convert(to: output, error: &error) { _, inputStatus in

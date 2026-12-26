@@ -66,7 +66,11 @@ enum SystemToggles {
         let get = unsafeBitCast(client.method(for: getSelector), to: GetStatus.self)
         let enabled = { () -> Bool? in
             var status = [UInt8](repeating: 0, count: 128)
-            return status.withUnsafeMutableBytes { get(client, getSelector, $0.baseAddress!) } ? status[1] != 0 : nil
+            let read = status.withUnsafeMutableBytes { bytes in
+                guard let address = bytes.baseAddress else { return false }
+                return get(client, getSelector, address)
+            }
+            return read ? status[1] != 0 : nil
         }
         guard enabled() != nil else { return .failed("Night Shift isn't available on this display.") }
         _ = set(client, setSelector, on)
@@ -157,8 +161,8 @@ enum SystemToggles {
     private static func string(_ element: AXUIElement, _ name: String) -> String? { attribute(element, name) as? String }
 
     private static func elements(_ element: CFTypeRef?, _ name: String) -> [AXUIElement] {
-        guard let element, CFGetTypeID(element) == AXUIElementGetTypeID() else { return [] }
-        return attribute((element as! AXUIElement), name) as? [AXUIElement] ?? []
+        guard let element = axElement(element) else { return [] }
+        return elements(element, name)
     }
 
     private static func elements(_ element: AXUIElement, _ name: String) -> [AXUIElement] {

@@ -37,8 +37,8 @@ struct AgentRun: Sendable, Equatable {
         let suffix = id.lastIndex { "-_.".contains($0) }.map { String(id[id.index(after: $0)...]) } ?? id
         if let number = Int(suffix), number > 0 { return (number - 1) % paletteSize }
         if suffix.unicodeScalars.count == 1, let letter = suffix.unicodeScalars.first, letter.isASCII,
-           CharacterSet.letters.contains(letter) {
-            return (Int(Character(letter).lowercased().unicodeScalars.first!.value) - 97) % paletteSize
+           CharacterSet.letters.contains(letter), let lowercase = Character(letter).lowercased().unicodeScalars.first {
+            return (Int(lowercase.value) - 97) % paletteSize
         }
         var hash: UInt32 = 2_166_136_261
         for scalar in id.unicodeScalars {

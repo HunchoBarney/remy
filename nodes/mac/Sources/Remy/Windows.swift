@@ -55,8 +55,7 @@ enum Windows {
             let usable = { (window: AXUIElement) in
                 (value(window, kAXMinimizedAttribute) as? Bool) != true && frame(of: window).map { $0.width > 1 && $0.height > 1 } != false
             }
-            let front = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap { value(element, $0) }
-                .filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }
+            let front = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap { axElement(value(element, $0)) }
             let standard = (value(element, kAXWindowsAttribute) as? [AXUIElement] ?? [])
                 .filter { (value($0, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole }
             var tried: [AXUIElement] = []
@@ -134,8 +133,9 @@ enum Windows {
             return NodeResult(text: "Restored \(name).")
         case "close":
             var button: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success, let button,
-                  AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success else {
+            guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success,
+                  let button = axElement(button),
+                  AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
                 return .failed("\(name)'s window has no close button I can press.")
             }
             guard await DoneCheck.settles({ closed(window, of: app) }) else {
@@ -245,7 +245,9 @@ enum Windows {
         }
         let apps = AppNames.running
         switch AppNames.match(asked, among: apps.compactMap(\.localizedName), besides: AppNames.installed) {
-        case .one(let found): return .success(apps.first { $0.localizedName == found }!)
+        case .one(let found):
+            guard let app = apps.first(where: { $0.localizedName == found }) else { return .failure(VoiceError("\(found) isn't open.")) }
+            return .success(app)
         case .ask(let names): return .failure(VoiceError("No open app is called exactly \(asked). Ask him if he means \(names.joined(separator: " or "))."))
         case .none: return .failure(VoiceError("\(asked) isn't open. Open apps: \(apps.compactMap(\.localizedName).joined(separator: ", "))."))
         }
@@ -262,7 +264,7 @@ enum Windows {
                 && (minimized || frame(of: window).map { $0.width > 1 && $0.height > 1 } == true)
         }
         for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
-            if let found = value(element, attribute), CFGetTypeID(found) == AXUIElementGetTypeID(), usable(found as! AXUIElement) { return (found as! AXUIElement) }
+            if let found = axElement(value(element, attribute)), usable(found) { return found }
         }
         let windows = value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
         return windows.first(where: usable) ?? (minimized ? nil : windows.first { (value($0, kAXMinimizedAttribute) as? Bool) != true })
@@ -283,7 +285,7 @@ enum Windows {
     private static func frontWindow(of app: NSRunningApplication) -> AXUIElement? {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
-            if let found = value(element, attribute), CFGetTypeID(found) == AXUIElementGetTypeID() { return (found as! AXUIElement) }
+            if let found = axElement(value(element, attribute)) { return found }
         }
         return (value(element, kAXWindowsAttribute) as? [AXUIElement])?.first
     }
@@ -305,8 +307,8 @@ enum Windows {
         let set = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         if await minimized(window) { return .done }
         guard refused(set) else { return .unverified(accepted: set == .success) }
-        guard live(), !Task.isCancelled, let button = value(window, kAXMinimizeButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else { return .refused }
-        let pressed = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+        guard live(), !Task.isCancelled, let button = axElement(value(window, kAXMinimizeButtonAttribute)) else { return .refused }
+        let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString)
         if await minimized(window) { return .done }
         return refused(pressed) ? .refused : .unverified(accepted: false)
     }
@@ -344,7 +346,9 @@ enum Windows {
     /// that doesn't fit where it still is; then reads the frame back.
     private static func place(_ window: AXUIElement, at target: CGRect, name: String, what: String) -> NodeResult {
         var size = target.size, origin = target.origin
-        let sizeValue = AXValueCreate(.cgSize, &size)!, originValue = AXValueCreate(.cgPoint, &origin)!
+        guard let sizeValue = AXValueCreate(.cgSize, &size), let originValue = AXValueCreate(.cgPoint, &origin) else {
+            return .failed("Couldn't prepare \(name)'s window frame.")
+        }
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)
         AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, originValue)
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)

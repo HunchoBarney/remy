@@ -61,10 +61,10 @@ enum Panes {
 
     static func verticalPosition(of area: AXUIElement) -> Double? {
         var bar: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(area, kAXVerticalScrollBarAttribute as CFString, &bar) == .success, let bar,
-              CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
+        guard AXUIElementCopyAttributeValue(area, kAXVerticalScrollBarAttribute as CFString, &bar) == .success,
+              let bar = axElement(bar) else { return nil }
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXValueAttribute as CFString, &value) == .success else { return nil }
+        guard AXUIElementCopyAttributeValue(bar, kAXValueAttribute as CFString, &value) == .success else { return nil }
         return (value as? NSNumber)?.doubleValue
     }
 
@@ -122,8 +122,9 @@ enum Panes {
         guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
               AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success else { return nil }
         var point = CGPoint.zero, extent = CGSize.zero
-        AXValueGetValue(position as! AXValue, .cgPoint, &point)
-        AXValueGetValue(size as! AXValue, .cgSize, &extent)
+        guard let position = axValue(position), let size = axValue(size),
+              AXValueGetValue(position, .cgPoint, &point),
+              AXValueGetValue(size, .cgSize, &extent) else { return nil }
         return CGRect(origin: point, size: extent)
     }
 }

@@ -441,7 +441,7 @@ enum MessagesTool {
 
     private static func windowNumber(pid: Int32, window: AXUIElement) -> Int? {
         var position = CGPoint.zero
-        if let value = attribute(window, kAXPositionAttribute) { AXValueGetValue(value as! AXValue, .cgPoint, &position) }
+        if let value = axValue(attribute(window, kAXPositionAttribute)) { AXValueGetValue(value, .cgPoint, &position) }
         let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[CFString: Any]] ?? []
         let mine = windows.filter { ($0[kCGWindowOwnerPID] as? Int32) == pid && ($0[kCGWindowLayer] as? Int) == 0 }
         let placed = mine.first { window in

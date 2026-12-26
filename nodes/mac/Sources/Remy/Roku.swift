@@ -179,7 +179,7 @@ enum Roku {
         } catch let error as TVError {
             return .failed(error.errorDescription ?? "The TV didn't answer.")
         } catch {
-            return .failed(TVError.lost.errorDescription!)
+            return .failed(TVError.lost.localizedDescription)
         }
     }
 
@@ -300,8 +300,12 @@ enum Roku {
         let names = (args["keys"]?.array?.compactMap(\.string) ?? [args["key"]?.string].compactMap { $0 })
             .map { $0.lowercased().replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: "-", with: "_") }
         guard !names.isEmpty else { return .failed("Say which button: \(keys.keys.sorted().joined(separator: ", ")).") }
-        if let unknown = names.first(where: { keys[$0] == nil }) {
-            return .failed("The Roku remote has no \(unknown) button. It has \(keys.keys.sorted().joined(separator: ", ")).")
+        var buttons: [String] = []
+        for name in names {
+            guard let key = keys[name] else {
+                return .failed("The Roku remote has no \(name) button. It has \(keys.keys.sorted().joined(separator: ", ")).")
+            }
+            buttons.append(key)
         }
         let times = min(max(args["times"]?.integer ?? 1, 1), 20)
         if names.count == 1, times == 1, let want = ["play": "play", "pause": "pause"][names[0]], (try? await roku.player()) == want {
@@ -313,13 +317,13 @@ enum Roku {
             }
             if let question = try await pressCheck(roku), let ask = confirm(question) { return ask }
         }
-        if args["long"]?.bool == true, names.count == 1, times == 1 {
-            try await roku.post("keydown/" + keys[names[0]]!)
+        if args["long"]?.bool == true, buttons.count == 1, times == 1, let button = buttons.first {
+            try await roku.post("keydown/" + button)
             try await Task.sleep(for: .seconds(1))
-            try await roku.post("keyup/" + keys[names[0]]!)
+            try await roku.post("keyup/" + button)
         } else {
-            for name in names {
-                for _ in 0..<times { try await roku.press(keys[name]!) }
+            for button in buttons {
+                for _ in 0..<times { try await roku.press(button) }
             }
         }
         try await Task.sleep(for: .milliseconds(300))
