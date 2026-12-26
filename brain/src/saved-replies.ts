@@ -3,7 +3,7 @@ import type { UnsentDraft } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
 
 /** Longer replies are left for Mail to show. */
-const TEXT_MAX = 10_000;
+export const TEXT_MAX = 10_000;
 /** How long a change may go unanswered by Gmail before it counts as failed. */
 const SAVING_MS = 60_000;
 /** How long Gmail may take to list a draft it has just saved. */
@@ -91,6 +91,12 @@ export class SavedReplies {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_made (draft TEXT PRIMARY KEY, message TEXT NOT NULL, remys INTEGER NOT NULL, at INTEGER NOT NULL)");
   }
 
+  changedInChat(draft: string): boolean {
+    if (!this.sql.exec("SELECT 1 FROM feed_saved WHERE draft = ? UNION ALL SELECT 1 FROM feed_over WHERE draft = ? AND live = 1 LIMIT 1", draft, draft).toArray().length) return false;
+    this.sql.exec("DELETE FROM feed_made WHERE draft = ?", draft);
+    return true;
+  }
+
   /**
    * This draft was saved from here as `message`; changed in Gmail, it's another one. Remy wrote it for him in Chat, or gave
    * one new words (`again`, which stays whose it was), or an agent did, unless it holds his own words (`saved`).
@@ -112,17 +118,15 @@ export class SavedReplies {
   }
 
   /** The drafts in a conversation that he began himself: none of Remy's or an agent's that he hasn't changed, none that is over, and not the reply kept here if he `picked` that one. One Gmail gave no words for can't be told from another by them. */
-  his(mailbox: string | undefined, thread: string, drafts: UnsentDraft[], picked: boolean | "original" = false): UnsentDraft[] {
+  his(mailbox: string | undefined, thread: string, drafts: UnsentDraft[], picked = false): UnsentDraft[] {
     const row = mailbox === undefined ? undefined : this.find(mailbox, thread), over = mailbox === undefined ? [] : this.over(mailbox, thread);
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const message = this.messageIn(known?.draft);
     return drafts.filter(({ id, text }) => {
       if (this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys > 0", id).toArray().length) return false;
-      if (known?.state === "native") return id !== known.revision || unchanged(text, "") || text !== known.copies[0];
-      if (message === id) return false;
-      if (unchanged(text, "")) return true;
-      if (over.some((one) => this.messageIn(one.draft) === id && isOver(one, undefined, text))) return false;
-      return !!message || picked !== "original" || drafts.length !== 1 || !known?.copies.some((copy) => unchanged(text, copy));
+      if (known?.state === "native") return id !== known.revision || text.length > TEXT_MAX || unchanged(text, "") || text !== known.copies[0];
+      if (message === id) return !known?.text && unchanged(text, "");
+      return unchanged(text, "") || !over.some((one) => this.messageIn(one.draft) === id && isOver(one, undefined, text));
     });
   }
 
@@ -177,8 +181,12 @@ export class SavedReplies {
     const row = this.find(mailbox, thread);
     const all = seen.map((one) => typeof one === "string" ? one : one.text);
     const message = seen.length === 1 && typeof seen[0] !== "string" ? seen[0].id : undefined;
-    const revised = row?.state === "native" && message && message !== row.revision;
-    const drafts = all.filter((copy) => row?.copies.some((text) => unchanged(copy, text)) || !over.some((one) => isOver(one, undefined, copy)));
+    const revision = row?.state === "native" ? row.revision : this.messageIn(row?.draft);
+    const revised = message && (row?.state === "native" || row?.state === "saved") && message !== revision;
+    const drafts = all.filter((copy, index) => {
+      const current = seen[index];
+      return typeof current === "string" || !over.some((one) => this.messageIn(one.draft) === current.id && isOver(one, undefined, copy));
+    });
     for (const one of over) if (one.at < since - LISTED_MS && !all.some((copy) => isOver(one, undefined, copy))) this.settled(one.id);
     if (row && (row.state === "saving" || (row.version > since - LISTED_MS && !revised))) return;
     if (!drafts.length) return row?.state === "failed" && row.version > since - LOST_MS ? undefined : this.gone(mailbox, thread);

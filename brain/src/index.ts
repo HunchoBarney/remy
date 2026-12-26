@@ -7120,6 +7120,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private draftedInChat({ tool, arguments: args }: AppAction, data: unknown): void {
     if (tool !== "GMAIL_CREATE_EMAIL_DRAFT" && tool !== "GMAIL_UPDATE_DRAFT") return;
     const made = draftMade(data);
+    if (tool === "GMAIL_UPDATE_DRAFT") {
+      const draft = made?.draft ?? args.draft_id;
+      if (typeof draft === "string" && this.feed.saved.changedInChat(draft)) return;
+    }
     if (made) this.feed.saved.made(made.draft, made.message, tool === "GMAIL_CREATE_EMAIL_DRAFT" ? "written" : args.body ?? args.message_body ? "again" : "saved");
   }
 
@@ -7558,7 +7562,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     // An older Home sends over a reply it can't show without asking him, so that one stays.
     const its = saved?.version === used?.version && (saved?.text || key || unchanged(saved?.copies[0], text));
     if (saved && its) this.feed.saved.end(saved.mailbox, thread, saved, mail);
-    const over = saved && (its ? saved : this.feed.saved.sent(saved.mailbox, thread, mail));
+    const over = its ? saved : undefined;
     const account = await connectionKey("gmail", item.gmailAccount);
     if (key) desk?.outbox.spend(key, account);
     const gone = over && await desk?.over(account, thread, over, its && key && picked ? mail.to[0].toLowerCase() : undefined);

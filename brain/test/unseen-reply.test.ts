@@ -57,7 +57,7 @@ async function kay(t: TestContext) {
   const rows = async () => (await say({ type: "feed.get", mail: true })).mail.filter((one: any) => one.title === "Contract");
   const [{ id: item }] = await rows();
   return {
-    composio, mine, inside, item, logged, say, writes, rows,
+    composio, mine, inside, item, logged, sent, say, writes, rows,
     /** Home hears of new mail, as it does when Gmail tells it. */
     arrives: async (...message: Parameters<typeof writes>) => { writes(...message); inside.mailChanged("owner"); await settle(); },
     card: (seen?: string[], of = item, text = YES) => say({ type: "feed.send", replies: [{ item: of, text, ...(seen && { seen }) }] }),
@@ -469,12 +469,26 @@ for (const [below, holds] of [["", false], ["\n\nAnd one more thing.", true]] as
   const it = await kay(t);
   await it.say({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a" } });
   const [id] = it.mine.drafts.keys();
-  it.mine.get(it.mine.drafts.get(id)!)!.text = `${YES}\r\n\r\nOn Fri, Dec 25, 2026 at 9:12 AM UTC, Dana Wu <dana@acme.example> wrote:\r\n\r\n> Can you confirm the 60 day exit?\r\n>\r\n${below}`;
-  // As one saved before the Brain kept the ids of what it saved.
-  it.inside.feed.sql.exec("DELETE FROM feed_made");
+  const body = `${YES}\r\n\r\nOn Fri, Dec 25, 2026 at 9:12 AM UTC, Dana Wu <dana@acme.example> wrote:\r\n\r\n> Can you confirm the 60 day exit?\r\n>\r\n${below}`;
+  if (below) it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: id, body });
+  else it.mine.get(it.mine.drafts.get(id)!)!.text = body;
   const [{ saved_reply: { version } }] = await it.rows();
   await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], saved: version, key: "compose-1" }] });
   assert.deepEqual([it.replies(), it.mine.drafts.size], holds ? [[], 1] : [[YES], 0]);
+});
+
+for (const below of ["", "\n\nAnd one more thing."]) test(`Home: a quote${below ? " with words below it" : ""} cannot replace a missing revision`, async (t) => {
+  const it = await kay(t);
+  const compose = { key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text: YES, thread: "a" };
+  const { draft, version } = await it.say({ type: "mail.draft.save", compose, base: 0 });
+  const message = it.mine.drafts.get(draft)!;
+  it.mine.get(message)!.text = `${YES}\r\n\r\nOn Fri, Dec 25, 2026 at 9:12 AM UTC, Dana Wu <dana@acme.example> wrote:\r\n\r\n> Can you confirm the 60 day exit?\r\n>\r\n${below}`;
+  it.inside.feed.sql.exec("DELETE FROM feed_made");
+  await it.say({ type: "mail.draft.save", compose: { ...compose, key: "compose-2" }, base: version });
+  const result = await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], saved: version, key: compose.key }] });
+  assert.match(result.failed[0].error, /unsent draft/);
+  assert.deepEqual([it.replies(), it.mine.drafts.get(draft), it.sent.filter((one) => one.type === "mail.replied")], [[], message, []]);
+  assert.deepEqual([it.composio.of("GMAIL_UPDATE_DRAFT"), it.composio.of("GMAIL_DELETE_DRAFT")], [[], []]);
 });
 
 test("Home: a sentence of his that only looks like the start of a quoted email holds his reply", async (t) => {
