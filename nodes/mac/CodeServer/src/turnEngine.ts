@@ -470,13 +470,22 @@ export abstract class TurnEngine {
 
   protected usage(harness: Harness, threadId: string) {
     const until = Date.now() + COUNT_WAIT_MS;
-    return usedBy(threadId, (id) => this.countedTurns(id, until), () => harness.state.children(threadId).map(([id]) => id));
+    return usedBy(
+      threadId,
+      (id) => this.countedTurns(id, until),
+      () => harness.state.children(threadId).map(([id]) => id),
+      async () => {
+        if (Date.now() >= until) return undefined;
+        const read = this.call((client) => client.call(client.rpc["orchestration.getThreadFamily"]({ threadId: ThreadId.make(threadId) })), "Could not check the conversation's helpers.");
+        return (await within(read, Math.max(0, until - Date.now())))?.threads;
+      },
+    );
   }
 
   /** T3 may count a turn a moment after it said that the turn ended. All threads share the same deadline. */
   private async countedTurns(threadId: string, until: number) {
     while (Date.now() < until) {
-      const read = this.call((client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["providerTurns", "subagents"] })), "Could not read what the conversation used.");
+      const read = this.call((client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["providerTurns", "providerThreads", "subagents"] })), "Could not read what the conversation used.");
       const projection = await within(read, Math.max(0, until - Date.now()));
       if (!projection || !projection.providerTurns.some(({ status }) => status === "pending" || status === "running")) return projection;
       await new Promise((resolve) => setTimeout(resolve, 200));

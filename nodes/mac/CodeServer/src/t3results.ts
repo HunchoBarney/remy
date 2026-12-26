@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadProjection, ServerConfig } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadFamily, OrchestrationV2ThreadProjection, ServerConfig } from "@t3tools/contracts";
 import type { AuthState } from "./protocol.ts";
 
 /**
@@ -31,16 +31,32 @@ export interface Used {
   readonly cached?: number;
 }
 
-type Counts = Pick<OrchestrationV2ThreadProjection, "providerTurns" | "subagents">;
+type Counts = Pick<OrchestrationV2ThreadProjection, "providerTurns" | "providerThreads" | "subagents">;
+type Worker = { parent: string; provider: string | null; native: boolean };
+
+const wholeFamily = (threads: ReadonlyMap<string, Worker | undefined>, family: OrchestrationV2ThreadFamily["threads"]) => {
+  const missing = new Set(threads.keys());
+  for (const { id, lineage, activeRunId, status } of family) {
+    const parent = lineage.relationshipToParent === "subagent" ? lineage.parentThreadId : null;
+    if (parent && threads.has(parent) && !threads.has(id)) return false;
+    if (!threads.has(id)) continue;
+    if (parent !== (threads.get(id)?.parent ?? null) || activeRunId !== null || (status !== "completed" && status !== "idle")) return false;
+    missing.delete(id);
+  }
+  return missing.size === 0;
+};
 
 /** One cumulative report for the task. T3's per-turn counts cover the main agent of each thread only. */
 export const usedBy = async (
   root: string,
   read: (threadId: string) => Promise<Counts | undefined>,
   knownChildren: () => readonly string[],
+  readFamily: () => Promise<OrchestrationV2ThreadFamily["threads"] | undefined>,
 ): Promise<Used | undefined> => {
-  const threads = new Map<string, { parent: string; provider: string | null } | undefined>([[root, undefined]]);
+  const threads = new Map<string, Worker | undefined>([[root, undefined]]);
   const owners = new Map<string, string>();
+  const missingForks = new Map<string, { id: string; ordinal: number }>();
+  let checkFamily = false;
   let input = 0;
   let output = 0;
   let cached: number | undefined = 0;
@@ -52,35 +68,52 @@ export const usedBy = async (
     for (const agent of subagents) {
       const { childThreadId, providerThreadId, status } = agent;
       if (!childThreadId || agent.remoteChild || agent.parked || (status !== "completed" && status !== "idle")) return undefined;
-      if (agent.origin === "provider_native") {
+      const native = agent.origin === "provider_native";
+      if (native) {
         if (!providerThreadId) return undefined;
         nativeParents.add(agent.parentNodeId);
       }
       const prior = threads.get(childThreadId);
-      if (childThreadId === root || (prior && (prior.parent !== id || prior.provider !== providerThreadId))) return undefined;
-      threads.set(childThreadId, { parent: id, provider: providerThreadId });
+      if (childThreadId === root || (prior && (prior.parent !== id || prior.provider !== providerThreadId || prior.native !== native))) return undefined;
+      threads.set(childThreadId, { parent: id, provider: providerThreadId, native });
     }
     const firstHelper = new Map<string, number>();
     for (const { nodeId, providerThreadId, ordinal } of providerTurns) {
       if (nativeParents.has(nodeId)) firstHelper.set(providerThreadId, Math.min(firstHelper.get(providerThreadId) ?? Infinity, ordinal));
     }
-    let counted = false;
-    for (const { startedAt, status, ordinal, providerThreadId, turnTokenUsage: usage } of providerTurns) {
+    let counted = 0;
+    for (const { id: turnId, startedAt, status, ordinal, providerThreadId, turnTokenUsage: usage } of providerTurns) {
       if (startedAt === null && !usage && (status === "cancelled" || status === "failed")) continue;
       if (status !== "completed" || usage?.usageStatus !== "complete") return undefined;
-      if (usage.hasSubagents && ordinal < (firstHelper.get(providerThreadId) ?? Infinity)) return undefined;
+      if (usage.hasSubagents) {
+        const first = firstHelper.get(providerThreadId);
+        if (first === undefined) {
+          if (!child?.native || subagents.length > 0) return undefined;
+          checkFamily = true;
+        } else if (ordinal < first && ordinal < (missingForks.get(providerThreadId)?.ordinal ?? Infinity)) {
+          missingForks.set(providerThreadId, { id: turnId, ordinal });
+        }
+      }
       if (child?.provider && child.provider !== providerThreadId) return undefined;
       if (owners.has(providerThreadId) && owners.get(providerThreadId) !== id) return undefined;
       owners.set(providerThreadId, id);
-      counted = true;
+      counted++;
       input += usage.inputTokens;
       output += usage.outputTokens;
       if (usage.cachedInputTokens === undefined) cached = undefined;
       else if (cached !== undefined) cached += usage.cachedInputTokens;
     }
     if (!counted) return undefined;
+    if (child?.native && counted > 1 && missingForks.size > 0) {
+      const fork = projection.providerThreads.find((thread) => thread.id === child.provider)?.forkedFrom;
+      if (fork?.providerTurnId && owners.get(fork.providerThreadId) === child.parent && missingForks.get(fork.providerThreadId)?.id === fork.providerTurnId) {
+        missingForks.delete(fork.providerThreadId);
+      }
+    }
   }
-  if (input + output === 0 || knownChildren().some((id) => !threads.has(id))) return undefined;
+  if (input + output === 0 || missingForks.size > 0) return undefined;
+  if (checkFamily && !wholeFamily(threads, (await readFamily()) ?? [])) return undefined;
+  if (knownChildren().some((id) => !threads.has(id))) return undefined;
   return { input, output, ...(cached !== undefined && { cached }) };
 };
 

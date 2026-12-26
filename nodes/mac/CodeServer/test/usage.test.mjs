@@ -35,7 +35,7 @@ const replay = (providerThreadId) => {
 const child = (parentNodeId, childThreadId) => ({
   parentNodeId, childThreadId, providerThreadId: childThreadId, origin: "provider_native", status: "completed",
 });
-const count = (tree, known = []) => usedBy("root", async (id) => tree[id], () => known);
+const count = (tree, known = [], inventory) => usedBy("root", async (id) => tree[id], () => known, async () => inventory);
 
 test("replayed cumulative notifications and later turns yield replacement totals, not sums of snapshots", async () => {
   const turn = replay("root");
@@ -67,6 +67,7 @@ const family = () => {
       subagents: [child("a", "worker"), child("a", "worker")],
     },
     worker: {
+      providerThreads: [{ id: "worker", forkedFrom: { providerThreadId: "root", providerTurnId: "a" } }],
       providerTurns: [turn("b", [[[15, 6, 4]]], { children: true }), turn("c", [[[20, 8, 5], [5, 2, 1]]])],
       subagents: [child("b", "leaf")],
     },
@@ -142,6 +143,41 @@ test("a later parent turn can interact with a helper still linked to the origina
   assert.deepEqual(await count(tree), { input: 142, cached: 54, output: 19 });
   interact.providerThreadId = "other";
   assert.equal(await count(tree), undefined);
+});
+
+test("a reopened helper's current link replaces its first one, but the original fork remains", async () => {
+  const tree = family();
+  const turn = replay("root");
+  tree.root.providerTurns = [
+    turn("a", [[[100, 40, 10]]], { children: true }),
+    turn("again", [[[110, 42, 13], [10, 2, 3]]]),
+  ];
+  tree.root.subagents = [child("again", "worker")];
+  const { forkedFrom } = tree.worker.providerThreads[0];
+  assert.deepEqual(await count(tree), { input: 142, cached: 54, output: 19 });
+  forkedFrom.providerTurnId = "other";
+  assert.equal(await count(tree), undefined);
+  forkedFrom.providerTurnId = "a";
+  tree.worker.providerTurns.pop();
+  assert.equal(await count(tree), undefined);
+});
+
+test("a native worker can message its root without spawning another worker", async () => {
+  const tree = family();
+  tree.worker.subagents = [];
+  delete tree.leaf;
+  const member = (id, parentThreadId) => ({
+    id, activeRunId: null, status: "idle",
+    lineage: { parentThreadId, relationshipToParent: parentThreadId ? "subagent" : null },
+  });
+  const inventory = [member("root", null), member("worker", "root")];
+  assert.deepEqual(await count(tree, ["worker"], inventory), { input: 120, cached: 48, output: 15 });
+  assert.equal(await count(tree, ["worker"]), undefined);
+  assert.equal(await count(tree, ["worker", "lost"], inventory), undefined);
+  assert.equal(await count(tree, ["worker"], [...inventory, member("lost", "worker")]), undefined);
+  assert.equal(await count(tree, ["worker"], [inventory[0]]), undefined);
+  assert.equal(await count(tree, ["worker"], [inventory[0], member("worker", "unknown")]), undefined);
+  assert.equal(await count(tree, ["worker"], [inventory[0], { ...inventory[1], activeRunId: "running" }]), undefined);
 });
 
 test("a delegated thread counts even without Codex's native helper flag", async () => {
