@@ -26,6 +26,22 @@ test("remembers facts across store instances on the same database", async () => 
   assert.deepEqual((await again.recall("", 10)).map((f) => f.text), ["His sister is Priya."]);
 });
 
+test("an explicit case correction survives reopening and a duplicate add", async () => {
+  const sql = memorySql();
+  const memory = new SqlMemory(sql, () => 1);
+  const original = await memory.remember("My dog is max", "note", [], { fromNote: true });
+  const edited = await memory.remember("My dog is Max", original.kind, [original.id]);
+  assert.deepEqual(edited, { ...original, text: "My dog is Max" });
+
+  const reopened = new SqlMemory(sql, () => 2);
+  assert.deepEqual(await reopened.list("", 10), [
+    { ...edited, id: `fact-${original.id}`, source: "saved" },
+  ]);
+  assert.deepEqual(await reopened.recall("dog", 10), [edited]);
+  await reopened.remember("MY DOG IS MAX", "note", [], { fromNote: true });
+  assert.deepEqual(await reopened.recall("", 10), [{ ...edited, at: 2 }]);
+});
+
 test("upgrading a home keeps ordinary saved notes distinct from explicitly selected excerpts", async () => {
   const sql = memorySql();
   sql.exec("CREATE TABLE facts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)");
