@@ -849,7 +849,13 @@ export abstract class MailReader {
     const row = this.known.get(key)
     if (!open || open.auto || mailKey(open) !== key || !row || !held?.thread || held.loading || held.error) return
     const { thread } = held
-    if (list.view.query && !row.messages.every((id) => thread.messages.some((message) => message.id === id))) return
+    if (list.view.query) {
+      const search = this.lists.get(this.current)
+      if (!search || search.error || search.boxes.get(open.account)?.error) return
+      const { loading } = search
+      if (loading && (!loading.accounts || loading.accounts.includes(open.account)) && !loading.seen.has(open.account)) return
+      if (!row.messages.every((id) => thread.messages.some((message) => message.id === id))) return
+    }
     return thread
   }
 

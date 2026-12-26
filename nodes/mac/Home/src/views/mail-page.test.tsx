@@ -226,9 +226,13 @@ test("a search reply delivered while hidden waits for a full visible reading int
   }
 }, 20_000)
 
-test.each(["partial", "failed"])("returning to unread search mail waits for the advertised reply after a %s catch-up", async (outcome) => {
+test.each([
+  ["partial", "page"], ["failed", "page"],
+  ["partial", "thread"], ["failed", "thread"],
+])("returning to unread search mail waits for the advertised reply after a %s catch-up (%s first)", async (outcome, first) => {
   let phase: "initial" | "stale" | "catch-up" | "complete" = "initial"
   const replies: (() => void)[] = []
+  const pages: (() => void)[] = []
   const { client, of } = await open((message) => {
     if (phase === "initial") return message
     if (message.type === "mail.page" && message.page) {
@@ -243,6 +247,7 @@ test.each(["partial", "failed"])("returning to unread search mail waits for the 
     return { ...message, thread: { ...message.thread, messages: [...message.thread.messages, reply] } }
   }, "busy", (message, say) => {
     if (phase !== "initial" && message.type === "mail.thread" && message.thread.id === "t-lease") replies.push(say)
+    else if (phase !== "initial" && message.type === "mail.page" && message.page?.rows.some((row) => row.id === "t-lease")) pages.push(say)
     else say()
   })
   await see(() => expect(client.mail.desk?.snapshot().list.rows.length).toBeTruthy())
@@ -265,11 +270,19 @@ test.each(["partial", "failed"])("returning to unread search mail waits for the 
     } finally {
       clock.mockRestore()
     }
-    await see(() => {
+    const deliverRefresh = async () => {
+      await see(() => {
+        expect(pages).toHaveLength(1)
+        expect(replies).toHaveLength(1)
+      })
+      const [early, late] = first === "thread" ? [replies, pages] : [pages, replies]
+      await act(async () => early.shift()!())
+      await pass(400)
+      expect(of("mail.change")).toHaveLength(0)
+      await act(async () => late.shift()!())
       expect(desk.snapshot().list.rows[0].messages).toContain("later")
-      expect(replies).toHaveLength(1)
-    })
-    await act(async () => replies.shift()!())
+    }
+    await deliverRefresh()
     await see(() => expect(replies).toHaveLength(1))
     await pass(400)
     expect(of("mail.change")).toHaveLength(0)
@@ -280,8 +293,7 @@ test.each(["partial", "failed"])("returning to unread search mail waits for the 
     expect(of("mail.change")).toHaveLength(0)
     phase = "complete"
     act(() => desk.refresh())
-    await see(() => expect(replies).toHaveLength(1))
-    await act(async () => replies.shift()!())
+    await deliverRefresh()
     await see(() => expect(page.querySelector("[data-mail-scroll]")?.textContent).toContain("New terms attached."))
     await pass(100)
     expect(of("mail.change")).toHaveLength(0)
