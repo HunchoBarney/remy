@@ -444,6 +444,7 @@ export async function validateState(session, stateName, {
   stepMs = 0,
   expectArea,
   mustBeReachable = [],
+  mask = [],
 } = {}) {
   const t0 = performance.now()
   const failures = []
@@ -474,7 +475,10 @@ export async function validateState(session, stateName, {
     if (visualCheck || updateBaselines) {
       await session.page.evaluate(() => document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))).catch(() => {})
     }
-    const png = await session.page.screenshot({ type: "png", animations: "disabled" })
+    const png = await session.page.screenshot({
+      type: "png", animations: "disabled", mask,
+      style: visualCheck || updateBaselines ? "[data-sonner-toaster] { visibility: hidden !important; }" : undefined,
+    })
     const baselinePath = join(baselinesDir, safeFlow, safeState + ".png")
 
     if (updateBaselines) {
@@ -484,8 +488,12 @@ export async function validateState(session, stateName, {
     } else if (visualCheck) {
       if (!existsSync(baselinePath)) {
         visual = { status: "no-baseline", baselinePath, diffRatio: null }
+        failures.push(`Missing visual baseline: ${baselinePath}`)
       } else {
-        const diff = diffPngBuffers(png, readFileSync(baselinePath), { channelTolerance, maxDiffRatio })
+        const baseline = readFileSync(baselinePath)
+        const diff = png.equals(baseline)
+          ? { match: true, diffRatio: 0, diffPixels: 0, totalPixels: png.readUInt32BE(16) * png.readUInt32BE(20) }
+          : diffPngBuffers(png, baseline, { channelTolerance, maxDiffRatio })
         visual = {
           status: diff.match ? "match" : "mismatch",
           baselinePath,
