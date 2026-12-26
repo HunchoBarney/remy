@@ -131,13 +131,35 @@ final class AppBridgeTests: XCTestCase {
         let brain = BrainLink()
         brain.handle(.object(["type": .string("ready")]))
         var relayed: [String] = []
-        let home = HomeLink(brain: brain, forward: { message, _ in relayed.append(message["id"] as? String ?? "") })
-        for message in reads + [start, yes, no, stop, edit] { home.window.onMessage?(message) }
+        let defaults = UserDefaults(suiteName: "AppBridgeTests-\(UUID().uuidString)")!
+        let home = HomeLink(brain: brain, forward: { message, _ in
+            XCTAssertNil(message["workHome"])
+            relayed.append(message["id"] as? String ?? "")
+        }, defaults: defaults)
+        home.localSignIn = { "first" }
+        let key = home.savedHomeKey()!
+        let messages = (reads + [start, yes, no, stop, edit]).map { message in
+            var tagged = message
+            if ["core.get", "core.change"].contains(message["type"] as? String ?? "") { tagged["workHome"] = key }
+            return tagged
+        }
+        for message in messages { home.window.onMessage?(message) }
         XCTAssertEqual(relayed, ["get", "watch", "fetch", "start", "yes", "no", "stop", "edit"])
         relayed = []
         home.paused(true)
-        for message in reads + [start, yes, no, stop, edit] { home.window.onMessage?(message) }
+        for message in messages { home.window.onMessage?(message) }
         XCTAssertEqual(relayed, ["get", "watch", "fetch", "no", "stop", "edit"])
+
+        relayed = []
+        home.window.onMessage?(edit)
+        home.localSignIn = { "second" }
+        home.window.onMessage?(messages.last!)
+        home.window.onMessage?(messages[0])
+        XCTAssertTrue(relayed.isEmpty)
+        var fresh = edit
+        fresh["workHome"] = home.savedHomeKey()
+        home.window.onMessage?(fresh)
+        XCTAssertEqual(relayed, ["edit"])
 
         let unready = BrainLink()
         var sent: [String] = []

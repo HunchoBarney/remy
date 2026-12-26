@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import { clearSnapshot } from "@/bridge/snapshot"
+import { clearSnapshot, homeKey } from "@/bridge/snapshot"
 import type { Inbound, Outbound } from "@/bridge/types"
 import type { CoreInbound, Issue } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
@@ -73,6 +73,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   const listeners = new Set<(message: Inbound) => void>()
   const push = (message: unknown) => listeners.forEach(listener => listener(message as Inbound))
   const changes: Change[] = []
+  const owners: (string | null | undefined)[] = []
   const queries: string[] = []
   let issue: Issue = {
     id: "REM-1", revision: 1, title: "Original", state: "todo", priority: "none", ready: true,
@@ -84,19 +85,20 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
     }
     push({ type: "core", id: message.id, revision: issue.revision, changes: [{ kind: "issue", object: issue }] })
   }
-  const mac = { send: accept }
+  const mac = { send: accept, reply: push }
   const bridge = {
     subscribe: (listener: (message: Inbound) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
-    send(raw: Outbound) {
+    send(raw: Outbound, owner?: string | null) {
       const message = raw as unknown as CoreInbound
       if (message.type === "core.change") {
+        owners.push(owner)
         changes.push(message)
         mac.send(message)
       }
       if (message.type !== "core.get") return
       queries.push(message.query.op)
       const rows = message.query.op === "open" || message.query.op === "read" ? [{ kind: "issue", object: issue }] : []
-      queueMicrotask(() => push({ type: "core", id: message.id, revision: issue.revision, changes: rows }))
+      queueMicrotask(() => mac.reply({ type: "core", id: message.id, revision: issue.revision, changes: rows }))
     },
   }
   const client = new RemyClient(bridge)
@@ -125,7 +127,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
       { kind: "project", object: { ...row, id: "p", name: "Shop", prefix: "SHOP", folders: [], repos: [] } },
     ] })
   }
-  return { cache, mac, source, store, online, connect, drop, change, close, accept, push, error, changes, queries, shop }
+  return { cache, mac, source, store, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners }
 }
 
 describe("Home mutation outbox", () => {
@@ -138,6 +140,76 @@ describe("Home mutation outbox", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     return db
   }
+
+  it("replays in order when the Mac sends fresh features before online, but never on online alone", async () => {
+    const db = database(), h = open(db)
+    await h.connect()
+    h.drop()
+    await h.change("One")
+    await h.change("Two")
+    const ops = db.pending().map(entry => entry.op)
+    expect(ops).toHaveLength(2)
+    h.push({ type: "connection", state: "online" })
+    await new Promise(done => setTimeout(done))
+    expect(h.changes).toEqual([])
+    h.drop()
+    h.push({ type: "features", types: [CORE] })
+    h.push({ type: "connection", state: "online" })
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    expect(h.changes).toMatchObject(ops)
+    expect(h.owners).toEqual(["a", "a"])
+    expect(h.store.read().issues[0].title).toBe("Two")
+  })
+
+  it("leaves an unfinished offline save behind even when both homes have the same issue id", async () => {
+    vi.stubGlobal("window", { remyHomeKey: "a", webkit: { messageHandlers: { remy: {} } } })
+    vi.stubGlobal("localStorage", { getItem: () => null, removeItem: vi.fn(), setItem: vi.fn() })
+    const db = database(), h = open(db, homeKey)
+    await h.connect()
+    h.drop()
+    const release = db.delayWrite(OUTBOX_STORE)
+    const edit = h.change("Only A")
+    await vi.waitFor(() => expect(db.pending("a")).toHaveLength(1))
+    expect(h.store.read().issues[0].title).toBe("Only A")
+    h.push({ type: "snapshot.clear" })
+    expect(homeKey()).toBeNull()
+    h.push({ type: "home.key", key: "b" })
+    expect(homeKey()).toBe("b")
+    await h.connect()
+    expect(h.store.read().issues[0].title).toBe("Original")
+    release()
+    expect(await edit).toBeUndefined()
+    expect(h.changes).toEqual([])
+    expect(db.pending("a")).toEqual([])
+    expect(db.pending("b")).toEqual([])
+    await h.change("Only B")
+    expect(h.owners).toEqual(["b"])
+    expect(h.changes).toMatchObject([{ command: { set: { title: "Only B" } } }])
+  })
+
+  it("does not fold a just-answered list into the next home's cached rows", async () => {
+    let key = "b"
+    const db = database(), first = open(db, () => key)
+    await first.connect()
+    await first.cache.flush()
+    first.close()
+    key = "a"
+    const h = open(db, () => key)
+    await h.connect()
+    h.mac.reply = reply => {
+      h.push({ ...reply as object, changes: [{ kind: "thread", object: {
+        id: "thr_old", revision: 2, created_at: 1, updated_at: 2, title: "Only A", agent: "remy", state: "done", active: 0, last_at: 2,
+      } }] })
+      h.drop()
+      key = "b"
+      h.push({ type: "home.key", key })
+    }
+    await h.source.find("Only A")
+    await vi.waitFor(() => expect(h.store.read().issues).toHaveLength(1))
+    expect(h.store.read().threads).toEqual([])
+    await h.cache.flush()
+    expect(JSON.stringify(await h.cache.read())).not.toContain("Only A")
+  })
 
   it("opens after the cache deadline without losing the queued edit or restoring old rows", async () => {
     const db = await savedEdit(), release = db.delayRead(WORK_CACHE_STORE)

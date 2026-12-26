@@ -263,6 +263,22 @@ it("waits for a save already on its way, and starts once however often he presse
   expect(waiting).toHaveLength(1)
 })
 
+it("does not send a waiting comment or start in the next home when the earlier save finishes", async () => {
+  const { store, words, waiting } = setup()
+  let generation = 1
+  Object.defineProperty(store.source, "generation", { get: () => generation })
+  let saved!: (taken: boolean) => void
+  sendDraft(words, "issue:i1:body", draft("First home", ""), new Promise(done => { saved = done }))
+  lineAt(words, "comment:i1").write("First home only")
+  const sent = store.run(start)
+  generation++
+  saved(true)
+  await vi.waitFor(() => expect(store.failure(start) || waiting.length).toBeTruthy())
+  expect(waiting).toEqual([])
+  expect(await sent).toBeUndefined()
+  expect(store.read().issues[0].state).toBe("todo")
+})
+
 it("keeps what he writes after he pressed, and saves only what was there when he did", async () => {
   const { store, words, waiting } = setup()
   let saved!: (taken: boolean) => void

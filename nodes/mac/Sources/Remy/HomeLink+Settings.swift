@@ -29,6 +29,13 @@ extension HomeLink {
         return key
     }
 
+    func acceptsWork(_ key: String, query: [String: Any]?) -> Bool {
+        guard held?() != true, key == defaults.string(forKey: Self.savedHomeKeyName) else { return false }
+        if let op = query?["op"] as? String, op != "open" && op != "sync" { return true }
+        guard let token = localSignIn() else { return false }
+        return defaults.string(forKey: Self.savedHomeSignInName) == SHA256.hash(data: Data(token.utf8)).map({ String(format: "%02x", $0) }).joined()
+    }
+
     func clearSavedIdentity() {
         defaults.removeObject(forKey: Self.savedHomeKeyName)
         defaults.removeObject(forKey: Self.savedHomeAccountName)

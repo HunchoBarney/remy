@@ -372,7 +372,7 @@ export type NodeOut =
 export type Outbound = BrainOut | NodeOut | MailRequest | MailFileOut
 
 export interface Bridge<Sent = void> {
-  send(message: Outbound): Sent
+  send(message: Outbound, workHome?: string | null): Sent
   subscribe(listener: (message: Inbound) => void): () => void
 }
 
