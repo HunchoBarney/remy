@@ -5,7 +5,7 @@ import { type NodeLink, type NodeResult, Turn } from "../src/agent.ts";
 import { checkedRun, claimsDone, consequentialPress, goal, handsBack, MAC_UNCONFIRMED, type Ran, screenWrite, UNCONFIRMED, windowCheck } from "../src/done.ts";
 import { keysClient } from "../src/keys.ts";
 
-/** Node results shaped as cua-driver 0.38.0 reports them (platform-macos click.rs, set_value.rs), with `effect` forwarded from structuredContent. */
+/** Example node results with cua-driver 0.86.0's `effect` forwarded from structuredContent (platform-macos click.rs, set_value.rs). */
 const CLICKED: NodeResult = { ok: true, text: "Pressed AXButton \"Subtitles/closed captions (c)\".", effect: "unverifiable" };
 const SET: NodeResult = { ok: true, text: "✅ Set AXValue on [2] AXTextField.", effect: "confirmed" };
 const OUTLINE = '- [4] AXButton "Subtitles/closed captions (c)" = "on"';

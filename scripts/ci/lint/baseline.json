@@ -1,7 +1,5 @@
 {
-  "files": {
-    "brain/src/index.ts": 1406
-  },
+  "files": {},
   "functions": {
     "nodes/mac/Home/src/components/agenda-view.tsx AgendaEventRow": 160,
     "nodes/mac/Home/src/components/agenda-view.tsx AgendaView": 220,
