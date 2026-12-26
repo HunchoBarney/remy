@@ -79,8 +79,8 @@ export async function catchup(client: OpenAI, model: string, items: FeedItem[], 
       } } },
     } } },
   });
-  let parsed: { rows?: { n?: unknown; ask?: unknown; due?: unknown; move_event?: unknown; move_day?: unknown }[] } = {};
-  try { parsed = JSON.parse(reply.output_text || "{}"); } catch {}
+  let parsed: { rows?: { n?: unknown; ask?: unknown; due?: unknown; move_event?: unknown; move_day?: unknown }[] };
+  try { parsed = JSON.parse(reply.output_text || "{}"); } catch { parsed = {}; }
   const seen = new Set<number>();
   const rows: CatchupRow[] = [];
   for (const row of parsed.rows ?? []) {

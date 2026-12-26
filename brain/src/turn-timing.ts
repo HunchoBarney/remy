@@ -1,4 +1,5 @@
 import type { ModelStats } from "./keys.ts";
+import { fields } from "./json-fields.ts";
 import type { Step } from "./requests.ts";
 
 /**
@@ -72,12 +73,14 @@ export function timingLine(value: unknown): BrainTiming | undefined {
       if (FAMILIES.has(family) && n !== undefined) byFamily[family] = n;
     }
   }
-  const calls = (Array.isArray(row.calls) ? row.calls : []).slice(0, MAX_CALLS).map((call: any) => ({
-    ms: count(call?.ms) ?? 0, input: count(call?.input) ?? 0, cached: count(call?.cached) ?? 0, output: count(call?.output) ?? 0,
-  }));
-  const tools = (Array.isArray(row.tools) ? row.tools : []).slice(0, MAX_TOOLS).map((step: any) => ({
-    tool: toolKind(step?.tool), ms: count(step?.ms) ?? 0, ok: step?.ok === true,
-  }));
+  const calls = (Array.isArray(row.calls) ? row.calls : []).slice(0, MAX_CALLS).map((value: unknown) => {
+    const call = fields(value);
+    return { ms: count(call.ms) ?? 0, input: count(call.input) ?? 0, cached: count(call.cached) ?? 0, output: count(call.output) ?? 0 };
+  });
+  const tools = (Array.isArray(row.tools) ? row.tools : []).slice(0, MAX_TOOLS).map((value: unknown) => {
+    const step = fields(value);
+    return { tool: toolKind(step.tool), ms: count(step.ms) ?? 0, ok: step.ok === true };
+  });
   const openItem = row.open_item && typeof row.open_item === "object" ? { verified: (row.open_item as { verified?: unknown }).verified === true } : undefined;
   return {
     state,

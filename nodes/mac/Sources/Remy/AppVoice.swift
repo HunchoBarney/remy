@@ -75,7 +75,7 @@ final class AppVoice {
     var settleAfter: Duration = .milliseconds(1500)
 
     private let brain: BrainLink
-    private let makeEngine: () -> TalkEngine
+    private let makeEngine: () -> TalkEngine?
     private var engine: TalkEngine?
     private(set) var shown = Shown()
     private var working: Set<String> = []
@@ -88,7 +88,7 @@ final class AppVoice {
     private(set) var waiting = Waiting.off
 
     /// `engine` is made at the first press, so a Mac that never talks loads no audio.
-    init(brain: BrainLink, defaults: UserDefaults = .standard, engine: @escaping () -> TalkEngine) {
+    init(brain: BrainLink, defaults: UserDefaults = .standard, engine: @escaping () -> TalkEngine?) {
         self.brain = brain
         self.defaults = defaults
         makeEngine = engine
@@ -161,7 +161,7 @@ final class AppVoice {
     }
 
     private func arm(wakes: Bool) -> String? {
-        let engine = engine ?? wired()
+        guard let engine = engine ?? wired() else { return "Talking to Remy isn't available yet." }
         engine.wakes = wakes
         engine.instructions = Self.instructions(wakes: wakes)
         do { try engine.arm(allowSpeechAuthorization: false) } catch {
@@ -199,8 +199,8 @@ final class AppVoice {
         return brain.takesVoice ? nil : "Remy isn't connected right now. Try again in a moment."
     }
 
-    private func wired() -> TalkEngine {
-        let engine = makeEngine()
+    private func wired() -> TalkEngine? {
+        guard let engine = makeEngine() else { return nil }
         engine.inApp = true
         engine.onRequest = { [weak self] id, text, _, trust in
             guard let self else { return }

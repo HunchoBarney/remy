@@ -123,8 +123,11 @@ final class Vosk: @unchecked Sendable {
 
         @discardableResult
         private func accept(_ samples: [Int16]) -> Bool {
-            fed += samples.count
-            return samples.withUnsafeBufferPointer { vosk.acceptWaveform(handle, $0.baseAddress!, Int32($0.count)) } != 0
+            samples.withUnsafeBufferPointer { buffer in
+                guard let data = buffer.baseAddress, let count = Int32(exactly: buffer.count) else { return false }
+                fed += buffer.count
+                return vosk.acceptWaveform(handle, data, count) != 0
+            }
         }
 
         /// `end` is seconds from the start of the clip `words(in:)` decoded.
@@ -373,7 +376,7 @@ final class WakePhraseSpotter {
 final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.karanvirkang.remy.wake-word", qos: .userInitiated)
     private let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: WakePhraseSpotter.sampleRate,
-                                       channels: 1, interleaved: true)!
+                                       channels: 1, interleaved: true)
     private let listening = OSAllocatedUnfairLock(initialState: false)
     /// When the engine last looked at a buffer, or was started.
     private let spotted = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.systemUptime)
@@ -405,6 +408,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     func start(name: String, onFailure: @escaping @MainActor @Sendable (String) -> Void,
                heard: @escaping @MainActor (WakeEvent) -> Void) throws {
         guard available() else { throw VoiceError("The wake-word engine is missing from this build.") }
+        guard output != nil else { throw VoiceError("Couldn't create the wake-word audio format.") }
         spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         listening.withLock { $0 = true }
         ready.withLock { $0 = false }
@@ -468,7 +472,7 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
     }
 
     private func spot(_ buffer: AVAudioPCMBuffer, endingAt ended: TimeInterval) {
-        guard let spotter, let heard else { return }
+        guard let spotter, let heard, let output else { return }
         spotted.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         let began = ended - Double(buffer.frameLength) / buffer.format.sampleRate
         if converter?.inputFormat != buffer.format { converter = AVAudioConverter(from: buffer.format, to: output) }
@@ -485,7 +489,11 @@ final class VoskWakeWordDetector: WakeWordDetecting, @unchecked Sendable {
             status.pointee = .haveData
             return buffer
         }
-        let samples = Array(UnsafeBufferPointer(start: converted.int16ChannelData![0], count: Int(converted.frameLength)))
+        guard let channel = converted.int16ChannelData?[0] else {
+            spotter.recordUnderrun(inputStart: began, inputEnd: ended)
+            return
+        }
+        let samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
         guard let event = spotter.accept(samples, inputStart: began, inputEnd: ended, underrun: status == .error || samples.isEmpty)
         else { return }
         switch event {

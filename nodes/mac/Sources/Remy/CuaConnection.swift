@@ -57,7 +57,8 @@ actor CuaDispatchPacing {
             preparations = [:]
         }
         if definitions == nil { definitions = Task { try await load() } }
-        let result = try await definitions!.value
+        guard let definitions else { throw DriverConnectionError.closed }
+        let result = try await definitions.value
         guard self.generation == generation else { throw DriverConnectionError.closed }
         try Task.checkCancellation()
         return result
@@ -103,18 +104,18 @@ actor CuaDispatchPacing {
             $0.string.map { ["session", "glide_duration_ms"].contains($0) } == true
         } == true
         let motion = motionSchema?["properties"]
-        if supportsRequiredFields, let epoch, motion?["session"]?["type"] == .string("string"),
+        if supportsRequiredFields, let epoch, let session = arguments["session"], motion?["session"]?["type"] == .string("string"),
            [JSONValue.string("number"), .string("integer")].contains(motion?["glide_duration_ms"]?["type"] ?? .null) {
             if preparations[epoch] == nil {
-                let session = arguments["session"]!
                 preparations[epoch] = Task {
                     let reply = try await configure(["session": session, "glide_duration_ms": .number(120)])
                     guard reply["session"] == session, reply["motion"]?["glide_duration_ms"] == .number(120)
                     else { throw DriverConnectionError.malformed }
                 }
             }
+            guard let preparation = preparations[epoch] else { throw DriverConnectionError.closed }
             do {
-                try await preparations[epoch]!.value
+                try await preparation.value
             } catch let error as DriverConnectionError {
                 switch error {
                 case .refused, .toolRefused: break

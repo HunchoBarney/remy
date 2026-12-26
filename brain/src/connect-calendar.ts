@@ -40,7 +40,8 @@ export async function readConnectedCalendar(run: ScanRead, now: number, timeZone
       fields: "items(id,status,summary,start,end,htmlLink,organizer(self),attendees(self,responseStatus)),nextPageToken" },
     items: (page: ReturnType<typeof googleCalendarPage>) => {
       invalid ||= page.malformed;
-      return page.rows.filter(({ id }) => {
+      return page.rows.filter((row): row is typeof row & { id: string } => {
+        const { id } = row;
         if (typeof id !== "string" || !id.trim()) return false;
         if (ids.has(id)) duplicates.add(id);
         ids.add(id);

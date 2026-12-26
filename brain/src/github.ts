@@ -10,6 +10,7 @@ import {
   hashed, manifest, NEEDS, type Permissions, secret, signedByGitHub, Vault,
 } from "./github-api.ts";
 import type { Sql } from "./memory.ts";
+import { fields } from "./json-fields.ts";
 
 export type GitHubState = "connected" | "needs_app" | "signed_out" | "needs_install" | "expired" | "revoked" | "suspended" | "unavailable";
 export interface GitHubStatus { state: GitHubState; login?: string; detail?: string; app?: { name: string; url: string }; repositories?: "all" | "selected"; manage_url?: string; unconfirmed?: true; unconfirmed_id?: string }
@@ -130,6 +131,8 @@ class SignedOut extends Error {
 }
 
 const covers = (have: string | undefined, want: string) => have === want || (have === "write" && want === "read") || have === "admin";
+const integer = (value: unknown): value is number => Number.isSafeInteger(value);
+const nonempty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 export class GitHubApp {
   private readonly sql: Sql;
@@ -382,13 +385,14 @@ export class GitHubApp {
     for (let tries = 0; !reply && tries < 3; tries++) {
       reply = await this.call("POST", `${GITHUB_API}/app-manifests/${code}/conversions`, { as: "/app-manifests/conversions" }).catch(() => undefined);
     }
-    const made = reply?.data;
-    if (reply?.status !== 201 || !Number.isSafeInteger(made?.id) || !Number.isSafeInteger(made.owner?.id) || typeof made.owner.login !== "string"
-      || ![made.slug, made.name, made.client_id, made.client_secret, made.webhook_secret].every((value) => typeof value === "string" && value)) {
+    const made = fields(reply?.data);
+    const owner = fields(made.owner);
+    if (reply?.status !== 201 || !integer(made.id) || !integer(owner.id) || typeof owner.login !== "string"
+      || !nonempty(made.slug) || !nonempty(made.name) || !nonempty(made.client_id) || !nonempty(made.client_secret) || !nonempty(made.webhook_secret)) {
       this.note("remy", "app", undefined, "not_created");
       return this.again("GitHub didn't finish setting up the app.", "If GitHub's settings show a new app called Remy, delete it, then try again.");
     }
-    const open: AppOpen = { id: made.id, slug: made.slug, name: made.name, clientId: made.client_id, url: `${GITHUB_WEB}/settings/apps/${encodeURIComponent(made.slug)}`, owner: { id: made.owner.id, login: made.owner.login } };
+    const open: AppOpen = { id: made.id, slug: made.slug, name: made.name, clientId: made.client_id, url: `${GITHUB_WEB}/settings/apps/${encodeURIComponent(made.slug)}`, owner: { id: owner.id, login: owner.login } };
     const sealed = await this.vault.seal("app", { clientSecret: made.client_secret, webhookSecret: made.webhook_secret } satisfies AppSealed);
     const replace = () => {
       this.sql.exec("DELETE FROM github_state WHERE name != 'used'");
@@ -433,17 +437,19 @@ export class GitHubApp {
       if (error instanceof GitHubError && !error.lost) this.settle([making]);
       return undefined;
     });
-    if (reply?.data?.error === "incorrect_client_credentials") this.appGone();
+    const refused = fields(reply?.data).error;
+    if (refused === "incorrect_client_credentials") this.appGone();
     const tokens = this.tokens(reply);
     if (!tokens) {
-      if (reply?.data?.error) this.settle([making]);
+      if (refused) this.settle([making]);
       this.tell();
       this.note("remy", "sign_in", undefined, "failed");
       return this.again("GitHub didn't finish the sign-in.");
     }
     const who = await this.call("GET", `${GITHUB_API}/user`, { token: tokens.sealed.access }).catch(() => undefined);
-    if (who?.data?.id !== app.owner.id) {
-      await this.discard("grant", credentials, tokens, who?.status === 200 && Number.isSafeInteger(who.data?.id) ? who.data.id : UNPROVEN, making);
+    const user = fields(who?.data);
+    if (user.id !== app.owner.id) {
+      await this.discard("grant", credentials, tokens, who?.status === 200 && integer(user.id) ? user.id : UNPROVEN, making);
       this.note("remy", "sign_in", undefined, who?.status === 200 ? "other_account" : "failed");
       return who?.status === 200 ? this.again("That's a different GitHub account.", `Sign in to GitHub as ${app.owner.login}, who created Remy's app.`) : this.again("GitHub didn't finish the sign-in.");
     }
@@ -454,7 +460,7 @@ export class GitHubApp {
       this.note("remy", "sign_in", undefined, "cancelled");
       return this.stopped();
     }
-    const open: GrantOpen = { generation, login: String(who.data.login), accessExpires: tokens.accessExpires, refreshExpires: tokens.refreshExpires, installations: [], suspended: [], checked: 0 };
+    const open: GrantOpen = { generation, login: String(user.login), accessExpires: tokens.accessExpires, refreshExpires: tokens.refreshExpires, installations: [], suspended: [], checked: 0 };
     const before = this.grant();
     if (before && (!before.ended || before.lost)) this.oweLost(app);
     this.sql.exec("INSERT OR REPLACE INTO github_state (name, sealed, open) VALUES ('grant', ?, ?)", sealed, JSON.stringify(open));
@@ -481,9 +487,9 @@ export class GitHubApp {
   }
 
   private tokens(reply: GitHubReply | undefined): { sealed: GrantSealed; accessExpires: number; refreshExpires: number } | undefined {
-    const { access_token: access, refresh_token: refresh, expires_in, refresh_token_expires_in } = reply?.data ?? {};
-    if (reply?.status !== 200 || typeof access !== "string" || !access || typeof refresh !== "string" || !refresh || !(expires_in > 0) || !(refresh_token_expires_in > 0)) return undefined;
-    return { sealed: { access, refresh }, accessExpires: this.now() + expires_in * 1000, refreshExpires: this.now() + refresh_token_expires_in * 1000 };
+    const { access_token: access, refresh_token: refresh, expires_in, refresh_token_expires_in } = fields(reply?.data);
+    if (reply?.status !== 200 || !nonempty(access) || !nonempty(refresh) || !(Number(expires_in) > 0) || !(Number(refresh_token_expires_in) > 0)) return undefined;
+    return { sealed: { access, refresh }, accessExpires: this.now() + Number(expires_in) * 1000, refreshExpires: this.now() + Number(refresh_token_expires_in) * 1000 };
   }
 
   // Staying signed in
@@ -516,7 +522,7 @@ export class GitHubApp {
       if (error instanceof GitHubError && !error.lost && refreshSent === undefined) this.patch(generation, { refreshSent: undefined });
       throw error;
     });
-    const refused = reply.data?.error;
+    const refused = fields(reply.data).error;
     if (refused === "bad_refresh_token") {
       const late = this.now() >= row.open.refreshExpires;
       this.end(generation, late || refreshSent !== undefined ? "expired" : "revoked", refreshSent !== undefined);
@@ -585,13 +591,15 @@ export class GitHubApp {
     try {
       for (let page = 1; page <= PAGES; page++) {
         const { status, data } = await this.asHim("GET", `/user/installations?per_page=100&page=${page}`);
-        if (status !== 200 || !Array.isArray(data?.installations)) throw new GitHubError(status === 200 ? 408 : status, "/user/installations");
-        for (const row of data.installations) {
-          if (row?.app_id !== app?.id || !Number.isSafeInteger(row.id) || !Number.isSafeInteger(row.account?.id)) continue;
-          found.push({ id: row.id, account: row.account.id, login: String(row.account.login ?? ""), selection: row.repository_selection === "all" ? "all" : "selected", permissions: row.permissions ?? {}, suspended: !!row.suspended_at,
+        const { installations } = fields(data);
+        if (status !== 200 || !Array.isArray(installations)) throw new GitHubError(status === 200 ? 408 : status, "/user/installations");
+        for (const value of installations) {
+          const row = fields(value), account = fields(row.account);
+          if (row.app_id !== app?.id || !integer(row.id) || !integer(account.id)) continue;
+          found.push({ id: row.id, account: account.id, login: String(account.login ?? ""), selection: row.repository_selection === "all" ? "all" : "selected", permissions: (row.permissions ?? {}) as Permissions, suspended: !!row.suspended_at,
             ...(typeof row.html_url === "string" && row.html_url.startsWith(`${GITHUB_WEB}/`) ? { url: row.html_url } : {}) });
         }
-        if (data.installations.length < 100) break;
+        if (installations.length < 100) break;
       }
     } catch (error) {
       if (error instanceof SignedOut) return;
@@ -757,7 +765,7 @@ export class GitHubApp {
       if (error instanceof GitHubError && !error.lost) renewing(sent, ends);
       throw error;
     });
-    const refused = reply.data?.error;
+    const refused = fields(reply.data).error;
     if (refused) renewing(sent, ends);
     if (refused === "bad_refresh_token") return sent ? "unknown" : "dead";
     if (refused === "incorrect_client_credentials") {
@@ -868,10 +876,10 @@ export class GitHubApp {
       return this.refuse(asker, repository, "needs_app");
     }
     if (reply.status === 403 || reply.status === 422) return this.refuse(asker, repository, "no_access");
-    const token = reply.data?.token;
+    const { token, expires_at } = fields(reply.data);
     if (reply.status !== 200 || typeof token !== "string" || !token) throw new GitHubError(reply.status, "/token/scoped");
     const grant = this.grant();
-    const said = Date.parse(reply.data.expires_at ?? "");
+    const said = Date.parse(String(expires_at ?? ""));
     const expires = Math.min(Number.isFinite(said) ? said : Infinity, grant?.accessExpires ?? 0);
     if (!grant || grant.generation !== generation) {
       await this.discard("token", app, { sealed: { access: token }, accessExpires: Number.isFinite(said) ? said : this.now() + TOKEN_MS });
@@ -893,17 +901,19 @@ export class GitHubApp {
   private async repository(name: string): Promise<{ id: number; owner: number; permissions: Permissions } | { error: "no_access" | "suspended" }> {
     const { status, data } = await this.asHim("GET", `/repos/${name}`);
     if (status !== 200 && status !== 403 && status !== 404 && status !== 451) throw new GitHubError(status, "/repos");
-    if (status !== 200 || !Number.isSafeInteger(data?.id) || data.permissions?.push !== true || data.archived === true) return { error: "no_access" };
-    const installation = this.grant()?.installations.find(({ account }) => account === data.owner?.id);
+    const repository = fields(data);
+    if (status !== 200 || !integer(repository.id) || fields(repository.permissions).push !== true || repository.archived === true) return { error: "no_access" };
+    const installation = this.grant()?.installations.find(({ account }) => account === fields(repository.owner).id);
     if (!installation) return { error: "no_access" };
     if (installation.suspended) return { error: "suspended" };
-    const found = { id: data.id as number, owner: installation.account, permissions: installation.permissions };
+    const found = { id: repository.id, owner: installation.account, permissions: installation.permissions };
     if (installation.selection === "all") return found;
     for (let page = 1; page <= PAGES; page++) {
       const listed = await this.asHim("GET", `/user/installations/${installation.id}/repositories?per_page=100&page=${page}`);
-      if (listed.status !== 200 || !Array.isArray(listed.data?.repositories)) throw new GitHubError(listed.status === 200 ? 408 : listed.status, "/user/installations/repositories");
-      if (listed.data.repositories.some((row: { id?: unknown }) => row?.id === data.id)) return found;
-      if (listed.data.repositories.length < 100) break;
+      const { repositories } = fields(listed.data);
+      if (listed.status !== 200 || !Array.isArray(repositories)) throw new GitHubError(listed.status === 200 ? 408 : listed.status, "/user/installations/repositories");
+      if (repositories.some((row: unknown) => fields(row).id === repository.id)) return found;
+      if (repositories.length < 100) break;
     }
     return { error: "no_access" };
   }
@@ -919,12 +929,12 @@ export class GitHubApp {
     if (!app) return 404;
     if (!(await signedByGitHub(app.webhook, headers.signature, body))) return 401;
     if (!headers.delivery || !/^[\w-]{8,100}$/.test(headers.delivery) || !headers.event) return 400;
-    let data: any;
-    try { data = JSON.parse(body); } catch { return 400; }
+    let data: Record<string, unknown>;
+    try { data = fields(JSON.parse(body)); } catch { return 400; }
     this.sql.exec("DELETE FROM github_deliveries WHERE at < ?", this.now() - DELIVERIES_MS);
     if (!this.sql.exec("INSERT INTO github_deliveries (id, signature, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING id", headers.delivery, headers.signature, this.now()).toArray().length) return 200;
     if (["installation", "installation_repositories", "github_app_authorization"].includes(headers.event)) {
-      if (headers.event === "github_app_authorization" && data?.action === "revoked") this.removedThere(app.id, data.sender?.id);
+      if (headers.event === "github_app_authorization" && data.action === "revoked") this.removedThere(app.id, fields(data.sender).id);
       this.accessChanged(headers.event, data);
       return 202;
     }
@@ -940,11 +950,11 @@ export class GitHubApp {
     this.deps.defer?.(this.sweep());
   }
 
-  private accessChanged(event: string, data: any): void {
+  private accessChanged(event: string, data: Record<string, unknown>): void {
     const grant = this.grant();
     if (!grant || grant.ended) return;
-    const id = data?.installation?.id;
-    const suspended = event === "installation" && Number.isSafeInteger(id) && (data.action === "suspend" || data.action === "unsuspend")
+    const id = fields(data.installation).id;
+    const suspended = event === "installation" && integer(id) && (data.action === "suspend" || data.action === "unsuspend")
       ? [...grant.suspended.filter((one) => one !== id), ...(data.action === "suspend" ? [id] : [])] : grant.suspended;
     this.sql.exec("UPDATE github_tokens SET stale = 1");
     this.patch(grant.generation, { suspended, ...(grant.checked ? { checked: 1 } : {}) });
@@ -954,21 +964,24 @@ export class GitHubApp {
 }
 
 /** The pull requests an event is about, by repository, number and commit only: nobody's words are carried on. */
-function changesIn(event: string, data: any, at: number): GitHubChange[] {
-  const repository = data?.repository?.full_name;
+function changesIn(event: string, data: Record<string, unknown>, at: number): GitHubChange[] {
+  const repository = fields(data.repository).full_name;
   if (typeof repository !== "string" || !REPOSITORY.test(repository)) return [];
   const sha = (value: unknown) => typeof value === "string" && /^[0-9a-f]{40,64}$/.test(value) ? { head: value } : {};
-  const pull = (value: any) => Number.isSafeInteger(value?.number) ? { pull_request: value.number as number, ...sha(value.head?.sha) } : undefined;
-  const one = (kind: GitHubChange["kind"], value: any): GitHubChange[] => { const found = pull(value); return found ? [{ repository, ...found, kind, at }] : []; };
+  const one = (kind: GitHubChange["kind"], value: unknown): GitHubChange[] => {
+    const { number, head } = fields(value);
+    return integer(number) ? [{ repository, pull_request: number, ...sha(fields(head).sha), kind, at }] : [];
+  };
   switch (event) {
     case "pull_request": return one("pullRequest", data.pull_request);
     case "pull_request_review": return one("review", data.pull_request);
     case "pull_request_review_comment":
     case "pull_request_review_thread": return one("comment", data.pull_request);
-    case "issue_comment": return data.issue?.pull_request ? one("comment", data.issue) : [];
+    case "issue_comment": return fields(data.issue).pull_request ? one("comment", data.issue) : [];
     case "check_run": {
-      const head = sha(data.check_run?.head_sha);
-      const pulls = Array.isArray(data.check_run?.pull_requests) ? data.check_run.pull_requests.flatMap((value: unknown) => one("checks", value)) : [];
+      const check = fields(data.check_run);
+      const head = sha(check.head_sha);
+      const pulls = Array.isArray(check.pull_requests) ? check.pull_requests.flatMap((value: unknown) => one("checks", value)) : [];
       return pulls.length ? pulls : "head" in head ? [{ repository, ...head, kind: "checks", at }] : [];
     }
     case "status": {

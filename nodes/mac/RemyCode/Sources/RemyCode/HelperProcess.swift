@@ -118,9 +118,11 @@ final class HelperProcess: HelperChannel, @unchecked Sendable {
         #endif
         let deadline = ContinuousClock.now + .seconds(5)
         try data.withUnsafeBytes { bytes in
+            guard !bytes.isEmpty else { return }
+            guard let base = bytes.baseAddress else { throw HelperFailure.transport }
             var start = 0
             while start < bytes.count {
-                let sent = Foundation.send(input.fileDescriptor, bytes.baseAddress! + start, bytes.count - start, flags)
+                let sent = Foundation.send(input.fileDescriptor, base + start, bytes.count - start, flags)
                 if sent > 0 {
                     start += sent
                 } else {

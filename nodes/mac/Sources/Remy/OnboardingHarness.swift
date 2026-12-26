@@ -54,11 +54,15 @@ enum OnboardingHarness {
         return AnyView(ResumePrompt(offers: offers))
     }
 
-    private static let defaults = UserDefaults(suiteName: "remy.onboarding.harness.\(UUID().uuidString)")!
+    private static let defaults = UserDefaults(suiteName: "remy.onboarding.harness.\(UUID().uuidString)")
     private static let all: [Onboarding.Step] = [.signIn] + Permission.allCases.map(Onboarding.Step.permission) + [.email, .watch, .apps, .devices, .hello]
 
     private static func onboarding(_ step: Int, granted: Set<Permission> = [], prompts: Set<Permission> = [.microphone, .automation],
                                    _ change: (Onboarding) -> Void = { _ in }) -> Onboarding {
+        guard let defaults else {
+            print("Could not create isolated preferences for the onboarding harness.")
+            exit(1)
+        }
         let model = Onboarding(check: { granted.contains($0) }, prompts: { prompts.contains($0) }, defaults: defaults)
         model.steps = all
         model.devicesEnabled = true
@@ -102,8 +106,14 @@ enum OnboardingHarness {
             apps.refresh()
         }
         for slug in signingIn + opening + refused { model.apps.connect(slug) }
-        for slug in signingIn { model.apps.fromBrain(["type": "apps.connect", "id": sent[slug]!, "url": "https://example.com/\(slug)"]) }
-        for slug in refused { model.apps.fromBrain(["type": "apps.connect", "id": sent[slug]!, "error": "unknown"]) }
+        for slug in signingIn {
+            guard let id = sent[slug] else { continue }
+            model.apps.fromBrain(["type": "apps.connect", "id": id, "url": "https://example.com/\(slug)"])
+        }
+        for slug in refused {
+            guard let id = sent[slug] else { continue }
+            model.apps.fromBrain(["type": "apps.connect", "id": id, "error": "unknown"])
+        }
         model.apps.fromBrain(["type": "apps", "apps": connected.map { ["slug": $0, "name": $0, "status": "connected"] }])
     }
 
@@ -129,7 +139,10 @@ enum OnboardingHarness {
     private static func logos() {
         var done = false
         Task {
-            for (slug, _, _) in catalog { await AppLogos.shared.load(URL(string: "https://logos.composio.dev/api/\(slug)")!) }
+            for (slug, _, _) in catalog {
+                guard let url = URL(string: "https://logos.composio.dev/api/\(slug)") else { continue }
+                await AppLogos.shared.load(url)
+            }
             done = true
         }
         let deadline = Date().addingTimeInterval(20)
@@ -219,7 +232,8 @@ enum OnboardingHarness {
     private static func saveShots(_ shots: [(String, AnyView, Bool)], to dir: URL) {
         for (name, view, chrome) in shots {
             for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-                let frame = Frame(appearance: NSAppearance(named: appearance)!, chrome: chrome)
+                guard let style = NSAppearance(named: appearance) else { continue }
+                let frame = Frame(appearance: style, chrome: chrome)
                 frame.show(view)
                 guard let image = frame.image(), let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { continue }
                 try? png.write(to: dir.appending(path: "\(name)-\(suffix).png"))
@@ -244,7 +258,8 @@ enum OnboardingHarness {
             ({ onboarding(9) { devices($0) } }, 2.6, nil),
             ({ onboarding(10) { $0.voice = .listening } }, 2.4, nil),
         ]
-        let frame = Frame(appearance: NSAppearance(named: .aqua)!, chrome: true)
+        guard let appearance = NSAppearance(named: .aqua), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return }
+        let frame = Frame(appearance: appearance, chrome: true)
         frame.show(AnyView(OnboardingView(model: clips[0].0()).environment(\.onboardingDemoTime, 0)))
         guard let first = frame.image() else { return }
         try? FileManager.default.removeItem(at: url)
@@ -267,7 +282,7 @@ enum OnboardingHarness {
             guard let buffer else { return }
             CVPixelBufferLockBaseAddress(buffer, [])
             if let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: first.width, height: first.height, bitsPerComponent: 8,
-                                       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space,
                                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
                 draw(context)
             }
@@ -425,11 +440,12 @@ enum OnboardingHarness {
                 view.layoutSubtreeIfNeeded()
                 guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
                 view.cacheDisplay(in: view.bounds, to: rep)
+                guard let cached = rep.cgImage else { return }
                 let canvas = NSImage(size: view.bounds.size)
                 canvas.lockFocus()
                 NSColor.windowBackgroundColor.setFill()
                 view.bounds.fill()
-                NSImage(cgImage: rep.cgImage!, size: view.bounds.size).draw(in: view.bounds)
+                NSImage(cgImage: cached, size: view.bounds.size).draw(in: view.bounds)
                 canvas.unlockFocus()
                 image = canvas.cgImage(forProposedRect: nil, context: nil, hints: nil)
             }

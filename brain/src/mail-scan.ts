@@ -1,6 +1,6 @@
 import { scanAll, type ScanRead } from "./bulk.ts";
-import { time } from "./feed.ts";
-import { gmailLabels } from "./gmail-metadata.ts";
+import { time } from "./feed-core.ts";
+import { gmailLabels, type GmailRow, isGmailRow } from "./gmail-metadata.ts";
 import { MAIL_HISTORY_DAYS, MAIL_RETRY_MS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS } from "./mail-source.ts";
 
 export { MAIL_HISTORY_DAYS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS } from "./mail-source.ts";
@@ -14,7 +14,6 @@ const STRETCHES = 5;
 const NEWEST_PAGES = 10;
 const BOOKING_SEARCH = "subject:flight subject:itinerary subject:reservation subject:booking";
 
-type GmailRow = Record<string, any>;
 type GmailPage = { messages?: unknown; resultSizeEstimate?: number; result_size_estimate?: number; nextPageToken?: string; next_page_token?: string };
 
 export interface MailScan {
@@ -36,7 +35,7 @@ const id = (row: GmailRow) => typeof row.messageId === "string" && /^[\w-]{1,128
 const cursor = (page: GmailPage | null | undefined) =>
   [page?.nextPageToken, page?.next_page_token].find((value) => typeof value === "string" && value.length > 0);
 const rows = (page: GmailPage) =>
-  Array.isArray(page.messages) ? page.messages.filter((value): value is GmailRow => !!value && typeof value === "object") : [];
+  Array.isArray(page.messages) ? page.messages.filter(isGmailRow) : [];
 
 export async function scanHomeMail(run: ScanRead, now: number,
   options: { deadline?: AbortSignal; cancel?: AbortSignal; progress?: (read: number) => void; recentOnly?: boolean } = {}): Promise<MailScan> {

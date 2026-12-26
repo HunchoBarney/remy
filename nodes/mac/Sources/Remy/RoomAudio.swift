@@ -52,10 +52,11 @@ final class RoomAudio: @unchecked Sendable {
         guard AudioObjectGetPropertyDataSize(system, &list, 0, nil, &size) == noErr, Int(size) % stride == 0 else { return nil }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / stride)
         if !ids.isEmpty {
-            let status = ids.withUnsafeMutableBytes { buffer in
-                AudioObjectGetPropertyData(system, &list, 0, nil, &size, buffer.baseAddress!)
+            let read = ids.withUnsafeMutableBytes { buffer in
+                guard let address = buffer.baseAddress else { return false }
+                return AudioObjectGetPropertyData(system, &list, 0, nil, &size, address) == noErr
             }
-            guard status == noErr, Int(size) % stride == 0, Int(size) / stride <= ids.count else { return nil }
+            guard read, Int(size) % stride == 0, Int(size) / stride <= ids.count else { return nil }
         }
         let processes = ids.prefix(Int(size) / stride)
         watched.formIntersection(processes)

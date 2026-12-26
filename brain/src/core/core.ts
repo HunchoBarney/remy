@@ -188,7 +188,7 @@ export class Core {
           return { revision: store.revision, ...value };
         }
         const key = `${from}:${message.key}`;
-        const before = store.answered(key);
+        const before = store.answered<ReturnType<typeof apply>>(key);
         if (before) {
           if (before.op !== command.op) throw new CoreError("invalid", "That was already used for something else.");
           return { revision: store.revision, ...before.answer };

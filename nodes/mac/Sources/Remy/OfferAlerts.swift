@@ -169,7 +169,7 @@ enum MacMoment {
     static func current(conversing: Bool, now: Date = Date()) -> SpeechMoment {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return SpeechMoment(
-            idleSeconds: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!),
+            idleSeconds: CGEventType(rawValue: ~0).map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) } ?? 0,
             screenLocked: session?["CGSSessionScreenIsLocked"] as? Bool ?? false,
             displayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0,
             focus: FocusFiles.current(now: now),

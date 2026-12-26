@@ -1,8 +1,8 @@
-import { Refusal } from "./calendar.ts";
-import { same } from "./feed.ts";
+import { Refusal } from "./calendar-store.ts";
+import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -11,7 +11,6 @@ const FILES_MAX = 100;
 export const FILES_MAX_BYTES = 20 * 1024 * 1024;
 const TOO_BIG = "Gmail takes up to 20 MB of files";
 const MIME = /^[\w.+-]+\/[\w.+-]+$/;
-type Raw = Record<string, any>;
 
 function emails(value: unknown, what: string): string[] {
   if (value === undefined) return [];
@@ -118,8 +117,9 @@ export async function saveDraft(run: MailRun, mail: MailCompose, signature = fal
   const said = { ...people(mail), body: mail.text, is_html: false, include_signature: signature, ...attachment(mail.files) };
   const saved = await (mail.draft
     ? run("GMAIL_UPDATE_DRAFT", { draft_id: mail.draft, ...said, cc: mail.cc ?? [], bcc: mail.bcc ?? [], ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })
-    : run("GMAIL_CREATE_EMAIL_DRAFT", { ...said, ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })) as Raw | undefined;
-  const id = [saved?.id, saved?.draft_id, saved?.draftId, saved?.draft?.id, saved?.response_data?.id, mail.draft].find((value) => typeof value === "string" && value);
+    : run("GMAIL_CREATE_EMAIL_DRAFT", { ...said, ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })) as
+      { id?: unknown; draft_id?: unknown; draftId?: unknown; draft?: { id?: unknown }; response_data?: { id?: unknown } } | undefined;
+  const id = [saved?.id, saved?.draft_id, saved?.draftId, saved?.draft?.id, saved?.response_data?.id, mail.draft].find((value): value is string => typeof value === "string" && !!value);
   if (!id) throw new Error("Gmail did not name the draft");
   return id;
 }

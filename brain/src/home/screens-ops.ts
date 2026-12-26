@@ -85,7 +85,7 @@ export function endScreenSession(host: ScreensHost, session: Session, reason: st
   const frame = JSON.stringify({ type: "screen.ended", session: session.id, reason });
   for (const other of host.homeCtx.getWebSockets()) {
     if (host.prunedPushSockets.has(other) || other.readyState >= 2 || !attached(other).kind) continue;
-    try { other.send(frame); } catch {}
+    try { other.send(frame); } catch { continue; }
   }
   console.log(JSON.stringify({ event: "screen_ended", session: session.id.slice(0, 8), reason, minutes: Math.round(minutes * 10) / 10 }));
 }

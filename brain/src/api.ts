@@ -394,114 +394,8 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       const account = deps.accounts.account(install);
       return account ? json({ account, device_key: deps.devices.key(install) ? "registered" : "none" }) : error(404, "no_account");
     }
-    case "POST /v1/account/sign-out": {
-      if (deps.accounts.signingOut(install)) return error(409, "signing_out");
-      if (!deps.signOutEnabled) return error(404, "not_found");
-      if (!deps.admission || !deps.retrySignOuts) return error(503, "unavailable");
-      const home = deps.accounts.home(install);
-      if (!home || !deps.accounts.account(install)) return error(403, "no_account");
-      if (home === OWNER) return error(409, "owner_home");
-      const key = deps.devices.key(install);
-      const checked = await deps.devices.check(install, "sign_out", sentProof(request), deps.deviceKeysRequired ?? false);
-      if ("refused" in checked) return error(401, checked.refused);
-      const begin = () => {
-        if (deps.devices.key(install) !== key) return error(401, "device_proof_invalid");
-        if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
-        return deps.accounts.beginSignOut(install, key) ? true : error(409, "signing_out");
-      };
-      const joins = deps.pcJoin;
-      const started = joins ? await joins.joins.duringChange("install", install, async () =>
-        await fencePCJoins(joins, (ticket) => ticket.issuer === install) ? begin() : undefined) : begin();
-      if (started !== true) return started ?? error(503, "unavailable");
-      try {
-        await deps.retrySignOuts();
-      } catch {
-        deps.accounts.abandonSignOut(install);
-        console.error(JSON.stringify({ event: "sign_out_retry_unscheduled", install: install.slice(0, 12) }));
-        return error(503, "unavailable");
-      }
-      const revoked = await revokeSigningOut(deps.admission, deps.accounts, install);
-      if (revoked === "unknown") {
-        console.error(JSON.stringify({ event: "sign_out_revoke_unknown", install: install.slice(0, 12) }));
-        return error(503, "unavailable");
-      }
-      if (revoked === "refused") {
-        deps.accounts.abandonSignOut(install);
-        return error(502, "keys_unavailable");
-      }
-      await finishSignOut(deps, install, true);
-      return json({ signed_out: true });
-    }
-    case "POST /v1/account/redeem": {
-      const body = await readJSON(request, JSON_BYTES);
-      if (body instanceof Response) return body;
-      const registeredBeforeProof = deps.devices.key(install);
-      const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
-      if ("refused" in checked) return error(401, checked.refused);
-      const relinking = typeof body.code === "string" ? await deps.accounts.relinking(body.code) : null;
-      if (relinking) return relink(deps, install, relinking, checked.unregistered ?? (checked.keyed ? deps.devices.key(install) ?? undefined : undefined));
-      const blocked = deps.accounts.relinkRefusal(install);
-      if (blocked) return error(blocked.status, blocked.error);
-      const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
-      const key = checked.unregistered;
-      const needsRegisteredProof = key !== undefined && !fresh && deps.deviceKeysRequired;
-      const code = typeof body.code === "string" ? body.code : "";
-      if (deps.links && linkCode(code)) {
-        const deviceKey = checked.keyed ? registeredBeforeProof
-          : key && (fresh || deps.devices.key(install) === key) ? key : null;
-        if (needsRegisteredProof && !deviceKey) return error(401, "device_key_required");
-        const now = Date.now();
-        if (deps.accounts.limited(install, now)) return rateLimited(deps.accountStateIP ? deps.accounts.redeemReset(install, now) : undefined);
-        const claimed = await deps.links.claim(install, code, body.device, deviceKey);
-        if (claimed) {
-          if ("status" in claimed) return error(claimed.status, claimed.error);
-          if ("waiting" in claimed) {
-            const sent = claimed.ask && body.approval_key && typeof body.approval_key === "object" ? body.approval_key as Record<string, unknown> : undefined;
-            const held = sent && claimed.ask
-              ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deviceKey,
-                Date.now(), () => !deps.accounts.retired(install) && !deps.accounts.retired(claimed.ask!.by))
-              : undefined;
-            if (claimed.ask) await Promise.resolve(deps.askJoin?.(claimed.ask)).catch(() => console.error(JSON.stringify({ event: "join_ask_failed" })));
-            return json({ waiting: true, expires_at: claimed.expires, fingerprint: claimed.fingerprint, ...(sent ? { approval_key: held ? "pending" : "invalid" } : {}) }, 202);
-          }
-          const grant = grantFor(deps, claimed.home);
-          if (!(await setTier(deps, install, grant, token))) {
-            console.error(JSON.stringify({ event: "admit_failed" }));
-            return error(503, "unavailable");
-          }
-          return json({ account: deps.accounts.account(install) ?? { id: claimed.home }, ...(deps.devices.key(install) ? { device_key: "registered" } : {}) });
-        }
-      }
-      if (needsRegisteredProof) return error(401, "device_key_required");
-      let claimed = false;
-      const claim = () => !deps.pcJoin?.joins.committing(install) && (!key || !fresh || (claimed = deps.devices.register(install, key)));
-      const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim, key);
-      if (!("account" in redeemed)) {
-        if (redeemed.status === 429) return rateLimited(deps.accountStateIP ? deps.accounts.redeemReset(install, Date.now()) : undefined);
-        return error(redeemed.status, redeemed.error);
-      }
-      const moved = deps.accounts.relinkRefusal(install);
-      if (moved) return error(moved.status, moved.error);
-      const registered = claimed || (key !== undefined && deps.devices.key(install) === key);
-      if (key && !registered && deps.devices.key(install) !== null) return error(401, "device_proof_invalid");
-      const strays = deps.accounts.strays(redeemed.account.id);
-      deps.devices.forget(strays);
-      await dropApprovals(deps, strays);
-      const approval = registered && body.approval_key && typeof body.approval_key === "object"
-        ? await rootApproval(deps, install, redeemed.account.id, (sentProof(request).proof ?? "").split(".")[0], body.approval_key as Record<string, unknown>)
-        : undefined;
-      const grant = grantFor(deps, redeemed.account.id);
-      const [admitted, ...demoted] = await Promise.all([
-        setTier(deps, install, grant, token),
-        ...deps.accounts.strays(redeemed.account.id).map((tokenHash) => setTier(deps, tokenHash, { tier: "none" })),
-      ]);
-      if (demoted.includes(false)) console.error(JSON.stringify({ event: "demote_failed", installs: demoted.filter((ok) => !ok).length }));
-      if (!admitted) {
-        console.error(JSON.stringify({ event: "admit_failed" }));
-        return error(503, "unavailable");
-      }
-      return json({ account: redeemed.account, ...(key ? { device_key: registered ? "registered" : "relink_required" } : {}), ...(approval ? { approval_key: approval } : {}) });
-    }
+    case "POST /v1/account/sign-out": return signOut(request, deps, install);
+    case "POST /v1/account/redeem": return redeem(request, deps, install, token);
     case "POST /v1/device/challenge": {
       const challenge = deps.devices.challenge(install);
       return challenge ? json(challenge) : rateLimited(deps.accountStateIP ? deps.devices.challengeReset(install) : undefined);
@@ -519,6 +413,116 @@ export async function api(request: Request, deps: ApiDeps): Promise<Response | n
       return "id" in stored ? json(stored, 201) : error(stored.status, stored.error);
     }
   }
+}
+
+async function signOut(request: Request, deps: ApiDeps, install: string): Promise<Response> {
+  if (deps.accounts.signingOut(install)) return error(409, "signing_out");
+  if (!deps.signOutEnabled) return error(404, "not_found");
+  if (!deps.admission || !deps.retrySignOuts) return error(503, "unavailable");
+  const home = deps.accounts.home(install);
+  if (!home || !deps.accounts.account(install)) return error(403, "no_account");
+  if (home === OWNER) return error(409, "owner_home");
+  const key = deps.devices.key(install);
+  const checked = await deps.devices.check(install, "sign_out", sentProof(request), deps.deviceKeysRequired ?? false);
+  if ("refused" in checked) return error(401, checked.refused);
+  const begin = () => {
+    if (deps.devices.key(install) !== key) return error(401, "device_proof_invalid");
+    if (deps.accounts.home(install) !== home || !deps.accounts.account(install)) return error(403, "no_account");
+    return deps.accounts.beginSignOut(install, key) ? true : error(409, "signing_out");
+  };
+  const joins = deps.pcJoin;
+  const started = joins ? await joins.joins.duringChange("install", install, async () =>
+    await fencePCJoins(joins, (ticket) => ticket.issuer === install) ? begin() : undefined) : begin();
+  if (started !== true) return started ?? error(503, "unavailable");
+  try {
+    await deps.retrySignOuts();
+  } catch {
+    deps.accounts.abandonSignOut(install);
+    console.error(JSON.stringify({ event: "sign_out_retry_unscheduled", install: install.slice(0, 12) }));
+    return error(503, "unavailable");
+  }
+  const revoked = await revokeSigningOut(deps.admission, deps.accounts, install);
+  if (revoked === "unknown") {
+    console.error(JSON.stringify({ event: "sign_out_revoke_unknown", install: install.slice(0, 12) }));
+    return error(503, "unavailable");
+  }
+  if (revoked === "refused") {
+    deps.accounts.abandonSignOut(install);
+    return error(502, "keys_unavailable");
+  }
+  await finishSignOut(deps, install, true);
+  return json({ signed_out: true });
+}
+
+async function redeem(request: Request, deps: ApiDeps, install: string, token: string): Promise<Response> {
+  const body = await readJSON(request, JSON_BYTES);
+  if (body instanceof Response) return body;
+  const registeredBeforeProof = deps.devices.key(install);
+  const checked = await deps.devices.check(install, "redeem", sentProof(request), deps.deviceKeysRequired ?? false);
+  if ("refused" in checked) return error(401, checked.refused);
+  const relinking = typeof body.code === "string" ? await deps.accounts.relinking(body.code) : null;
+  if (relinking) return relink(deps, install, relinking, checked.unregistered ?? (checked.keyed ? deps.devices.key(install) ?? undefined : undefined));
+  const blocked = deps.accounts.relinkRefusal(install);
+  if (blocked) return error(blocked.status, blocked.error);
+  const fresh = !deps.accounts.home(install) && !deps.accounts.everSignedIn(install);
+  const key = checked.unregistered;
+  const needsRegisteredProof = key !== undefined && !fresh && deps.deviceKeysRequired;
+  const code = typeof body.code === "string" ? body.code : "";
+  if (deps.links && linkCode(code)) {
+    const deviceKey = checked.keyed ? registeredBeforeProof
+      : key && (fresh || deps.devices.key(install) === key) ? key : null;
+    if (needsRegisteredProof && !deviceKey) return error(401, "device_key_required");
+    const now = Date.now();
+    if (deps.accounts.limited(install, now)) return rateLimited(deps.accountStateIP ? deps.accounts.redeemReset(install, now) : undefined);
+    const claimed = await deps.links.claim(install, code, body.device, deviceKey);
+    if (claimed) {
+      if ("status" in claimed) return error(claimed.status, claimed.error);
+      if ("waiting" in claimed) {
+        const sent = claimed.ask && body.approval_key && typeof body.approval_key === "object" ? body.approval_key as Record<string, unknown> : undefined;
+        const held = sent && claimed.ask
+          ? await deps.approvals.hold(install, claimed.ask.home, (sentProof(request).proof ?? "").split(".")[0], { alg: sent.alg, key: sent.key, signature: sent.signature }, deviceKey,
+            Date.now(), () => !deps.accounts.retired(install) && !deps.accounts.retired(claimed.ask!.by))
+          : undefined;
+        if (claimed.ask) await Promise.resolve(deps.askJoin?.(claimed.ask)).catch(() => console.error(JSON.stringify({ event: "join_ask_failed" })));
+        return json({ waiting: true, expires_at: claimed.expires, fingerprint: claimed.fingerprint, ...(sent ? { approval_key: held ? "pending" : "invalid" } : {}) }, 202);
+      }
+      const grant = grantFor(deps, claimed.home);
+      if (!(await setTier(deps, install, grant, token))) {
+        console.error(JSON.stringify({ event: "admit_failed" }));
+        return error(503, "unavailable");
+      }
+      return json({ account: deps.accounts.account(install) ?? { id: claimed.home }, ...(deps.devices.key(install) ? { device_key: "registered" } : {}) });
+    }
+  }
+  if (needsRegisteredProof) return error(401, "device_key_required");
+  let claimed = false;
+  const claim = () => !deps.pcJoin?.joins.committing(install) && (!key || !fresh || (claimed = deps.devices.register(install, key)));
+  const redeemed = await deps.accounts.redeem(install, code, Date.now(), claim, key);
+  if (!("account" in redeemed)) {
+    if (redeemed.status === 429) return rateLimited(deps.accountStateIP ? deps.accounts.redeemReset(install, Date.now()) : undefined);
+    return error(redeemed.status, redeemed.error);
+  }
+  const moved = deps.accounts.relinkRefusal(install);
+  if (moved) return error(moved.status, moved.error);
+  const registered = claimed || (key !== undefined && deps.devices.key(install) === key);
+  if (key && !registered && deps.devices.key(install) !== null) return error(401, "device_proof_invalid");
+  const strays = deps.accounts.strays(redeemed.account.id);
+  deps.devices.forget(strays);
+  await dropApprovals(deps, strays);
+  const approval = registered && body.approval_key && typeof body.approval_key === "object"
+    ? await rootApproval(deps, install, redeemed.account.id, (sentProof(request).proof ?? "").split(".")[0], body.approval_key as Record<string, unknown>)
+    : undefined;
+  const grant = grantFor(deps, redeemed.account.id);
+  const [admitted, ...demoted] = await Promise.all([
+    setTier(deps, install, grant, token),
+    ...deps.accounts.strays(redeemed.account.id).map((tokenHash) => setTier(deps, tokenHash, { tier: "none" })),
+  ]);
+  if (demoted.includes(false)) console.error(JSON.stringify({ event: "demote_failed", installs: demoted.filter((ok) => !ok).length }));
+  if (!admitted) {
+    console.error(JSON.stringify({ event: "admit_failed" }));
+    return error(503, "unavailable");
+  }
+  return json({ account: redeemed.account, ...(key ? { device_key: registered ? "registered" : "relink_required" } : {}), ...(approval ? { approval_key: approval } : {}) });
 }
 
 /** The feedback that attached each request, by `${home} ${request id}`: a request id only attaches the sender's own request. */
@@ -679,67 +683,11 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
   if (method === "GET" && pathname === "/admin/accounts") return json({ accounts: deps.accounts.list() });
   const replacement = /^\/admin\/accounts\/([^/]+)\/code(\/replacement)?$/.exec(pathname);
   if (replacement && (method === "POST" || (method === "GET" && replacement[2]))) {
-    const [, id, optedIn] = replacement;
-    if (!id.startsWith("acct_") || (optedIn && !deps.inviteReplacementReceipts)) return error(404, "not_found");
-    const respond = (body: unknown, status = 200) => optedIn
-      ? Response.json(body, { status, headers: { "Cache-Control": "no-store" } }) : json(body, status);
-    if (method === "GET") {
-      const receipt = deps.accounts.inviteReceipt(id);
-      return receipt ? respond(receipt) : respond({ error: "not_found" }, 404);
-    }
-    let expected: number | undefined;
-    if (optedIn) {
-      const body = await readJSON(request, JSON_BYTES);
-      if (body instanceof Response) return body;
-      const value = body.expected_generation;
-      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return respond({ error: "invalid_generation" }, 400);
-      expected = value;
-    }
-    const issued = await deps.accounts.reissue(id, {
-      expected,
-      fence: deps.pcJoin ? () => fencePCJoins(deps.pcJoin!, (ticket) => ticket.home === id) : undefined,
-      repair: (holders) => repairInviteDemotions(deps, id, holders),
-      schedule: deps.retrySignOuts,
-      demote: async (holders) => {
-        if (optedIn && !deps.admission) return false;
-        const demoted = await Promise.all(holders.map((install) => setTier(deps, install, { tier: "none" })));
-        return demoted.every(Boolean);
-      },
-      cleanup: async (holders) => {
-        deps.devices.forget(holders);
-        await dropApprovals(deps, holders);
-        if (holders.length) await deps.signOut?.(id);
-      },
-    });
-    if ("error" in issued) {
-      if (issued.error === "stale_generation") return respond(issued, 412);
-      return respond(issued, issued.error === "not_found" ? 404 : issued.error === "keys_unavailable" ? 502 : 409);
-    }
-    const { receipt, ...details } = issued;
-    return respond({ ...details, ...(optedIn ? { receipt } : {}) }, 201);
+    return replaceInvite(request, deps, replacement[1], Boolean(replacement[2]));
   }
   if (method === "GET" && pathname === "/admin/usage" && deps.usage) return json(deps.usage());
   const revoke = /^\/admin\/accounts\/([^/]+)\/revoke$/.exec(pathname);
-  if (method === "POST" && revoke) {
-    const id = revoke[1];
-    const joins = deps.pcJoin;
-    const intents = joins ? await joins.joins.duringChange("home", id, async () =>
-      await fencePCJoins(joins, (ticket) => ticket.home === id, "withdraw") ? deps.accounts.revoke(id) : undefined) : deps.accounts.revoke(id);
-    if (intents === undefined) return error(502, "keys_unavailable");
-    if (!intents) return error(404, "not_found");
-    const installs = [...intents.keys()];
-    deps.devices.forget(installs);
-    await dropApprovals(deps, installs);
-    const failed = await revokeAll(deps.admission, installs, (install) => deps.accounts.finishAccountRevocation(id, install, intents.get(install)!));
-    deps.inbox.forget(id);
-    try {
-      await (deps.wipe ?? deps.signOut)?.(id);
-    } catch {
-      return error(502, "wipe_failed");
-    }
-    deps.requests?.stats.forget(id);
-    return json({ id, revoked: true, installs: installs.length - failed, failed });
-  }
+  if (method === "POST" && revoke) return revokeAccount(deps, revoke[1]);
   const plan = /^\/admin\/accounts\/([^/]+)\/plan$/.exec(pathname);
   if (method === "POST" && plan && deps.setPlan) {
     if (deps.billingManaged) return error(409, "billing_managed");
@@ -804,33 +752,7 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     return json({ trusted: trusted.map((key) => ({ ...shown(key), by: key.by })), pending: pending.map(shown) });
   }
   const approval = /^\/admin\/approval-keys\/([^/]+)\/(challenge|trust|remove)$/.exec(pathname);
-  if (method === "POST" && approval) {
-    const [, install, step] = approval;
-    if (!HASH.test(install)) return error(400, "invalid");
-    if (step === "remove") {
-      await dropApprovals(deps, [install]);
-      console.log(JSON.stringify({ event: "approval_key_removed", install: install.slice(0, 12) }));
-      return json({ install, removed: true });
-    }
-    if (!deps.ownerGrant) return error(403, "owner_grant_off");
-    if (deps.accounts.home(install) !== OWNER) return error(409, "not_owner_home");
-    const pending = deps.approvals.pending(install);
-    if (!pending || pending.home !== OWNER) return error(404, "no_pending_key");
-    if (!deps.passkeys?.list().length) return error(409, "no_passkey");
-    if (step === "challenge") {
-      const issued = deps.approvals.nonce(install, "root", ROOT_MS);
-      if (!issued) return error(429, "rate_limited");
-      return json({ ...issued, keySha256: pending.keySha, fingerprint: fingerprint(pending.keySha), challenge: await rootChallenge(rootMessage(install, pending.keySha, issued.nonce)) });
-    }
-    const body = await readJSON(request, JSON_BYTES);
-    if (body instanceof Response) return body;
-    if (!deps.approvals.spend(install, "root", body.nonce)) return error(401, "nonce_invalid");
-    if (body.key_sha256 !== pending.keySha) return error(409, "key_changed");
-    const challenge = await rootChallenge(rootMessage(install, pending.keySha, body.nonce as string));
-    if (!deps.passkeys || !(await deps.passkeys.verify({ credential: body.credential, authenticator_data: body.authenticator_data, client_data_json: body.client_data_json, signature: body.signature }, challenge))) return error(401, "passkey_invalid");
-    if (!deps.approvals.trust(install, pending.keySha, "owner_passkey")) return error(404, "no_pending_key");
-    return json({ install, fingerprint: fingerprint(pending.keySha), trusted: true });
-  }
+  if (method === "POST" && approval) return changeApprovalKey(request, deps, approval[1], approval[2]);
   if (method === "GET" && pathname === "/admin/passkeys") return json({ passkeys: deps.passkeys?.list() ?? [] });
   if (method === "POST" && pathname === "/admin/passkeys/challenge") {
     if (!deps.ownerGrant) return error(403, "owner_grant_off");
@@ -838,118 +760,16 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     const issued = deps.passkeys.challenge("add");
     return issued ? json({ ...issued, challenge: issued.nonce, endorse: deps.passkeys.any() }) : error(429, "rate_limited");
   }
-  if (method === "POST" && pathname === "/admin/passkeys") {
-    if (!deps.ownerGrant) return error(403, "owner_grant_off");
-    const body = await readJSON(request, JSON_BYTES);
-    if (body instanceof Response) return body;
-    const { nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion } = body;
-    if (!deps.passkeys) return error(404, "not_found");
-    const unendorsed = typeof assertion !== "object" || assertion === null;
-    if (deps.passkeys.any() && unendorsed) return error(401, "passkey_required");
-    const recovering = !deps.passkeys.any() && deps.approvals.locked(OWNER);
-    if (recovering && !deps.approvals.recovery(deps.approvalRecovery ?? false)) return error(403, "home_locked");
-    if (!(await deps.passkeys.add({ nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion }))) return deps.passkeys.any() && unendorsed ? error(401, "passkey_required") : error(400, "invalid");
-    if (recovering) console.log(JSON.stringify({ event: "approval_recovery_passkey_added" }));
-    await notice(deps, OWNER, "A passkey was added to your Remy dashboard. If that wasn't you, remove it there.");
-    return json({ credential: body.credential, added: true }, 201);
-  }
+  if (method === "POST" && pathname === "/admin/passkeys") return addPasskey(request, deps);
   const passkey = /^\/admin\/passkeys\/([A-Za-z0-9_-]+)\/(challenge|remove)$/.exec(pathname);
-  if (method === "POST" && passkey) {
-    const [, credential, step] = passkey;
-    if (!deps.passkeys?.has(credential)) return error(404, "not_found");
-    if (deps.passkeys.count() <= 1) return error(409, "last_passkey");
-    if (step === "challenge") {
-      const issued = deps.passkeys.challenge("remove");
-      return issued ? json({ ...issued, challenge: await rootChallenge(removeMessage(credential, issued.nonce)) }) : error(429, "rate_limited");
-    }
-    const body = await readJSON(request, JSON_BYTES);
-    if (body instanceof Response) return body;
-    const removed = await deps.passkeys.remove(credential, body.nonce, body.assertion);
-    if (removed !== "removed") return removed === "last" ? error(409, "last_passkey") : error(401, "passkey_invalid");
-    await notice(deps, OWNER, "A passkey was removed from your Remy dashboard. If that wasn't you, check your passkeys there.");
-    return json({ credential, removed: true });
-  }
+  if (method === "POST" && passkey) return removePasskey(request, deps, passkey[1], passkey[2]);
   const reset = /^\/admin\/installs\/([^/]+)\/device-key\/reset$/.exec(pathname);
-  if (method === "POST" && reset) {
-    if (!HASH.test(reset[1])) return error(400, "invalid");
-    if (deps.pcJoin) {
-      const joins = deps.pcJoin;
-      const resetKey = await joins.joins.duringChange("install", reset[1], async () => {
-        if (!(await fencePCJoins(joins, (ticket) => ticket.issuer === reset[1] || ticket.applicant === reset[1]))) return false;
-        deps.devices.forget([reset[1]]);
-        return true;
-      });
-      if (!resetKey) return error(502, "keys_unavailable");
-    } else deps.devices.forget([reset[1]]);
-    await dropApprovals(deps, [reset[1]]);
-    const home = deps.accounts.home(reset[1]);
-    if (home) await Promise.resolve(deps.reverify?.(home, reset[1])).catch(() => console.error(JSON.stringify({ event: "reverify_failed" })));
-    console.log(JSON.stringify({ event: "device_key_reset", install: reset[1].slice(0, 12) }));
-    return json({ install: reset[1], deviceKey: false });
-  }
+  if (method === "POST" && reset) return resetDeviceKey(deps, reset[1]);
   const unbind = /^\/admin\/installs\/([^/]+)\/revoke$/.exec(pathname);
-  if (method === "POST" && unbind) {
-    const install = unbind[1];
-    if (!HASH.test(install)) return error(400, "invalid");
-    const home = deps.accounts.home(install);
-    if (!home) return error(404, "not_found");
-    if (deps.removeInstall) {
-      const result = await deps.removeInstall(home, install);
-      if (result !== "removed") return result === "not_found" ? error(404, "not_found") : error(502, "keys_unavailable");
-    } else {
-      if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
-      deps.accounts.unbind(install);
-      deps.devices.forget([install]);
-      await dropApprovals(deps, [install]);
-    }
-    await deps.signOut?.(home);
-    return json({ install, home, revoked: true });
-  }
+  if (method === "POST" && unbind) return revokeInstall(deps, unbind[1]);
   const owned = /^\/admin\/installs\/([^/]+)\/owner$/.exec(pathname);
   if (method === "POST" && (owned || pathname === "/admin/owner-code") && !deps.ownerGrant) return error(403, "owner_grant_off");
-  if (method === "POST" && owned) {
-    const install = owned[1];
-    const kind = new URL(request.url).searchParams.get("kind");
-    if (!HASH.test(install) || (kind !== null && !Object.hasOwn(KIND, kind))) return error(400, "invalid");
-    const pinned = deps.accounts.pinned(install);
-    if (kind && pinned && pinned !== kind) return error(409, "kind_mismatch");
-    const bound = deps.accounts.home(install);
-    if (bound && bound !== OWNER && !bound.startsWith("install:")) return error(409, "already_bound");
-    if (deps.admission) {
-      let state: InstallState;
-      try {
-        state = await deps.admission.getInstall({ tokenHash: install });
-      } catch {
-        return error(502, "keys_unavailable");
-      }
-      if (!state.ok) return error(404, "unknown_install");
-      if (state.revoked) return error(410, "revoked");
-    }
-    const moved = deps.accounts.relinkRefusal(install);
-    if (moved) return error(moved.status === 503 ? 409 : 410, moved.status === 503 ? "relink_pending" : "used_up");
-    if (deps.pcJoin?.joins.committing(install)) return error(409, "join_pending");
-    const granted = await deps.accounts.withOwnerGrant(install, async () => {
-      if (deps.accounts.home(install) !== bound) return error(409, "already_bound");
-      if (!(await setTier(deps, install, { tier: "developer" }))) return error(502, "keys_unavailable");
-      const current = deps.accounts.home(install);
-      const repinned = kind ? deps.accounts.pinned(install) : null;
-      if (current !== bound || (repinned && repinned !== kind)) {
-        const grant = grantFor(deps, current);
-        if (!(await setTier(deps, install, grant))) console.error(JSON.stringify({ event: "restore_tier_failed", install: install.slice(0, 12) }));
-        return error(409, current !== bound ? "already_bound" : "kind_mismatch");
-      }
-      if (bound !== OWNER) deps.accounts.unbind(install);
-      deps.accounts.bind(install, OWNER);
-      if (kind) deps.accounts.setKind(install, kind);
-      return true;
-    });
-    if (granted !== true) return granted ?? error(409, "already_bound");
-    await dropApprovals(deps, [install]);
-    const registered = deps.accounts.pinned(install) as Kind | null;
-    console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(registered ? { kind: registered } : {}) }));
-    await Promise.resolve(deps.added?.(OWNER, install, registered)).catch(() => console.error(JSON.stringify({ event: "device_added_failed" })));
-    return json({ install, home: OWNER, tier: "developer", ...(registered ? { kind: registered } : {}) });
-  }
+  if (method === "POST" && owned) return bindOwner(request, deps, owned[1]);
   if (method === "POST" && pathname === "/admin/owner-code") return json(await deps.accounts.ownerCode(), 201);
   if (method === "POST" && pathname === "/admin/admit") return json(await admit(deps, new URL(request.url).searchParams.get("dry") === "1"));
   if (method === "GET" && pathname === "/admin/feedback") return json({ feedback: deps.inbox.feedbackList(limit) });
@@ -964,4 +784,200 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     return report ? json(report) : error(404, "not_found");
   }
   return new Response("Not found\n", { status: 404 });
+}
+
+async function replaceInvite(request: Request, deps: ApiDeps, id: string, optedIn: boolean): Promise<Response> {
+  if (!id.startsWith("acct_") || (optedIn && !deps.inviteReplacementReceipts)) return error(404, "not_found");
+  const respond = (body: unknown, status = 200) => optedIn
+    ? Response.json(body, { status, headers: { "Cache-Control": "no-store" } }) : json(body, status);
+  if (request.method === "GET") {
+    const receipt = deps.accounts.inviteReceipt(id);
+    return receipt ? respond(receipt) : respond({ error: "not_found" }, 404);
+  }
+  let expected: number | undefined;
+  if (optedIn) {
+    const body = await readJSON(request, JSON_BYTES);
+    if (body instanceof Response) return body;
+    const value = body.expected_generation;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return respond({ error: "invalid_generation" }, 400);
+    expected = value;
+  }
+  const issued = await deps.accounts.reissue(id, {
+    expected,
+    fence: deps.pcJoin ? () => fencePCJoins(deps.pcJoin!, (ticket) => ticket.home === id) : undefined,
+    repair: (holders) => repairInviteDemotions(deps, id, holders),
+    schedule: deps.retrySignOuts,
+    demote: async (holders) => {
+      if (optedIn && !deps.admission) return false;
+      const demoted = await Promise.all(holders.map((install) => setTier(deps, install, { tier: "none" })));
+      return demoted.every(Boolean);
+    },
+    cleanup: async (holders) => {
+      deps.devices.forget(holders);
+      await dropApprovals(deps, holders);
+      if (holders.length) await deps.signOut?.(id);
+    },
+  });
+  if ("error" in issued) {
+    if (issued.error === "stale_generation") return respond(issued, 412);
+    return respond(issued, issued.error === "not_found" ? 404 : issued.error === "keys_unavailable" ? 502 : 409);
+  }
+  const { receipt, ...details } = issued;
+  return respond({ ...details, ...(optedIn ? { receipt } : {}) }, 201);
+}
+
+async function revokeAccount(deps: ApiDeps, id: string): Promise<Response> {
+  const joins = deps.pcJoin;
+  const intents = joins ? await joins.joins.duringChange("home", id, async () =>
+    await fencePCJoins(joins, (ticket) => ticket.home === id, "withdraw") ? deps.accounts.revoke(id) : undefined) : deps.accounts.revoke(id);
+  if (intents === undefined) return error(502, "keys_unavailable");
+  if (!intents) return error(404, "not_found");
+  const installs = [...intents.keys()];
+  deps.devices.forget(installs);
+  await dropApprovals(deps, installs);
+  const failed = await revokeAll(deps.admission, installs, (install) => deps.accounts.finishAccountRevocation(id, install, intents.get(install)!));
+  deps.inbox.forget(id);
+  try {
+    await (deps.wipe ?? deps.signOut)?.(id);
+  } catch {
+    return error(502, "wipe_failed");
+  }
+  deps.requests?.stats.forget(id);
+  return json({ id, revoked: true, installs: installs.length - failed, failed });
+}
+
+async function changeApprovalKey(request: Request, deps: ApiDeps, install: string, step: string): Promise<Response> {
+  if (!HASH.test(install)) return error(400, "invalid");
+  if (step === "remove") {
+    await dropApprovals(deps, [install]);
+    console.log(JSON.stringify({ event: "approval_key_removed", install: install.slice(0, 12) }));
+    return json({ install, removed: true });
+  }
+  if (!deps.ownerGrant) return error(403, "owner_grant_off");
+  if (deps.accounts.home(install) !== OWNER) return error(409, "not_owner_home");
+  const pending = deps.approvals.pending(install);
+  if (!pending || pending.home !== OWNER) return error(404, "no_pending_key");
+  if (!deps.passkeys?.list().length) return error(409, "no_passkey");
+  if (step === "challenge") {
+    const issued = deps.approvals.nonce(install, "root", ROOT_MS);
+    if (!issued) return error(429, "rate_limited");
+    return json({ ...issued, keySha256: pending.keySha, fingerprint: fingerprint(pending.keySha), challenge: await rootChallenge(rootMessage(install, pending.keySha, issued.nonce)) });
+  }
+  const body = await readJSON(request, JSON_BYTES);
+  if (body instanceof Response) return body;
+  if (!deps.approvals.spend(install, "root", body.nonce)) return error(401, "nonce_invalid");
+  if (body.key_sha256 !== pending.keySha) return error(409, "key_changed");
+  const challenge = await rootChallenge(rootMessage(install, pending.keySha, body.nonce as string));
+  if (!deps.passkeys || !(await deps.passkeys.verify({ credential: body.credential, authenticator_data: body.authenticator_data, client_data_json: body.client_data_json, signature: body.signature }, challenge))) return error(401, "passkey_invalid");
+  if (!deps.approvals.trust(install, pending.keySha, "owner_passkey")) return error(404, "no_pending_key");
+  return json({ install, fingerprint: fingerprint(pending.keySha), trusted: true });
+}
+
+async function addPasskey(request: Request, deps: ApiDeps): Promise<Response> {
+  if (!deps.ownerGrant) return error(403, "owner_grant_off");
+  const body = await readJSON(request, JSON_BYTES);
+  if (body instanceof Response) return body;
+  const { nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion } = body;
+  if (!deps.passkeys) return error(404, "not_found");
+  const unendorsed = typeof assertion !== "object" || assertion === null;
+  if (deps.passkeys.any() && unendorsed) return error(401, "passkey_required");
+  const recovering = !deps.passkeys.any() && deps.approvals.locked(OWNER);
+  if (recovering && !deps.approvals.recovery(deps.approvalRecovery ?? false)) return error(403, "home_locked");
+  if (!(await deps.passkeys.add({ nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion }))) return deps.passkeys.any() && unendorsed ? error(401, "passkey_required") : error(400, "invalid");
+  if (recovering) console.log(JSON.stringify({ event: "approval_recovery_passkey_added" }));
+  await notice(deps, OWNER, "A passkey was added to your Remy dashboard. If that wasn't you, remove it there.");
+  return json({ credential: body.credential, added: true }, 201);
+}
+
+async function removePasskey(request: Request, deps: ApiDeps, credential: string, step: string): Promise<Response> {
+  if (!deps.passkeys?.has(credential)) return error(404, "not_found");
+  if (deps.passkeys.count() <= 1) return error(409, "last_passkey");
+  if (step === "challenge") {
+    const issued = deps.passkeys.challenge("remove");
+    return issued ? json({ ...issued, challenge: await rootChallenge(removeMessage(credential, issued.nonce)) }) : error(429, "rate_limited");
+  }
+  const body = await readJSON(request, JSON_BYTES);
+  if (body instanceof Response) return body;
+  const removed = await deps.passkeys.remove(credential, body.nonce, body.assertion);
+  if (removed !== "removed") return removed === "last" ? error(409, "last_passkey") : error(401, "passkey_invalid");
+  await notice(deps, OWNER, "A passkey was removed from your Remy dashboard. If that wasn't you, check your passkeys there.");
+  return json({ credential, removed: true });
+}
+
+async function resetDeviceKey(deps: ApiDeps, install: string): Promise<Response> {
+  if (!HASH.test(install)) return error(400, "invalid");
+  if (deps.pcJoin) {
+    const joins = deps.pcJoin;
+    const resetKey = await joins.joins.duringChange("install", install, async () => {
+      if (!(await fencePCJoins(joins, (ticket) => ticket.issuer === install || ticket.applicant === install))) return false;
+      deps.devices.forget([install]);
+      return true;
+    });
+    if (!resetKey) return error(502, "keys_unavailable");
+  } else deps.devices.forget([install]);
+  await dropApprovals(deps, [install]);
+  const home = deps.accounts.home(install);
+  if (home) await Promise.resolve(deps.reverify?.(home, install)).catch(() => console.error(JSON.stringify({ event: "reverify_failed" })));
+  console.log(JSON.stringify({ event: "device_key_reset", install: install.slice(0, 12) }));
+  return json({ install, deviceKey: false });
+}
+
+async function revokeInstall(deps: ApiDeps, install: string): Promise<Response> {
+  if (!HASH.test(install)) return error(400, "invalid");
+  const home = deps.accounts.home(install);
+  if (!home) return error(404, "not_found");
+  if (deps.removeInstall) {
+    const result = await deps.removeInstall(home, install);
+    if (result !== "removed") return result === "not_found" ? error(404, "not_found") : error(502, "keys_unavailable");
+  } else {
+    if (await revokeAll(deps.admission, [install])) return error(502, "keys_unavailable");
+    deps.accounts.unbind(install);
+    deps.devices.forget([install]);
+    await dropApprovals(deps, [install]);
+  }
+  await deps.signOut?.(home);
+  return json({ install, home, revoked: true });
+}
+
+async function bindOwner(request: Request, deps: ApiDeps, install: string): Promise<Response> {
+  const kind = new URL(request.url).searchParams.get("kind");
+  if (!HASH.test(install) || (kind !== null && !Object.hasOwn(KIND, kind))) return error(400, "invalid");
+  const pinned = deps.accounts.pinned(install);
+  if (kind && pinned && pinned !== kind) return error(409, "kind_mismatch");
+  const bound = deps.accounts.home(install);
+  if (bound && bound !== OWNER && !bound.startsWith("install:")) return error(409, "already_bound");
+  if (deps.admission) {
+    let state: InstallState;
+    try {
+      state = await deps.admission.getInstall({ tokenHash: install });
+    } catch {
+      return error(502, "keys_unavailable");
+    }
+    if (!state.ok) return error(404, "unknown_install");
+    if (state.revoked) return error(410, "revoked");
+  }
+  const moved = deps.accounts.relinkRefusal(install);
+  if (moved) return error(moved.status === 503 ? 409 : 410, moved.status === 503 ? "relink_pending" : "used_up");
+  if (deps.pcJoin?.joins.committing(install)) return error(409, "join_pending");
+  const granted = await deps.accounts.withOwnerGrant(install, async () => {
+    if (deps.accounts.home(install) !== bound) return error(409, "already_bound");
+    if (!(await setTier(deps, install, { tier: "developer" }))) return error(502, "keys_unavailable");
+    const current = deps.accounts.home(install);
+    const repinned = kind ? deps.accounts.pinned(install) : null;
+    if (current !== bound || (repinned && repinned !== kind)) {
+      const grant = grantFor(deps, current);
+      if (!(await setTier(deps, install, grant))) console.error(JSON.stringify({ event: "restore_tier_failed", install: install.slice(0, 12) }));
+      return error(409, current !== bound ? "already_bound" : "kind_mismatch");
+    }
+    if (bound !== OWNER) deps.accounts.unbind(install);
+    deps.accounts.bind(install, OWNER);
+    if (kind) deps.accounts.setKind(install, kind);
+    return true;
+  });
+  if (granted !== true) return granted ?? error(409, "already_bound");
+  await dropApprovals(deps, [install]);
+  const registered = deps.accounts.pinned(install) as Kind | null;
+  console.log(JSON.stringify({ event: "owner_bound", install: install.slice(0, 12), ...(registered ? { kind: registered } : {}) }));
+  await Promise.resolve(deps.added?.(OWNER, install, registered)).catch(() => console.error(JSON.stringify({ event: "device_added_failed" })));
+  return json({ install, home: OWNER, tier: "developer", ...(registered ? { kind: registered } : {}) });
 }

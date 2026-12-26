@@ -1,6 +1,6 @@
 import type { Turn } from "./agent.ts";
 import { type AppAction, ComposioError, question, unknownOutcome } from "./apps.ts";
-import type { Execute } from "./feed.ts";
+import type { Execute } from "./feed-core.ts";
 
 export type { Execute };
 
@@ -33,15 +33,15 @@ const RETRY_MS = [1_000, 4_000];
 export const fmt = (n: number) => n.toLocaleString("en-US");
 
 /** One paged read of an app through Composio. */
-export interface Source<T> {
+export interface Source<T, Page = unknown> {
   tool: string;
   args: Record<string, unknown>;
   /** The argument that takes the next page's token: "page_token" (Gmail), "cursor" (Slack), "after" (Linear). */
   cursor: string;
-  items(page: any): T[];
-  next(page: any): string | number | undefined;
+  items(page: Page): T[];
+  next(page: Page): string | number | undefined;
   /** The app's own count, when it gives one. */
-  total?(page: any): number | undefined;
+  total?(page: Page): number | undefined;
 }
 
 export interface Scanned<T> {
@@ -58,7 +58,7 @@ export interface Scanned<T> {
 /** Whether a failed read is worth trying again: a rate limit, a server error or a timeout. */
 const transient = (error: unknown) => (error instanceof ComposioError ? error.status === 429 || error.status >= 500 : unknownOutcome(error));
 
-export type ScanRead = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+export type ScanRead<Page = unknown> = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<Page>;
 
 /** `run` for reads only: one an app rate limits or can't serve is asked again after each of `waits`. */
 export const retrying = (run: ScanRead, waits: readonly number[]): ScanRead => async (tool, args, signal) => {
@@ -88,7 +88,7 @@ function retryDelay(ms: number, signal?: AbortSignal): Promise<void> {
  * A page that hits a rate limit or server error is tried again after each of `waits`; any other failure ends the scan with what it
  * read. A deadline keeps only completed pages; user cancellation throws instead.
  */
-export async function scanAll<T>(run: ScanRead, source: Source<T>, options: {
+export async function scanAll<T, Page = unknown>(run: ScanRead<Page>, source: Source<T, Page>, options: {
   signal?: AbortSignal; progress?: (scanned: number, total?: number) => void; limits?: { items: number; ms: number };
   deadline?: AbortSignal; maxPages?: number; waits?: readonly number[]; clock?: () => number; key?: (item: T) => string | undefined; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 } = {}): Promise<Scanned<T>> {
@@ -112,7 +112,7 @@ export async function scanAll<T>(run: ScanRead, source: Source<T>, options: {
     if (expired()) break;
     if (result.items.length >= limits.items || result.pages >= (options.maxPages ?? Infinity)) { result.stopped = "limit"; break; }
     if (!deadline && clock() - started >= limits.ms) { result.stopped = "time"; break; }
-    let page: unknown;
+    let page!: Page;
     for (let attempt = 0; ; attempt++) {
       if (expired()) break;
       try {

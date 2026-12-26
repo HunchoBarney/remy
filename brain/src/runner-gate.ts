@@ -21,7 +21,7 @@ export interface RunnerHome {
 /** What one run may do with Git, or why not. 503 is worth asking again. */
 export type RunnerGrant = { repo: string; branch: string; access: "read" | "write"; token: string; expiresAt: number } | RunnerRefusal;
 export type RunnerRefusal = { status: 403 | 404 | 503; detail: string };
-interface Env { HOME: { idFromName(name: string): unknown; get(id: any): any } }
+interface Env { HOME: DurableObjectNamespace<DurableObject & RunnerHome> }
 
 export const CODE_MS = 10 * 60 * 1000;
 const CODE_CHARS = 12;
@@ -84,8 +84,8 @@ export class RunnerSignIns {
 
   /** The runner `id`, if `key` is the SHA-256 of its secret, or of its gateway's. */
   check(id: string, key: string, secret: "key" | "git" = "key"): Known | undefined {
-    const row = this.sql.exec(`SELECT id, home, name, kind FROM runners WHERE id = ? AND ${secret} = ?`, id, key).toArray()[0];
-    return row && (row as unknown as Known);
+    const [row] = this.sql.exec(`SELECT id, home, name, kind FROM runners WHERE id = ? AND ${secret} = ?`, id, key).toArray();
+    return row as unknown as Known | undefined;
   }
 
   remove(home: string, id: string): boolean {
@@ -118,7 +118,7 @@ export class RunnerGate extends DurableObject<Env> {
   /** One stub for each home: messages sent through the same one arrive in order. One that failed isn't used again. */
   private async tell<T>(name: string, call: (home: RunnerHome) => Promise<T>): Promise<T> {
     let home = this.homes.get(name);
-    if (!home) this.homes.set(name, home = this.env.HOME.get(this.env.HOME.idFromName(name)) as RunnerHome);
+    if (!home) this.homes.set(name, home = this.env.HOME.get(this.env.HOME.idFromName(name)));
     try { return await call(home); } catch (error) {
       if (this.homes.get(name) === home) this.homes.delete(name);
       throw error;
@@ -146,8 +146,8 @@ export class RunnerGate extends DurableObject<Env> {
     const runner = id && this.signIns.check(id, await sha256(secret), "git");
     if (!runner) return respond({ detail: "Unknown runner." }, 401);
     const text = request.method === "POST" ? await request.text() : "";
-    let asked: { run?: unknown; refused?: unknown } | null = null;
-    try { asked = text.length > 1_000 ? null : JSON.parse(text); } catch {}
+    let asked: { run?: unknown; refused?: unknown } | null;
+    try { asked = text.length > 1_000 ? null : JSON.parse(text); } catch { asked = null; }
     if (typeof asked?.run !== "string" || !asked.run) return respond({ detail: "Which run?" }, 400);
     const grant = await this.tell(runner.home, (it) => it.runnerGit(id, asked.run as string, asked.refused === true));
     return "status" in grant ? respond({ detail: grant.detail }, grant.status) : respond(grant, 200);
@@ -157,7 +157,7 @@ export class RunnerGate extends DurableObject<Env> {
     if (request.method !== "POST") return respond({ error: "invalid" }, 405);
     const text = await request.text();
     let asked: unknown;
-    try { asked = text.length > 2_000 ? undefined : JSON.parse(text); } catch {}
+    try { asked = text.length > 2_000 ? undefined : JSON.parse(text); } catch { asked = undefined; }
     const joined = await this.signIns.join(asked);
     if ("error" in joined) return respond(joined, STATUS[joined.error]);
     const { id, home, name, kind } = joined.runner;

@@ -1,7 +1,5 @@
 import AppKit
 import CoreFoundation
-import CryptoKit
-import EventKit
 import WebKit
 
 /// What the Home window says and hears. Brain messages pass through
@@ -72,7 +70,7 @@ final class HomeLink {
     var accountDetails: @MainActor () async -> [String: Any]? = { await Account.details() }
     var remove: (() -> Void)?
 
-    private let brain: BrainLink
+    let brain: BrainLink
     /// When the Mac next tries Remy's servers, while they're out of reach.
     private var retryAt: Date?
     private let forward: Forward
@@ -125,27 +123,23 @@ final class HomeLink {
     private var homeSession = 0
     /// Which Home a card's yes was given in: new whenever the account
     /// changes, sent in settings, and checked before each card write.
-    private var homeEpoch = UUID().uuidString
+    private(set) var homeEpoch = UUID().uuidString
     /// An opaque key for the signed-in account, so Home keeps a card
     /// preference per account and never carries it into another one.
-    private var accountKey: String?
-
-    static func accountKey(_ id: String) -> String {
-        SHA256.hash(data: Data(("remy-home-" + id).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-    }
+    private(set) var accountKey: String?
     /// Card write keys this Mac has started, so a repeat never starts a second add.
     private var claimed: Set<String> = []
     /// Who this Mac is signed in as, read from the brain when Home starts.
-    private var signedIn: SettingsSnapshot.SignedIn?
+    private(set) var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
-    private let eventKit: HomeEventKit
+    let eventKit: HomeEventKit
     /// Files on their way into a mail he's writing.
     private let mailFiles = HomeMailFiles()
     /// The drive to the next event's place, for Home's Leave by.
     var travelTime = TravelTime()
-    private var range: (from: Int, to: Int)?
-    private var eventKitObserver: NSObjectProtocol?
-    private var eventKitRevision = 0
+    private(set) var range: (from: Int, to: Int)?
+    var eventKitObserver: NSObjectProtocol?
+    var eventKitRevision = 0
     private var showingContacts = false
     /// Home's Working on: each request's run from the moment it's asked, with
     /// the brain's step, stage and changes and the Mac's latest screenshot of
@@ -169,39 +163,17 @@ final class HomeLink {
 
     // MARK: the saved Home
 
-    private static let savedHomeKeyName = "RemySavedHomeKey"
-    private static let savedHomeAccountName = "RemySavedHomeAccount"
-    private static let savedHomeSignInName = "RemySavedHomeSignIn"
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
 
     /// This Mac's own sign-in, read from its Keychain when a page loads. Tests replace it.
     var localSignIn: @MainActor () -> String? = { Services.storedInstallToken }
-
-    /// The key the page saves its Home under and must match to show it, bound to
-    /// the sign-in this Mac holds locally: none without one or while held by a
-    /// sign-in problem, and another sign-in never gets the old key back.
-    func savedHomeKey() -> String? {
-        guard held?() != true, let token = localSignIn() else { return nil }
-        let signIn = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
-        if defaults.string(forKey: Self.savedHomeSignInName) != signIn {
-            defaults.removeObject(forKey: Self.savedHomeKeyName)
-            defaults.removeObject(forKey: Self.savedHomeAccountName)
-            defaults.set(signIn, forKey: Self.savedHomeSignInName)
-        }
-        if let key = defaults.string(forKey: Self.savedHomeKeyName) { return key }
-        let key = UUID().uuidString
-        defaults.set(key, forKey: Self.savedHomeKeyName)
-        return key
-    }
 
     /// Makes every saved Home unusable, durably and before anything else, then
     /// clears the open page and purges the stored copy. What the Mac keeps for
     /// a page that opens later (chats, runs and their screenshots, receipts,
     /// a pending question, the place) goes too, so none of it replays.
     func forgetSavedHome() {
-        defaults.removeObject(forKey: Self.savedHomeKeyName)
-        defaults.removeObject(forKey: Self.savedHomeAccountName)
-        defaults.removeObject(forKey: Self.savedHomeSignInName)
+        clearSavedIdentity()
         runs = [:]
         runOrder = []
         sessionChat = []
@@ -219,49 +191,6 @@ final class HomeLink {
         brain.runner?.accountChanged()
         window.send(["type": "activity", "items": activity])
     }
-
-    /// The brain says which account this Mac is signed in to: a saved Home from
-    /// another account is forgotten before it could show.
-    func savedHome(account: String) {
-        if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
-        if let key = savedHomeKey() { window.sendHomeKey(key) }
-        defaults.set(account, forKey: Self.savedHomeAccountName)
-        window.codeAccountChanged()
-        brain.runner?.accountChanged()
-    }
-
-    /// Code's history follows the Remy account, not one sign-in: signing back
-    /// in to the same account finds it again, and another account never does.
-    func codeAccount() -> UUID? {
-        guard let account = notesIdentity()?.account else { return nil }
-        let digest = Array(SHA256.hash(data: Data(("remy-code-" + account).utf8)))
-        return UUID(uuid: (digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-                           digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]))
-    }
-
-    func notesIdentity() -> NotesBridge.Identity? {
-        guard held?() != true, let account = defaults.string(forKey: Self.savedHomeAccountName), !account.isEmpty,
-              let token = localSignIn(), !token.isEmpty,
-              defaults.string(forKey: Self.savedHomeSignInName) == SHA256.hash(data: Data(token.utf8)).map({ String(format: "%02x", $0) }).joined()
-        else { return nil }
-        let key = Self.accountKey(account)
-        return .init(account: key, session: homeEpoch + ":" + key)
-    }
-
-    #if DEBUG
-    /// The harnesses' Home, on stand-in data only: held, so it looks up no
-    /// account, and it never reads this Mac's sign-in or its saved Home.
-    static func staged(brain: BrainLink? = nil) -> HomeLink {
-        let defaults = UserDefaults(suiteName: "RemyHomeHarness-\(UUID().uuidString)")!
-        let home = HomeLink(brain: brain ?? BrainLink(tools: NodeTools()), defaults: defaults,
-                            eventKit: HomeEventKit(defaults: defaults, access: false))
-        home.held = { true }
-        home.localSignIn = { nil }
-        home.window.forgetStoredPage = {}
-        home.travelTime = TravelTime(locate: { nil }, route: { _, _, _ in nil })
-        return home
-    }
-    #endif
 
     func isTyped(_ id: String) -> Bool { typed[id] != nil }
 
@@ -637,40 +566,47 @@ final class HomeLink {
             }
         }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
-            if paused, BrainLink.startsCoreWork(message) || (type == "bots.change" && (message["command"] as? [String: Any])?["op"] as? String != "stop") {
-                return window.send(["type": "error", "id": id, "error": "Remy is paused."])
-            }
-            let mailOffer = type == "suggestion.act" && message["action"] as? String == "accept"
-                && message["mail_action"] is String && !id.isEmpty
-            if mailOffer { typed[id] = .mailOffer }
-            else if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed[id] = .home }
-            var message = message
-            if type == "confirm.answer" {
-                message["action"] = nil
-                message["signature"] = nil
-                let request = answers[id]?.request ?? "home-" + UUID().uuidString
-                message["request"] = request
-                let yes = message["yes"] as? Bool == true
-                if brain.appOnly {
-                    brain.chatTools?.answered(id, yes: yes, run: answering ?? request)
-                } else if yes {
-                    LocalConsent.shared.tapped(run: request)
-                } else {
-                    LocalConsent.shared.clear()
-                }
-            }
-            let answer = type == "confirm.answer" ? answers[id]?.request : nil
-            var handedOver = false
-            forward(message) { [weak self] in
-                if mailOffer, self?.typed[id] == .mailOffer { self?.typed[id] = nil }
-                guard !Self.loads.contains(type) else { return }
-                if let answer, self?.takeBack(id, answer, unsent: !handedOver) != true { return }
-                self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
-            }
-            handedOver = true
-            return
+            return relayToBrain(type, id, message, answering: answering)
         }
         if handleEventKit(type, id, message) { return }
+        receiveLocal(type, id, message)
+    }
+
+    private func relayToBrain(_ type: String, _ id: String, _ message: [String: Any], answering: String?) {
+        if paused, BrainLink.startsCoreWork(message) || (type == "bots.change" && (message["command"] as? [String: Any])?["op"] as? String != "stop") {
+            return window.send(["type": "error", "id": id, "error": "Remy is paused."])
+        }
+        let mailOffer = type == "suggestion.act" && message["action"] as? String == "accept"
+            && message["mail_action"] is String && !id.isEmpty
+        if mailOffer { typed[id] = .mailOffer }
+        else if type == "feed.act" || type == "confirm.answer" || type == "task.help" { typed[id] = .home }
+        var message = message
+        if type == "confirm.answer" {
+            message["action"] = nil
+            message["signature"] = nil
+            let request = answers[id]?.request ?? "home-" + UUID().uuidString
+            message["request"] = request
+            let yes = message["yes"] as? Bool == true
+            if brain.appOnly {
+                brain.chatTools?.answered(id, yes: yes, run: answering ?? request)
+            } else if yes {
+                LocalConsent.shared.tapped(run: request)
+            } else {
+                LocalConsent.shared.clear()
+            }
+        }
+        let answer = type == "confirm.answer" ? answers[id]?.request : nil
+        var handedOver = false
+        forward(message) { [weak self] in
+            if mailOffer, self?.typed[id] == .mailOffer { self?.typed[id] = nil }
+            guard !Self.loads.contains(type) else { return }
+            if let answer, self?.takeBack(id, answer, unsent: !handedOver) != true { return }
+            self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
+        }
+        handedOver = true
+    }
+
+    private func receiveLocal(_ type: String, _ id: String, _ message: [String: Any]) {
         switch type {
         case "apps.disconnect":
             window.send(["type": "error", "id": id, "error": "Choose one account in Settings to remove."])
@@ -682,36 +618,9 @@ final class HomeLink {
                 if saved { self?.ok(id) } else { self?.window.send(["type": "error", "id": id, "error": "Couldn't save that file."]) }
             }
         case "contacts.mac":
-            guard !id.isEmpty, let page = window.webView, held?() != true else {
-                window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
-                return
-            }
-            let session = homeSession
-            let requestAccess = message["requestAccess"] as? Bool == true
-            Task { [weak page] in
-                let result = await HomeContacts.read(requestAccess: requestAccess)
-                guard let page, page === window.webView, session == homeSession, held?() != true else { return }
-                showingContacts = false
-                switch result {
-                case .ready(let entries) where HomeContacts.allowed:
-                    showingContacts = true
-                    window.send(["type": "contacts.mac", "id": id, "status": "ready", "entries": entries.map(\.fields)])
-                case .ready, .denied:
-                    window.send(["type": "contacts.mac", "id": id, "status": "denied"])
-                case .unavailable:
-                    window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
-                }
-            }
+            readContacts(message, id: id)
         case "contacts.photo", "contacts.messages":
-            guard !id.isEmpty, let page = window.webView, held?() != true else { return }
-            let session = homeSession
-            let contact = message["contact"] as? String, handle = message["handle"] as? String
-            Task { [weak page] in
-                let answer: [String: Any] = type == "contacts.photo" ? await HomeContacts.photo(contact ?? "").map { ["photo": $0] } ?? [:]
-                    : ["messages": await HomeContacts.messages(contact: contact, handle: handle)]
-                guard let page, page === window.webView, session == homeSession, held?() != true else { return }
-                window.send(answer.merging(["type": type, "id": id]) { $1 })
-            }
+            readContactDetails(type, id, message)
         case "contacts.open":
             guard let link = ContactLink.url(message["how"] as? String ?? "", to: message["to"] as? String), NSWorkspace.shared.open(link) else {
                 return window.send(["type": "error", "id": id, "error": "Couldn't open that on this Mac."])
@@ -736,17 +645,7 @@ final class HomeLink {
             settingsChanged()
             ok(id)
         case "settings.set":
-            guard let key = (message["key"] as? String).flatMap(SettingsSnapshot.Key.init(rawValue:)), let on = Self.wakeSetting(message["on"]) else {
-                return window.send(["type": "error", "id": id, "error": "Remy can't change that on this Mac."])
-            }
-            do {
-                try setNative?(key, on)
-            } catch {
-                settingsChanged()
-                return window.send(["type": "error", "id": id, "error": "Couldn't change that: " + error.localizedDescription])
-            }
-            settingsChanged()
-            ok(id)
+            changeSetting(message, id: id)
         case "update.check":
             guard checkUpdates?() == true else { return window.send(["type": "error", "id": id, "error": "This copy of Remy can't check for updates."]) }
             ok(id)
@@ -754,25 +653,7 @@ final class HomeLink {
             exportLogs?()
             ok(id)
         case "account.sign_out":
-            guard features?.contains("account.sign_out") == true else { return window.send(["type": "error", "id": id, "error": "Signing out isn't available yet."]) }
-            Task {
-                if let held = await window.prepareSignOut() {
-                    return window.send(["type": "error", "id": id, "error": held])
-                }
-                let result = await signOut?() ?? .failed
-                window.signOutFinished()
-                switch result {
-                case .signedOut, .unconfirmed:
-                    if brain.appOnly { return }
-                    ok(id)
-                    forgetHome()
-                    window.closeForSignOut()
-                case .ownerHome:
-                    window.send(["type": "error", "id": id, "error": "This is the owner's Mac. Remove it from the dashboard instead."])
-                case .failed:
-                    window.send(["type": "error", "id": id, "error": "Couldn't sign out. Check your connection and try again."])
-                }
-            }
+            signOutFromHome(id)
         case "remy.remove":
             ok(id)
             remove?()
@@ -840,45 +721,13 @@ final class HomeLink {
                 }
             }
         case "permission.request":
-            let app = message["app"] as? String ?? ""
-            if app == "Camera" {
-                guard let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"), NSWorkspace.shared.open(pane) else {
-                    settingsChanged()
-                    return window.send(["type": "error", "id": id, "error": "Couldn't open System Settings. Allow the camera in Privacy & Security."])
-                }
-                ok(id)
-                return
-            }
-            Task {
-                if let permission = Permission.allCases.first(where: { $0.title == app }) { await permission.ask() }
-                else if app == "Notifications" { await OfferAlerts.ask() }
-                else if app == "Calendar" || app == "Reminders" { _ = await AppIntegrations.store(for: app == "Calendar" ? .event : .reminder) }
-                if app == "Calendar" || app == "Reminders" { await checkEventKit() }
-                refreshPermissions()
-                ok(id)
-            }
+            requestPermission(message["app"] as? String ?? "", id: id)
         case "feedback.send":
-            let text = (message["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            Task {
-                do {
-                    guard !text.isEmpty else { throw Feedback.Failed() }
-                    try await Feedback.send(text)
-                    ok(id)
-                } catch {
-                    window.send(["type": "error", "id": id, "error": "Couldn't send. Try again."])
-                }
-            }
+            sendFeedback(message["text"] as? String ?? "", id: id)
         case "reminder.complete":
             Task { await complete(reminder: message["reminder"] as? String ?? "", id: id) }
         case "travel.get":
-            let event = message["event"] as? String ?? "", place = message["place"] as? String ?? ""
-            let start = Date(timeIntervalSince1970: ((message["start"] as? NSNumber)?.doubleValue ?? 0) / 1000)
-            guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
-            Task {
-                guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
-                let outcome = await travelTime.estimate(place: place, start: start)
-                window.send(TravelTime.frame(outcome, id: id, event: event))
-            }
+            getTravelTime(message, id: id)
         case "undo":
             if let ids = message["activities"] as? [String] {
                 undo(id, ids)
@@ -889,6 +738,87 @@ final class HomeLink {
             }
         default:
             ok(id)
+        }
+    }
+
+    private func sendFeedback(_ body: String, id: String) {
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            do {
+                guard !text.isEmpty else { throw Feedback.Failed() }
+                try await Feedback.send(text)
+                ok(id)
+            } catch {
+                window.send(["type": "error", "id": id, "error": "Couldn't send. Try again."])
+            }
+        }
+    }
+
+    private func getTravelTime(_ message: [String: Any], id: String) {
+        let event = message["event"] as? String ?? "", place = message["place"] as? String ?? ""
+        let start = Date(timeIntervalSince1970: ((message["start"] as? NSNumber)?.doubleValue ?? 0) / 1000)
+        guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
+        Task {
+            guard !paused else { return window.send(TravelTime.frame(.noLocation, id: id, event: event)) }
+            let outcome = await travelTime.estimate(place: place, start: start)
+            window.send(TravelTime.frame(outcome, id: id, event: event))
+        }
+    }
+
+    private func signOutFromHome(_ id: String) {
+        guard features?.contains("account.sign_out") == true else { return window.send(["type": "error", "id": id, "error": "Signing out isn't available yet."]) }
+        Task {
+            if let held = await window.prepareSignOut() {
+                return window.send(["type": "error", "id": id, "error": held])
+            }
+            let result = await signOut?() ?? .failed
+            window.signOutFinished()
+            switch result {
+            case .signedOut, .unconfirmed:
+                if brain.appOnly { return }
+                ok(id)
+                forgetHome()
+                window.closeForSignOut()
+            case .ownerHome:
+                window.send(["type": "error", "id": id, "error": "This is the owner's Mac. Remove it from the dashboard instead."])
+            case .failed:
+                window.send(["type": "error", "id": id, "error": "Couldn't sign out. Check your connection and try again."])
+            }
+        }
+    }
+
+    private func readContacts(_ message: [String: Any], id: String) {
+        guard !id.isEmpty, let page = window.webView, held?() != true else {
+            window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
+            return
+        }
+        let session = homeSession
+        let requestAccess = message["requestAccess"] as? Bool == true
+        Task { [weak page] in
+            let result = await HomeContacts.read(requestAccess: requestAccess)
+            guard let page, page === window.webView, session == homeSession, held?() != true else { return }
+            showingContacts = false
+            switch result {
+            case .ready(let entries) where HomeContacts.allowed:
+                showingContacts = true
+                window.send(["type": "contacts.mac", "id": id, "status": "ready", "entries": entries.map(\.fields)])
+            case .ready, .denied:
+                window.send(["type": "contacts.mac", "id": id, "status": "denied"])
+            case .unavailable:
+                window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
+            }
+        }
+    }
+
+    private func readContactDetails(_ type: String, _ id: String, _ message: [String: Any]) {
+        guard !id.isEmpty, let page = window.webView, held?() != true else { return }
+        let session = homeSession
+        let contact = message["contact"] as? String, handle = message["handle"] as? String
+        Task { [weak page] in
+            let answer: [String: Any] = type == "contacts.photo" ? await HomeContacts.photo(contact ?? "").map { ["photo": $0] } ?? [:]
+                : ["messages": await HomeContacts.messages(contact: contact, handle: handle)]
+            guard let page, page === window.webView, session == homeSession, held?() != true else { return }
+            window.send(answer.merging(["type": type, "id": id]) { $1 })
         }
     }
 
@@ -967,7 +897,7 @@ final class HomeLink {
         return number.boolValue
     }
 
-    private var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
+    var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
 
     private func turn(id: String, who: String, text: String, at: Int, via: String? = nil, conversation: String = "mac") -> [String: Any] {
         var turn: [String: Any] = ["id": id, "conversation": conversation, "at": at, "who": who, "text": text]
@@ -1015,42 +945,6 @@ final class HomeLink {
         return !web.isEmpty && URL(string: web).map { workspace.open($0) } == true
     }
 
-    func settings() -> [String: Any] {
-        var apps = brain.appOnly ? [] : Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
-        if let access = eventKit.access {
-            apps.append(["app": "Calendar", "granted": access.calendar])
-            apps.append(["app": "Reminders", "granted": access.reminders])
-        }
-        let app = talk?.wake() ?? (on: false, listening: false)
-        let listens = brain.appOnly ? ["on": app.on, "listening": app.listening] : ["on": wake?() ?? true]
-        var settings: [String: Any] = [
-            "appOnly": brain.appOnly,
-            "hotkey": brain.appOnly ? "" : "⌃⌥Space",
-            "apps": apps,
-            "wake": listens,
-            "epoch": homeEpoch,
-            "account_key": accountKey ?? "",
-            "contacts": HomeContacts.allowed,
-        ]
-        if defaults.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
-        if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
-        if window.webView != nil { settings["notes_session"] = notesIdentity()?.session }
-        if let tv = tv?() ?? nil { settings["tv"] = tv }
-        if var native = native?() {
-            native.account = signedIn
-            settings.merge(native.fields) { $1 }
-        }
-        if brain.appOnly {
-            if (settings.removeValue(forKey: "alerts") as? [String: Any])?["permission"] as? String == "off" { settings["notifications_off"] = true }
-        }
-        if talk?.available() == true { settings["talk"] = true }
-        return settings
-    }
-
-    func settingsChanged() {
-        window.send(["type": "settings", "settings": settings()])
-    }
-
     func refreshPermissions() {
         permissionsChanged?()
         guard window.webView != nil else { return }
@@ -1060,22 +954,6 @@ final class HomeLink {
         }
         settingsChanged()
         Task { await checkEventKit() }
-    }
-
-    /// Asks macOS what Remy may use of Calendar and Reminders, and reads them again if that changed.
-    private func checkEventKit() async {
-        guard let before = eventKit.access else {
-            // Whatever was asked for before this first answer waits for it and goes on by itself.
-            await eventKit.ready()
-            watchEventKit()
-            return settingsChanged()
-        }
-        await eventKit.recheck()
-        guard eventKit.access != before else { return }
-        eventKitRevision += 1
-        watchEventKit()
-        settingsChanged()
-        refreshLocalPlanner()
     }
 
     // MARK: calendar and tasks
@@ -1130,18 +1008,7 @@ final class HomeLink {
             sendCalendar(id: id)
             Task { await sendAgenda() }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String) && message["dedupe"] as? Bool == true:
-            Task {
-                let open = await self.eventKit.openReminders()
-                guard epoch == self.homeEpoch else {
-                    self.window.send(["type": "error", "id": id, "error": "Your Remy account changed, so Remy didn't add it."])
-                    return
-                }
-                if let key, let prior = self.receipt(key) {
-                    self.window.send(["type": "ok", "id": id, "made": prior])
-                    return
-                }
-                self.made(id, app: "Reminders", key: key) { try self.eventKit.addTaskMade(task ?? [:], open: open) }
-            }
+            Task { await addReminder(id, task: task, epoch: epoch, key: key) }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
             write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
         case "tasks.update" where HomeEventKit.isMac(task?["id"] as? String):
@@ -1170,253 +1037,11 @@ final class HomeLink {
         forward(message) {}
     }
 
-    /// What Home's adds on this Mac made, by activity id, so Undo removes
-    /// exactly those and nothing else, for a day.
-    static let undoKey = "home.undos"
-    static let undoWindow: TimeInterval = 24 * 60 * 60
-
-    /// What each card write on this Mac answered, by the write's key, for a
-    /// day, so a retry after a lost reply gets that answer and adds nothing.
-    static let receiptKey = "home.cardReceipts"
-
-    private func receipt(_ key: String) -> [String: Any]? {
-        let kept = (defaults.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
-        guard let entry = kept[key], Date().timeIntervalSince1970 - ((entry["at"] as? Double) ?? 0) < Self.undoWindow else { return nil }
-        return entry["made"] as? [String: Any]
-    }
-
-    private func keepReceipt(_ key: String, _ made: [String: Any]) {
-        var kept = (defaults.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
-        let now = Date().timeIntervalSince1970
-        kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
-        kept[key] = ["made": made, "at": now]
-        defaults.set(kept, forKey: Self.receiptKey)
-    }
-
-    private func keepUndo(_ activity: String, kind: String, item: String, print: String) {
-        var kept = (defaults.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
-        let now = Date().timeIntervalSince1970
-        kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
-        kept[activity] = ["kind": kind, "item": item, "print": print, "at": now]
-        defaults.set(kept, forKey: Self.undoKey)
-    }
-
-    /// Home's Undo for things this Mac added: each activity's own event or
-    /// reminder is removed once, within the day; anything else is refused.
-    @discardableResult
-    private func undo(_ id: String?, _ activities: [String]) -> [String] {
-        var kept = (defaults.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
-        let now = Date().timeIntervalSince1970
-        var undone: [String] = [], failed: [String] = []
-        var what: Set<String> = []
-        for activity in activities {
-            guard let entry = kept[activity], let item = entry["item"] as? String, let kind = entry["kind"] as? String, let print = entry["print"] as? String,
-                  now - ((entry["at"] as? Double) ?? 0) < Self.undoWindow, eventKit.fingerprint(kind: kind, item: item) == print else { failed.append(activity); continue }
-            do {
-                let text = try kind == "event" ? eventKit.delete(event: item) : eventKit.deleteTask(item)
-                kept[activity] = nil
-                undone.append(activity)
-                what.insert(kind)
-                let receipt: [String: Any] = ["id": "mac-" + UUID().uuidString, "at": Int(now * 1000), "app": kind == "event" ? "Calendar" : "Reminders",
-                                              "text": text, "undoable": false, "undone": true, "verified": true]
-                rememberActivity(receipt)
-                window.send(["type": "activity", "item": receipt])
-            } catch {
-                failed.append(activity)
-            }
-        }
-        defaults.set(kept, forKey: Self.undoKey)
-        if let id { window.send(["type": "undone", "id": id, "undone": undone, "failed": failed]) }
-        if what.contains("event") { sendCalendar(id: nil) }
-        if what.contains("task") { Task { await sendTasks(id: nil) } }
-        return undone
-    }
-
-    /// A card's add: answers with what was made so the card can verify it and
-    /// undo exactly that, and shows it in Activity unless it was already there.
-    private func made(_ id: String, app: String, key: String?, _ change: () throws -> HomeEventKit.Made) {
-        do {
-            let made = try change()
-            let activity = "mac-" + UUID().uuidString
-            let kind = app == "Calendar" ? "event" : "task"
-            let print = made.existing || made.id.isEmpty ? nil : eventKit.fingerprint(kind: kind, item: made.id)
-            let undoable = print != nil
-            if let print { keepUndo(activity, kind: kind, item: made.id, print: print) }
-            let answer: [String: Any] = ["id": made.id, "activity": activity, "existing": made.existing, "verified": made.verified, "undo": undoable]
-            if let key { keepReceipt(key, answer) }
-            window.send(["type": "ok", "id": id, "made": answer])
-            if !made.existing {
-                let item: [String: Any] = ["id": activity, "at": Int(Date().timeIntervalSince1970 * 1000), "app": app, "text": made.text,
-                                           "undoable": false, "verified": made.verified]
-                rememberActivity(item)
-                window.send(["type": "activity", "item": item])
-            }
-        } catch {
-            window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "That didn't work."])
-        }
-        if app == "Calendar" { sendCalendar(id: nil) } else { Task { await sendTasks(id: nil) } }
-    }
-
-    private func write(_ id: String, app: String, _ change: () throws -> String) {
-        do {
-            let text = try change()
-            ok(id)
-            let item: [String: Any] = ["id": "mac-" + UUID().uuidString, "at": now, "app": app, "text": text,
-                                       "undoable": false, "verified": true]
-            rememberActivity(item)
-            window.send(["type": "activity", "item": item])
-        } catch {
-            window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "\(app) didn't save that: \(error.localizedDescription)"])
-        }
-        if app == "Calendar" { sendCalendar(id: nil) } else { Task { await sendTasks(id: nil) } }
-    }
-
-    private func rememberActivity(_ item: [String: Any]) {
+    func rememberActivity(_ item: [String: Any]) {
         guard let id = item["id"] as? String, let at = item["at"] as? NSNumber else { return }
         activity.removeAll { ($0["id"] as? String) == id }
         let index = activity.firstIndex { ($0["at"] as? NSNumber)?.compare(at) != .orderedDescending } ?? activity.endIndex
         activity.insert(item, at: index)
         if activity.count > 200 { activity.removeLast() }
-    }
-
-    private func sendCalendar(id: String?) {
-        guard let range else { return }
-        sendCalendar(id: id, range: range)
-    }
-
-    private func sendCalendar(id: String?, range: (from: Int, to: Int)) {
-        guard eventKit.access != nil else {
-            Task {
-                await eventKit.ready()
-                sendCalendar(id: id, range: range)
-            }
-            return
-        }
-        var message = eventKit.calendar(from: range.from, to: range.to)
-        message["type"] = "calendar"
-        message["part"] = "mac"
-        message["from"] = range.from
-        message["to"] = range.to
-        if let id { message["id"] = id }
-        window.send(message)
-    }
-
-    private func sendTasks(id: String?) async {
-        await eventKit.ready()
-        guard var message = await Self.currentPlannerSnapshot(stamp: plannerStamp, load: { await eventKit.tasks() }) else { return }
-        message["type"] = "tasks"
-        message["part"] = "mac"
-        if let id { message["id"] = id }
-        window.send(message)
-    }
-
-    /// Calendar or Reminders changed, here or synced: Home's Mac half follows.
-    private func watchEventKit() {
-        guard eventKitObserver == nil, eventKit.access != nil else { return }
-        eventKitObserver = eventKit.observe { [weak self] in
-            self?.refreshLocalPlanner()
-        }
-    }
-
-    private func refreshLocalPlanner() {
-        guard window.webView != nil else { return }
-        sendCalendar(id: nil)
-        Task { await sendTasks(id: nil) }
-        Task { await sendAgenda() }
-    }
-
-    struct PlannerStamp: Equatable {
-        var revision: Int
-        var calendar: Bool
-        var reminders: Bool
-    }
-
-    private func plannerStamp() -> PlannerStamp {
-        PlannerStamp(revision: eventKitRevision, calendar: eventKit.calendarAllowed, reminders: eventKit.remindersAllowed)
-    }
-
-    static func currentPlannerSnapshot<Value>(stamp: () -> PlannerStamp, load: () async -> Value) async -> Value? {
-        let before = stamp()
-        let result = await load()
-        return before == stamp() ? result : nil
-    }
-
-    private func sendAgenda() async {
-        await eventKit.ready()
-        guard let items = await Self.currentPlannerSnapshot(stamp: plannerStamp, load: agenda) else { return }
-        window.send(["type": "agenda", "items": items])
-    }
-
-    // MARK: agenda
-
-    /// Today's and tomorrow's events and the reminders due by then, read only
-    /// when Remy already has full access, so opening Home never prompts.
-    private func agenda() async -> [[String: Any]] {
-        guard eventKit.calendarAllowed || eventKit.remindersAllowed else { return [] }
-        let store = EKEventStore()
-        let calendar = Calendar.current
-        let start = calendar.startOfDay(for: Date())
-        let end = calendar.date(byAdding: .day, value: 2, to: start)!
-        var items: [[String: Any]] = []
-        if eventKit.calendarAllowed {
-            let shown = eventKit.shownCalendars(in: store)
-            let events = shown.isEmpty ? [] : store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: shown))
-            for event in events where !event.isAllDay {
-                var item: [String: Any] = ["id": eventKit.eventID(event), "kind": "event", "title": event.title ?? "Untitled",
-                                           "calendar": HomeEventKit.prefix + event.calendar.calendarIdentifier,
-                                           "at": ms(event.startDate), "end": ms(event.endDate)]
-                let location = event.location?.trimmingCharacters(in: .whitespaces) ?? ""
-                if let link = HomeEventKit.meetingLink(in: [event.url?.absoluteString, location, event.notes]) {
-                    item["link"] = link
-                    item["place"] = location.isEmpty || location.contains("://") ? meetingName(link) : location
-                } else if !location.isEmpty {
-                    item["place"] = location
-                }
-                items.append(item)
-            }
-        }
-        if eventKit.remindersAllowed {
-            let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: end, calendars: nil)
-            let reminders = await withCheckedContinuation { (done: CheckedContinuation<[[String: Any]], Never>) in
-                store.fetchReminders(matching: predicate) { found in
-                    done.resume(returning: (found ?? []).compactMap { reminder in
-                        guard let due = reminder.dueDateComponents.flatMap({ Calendar.current.date(from: $0) }) else { return nil }
-                        return ["id": reminder.calendarItemIdentifier, "kind": "reminder", "title": reminder.title ?? "Untitled",
-                                "at": Int(due.timeIntervalSince1970 * 1000)]
-                    })
-                }
-            }
-            items += reminders
-        }
-        return items.sorted { ($0["at"] as? Int ?? 0) < ($1["at"] as? Int ?? 0) }
-    }
-
-    private func complete(reminder: String, id: String) async {
-        guard eventKit.remindersAllowed else {
-            return window.send(["type": "error", "id": id, "error": "Remy isn't allowed to use Reminders."])
-        }
-        let store = EKEventStore()
-        guard let item = store.calendarItem(withIdentifier: reminder) as? EKReminder else {
-            return window.send(["type": "error", "id": id, "error": "That reminder is gone."])
-        }
-        item.isCompleted = true
-        do {
-            try store.save(item, commit: true)
-            ok(id)
-        } catch {
-            window.send(["type": "error", "id": id, "error": "Reminders didn't save it."])
-        }
-        await sendAgenda()
-    }
-
-    private func ms(_ date: Date) -> Int { Int(date.timeIntervalSince1970 * 1000) }
-
-    private func meetingName(_ link: String) -> String {
-        let host = URL(string: link)?.host?.lowercased() ?? ""
-        if host.hasSuffix("zoom.us") { return "Zoom" }
-        if host.hasSuffix("meet.google.com") { return "Google Meet" }
-        if host.hasSuffix("teams.microsoft.com") { return "Teams" }
-        if host.hasSuffix("webex.com") { return "Webex" }
-        return "FaceTime"
     }
 }

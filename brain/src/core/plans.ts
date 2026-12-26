@@ -2,7 +2,9 @@ import type { CoreFile, Plan, PlanDraftPiece, PlanPiece, Run, Thread } from "../
 import { untrusted } from "../untrusted.ts";
 import { may } from "./grants.ts";
 import { CoreError } from "./store.ts";
-import { BRAIN_RUNNER, firstLine, type Work } from "./work.ts";
+import { firstLine } from "./line.ts";
+import { BRAIN_RUNNER } from "./states.ts";
+import type { Work } from "./work.ts";
 
 export const MAX_GOAL = 4000;
 export const MAX_PIECES = 12;

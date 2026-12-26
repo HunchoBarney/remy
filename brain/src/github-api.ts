@@ -62,7 +62,7 @@ export class GitHubError extends ComposioError {
 }
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
-export interface GitHubReply { status: number; data: any; headers: Headers }
+export interface GitHubReply { status: number; data: unknown; headers: Headers }
 /** Asked right before a request leaves: what it must wait for first, or nothing when it may go. Throws when it may not. */
 export type Dispatch = () => Promise<unknown> | undefined;
 export interface GitHubCall { token?: string; basic?: { id: string; secret: string }; body?: unknown; signal?: AbortSignal; before?: Dispatch; /** The path as it may be logged, when the real one holds a code. */ as?: string }

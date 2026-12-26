@@ -1,4 +1,4 @@
-import { feedFailure } from "./feed.ts";
+import { feedFailure } from "./feed-core.ts";
 import type { MailProvider, MailSource } from "./mail-source.ts";
 import type { Sql } from "./memory.ts";
 
@@ -23,8 +23,9 @@ async function gmail({ run }: MailSource): Promise<string[]> {
 }
 
 async function outlook({ run }: MailSource): Promise<string[]> {
+  type Page = { value?: unknown; messages?: unknown };
   const folders = await Promise.all([["inbox", "receivedDateTime"], ["sentitems", "sentDateTime"]].map(async ([folder, field]) => {
-    const raw = await run("OUTLOOK_LIST_MESSAGES", { user_id: "me", folder, top: NEWEST, orderby: [field + " desc"], select: ["id"] }) as Record<string, any> | null;
+    const raw = await run("OUTLOOK_LIST_MESSAGES", { user_id: "me", folder, top: NEWEST, orderby: [field + " desc"], select: ["id"] }) as Page & { response_data?: Page } | null;
     const data = raw?.response_data ?? raw;
     const found = ids(data?.value ?? data?.messages);
     if (!found) throw new Error("Outlook didn't return a list.");
@@ -95,7 +96,7 @@ export class MailNews {
       const key = cacheKey(source);
       const running = this.looking.get(key);
       if (running) return running;
-      if (this.now() - (this.looked.get(key) ?? -Infinity) < GAP_MS) return;
+      if (this.now() - (this.looked.get(key) ?? -Infinity) < GAP_MS) return Promise.resolve();
       const looking = (source.app === "outlook" ? outlook : gmail)(source).then(async (found) => {
         this.looked.set(key, this.now());
         this.note(source, true);

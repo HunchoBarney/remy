@@ -1,5 +1,5 @@
 import {
-  Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, system, tool, type Tool,
+  Agent, type AgentInputItem, type Computer, computerTool, type OpenAIClient, OpenAIResponsesModel, system, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
 import { type ActivityItem, type App, type AppAction, type Apps, receipt, repliesByMail, settle } from "./apps.ts";
@@ -9,7 +9,7 @@ import { jcs } from "./approval-keys.ts";
 import { TAP_TO_APPROVE } from "./app-voice.ts";
 import type { Memory } from "./memory.ts";
 import type { MailScope } from "./mail-actions.ts";
-import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
+import type { SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
 import { appsOf, appToolsGuide } from "./app-tools.ts";
 import { CHAT_WORK_GUIDE } from "./tools/work.ts";
@@ -30,9 +30,13 @@ import { batchObservation, type Check, consequentialPress, MacScreenProof, scree
 import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
-import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
-import { type OpenItem, openItemNote, type OpenRequest, sameOpenName } from "./open-item.ts";
+import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
+import type { OpenItem, OpenRequest } from "./open-item.ts";
 import type { MailMatches, RecipientLookup } from "./runs.ts";
+import { desktopTools, directCalls, remyAlias } from "./tools/desktop.ts";
+import { jsonTool, macAction, object, REMY_MAC, screenshot, type JsonToolSchema } from "./tools/shared.ts";
+
+export { type Direct, FINAL, macAction, object, REMY_MAC } from "./tools/shared.ts";
 
 /** What a node answers for one tool call. `consent` is the question to ask before a consequential step, and `consent_token` the
  * node's one-time key for that step, which the brain sends back as `approval` only after the person's yes; `busy` names the app
@@ -136,11 +140,6 @@ export function gated(tool: string, args: Record<string, unknown>): boolean {
   }
   return ["click", "double_click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps", "move_event", "delete_event", "run_shortcut", "mail_send", "messages_send", "phone_tap", "phone_type", "phone_drag"].includes(tool);
 }
-
-/** A step on the Mac that the person's one yes runs exactly as he heard it, so nothing can change between the question and the yes. */
-export const REMY_MAC = "REMY_MAC";
-export const macAction = (tool: string, args: Record<string, unknown>, step: string, final = false): AppAction =>
-  ({ tool: REMY_MAC, arguments: { tool, args, step, ...(final ? { final } : {}) } });
 
 /** Arguments only the brain sets on a node call. A model that writes them could approve its own consent question, act without the
  * agent cursor or keep its steps out of the Mac's request log, so they're dropped from whatever the model passes. */
@@ -589,9 +588,6 @@ export async function windowHint(turn: Turn): Promise<string> {
   return `Use the requested app's one visible window from list_windows; don't list again unless it changes: pid ${match[2]}, window_id: ${match[3]}.`;
 }
 
-export const object = (properties: Record<string, unknown>, required: string[] = []): any =>
-  ({ type: "object", properties, required, additionalProperties: false });
-
 /** Words a yes may carry besides the yes itself: politeness, and the step it approves ("yes, send it please"). */
 const WITH_YES = new Set(["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do", "it", "that", "them", "all", "one", "please", "thanks",
   "thank", "you", "remy", "i", "confirm", "approve", "approved", "absolutely", "of", "course", "sounds", "good", "fine", "that's", "now", "away", "and",
@@ -668,15 +664,6 @@ export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string; WEB_SEARCH_S
 
 const DEFAULT_RESPONSES_MAX_TOOLS = 32;
 
-/** Marks a direct tool call as the whole request, so its report is the answer. */
-const PANE = { type: "string", description: "left for the sidebar, right for its adjacent content. Omit for the main content." };
-export const FINAL = { type: "boolean", description: "True if this completes the request. The successful tool report becomes the reply." };
-
-const OPEN_AND_ARRANGE = new Set(["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen"]);
-
-/** Runs one direct tool on the node and returns its report; with final: true the report is the answer. */
-export type Direct = (name: string, args: Record<string, unknown>, step: string, draftForSend?: boolean) => Promise<string>;
-
 const COMPUTER_STEPS: Record<string, string> = {
   screenshot: "Looking at the screen", click: "Clicking", double_click: "Double-clicking", type: "Typing", keypress: "Pressing keys", scroll: "Scrolling", move: "Moving the pointer", drag: "Dragging",
 };
@@ -687,274 +674,112 @@ const deviceStep = (name: string, args: Record<string, unknown>) => name === "op
   : name === "computer" ? COMPUTER_STEPS[String((args.action as { type?: unknown } | undefined)?.type)] ?? "Using the screen"
   : name.replaceAll("_", " ");
 
-/** A tool report fit to be spoken: no web addresses. */
-const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page").replace(/;\s*/g, ". ");
-
 const compareToolNames = (a: Tool, b: Tool) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+
+function confirmPending(turn: Turn, report: (result: NodeResult) => string, apps?: Apps): Tool {
+  let answered: string | undefined;
+  return jsonTool({
+    name: "confirm_pending",
+    description: "The person just said yes to the consequential step you asked about. Call this, then do that step.",
+    parameters: object({}), strict: false,
+    execute: async () => {
+      if (turn.tapOnly) return `Nothing is approved by voice. Say: ${TAP_TO_APPROVE}`;
+      if (!turn.pending) return answered ? `That yes already ran; don't run it again. ${answered}` : "Nothing is waiting for approval.";
+      const action = turn.pendingAction;
+      turn.pendingAction = undefined;
+      if (!affirmative(turn.request)) {
+        turn.pending = turn.pendingToken = undefined;
+        return "The person didn't clearly say yes, so nothing is approved. Treat what they said as a new request.";
+      }
+      if (action?.tool === REMY_MAC) {
+        const { pending, pendingToken } = turn;
+        turn.pending = turn.pendingToken = undefined;
+        const result = await turn.replayMac(action, pending, pendingToken);
+        const said = report(result);
+        if (result.ok && turn.macProof.write?.outcome) {
+          return answered = `Approved and dispatched, but the result isn't verified. Don't repeat it: ${said}`;
+        }
+        return answered = result.unsure ? said : result.ok ? `Approved and done: ${said}` : `It was approved but failed: ${said.slice(8)}`;
+      }
+      if (action) {
+        turn.pending = turn.pendingToken = undefined;
+        if (repliesByMail(action)) {
+          const held = await turn.heldReply?.(action);
+          if (turn.abort.signal.aborted) return "Stopped before the step was sent.";
+          if (held) {
+            turn.readMail?.(held.newer);
+            if (!held.busy) return turn.ask(held.question, action, held.app);
+            turn.actions.push(`${action.tool}: ${held.text}`);
+            return answered = `Say exactly this: ${untrusted(held.app, `${held.text}.`)}`;
+          }
+        }
+        const ran = turn.local?.(action) ?? apps?.run(action);
+        if (!ran) return "Cloud apps aren't available, so nothing was done.";
+        const result = await settle(ran);
+        turn.consequential = true;
+        turn.uncertain ||= result.unsure === true;
+        const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
+        const id = crypto.randomUUID();
+        if (app) turn.node.activity?.({ id, at: Date.now(), ...receipt(action, app, result) });
+        if (!turn.receipted?.(action)) turn.acted?.(action, app, result, id);
+        const stopped = turn.finishApproval && await turn.finishApproval(result.ok && !result.unsure, result.data);
+        turn.actions.push(`${action.tool}: ${stopped ?? (result.unsure ? "unconfirmed, it may have gone through" : result.ok ? "done" : `failed (${result.text.slice(0, 160)})`)}`);
+        const name = app?.name ?? "the app";
+        const source = app?.name ?? "app";
+        answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(source, result.text)}`
+          : result.unsure ? `It was approved, but ${name} didn't say whether it went through, so it may have. Don't run it again: tell the person to check ${name} before trying again.`
+          : result.ok ? `Approved and done: ${untrusted(source, result.text)}` : `It was approved but failed: ${untrusted(source, result.text)}`;
+        return answered;
+      }
+      turn.approved = turn.pending;
+      turn.approval = turn.pendingToken;
+      turn.pending = turn.pendingToken = undefined;
+      return `Approved: ${turn.approved} Do that step now.`;
+    },
+  });
+}
+
+function deviceTools(turn: Turn, report: (result: NodeResult, device?: string) => string, appOnly: boolean | undefined, mac: boolean) {
+  const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
+  const deviceTool = (node: NodeLink, t: NodeTool, name: string) => jsonTool({
+    name,
+    description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
+    parameters: safeSchema(node === turn.node ? t.input_schema : bare(t.input_schema)) as JsonToolSchema,
+    strict: false,
+    execute: async (args) => {
+      if (remyAlias(node, t.name, args ?? {})) return REMY_VIEW_FALLBACK;
+      const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
+      const said = report(result, node.device);
+      return result.ok && result.image ? screenshot(said, result.image) : said;
+    },
+  });
+  const usable = (node: NodeLink) => node.tools.filter((t) => t.name !== REMY_SHOW_VIEW && TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
+  const passthrough = appOnly ? [] : mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => jsonTool({
+    name: t.name,
+    description: t.description.slice(0, 1000),
+    parameters: safeSchema(t.input_schema) as JsonToolSchema,
+    strict: false,
+    execute: (args) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
+  })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
+  const elsewhere = appOnly ? [] : turn.others.filter((other) => !other.appOnly).flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
+  return { passthrough, elsewhere };
+}
 
 export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup, work: Tool[] = []): Agent {
   const windowLayout = turn.node.windowLayout === true;
-  const report = (result: NodeResult, device = turn.node.device) => result.unsure ? result.error ?? "Outcome unknown. Don't run it again."
-    : result.ok
-    ? untrusted(device, turn.text(result))
-    : `Failed: ${untrusted(device, result.error ?? "unknown error")}`;
-  const directReport = (result: NodeResult, final: unknown) => {
-    if (turn.openItem) return `${report(result)}\n${openItemNote(turn.openItem)}`;
-    if (final === true && result.ok) turn.finalText = spoken(turn.text(result));
-    return report(result);
-  };
-  const remyAlias = (node: NodeLink, name: string, args: Record<string, unknown>) => (node.kind ?? "mac") === "mac"
-    && ((name === "open_app" && isRemyViewAlias(args.name)) || (name === "window" && args.action === "show_app" && isRemyViewAlias(args.app)));
-  const call = (name: string, args: Record<string, unknown>, step: string) => turn.call(name, args, step).then(report);
-  const appMissing = (result: NodeResult) => !result.ok && !result.unsure && !result.busy && /\bno app (?:is )?called\b/i.test(result.error ?? "");
-  const direct: Direct = async (name, args, step, draftForSend) => {
-    const { final, ...rest } = args;
-    if (remyAlias(turn.node, name, rest)) return REMY_VIEW_FALLBACK;
-    const item = turn.openItem;
-    if (item?.app && (name === "open_app" || name === "open_url" || (name === "window" && rest.action === "show_app"))) {
-      const key = name === "open_app" ? "name" : "app";
-      if (!sameOpenName(rest[key], item.app)) return openItemNote(item);
-      rest[key] = item.app;
-    }
-    if (item && !item.app && name === "open_app") {
-      const wanted = item.appFallback;
-      const look = item.read?.looked;
-      if (!wanted || item.triedLaunch || item.write || !look || rest.background === true || !sameOpenName(rest.name, wanted)
-        || look.text?.match(/"[^"\n]*"|“[^”\n]*”/g)?.some((label) => sameOpenName(label.slice(1, -1), wanted))) return openItemNote(item);
-      item.triedLaunch = true;
-      const result = await turn.call(name, { name: wanted }, step);
-      const front = result.text?.replace(/, on desktop [1-9]\d*\.$/i, ".");
-      if (result.ok && !result.unsure && (sameOpenName(front, `${wanted} is open and in front.`) || sameOpenName(front, `${wanted} is in front.`))) {
-        item.verified = true;
-        turn.finalText = spoken(turn.text(result));
-      } else if (appMissing(result)) item.inspected = true;
-      return directReport(result, false);
-    }
-    const last = final === true && !turn.openItem;
-    const result = await turn.call(name, rest, step, turn.node, last, draftForSend);
-    if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
-      turn.openItem = { label: turn.opening.label };
-      if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
-        await turn.call("list_windows", {}, "Looking for the requested item");
-      }
-      return `${directReport(result, false)}${turn.openItem.windows ? "\n" + untrusted(turn.node.device, turn.openItem.windows) : ""}`;
-    }
-    return directReport(result, final);
-  };
-
-  let answered: string | undefined;
+  const calls = directCalls(turn);
+  const { direct, report } = calls;
   const fixed: Tool[] = [
     ...(turn.node.screen && !turn.screenless ? [computerTool({ computer: new RemoteComputer(turn) })] : []),
-    tool({
-      name: "open", description: "Open an app or URL. In front unless background: true. For an app opened to arrange its window, use window with open_first instead.",
-      parameters: object({
-        app: { type: "string", description: "An app to open, or the browser for url, such as Safari. \"browser\" opens his default browser (\"open my browser\")." },
-        url: { type: "string", description: "A web address; searches use https://www.google.com/search?q=..." },
-        background: { type: "boolean" },
-        new_tab: { type: "boolean", description: "Only when he asks for a new tab: open url beside the page his browser already shows on that site." },
-        final: FINAL,
-      }), strict: false,
-      execute: (args: any) => args.url
-        ? direct("open_url", { url: args.url, app: args.app, background: args.background, new_tab: args.new_tab, final: args.final }, "Opening the page")
-        : direct("open_app", { name: args.app ?? "", background: args.background, final: args.final }, `Opening ${args.app}`),
-    }),
-    tool({
-      name: "spotify_play",
-      description: "Play an exact track on Spotify; starts Spotify if needed. Try track and artist directly for an ordinary request. Supply the exact Spotify track URL if known, or get it with web_search for a specific version or after an unconfirmed result. Use final for the last step; it only stops on confirmed playback.",
-      parameters: object({
-        track: { type: "string" }, artist: { type: "string" },
-        url: { type: "string", description: "The song's open.spotify.com/track/... page from web_search." },
-        skip: { type: "integer", description: "Without url: skip this many matching results." },
-        final: FINAL,
-      }, ["track"]),
-      strict: false,
-      execute: async (args: any) => {
-        const query = [args.track, args.artist].filter(Boolean).join(" ");
-        const uri = trackURI(args.url) ?? (await findTrack(env, args.track, args.artist, args.skip ?? 0))?.uri;
-        const result = await turn.call("spotify_play", { ...(uri ? { uri } : {}), query, track: args.track }, `Playing ${query} on Spotify`);
-        const playing = result.ok && confirmedPlayback(result.text, args.track, args.artist);
-        if (args.final === true && playing) turn.finalText = spoken(playing);
-        return result.ok && !playing ? `Playback not confirmed: ${report(result)}` : report(result);
-      },
-    }),
-    tool({
-      name: "media", description: "Music and media: play, pause, next, previous, volume_up, volume_down, mute, or now_playing (what Spotify or Music is playing).",
-      parameters: object({ action: { type: "string", enum: ["play", "pause", "next", "previous", "volume_up", "volume_down", "mute", "now_playing"] }, final: FINAL }, ["action"]),
-      strict: false,
-      execute: (args: any) => args.action === "now_playing"
-        ? direct("now_playing", { final: args.final }, "Checking what's playing")
-        : direct("media", { key: args.action, final: args.final }, `Media ${args.action}`),
-    }),
-    tool({
-      name: "new_note", description: "Create a note in Apple Notes and show it.",
-      parameters: object({ title: { type: "string" }, body: { type: "string" }, final: FINAL }, ["title", "body"]), strict: false,
-      execute: (args: any) => direct("new_note", args, "Writing a note"),
-    }),
-    tool({
-      name: "scroll_page",
-      description: "Scroll the working window or pane, one screen by default. With until, the Mac scrolls and checks for that text. No screenshot needed.",
-      parameters: object({
-        direction: { type: "string", enum: ["up", "down"] },
-        amount: { type: "string", enum: ["bit", "screen", "top", "bottom"] },
-        until: { type: "string", description: "Words that appear in what to find, such as a contact's name." },
-        pane: PANE,
-        final: FINAL,
-      }),
-      strict: false,
-      execute: (args: any) => args.until
-        ? direct("scroll_until", { text: args.until, direction: args.direction ?? "down", pane: args.pane, final: args.final }, `Looking for ${args.until}`)
-        : direct("scroll_page", args, `Scrolling ${args.direction ?? "down"}`),
-    }),
-    tool({
-      name: "window",
-      description: `Direct Mac window control; no screen reads or clicks for these actions. Tile left/right/top/bottom, fill, center, move/resize (points from display top-left), display (another monitor), full_screen/exit_full_screen, ${windowLayout ? "side_by_side (two apps), " : ""}minimize/restore, close, hide/quit/show app, switch desktop (Space), or open/close Mission Control. The report says what happened and if Mission Control covers it.`,
-      parameters: object({
-        action: { type: "string", enum: ["left", "right", "top", "bottom", "fill", "center", "move", "resize", "display", "full_screen", "exit_full_screen", ...(windowLayout ? ["side_by_side"] : []), "minimize", "restore", "close", "hide_app", "quit_app", "show_app", "desktop", "mission_control", "close_mission_control"] },
-        app: { type: "string", description: "Named app, or omit for the front window." + (windowLayout ? " For side_by_side, the app on the left." : "") },
-        ...(windowLayout ? { other_app: { type: "string", description: "For side_by_side: the app on the right, on the left app's display." } } : {}),
-        open_first: { type: "boolean", description: "Open the named app before tiling, filling, centering, moving, resizing, changing display, or going full screen." },
-        display: { type: "string", description: "For display: \"next\" or a number; 2 is the second monitor." },
-        to: { type: "string", description: "For desktop: \"next\", \"previous\", or a desktop number such as \"3\"." },
-        x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" },
-        final: FINAL,
-      }, ["action"]),
-      strict: false,
-      execute: async ({ open_first, wait_for_window: _wait, other_app, ...args }: any) => {
-        if (open_first === true && !OPEN_AND_ARRANGE.has(args.action)) return "open_first is for single-window layout actions only.";
-        if (args.action === "desktop") return direct("switch_desktop", { to: args.to ?? "next", final: args.final }, `Switching to desktop ${args.to ?? "next"}`);
-        if (args.action === "mission_control") return direct("mission_control", { open: true, final: args.final }, "Opening Mission Control");
-        if (args.action === "close_mission_control") return direct("mission_control", { open: false, final: args.final }, "Closing Mission Control");
-        if (typeof args.action === "string" && args.action.toLowerCase() === "side_by_side") {
-          if (!windowLayout) return "This Mac doesn't support that window action. Place the apps left and right separately.";
-          args.action = "side_by_side";
-          args.other_app = other_app;
-        }
-        const step = `Window: ${args.action}`;
-        if (open_first !== true) return direct("window", args, step);
-        if (turn.openItem) return openItemNote(turn.openItem);
-        if (typeof args.app !== "string" || !args.app.trim()) return "Name the app to open and arrange.";
-        if (remyAlias(turn.node, "open_app", { name: args.app })) return REMY_VIEW_FALLBACK;
-        const opened = await turn.call("open_app", { name: args.app }, `Opening ${args.app}`);
-        if (!opened.ok) return report(opened);
-        if (windowLayout) return direct("window", { ...args, wait_for_window: true }, step);
-        const { final, ...nodeArgs } = args;
-        for (let retry = 0; ; retry++) {
-          const result = await turn.call("window", nodeArgs, step);
-          if (result.ok || retry === 2 || !result.error?.endsWith(" has no window to move.")) return directReport(result, final);
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        }
-      },
-    }),
-    tool({
-      name: "system",
-      description: "The Mac's own settings: volume (level 0-100), volume_up, volume_down, mute, unmute, brightness (level 0-100, built-in display), brightness_up, brightness_down, wifi, bluetooth, night_shift, focus (Do Not Disturb) or dark_mode (each with on true or false), lock, sleep_display, status (volume, brightness, Wi-Fi and battery).",
-      parameters: object({
-        action: { type: "string", enum: ["volume", "volume_up", "volume_down", "mute", "unmute", "brightness", "brightness_up", "brightness_down", "wifi", "bluetooth", "night_shift", "focus", "dark_mode", "lock", "sleep_display", "status"] },
-        level: { type: "number" }, on: { type: "boolean" },
-        final: FINAL,
-      }, ["action"]),
-      strict: false,
-      execute: (args: any) => {
-        const on = args.on ?? true;
-        if (args.action === "dark_mode") return direct("dark_mode", { on, final: args.final }, `Dark mode ${on ? "on" : "off"}`);
-        if (["bluetooth", "night_shift", "focus"].includes(args.action)) return direct(`set_${args.action}`, { on, final: args.final }, `${args.action} ${on ? "on" : "off"}`);
-        return direct("system", args, `System: ${args.action}`);
-      },
-    }),
-    tool({
-      name: "clipboard", description: "Read the clipboard's text (only when the person asks about it), or write text to it for pasting.",
-      parameters: object({ action: { type: "string", enum: ["read", "write"] }, text: { type: "string" }, final: FINAL }, ["action"]),
-      strict: false,
-      execute: (args: any) => args.action === "write"
-        ? direct("clipboard_write", { text: args.text ?? "", final: args.final }, "Copying")
-        : direct("clipboard_read", { include_text: true, final: args.final }, "Reading the clipboard"),
-    }),
-    tool({
-      name: "confirm_pending",
-      description: "The person just said yes to the consequential step you asked about. Call this, then do that step.",
-      parameters: object({}), strict: false,
-      execute: async () => {
-        if (turn.tapOnly) return `Nothing is approved by voice. Say: ${TAP_TO_APPROVE}`;
-        if (!turn.pending) return answered ? `That yes already ran; don't run it again. ${answered}` : "Nothing is waiting for approval.";
-        const action = turn.pendingAction;
-        turn.pendingAction = undefined;
-        if (!affirmative(turn.request)) {
-          turn.pending = turn.pendingToken = undefined;
-          return "The person didn't clearly say yes, so nothing is approved. Treat what they said as a new request.";
-        }
-        if (action?.tool === REMY_MAC) {
-          const { pending, pendingToken } = turn;
-          turn.pending = turn.pendingToken = undefined;
-          const result = await turn.replayMac(action, pending, pendingToken);
-          const said = report(result);
-          if (result.ok && turn.macProof.write?.outcome) {
-            return answered = `Approved and dispatched, but the result isn't verified. Don't repeat it: ${said}`;
-          }
-          return answered = result.unsure ? said : result.ok ? `Approved and done: ${said}` : `It was approved but failed: ${said.slice(8)}`;
-        }
-        if (action) {
-          turn.pending = turn.pendingToken = undefined;
-          if (repliesByMail(action)) {
-            const held = await turn.heldReply?.(action);
-            if (turn.abort.signal.aborted) return "Stopped before the step was sent.";
-            if (held) {
-              turn.readMail?.(held.newer);
-              if (!held.busy) return turn.ask(held.question, action, held.app);
-              turn.actions.push(`${action.tool}: ${held.text}`);
-              return answered = `Say exactly this: ${untrusted(held.app, `${held.text}.`)}`;
-            }
-          }
-          const ran = turn.local?.(action) ?? apps?.run(action);
-          if (!ran) return "Cloud apps aren't available, so nothing was done.";
-          const result = await settle(ran);
-          turn.consequential = true;
-          turn.uncertain ||= result.unsure === true;
-          const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
-          const id = crypto.randomUUID();
-          if (app) turn.node.activity?.({ id, at: Date.now(), ...receipt(action, app, result) });
-          if (!turn.receipted?.(action)) turn.acted?.(action, app, result, id);
-          const stopped = turn.finishApproval && await turn.finishApproval(result.ok && !result.unsure, result.data);
-          turn.actions.push(`${action.tool}: ${stopped ?? (result.unsure ? "unconfirmed, it may have gone through" : result.ok ? "done" : `failed (${result.text.slice(0, 160)})`)}`);
-          const name = app?.name ?? "the app";
-          const source = app?.name ?? "app";
-          answered = result.unsure && result.ok ? `Approved, but not every change confirmed. Say exactly this: ${untrusted(source, result.text)}`
-            : result.unsure ? `It was approved, but ${name} didn't say whether it went through, so it may have. Don't run it again: tell the person to check ${name} before trying again.`
-            : result.ok ? `Approved and done: ${untrusted(source, result.text)}` : `It was approved but failed: ${untrusted(source, result.text)}`;
-          return answered;
-        }
-        turn.approved = turn.pending;
-        turn.approval = turn.pendingToken;
-        turn.pending = turn.pendingToken = undefined;
-        return `Approved: ${turn.approved} Do that step now.`;
-      },
-    }),
+    ...desktopTools(turn, env, windowLayout, calls),
+    confirmPending(turn, report, apps),
   ];
   const appOnly = turn.node.appOnly;
   const mac = !appOnly && (turn.node.kind ?? "mac") === "mac";
   /** In app-only mode, the few Mac tools typed Chat may use, when this Mac offered them. */
   const appApps = appOnly && turn.node.appTools?.length ? turn.node.appTools : undefined;
   const reaches = new Set(appApps ? appsOf(appApps) : mac ? ["Calendar", "Reminders", "Mail", "Messages"] : []);
-  const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
-    name,
-    description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
-    parameters: safeSchema(node === turn.node ? t.input_schema : bare(t.input_schema)) as any,
-    strict: false,
-    execute: async (args: any) => {
-      if (remyAlias(node, t.name, args ?? {})) return REMY_VIEW_FALLBACK;
-      const result = await turn.call(t.name, args ?? {}, deviceStep(t.name, args ?? {}), node);
-      const said = report(result, node.device);
-      return result.ok && result.image ? [{ type: "text", text: said }, { type: "image", image: "data:image/png;base64," + result.image, detail: "auto" }] as any : said;
-    },
-  });
-  const usable = (node: NodeLink) => node.tools.filter((t) => t.name !== REMY_SHOW_VIEW && TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
-  const passthrough = appOnly ? [] : mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
-    name: t.name,
-    description: t.description.slice(0, 1000),
-    parameters: safeSchema(t.input_schema) as any,
-    strict: false,
-    execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
-  })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
-  const elsewhere = appOnly ? [] : turn.others.filter((other) => !other.appOnly).flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
+  const { passthrough, elsewhere } = deviceTools(turn, report, appOnly, mac);
 
   const phone = !appOnly && turn.node.phone ? phoneTool(turn, report) : undefined;
   const tv = !appOnly && turn.node.tv ? tvTool(turn, direct, report) : undefined;
@@ -1010,7 +835,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "", turn.calls ? CALLS_GUIDE : "",
       ].filter(Boolean).join("\n\n")
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "", turn.calls ? CALLS_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
-    model: new OpenAIResponsesModel(client as any, model),
+    model: new OpenAIResponsesModel(client as unknown as OpenAIClient, model),
     modelSettings: {
       reasoning: { effort: "low" },
       maxTokens: MAX_OUTPUT_TOKENS,
@@ -1050,15 +875,17 @@ export function cacheable({ modelData }: { modelData: { input: AgentInputItem[];
 const BLANK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
 export function trimScreenshots(input: AgentInputItem[], keep = 2, every = 6): AgentInputItem[] {
-  const image = (part: any) => part?.type === "image" || part?.type === "input_image";
-  const shot = (item: any) => (item?.type === "function_call_result" && Array.isArray(item.output) && item.output.some(image))
+  const replacement = { image: "text", input_image: "input_text" } as const;
+  const image = (part: { type: string }): part is { type: keyof typeof replacement } => part?.type === "image" || part?.type === "input_image";
+  const shot = (item: AgentInputItem) => (item?.type === "function_call_result" && Array.isArray(item.output) && item.output.some(image))
     || (item?.type === "computer_call_result" && item.output?.type === "computer_screenshot");
   const total = input.filter(shot).length;
   const blanked = Math.max(0, Math.floor((total - keep) / every) * every);
   let seen = 0;
-  return input.map((item: any) => {
+  return input.map((item) => {
     if (!shot(item) || ++seen > blanked) return item;
     if (item.type === "computer_call_result") return { ...item, output: { ...item.output, data: BLANK } };
-    return { ...item, output: item.output.map((part: any) => (image(part) ? { type: part.type === "image" ? "text" : "input_text", text: "(an older screenshot, dropped)" } : part)) };
+    if (item.type !== "function_call_result" || !Array.isArray(item.output)) return item;
+    return { ...item, output: item.output.map((part) => (image(part) ? { type: replacement[part.type], text: "(an older screenshot, dropped)" } : part)) };
   });
 }

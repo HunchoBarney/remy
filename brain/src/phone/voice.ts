@@ -9,6 +9,25 @@ export interface Socket {
   addEventListener(type: "close" | "error", listener: (event: unknown) => void): void;
 }
 
+export function closeSocket(socket: Socket): void {
+  try { socket.close(1000); } catch { return; }
+}
+
+function trySend(socket: Socket | undefined, message: string | Record<string, unknown>): void {
+  try { socket?.send(typeof message === "string" ? message : JSON.stringify(message)); } catch { return; }
+}
+
+interface LiveEvent {
+  type?: unknown;
+  code?: unknown;
+  delta?: unknown;
+  start_ms?: unknown;
+  end_ms?: unknown;
+  offset_ms?: unknown;
+  delegation?: { id?: unknown };
+  error?: { code?: unknown };
+}
+
 /** Something that went wrong, in words that hold nothing private: they may be logged or shown to him. */
 export class PhoneError extends Error {}
 
@@ -113,7 +132,7 @@ export class Voice {
   }
 
   private toPhone(message: Record<string, unknown>): void {
-    try { this.phone.send(JSON.stringify(message)); } catch {}
+    trySend(this.phone, message);
   }
 
   tone(audio: string): void {
@@ -146,7 +165,7 @@ export class Voice {
       this.warming = undefined;
     }
     if (this.closed || generation !== this.generation) {
-      try { socket.close(1000); } catch {}
+      closeSocket(socket);
       return true;
     }
     this.live = socket;
@@ -164,19 +183,19 @@ export class Voice {
         if (this.closed || generation !== this.generation || this.live !== socket) return settle(true);
         this.live = undefined;
         this.ready = false;
-        try { socket.close(1000); } catch {}
+        closeSocket(socket);
         void this.again().then(settle);
       };
       const timer = setTimeout(lose, START_MS);
       socket.addEventListener("message", ({ data }) => {
         if (generation !== this.generation || this.closed || typeof data !== "string") return;
-        let event: any;
+        let event: LiveEvent;
         try { event = JSON.parse(data); } catch { return; }
         if (event?.type === "session.started") {
           this.ready = true;
           this.startedAt = this.now();
           for (const audio of this.early.splice(0)) this.sendAudio(audio);
-          for (const append of this.appends.splice(0)) try { socket.send(append); } catch {}
+          for (const append of this.appends.splice(0)) trySend(socket, append);
           settle(true);
         } else if (event?.type === "phone.error") {
           this.hooks.log("phone_live_error", { code: String(event.code).slice(0, 60) });
@@ -228,7 +247,7 @@ export class Voice {
   }
 
   private sendAudio(payload: string): void {
-    try { this.live?.send(`{"type":"session.input_audio.append","audio":"${payload}"}`); } catch {}
+    trySend(this.live, `{"type":"session.input_audio.append","audio":"${payload}"}`);
   }
 
   get speaking(): boolean {
@@ -240,7 +259,7 @@ export class Voice {
     return Math.max(this.ear.lastHeard, this.lastAudible);
   }
 
-  private fromLive(event: any): void {
+  private fromLive(event: LiveEvent): void {
     const now = this.now();
     switch (event?.type) {
       case "session.output_audio.delta": {
@@ -301,7 +320,7 @@ export class Voice {
       const known = this.ready && delegation !== null && this.delegations.has(delegation) ? delegation : null;
       const message = JSON.stringify({ type: `session.${kind}.append`, event_id: crypto.randomUUID(), delegation_id: known, content: part });
       if (!this.ready) this.appends.push(message);
-      else try { this.live?.send(message); } catch {}
+      else trySend(this.live, message);
     }
   }
 
@@ -361,8 +380,8 @@ export class Voice {
     const live = this.live;
     this.live = undefined;
     if (live) {
-      try { live.send(JSON.stringify({ type: "session.close" })); } catch {}
-      setTimeout(() => { try { live.close(1000); } catch {} }, 1_000);
+      trySend(live, { type: "session.close" });
+      setTimeout(() => closeSocket(live), 1_000);
     } else void this.warming?.then((socket) => socket.close(1000)).catch(() => {});
   }
 }

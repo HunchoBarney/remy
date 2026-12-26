@@ -1,5 +1,5 @@
 import { type ActivityItem, ComposioError, unknownOutcome } from "./apps.ts";
-import { activity, type Attendee, type Calendar, type GoogleCalendarRoute, googleEvent, googleScope, instant, list, localDay, nextDay, optional, proof, Refusal, SEARCH_PAGES, startOfDay, text, when } from "./calendar.ts";
+import { activity, type Attendee, type Calendar, type GoogleCalendarRoute, googleEvent, type GoogleRow as Row, googleScope, instant, list, localDay, nextDay, optional, proof, Refusal, SEARCH_PAGES, startOfDay, text, when } from "./calendar.ts";
 import type { EventAsk, EventChange, EventDetails, Scope, Seen } from "./event-contract.ts";
 import { feedFailure, googleCalendarPage, googleEventId } from "./feed.ts";
 import { addDays, datesOf, daysBetween, firstDay, fits, movedTo, nthAt, readRule, type Repeat, repeatOf, sayRepeat, sayRule, WEEK, weekdayOf, writeRule } from "./repeats.ts";
@@ -13,7 +13,9 @@ import { addDays, datesOf, daysBetween, firstDay, fits, movedTo, nthAt, readRule
 export interface EventPress { calendar: string; event?: string; press: string; scope: Scope; tell: boolean; at: number; was?: Seen; change: EventChange }
 export type Saved = { item: ActivityItem; half?: true };
 
-type Row = ReturnType<typeof list>[number];
+type EventTime = NonNullable<Row["start"]>;
+type Guest = Record<string, unknown>;
+type Write = { method: "POST"; body: Row } | { method: "PATCH"; event_id: string; body: Row };
 /** `date` is the day its series has it on and `day` the one it's on now. `apart` is every date changed or cancelled by itself, or undefined when Google's list couldn't show them all. */
 interface Loaded { row: Row; master?: Row; zone: string; first: string; date: string; day: string; repeat?: Repeat; index: number; apart?: Row[]; odd: number; own: boolean; theirs: boolean }
 
@@ -41,7 +43,7 @@ const invited = (row: Row, by: Row = row) => { const own = new Set([lower(by.org
 const seriesOf = (id: string) => id.replace(/_\d{8}(T\d{6}Z)?$/, "");
 const rule = (row?: Row) => (Array.isArray(row?.recurrence) ? row.recurrence.map(String) : []) as string[];
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const startOf = (time: Row | undefined, zone: string) => instant(time?.dateTime ?? time?.date, zone);
+const startOf = (time: EventTime | undefined, zone: string) => instant(time?.dateTime ?? time?.date, zone);
 const clock = (at: number, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(at);
 /** A rule whatever order its parts are in, since Google may write them in its own. */
 const parts = (lines: unknown) => (Array.isArray(lines) ? lines : []).map((one) => String(one).toUpperCase().replace(/^RRULE:/, "").split(";").filter((part) => part && !/^(WKST=MO|INTERVAL=1)$/.test(part)).sort().join(";"));
@@ -116,7 +118,7 @@ export class EventEdits {
     const within = (ms: number) => AbortSignal.timeout(Math.max(0, Math.min(ms, at + SAVE_MS - this.calendar.now())));
     /** The event as Google has it; undefined when it's gone. */
     const get = async (id: string): Promise<Row | undefined> => {
-      const data = await google.run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }, within(CALLS.read)).catch((error) => { if (absent(error)) return { status: "cancelled" }; throw error; }) as Row;
+      const data = await google.run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }, within(CALLS.read)).catch((error) => { if (absent(error)) return { status: "cancelled" }; throw error; }) as Row & { response_data?: Row };
       const row = data?.response_data ?? data;
       if (row?.status !== "cancelled" && row?.id !== id) throw new Error("Google Calendar didn't return that event.");
       return row.status === "cancelled" ? undefined : row;
@@ -135,7 +137,7 @@ export class EventEdits {
       return undefined;
     };
     /** Sends the changes once. True when Google answered, whatever it said: the read after it shows what landed. */
-    const write = async (tell: boolean, operations: Row[]): Promise<boolean> => {
+    const write = async (tell: boolean, operations: (Write | { method: "DELETE"; event_id: string })[]): Promise<boolean> => {
       const query_params = { sendUpdates: tell ? "all" : "none", conferenceDataVersion: 1, supportsAttachments: true };
       try {
         await google.run("GOOGLECALENDAR_BATCH_EVENTS", { operations: operations.map((one, n) => ({ op_id: `op${n + 1}`, calendar_id: calendar, query_params, ...one })) }, within(CALLS.write));
@@ -151,12 +153,12 @@ export class EventEdits {
     const load = async (id: string): Promise<Loaded | undefined> => {
       const row = await get(id);
       if (!row) return undefined;
-      const theirs = Boolean(row.organizer) && row.organizer.self !== true, own = !theirs || row.guestsCanModify === true;
+      const theirs = !!row.organizer && row.organizer.self !== true, own = !theirs || row.guestsCanModify === true;
       const rows = row.recurringEventId || row.recurrence?.length ? await series(String(row.iCalUID ?? "")) : undefined;
       const master = row.recurringEventId ? rows?.find((one) => one.id === row.recurringEventId && one.recurrence) ?? await get(String(row.recurringEventId)) : row.recurrence?.length ? row : undefined;
       const from = master ?? row;
       const zone = String(from.start?.timeZone || timeZone);
-      const dayOf = (time: Row | undefined) => time?.date ? String(time.date) : localDay(startOf(time, zone), zone);
+      const dayOf = (time: EventTime | undefined) => time?.date ? String(time.date) : localDay(startOf(time, zone), zone);
       const first = dayOf(from.start), date = dayOf(row.originalStartTime ?? row.start);
       // A rule kept in a zone where its dates fall on other days than his would be shown, and changed, a day off.
       const his = [from.start, row.originalStartTime ?? row.start].every((time) => time?.date || localDay(startOf(time, zone), timeZone) === dayOf(time));
@@ -180,7 +182,7 @@ export class EventEdits {
   }
 
   /** Everyone but him on a series or on any date of it: who Google may email about more than one date. */
-  private everyone({ master, apart = [] }: Loaded): Row[] {
+  private everyone({ master, apart = [] }: Loaded): Guest[] {
     const all = [master!, ...apart.filter((one) => one.status !== "cancelled")].flatMap(people).filter((one) => !one.self);
     return all.filter((one, n) => !one.email || all.findIndex((other) => lower(other.email) === lower(one.email)) === n);
   }
@@ -194,14 +196,14 @@ export class EventEdits {
     const { row, master, repeat, first, odd, apart, date, day, theirs, zone } = found;
     const { title, start, end, all_day, place } = googleEvent(row, timeZone);
     // On his clock too: a date moved past his midnight can still be on its own day where the series is kept.
-    const his = (time: Row) => time.date ? String(time.date) : localDay(startOf(time, zone), timeZone), was = his(row.originalStartTime ?? row.start);
-    const guest = (one: Row) => ({ name: String(one.displayName || one.email || "Guest"), ...optional({ email: text(one.email), status: ANSWERS[one.responseStatus] }), ...(one.organizer ? { organizer: true } : {}), ...(one.self ? { you: true } : {}) });
+    const his = (time: EventTime) => time.date ? String(time.date) : localDay(startOf(time, zone), timeZone), was = his(row.originalStartTime ?? row.start!);
+    const guest = (one: Guest) => ({ name: String(one.displayName || one.email || "Guest"), ...optional({ email: text(one.email), status: ANSWERS[String(one.responseStatus)] }), ...(one.organizer ? { organizer: true } : {}), ...(one.self ? { you: true } : {}) });
     return {
       title, start, end, ...(all_day ? { all_day } : {}), ...optional({ place, notes: text(row.description, NOTES) }), can: this.can(google, found), guests: people(row).map(guest),
       ...(theirs ? { theirs } : {}), ...(row.attendeesOmitted || master?.attendeesOmitted ? { unlisted: true } : {}),
       ...(master ? {
         rule: rule(master), ...(repeat ? { repeat } : {}), says: repeat ? sayRepeat(repeat, first) : sayRule(master.recurrence), scopes: this.scopes(found),
-        everyone: this.everyone(found).map(guest), ...(odd ? { odd } : {}), ...(apart?.length ? { apart: apart.length } : {}), ...(day === date && his(row.start) === was ? {} : { day: was }),
+        everyone: this.everyone(found).map(guest), ...(odd ? { odd } : {}), ...(apart?.length ? { apart: apart.length } : {}), ...(day === date && his(row.start!) === was ? {} : { day: was }),
       } : {}),
     };
   }
@@ -279,11 +281,11 @@ export class EventEdits {
     const end = change.end ?? start + startOf(base.end, timeZone) - startOf(base.start, timeZone);
     const at = this.zoneFor(start, day, Boolean(makes), zone, timeZone), on = localDay(start, at);
     // Its days as the clock it's written on has them, which can differ from the event's own when that changes.
-    const dayAt = (time: Row) => time.date ? String(time.date) : localDay(startOf(time, zone), at);
-    const head = dayAt(base.start), own = dayAt(row.originalStartTime ?? row.start), now = dayAt(row.start);
+    const dayAt = (time: EventTime) => time.date ? String(time.date) : localDay(startOf(time, zone), at);
+    const head = dayAt(base.start!), own = dayAt(row.originalStartTime ?? row.start!), now = dayAt(row.start!);
     const moved = all && !held ? daysBetween(now, on) : 0;
-    const away = (time: Row, there: string) => !time.date && localDay(startOf(time, zone), timeZone) !== there;
-    if (all && !makes && !repeat && (moved || wasDay !== day) && (away(base.start, first) || away(row.originalStartTime ?? row.start, date))) throw new Refusal("That event is kept on another time zone's clock, so Remy can't move every date of it. Change this one, or change it in Google Calendar.");
+    const away = (time: EventTime, there: string) => !time.date && localDay(startOf(time, zone), timeZone) !== there;
+    if (all && !makes && !repeat && (moved || wasDay !== day) && (away(base.start!, first) || away(row.originalStartTime ?? row.start!, date))) throw new Refusal("That event is kept on another time zone's clock, so Remy can't move every date of it. Change this one, or change it in Google Calendar.");
     if (moved && now !== own) throw new Refusal("That date was moved on its own, so it can't move the others. Open another date to move them all.");
     if (moved && !makes && !repeat) throw new Refusal("Remy can't move every date of that event to another day. Move this one, or change it in Google Calendar.");
     let next = makes ?? (all ? moved ? movedTo(repeat!, date, on) : repeat : undefined), from = on;
@@ -326,7 +328,7 @@ export class EventEdits {
   }
 
   /** The whole guest list as Google takes it, each with the answer they gave, or nothing when he didn't change it. */
-  private guests(base: Row, { add = [], remove = [] }: EventChange): { attendees?: Row[] } {
+  private guests(base: Row, { add = [], remove = [] }: EventChange): { attendees?: Guest[] } {
     const now = list(base.attendees), there = new Set(now.map((one) => lower(one.email)));
     const kept = now.filter((one) => one.self || one.organizer || one.resource || !remove.includes(lower(one.email)));
     const fresh = add.filter(({ email }, n) => !there.has(lower(email)) && add.findIndex((one) => lower(one.email) === lower(email)) === n);
@@ -340,14 +342,14 @@ export class EventEdits {
 
   /** Whether the event now reads as `body` asked. Notes aren't compared: Google cleans their markup. Nor is he or the organizer, whom Google may add. */
   private landed(row: Row, body: Row): boolean {
-    const at = (time: Row) => time.dateTime ? Date.parse(time.dateTime) : time.date;
+    const at = (time: EventTime) => time.dateTime ? Date.parse(time.dateTime) : time.date;
     return (body.summary === undefined || String(row.summary ?? "").trim() === body.summary) && (body.location === undefined || String(row.location ?? "") === body.location)
-      && (!body.start || (at(row.start ?? {}) === at(body.start) && at(row.end ?? {}) === at(body.end)))
+      && (!body.start || (at(row.start ?? {}) === at(body.start) && at(row.end ?? {}) === at(body.end!)))
       && (!body.recurrence || same(parts(row.recurrence), parts(body.recurrence))) && (!body.attendees || same(invited(row), invited(body, row)));
   }
 
   /** Sends one change and reads it back. Nothing is sent again: an answer that never came is settled by that read, or he is told. */
-  private async send({ get, write }: ReturnType<EventEdits["calls"]>, tell: boolean, operation: Row, id: string, before?: Row): Promise<Row> {
+  private async send({ get, write }: ReturnType<EventEdits["calls"]>, tell: boolean, operation: Write, id: string, before?: Row): Promise<Row> {
     const answered = await write(tell, [operation]);
     const row = await get(id).catch((error) => {
       console.error(JSON.stringify({ event: "event_reread_failed", ...feedFailure(error) }));

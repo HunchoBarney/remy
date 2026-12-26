@@ -1,4 +1,5 @@
 import SunCalc from "suncalc";
+import { fields } from "./json-fields.ts";
 
 /**
  * The home's forecast, from MET Norway's Locationforecast (free for commercial use with credit; it asks for
@@ -126,26 +127,29 @@ export function shape(steps: Step[], place: Place, now: number, timeZone: string
 
 /** MET's JSON as steps. */
 export function steps(data: unknown): Step[] {
-  const series = (data as any)?.properties?.timeseries;
+  const series = fields(fields(data).properties).timeseries;
   if (!Array.isArray(series)) return [];
-  const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
-  return series.flatMap((entry: any): Step[] => {
-    const at = Date.parse(entry?.time);
-    const instant = entry?.data?.instant?.details;
-    const temp = number(instant?.air_temperature);
-    if (!Number.isFinite(at) || temp === undefined) return [];
-    const one = entry.data.next_1_hours;
-    const six = entry.data.next_6_hours;
-    const step: Step = { at, temp, humidity: number(instant.relative_humidity) ?? 50, wind: number(instant.wind_speed) ?? 0 };
-    if (number(instant.apparent_air_temperature) !== undefined) step.feels = instant.apparent_air_temperature;
-    if (number(one?.details?.precipitation_amount) !== undefined) step.amount1 = one.details.precipitation_amount;
-    if (number(six?.details?.precipitation_amount) !== undefined) step.amount6 = six.details.precipitation_amount;
-    if (one?.summary?.symbol_code) step.symbol1 = String(one.summary.symbol_code);
-    if (number(one?.details?.probability_of_precipitation) !== undefined) step.rain1 = one.details.probability_of_precipitation;
-    if (six?.summary?.symbol_code) step.symbol6 = String(six.summary.symbol_code);
-    if (number(six?.details?.probability_of_precipitation) !== undefined) step.rain6 = six.details.probability_of_precipitation;
-    if (number(six?.details?.air_temperature_max) !== undefined) step.max6 = six.details.air_temperature_max;
-    if (number(six?.details?.air_temperature_min) !== undefined) step.min6 = six.details.air_temperature_min;
+  const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+  return series.flatMap((value: unknown): Step[] => {
+    const entry = fields(value);
+    const at = Date.parse(String(entry.time));
+    const reading = fields(entry.data);
+    const instant = fields(fields(reading.instant).details);
+    const { air_temperature: temp, relative_humidity: humidity, wind_speed: wind } = instant;
+    if (!Number.isFinite(at) || !finite(temp)) return [];
+    const one = fields(reading.next_1_hours), six = fields(reading.next_6_hours);
+    const hour = fields(one.details), period = fields(six.details);
+    const symbol1 = fields(one.summary).symbol_code, symbol6 = fields(six.summary).symbol_code;
+    const step: Step = { at, temp, humidity: finite(humidity) ? humidity : 50, wind: finite(wind) ? wind : 0 };
+    if (finite(instant.apparent_air_temperature)) step.feels = instant.apparent_air_temperature;
+    if (finite(hour.precipitation_amount)) step.amount1 = hour.precipitation_amount;
+    if (finite(period.precipitation_amount)) step.amount6 = period.precipitation_amount;
+    if (symbol1) step.symbol1 = String(symbol1);
+    if (finite(hour.probability_of_precipitation)) step.rain1 = hour.probability_of_precipitation;
+    if (symbol6) step.symbol6 = String(symbol6);
+    if (finite(period.probability_of_precipitation)) step.rain6 = period.probability_of_precipitation;
+    if (finite(period.air_temperature_max)) step.max6 = period.air_temperature_max;
+    if (finite(period.air_temperature_min)) step.min6 = period.air_temperature_min;
     return [step];
   });
 }

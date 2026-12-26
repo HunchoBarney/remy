@@ -12,6 +12,9 @@ import { CALENDAR_CREATE, tapEffect } from "./remote-approval.ts";
 import { OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
 import { sha256 } from "./homes.ts";
 import type { Sql } from "./memory.ts";
+import { MAX_RESULT, shown } from "./app-results.ts";
+
+export { longestList, pagingOf, shown } from "./app-results.ts";
 
 /** A toolkit in Composio's catalog. */
 export interface App { slug: string; name: string }
@@ -165,13 +168,13 @@ export function receipt(action: AppAction, app: App, result: { ok: boolean; data
   const what = question({ ...action, arguments: told }, app).replace(/\. Should I go ahead\?$/, "");
   const base = { app: app.slug, text: `${result.ok ? "Done" : result.unsure ? "Not confirmed" : "Failed"}: ${what}`, undoable: false, afterYes: true };
   if (!result.ok) return base;
-  const data = (result.data ?? {}) as Record<string, any>;
-  const found = [data, data.data, data.event, data.issue, data.message].filter((value) => value && typeof value === "object");
+  const data = (result.data ?? {}) as Record<string, unknown>;
+  const found = [data, data.data, data.event, data.issue, data.message].filter((value): value is Record<string, unknown> => value !== null && typeof value === "object");
   if (app.slug === "gmail" && found.some((value) => Array.isArray(value.labelIds) && value.labelIds.includes("SENT"))) {
     const thread = found.map((value) => value.threadId).find(Boolean);
     return { ...base, verified: true, ...(thread ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
   }
-  const url = found.flatMap((value) => LINKS.map((key) => value[key])).find((value) => typeof value === "string" && /^https:\/\//.test(value));
+  const url = found.flatMap((value) => LINKS.map((key) => value[key])).find((value): value is string => typeof value === "string" && /^https:\/\//.test(value));
   const known = (app.slug === "googlecalendar" && /^https:\/\/www\.google\.com\/calendar\//.test(url ?? "")) || (app.slug === "linear" && /^https:\/\/linear\.app\//.test(url ?? ""));
   return { ...base, verified: known, ...(url ? { proof: { label: app.slug === "googlecalendar" ? "Open event" : `Open in ${app.name}`, url } } : {}) };
 }
@@ -276,62 +279,6 @@ export class ComposioError extends Error {
   get logged(): string {
     return ["/execute", "/search", "/toolkits", "/connected_accounts"].includes(this.path) ? this.summary : this.message;
   }
-}
-const MAX_RESULT = 8000;
-/** Fields that say how big a result is and how to get the next page, in the shapes the common apps use. */
-const PAGING = /^(next|next_?page_?token|nextPageToken|next_?cursor|nextCursor|end_?cursor|endCursor|has_?next_?page|hasNextPage|has_?more|hasMore|total|total_?count|totalCount|result_?size_?estimate|resultSizeEstimate|messages_?total|messagesTotal|page|pages|page_?count|offset|limit)$/;
-
-/** The longest list in a result, at the top or one level down, as the key it sits under and its items. */
-export function longestList(data: unknown): { key: string; items: unknown[] } | undefined {
-  if (!data || typeof data !== "object") return undefined;
-  let best: { key: string; items: unknown[] } | undefined;
-  const look = (value: unknown, depth: number) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return;
-    for (const [key, inner] of Object.entries(value)) {
-      if (Array.isArray(inner) && inner.length > (best?.items.length ?? 0)) best = { key, items: inner };
-      else if (depth < 2) look(inner, depth + 1);
-    }
-  };
-  look(data, 0);
-  return best;
-}
-
-/** A result's size and paging fields, up to two levels down (Composio's data wrapper, then response_metadata, page_info, pagination). */
-export function pagingOf(data: unknown): Record<string, unknown> {
-  const found: Record<string, unknown> = {};
-  const look = (value: unknown, depth: number) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return;
-    for (const [key, inner] of Object.entries(value)) {
-      if (PAGING.test(key) && (typeof inner === "number" || typeof inner === "boolean" || (typeof inner === "string" && inner))) found[key] = typeof inner === "string" ? inner.slice(0, 300) : inner;
-      else if (depth < 2) look(inner, depth + 1);
-    }
-  };
-  look(data, 0);
-  return found;
-}
-
-/**
- * A tool's result as the model reads it: whole, or cut at MAX_RESULT with a note that says it was cut, how many of
- * its items got through, and the paging fields the cut may have dropped, so a part is never taken for the whole.
- */
-export function shown(data: unknown): string {
-  const text = JSON.stringify(data ?? {});
-  if (text.length <= MAX_RESULT) return text;
-  const notes = [`cut at ${MAX_RESULT} of ${text.length} characters, so this is only part of what the app returned`];
-  const list = longestList(data);
-  if (list) {
-    let at = text.indexOf(`"${list.key}":[`) + list.key.length + 4;
-    let whole = 0;
-    for (const item of list.items) {
-      at += JSON.stringify(item ?? null).length + (whole ? 1 : 0);
-      if (at > MAX_RESULT) break;
-      whole++;
-    }
-    notes.push(`${whole} of the ${list.items.length} ${list.key} it returned are shown whole`);
-  }
-  const paging = pagingOf(data);
-  if (Object.keys(paging).length) notes.push(`its paging fields: ${JSON.stringify(paging)}`);
-  return `${text.slice(0, MAX_RESULT)}\n[${notes.join("; ")}. Ask for fewer items per page, or count with the app's own totals.]`;
 }
 
 /** Whether a failed action may still have gone through: it timed out, the network dropped, or Composio failed on its side. A refusal means it didn't. */

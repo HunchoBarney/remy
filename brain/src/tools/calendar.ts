@@ -1,5 +1,5 @@
-import { tool, type Tool } from "@openai/agents";
-import { type Direct, FINAL, object, type Turn } from "../agent.ts";
+import type { Tool } from "@openai/agents";
+import { type Direct, FINAL, object, type Turn, jsonTool } from "./shared.ts";
 import { narrowed } from "../app-tools.ts";
 
 const ISO = { type: "string", description: "ISO 8601 with offset." };
@@ -24,7 +24,7 @@ export function calendarTool(direct: Direct, turn: Turn, offered?: readonly stri
     "move: event id to a new start (and end; without one it keeps its length). If it has guests the Mac asks the person first.",
     "delete: event id; for a repeating event only that occurrence. The Mac asks the person first, so don't ask yourself.",
   ], offered);
-  return tool({
+  return jsonTool({
     name: "calendar",
     description,
     parameters: object({
@@ -34,7 +34,7 @@ export function calendarTool(direct: Direct, turn: Turn, offered?: readonly stri
       final: FINAL,
     }, ["action"]),
     strict: false,
-    execute: ({ action, ...args }: any) => {
+    execute: ({ action, ...args }) => {
       const mail = turn.mailScope;
       if (mail?.app === "outlook" && action !== "events") return "This Outlook offer is a preview. The calendar destination can't be verified here. No event was saved.";
       if (mail && action !== "events" && !(action === "add" && mail.kind === "calendar")) return "That calendar change isn't available from an email offer.";

@@ -1,6 +1,6 @@
-import { tool, type Tool } from "@openai/agents";
+import type { Tool } from "@openai/agents";
 import { z } from "zod";
-import { object } from "../agent.ts";
+import { object, jsonTool } from "./shared.ts";
 import type { Plan, PlanDraftPiece, Run } from "../core-contract.ts";
 import { planPiece } from "../core/commands.ts";
 import type { Core } from "../core/core.ts";
@@ -37,7 +37,7 @@ export function planGuide({ store, work }: Core, plan: Plan): string {
 export function draftTool(core: Core, plan: Plan, run: Run): Tool {
   const { store } = core;
   const string = (description: string) => ({ type: "string", description });
-  return tool({
+  return jsonTool({
     name: "draft_plan", description: "Give him the plan to change and start. This starts nothing. Again, it replaces the last draft.", strict: false,
     parameters: object({
       pieces: { type: "array", minItems: 1, maxItems: MAX_PIECES, items: object({
@@ -46,10 +46,10 @@ export function draftTool(core: Core, plan: Plan, run: Run): Tool {
         files: { type: "array", items: { type: "integer" }, description: "The numbers of his files that it needs, from 1. Leave it off when he sent none or it needs none." },
         agent: string("A bot's name. Leave it off for Remy."), code: { type: "boolean", description: "Work on the repository, on his computer." }, computer: string("Only when he named the computer for it."),
       }, ["title", "text"]) },
-    }, ["pieces"]) as any,
-    execute: async (args: any) => {
+    }, ["pieces"]),
+    execute: async (args: { pieces: Record<string, unknown>[] }) => {
       try {
-        const given: any[] = Array.isArray(args?.pieces) ? args.pieces : [];
+        const given = Array.isArray(args?.pieces) ? args.pieces : [];
         const files = core.work.files.sentTo(plan.id);
         const wants = given.map((piece) => new Set([piece?.files ?? []].flat().map(Number)));
         if (wants.some((its) => [...its].some((n) => !files[n - 1]))) throw new CoreError("invalid", files.length ? `He sent ${files.length} files. Give them by number, from 1.` : "He sent no files.");

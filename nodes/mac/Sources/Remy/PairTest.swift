@@ -19,7 +19,16 @@ struct PairTest: Equatable {
     let host: String
     let port: Int
     let leaf: Data
-    var origin: URL { URL(string: "https://\(host):\(port)")! }
+    let origin: URL
+
+    private init(host: String, port: Int, leaf: Data) throws {
+        guard let origin = URL(string: "https://\(host):\(port)") else { throw Refusal.origin }
+        self.host = host
+        self.port = port
+        self.leaf = leaf
+        self.origin = origin
+    }
+
     /// Names this pair's own Keychain accounts, so a later pair with another origin or pin never inherits its token or key.
     var credentialScope: String {
         SHA256.hash(data: Data((origin.absoluteString + "\n").utf8) + leaf).prefix(6).map { String(format: "%02x", $0) }.joined()
@@ -35,7 +44,7 @@ struct PairTest: Equatable {
               components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
               components.path.isEmpty || components.path == "/" else { throw Refusal.origin }
         guard let leaf = hex(pin), leaf.count == SHA256.byteCount else { throw Refusal.pin }
-        return PairTest(host: host, port: port, leaf: leaf)
+        return try PairTest(host: host, port: port, leaf: leaf)
     }
 
     /// Whether a TLS server at host:port presenting this leaf certificate (DER) is the pinned test Brain.

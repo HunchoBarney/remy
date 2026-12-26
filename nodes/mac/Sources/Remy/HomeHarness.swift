@@ -68,8 +68,8 @@ enum HomeHarness {
             }
         }
         let interrupt = hidden ? NSApplication.didBecomeActiveNotification : NSApplication.didResignActiveNotification
-        _ = NotificationCenter.default.addObserver(forName: interrupt, object: nil, queue: .main) { _ in exit(3) }
-        _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { _ in exit(3) }
+        let observer = NotificationCenter.default.addObserver(forName: interrupt, object: nil, queue: .main) { _ in exit(3) }
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { _ in exit(3) }
         func check(_ phase: String) {
             let visible = NSApp.windows.filter(\.isVisible)
             print("\(phase) regular=\(NSApp.activationPolicy() == .regular) windows=\(visible.count) permissions=\(permissions())")
@@ -101,37 +101,7 @@ enum HomeHarness {
                 for attempt in 1...2 {
                     for _ in 0..<100 where loaded < attempt + reloads { try? await Task.sleep(for: .milliseconds(100)) }
                     guard loaded == attempt + reloads, let web = window.webView else { exit(6) }
-                    let gallery = hidden && attempt == 1
-                    let views = gallery ? ["Home", "Chat", "Calendar", "Tasks", "Inbox", "Devices", "Memory", "Activity", "Settings"] : ["Chat", "Calendar", "Settings"]
-                    for view in views {
-                        let result = try? await web.evaluateJavaScript("""
-                            (() => { const b = [...document.querySelectorAll('nav button')].find(b => b.textContent.includes('\(view)'));
-                            b?.click(); return !!b && window.remyAppOnly === true; })()
-                            """)
-                        guard result as? Bool == true else { exit(7) }
-                        try? await Task.sleep(for: .milliseconds(350))
-                        check(view)
-                        let active = try? await web.evaluateJavaScript("document.querySelector('nav button[aria-current=page]')?.textContent.includes('\(view)')")
-                        guard active as? Bool == true else { exit(10) }
-                        if gallery {
-                            if view == "Home" {
-                                home.fromBrain(.object(["type": .string("confirm"), "id": .string("fixture"), "kind": .string("other"),
-                                                        "prompt": .string("Move the design review to 3 pm?"),
-                                                        "expires_at": .number(Date.now.addingTimeInterval(180).timeIntervalSince1970 * 1000)]))
-                                try? await Task.sleep(for: .milliseconds(500))
-                            }
-                            await shot(home, directory, view)
-                            if view == "Home" {
-                                await window.evaluate("""
-                                    const button = [...document.querySelectorAll('[data-live] button')].find(b => b.textContent === 'Not now');
-                                    button?.click(); button?.click();
-                                    """)
-                                try? await Task.sleep(for: .milliseconds(200))
-                                guard answers == [false] else { exit(11) }
-                                home.fromBrain(.object(["type": .string("confirm.cleared"), "id": .string("fixture"), "outcome": .string("no")]))
-                            }
-                        }
-                    }
+                    await visitViews(home, web: web, gallery: hidden && attempt == 1, directory: directory, check: check, answers: { answers })
                     if codeDirectory != nil {
                         func refreshed() async -> Bool {
                             let reply = try? await web.callAsyncJavaScript(
@@ -149,15 +119,7 @@ enum HomeHarness {
                             }
                             guard window.codeHost.serves(codeAccount, on: web), loaded == attempt + reloads, await refreshed() else { exit(15) }
                         }
-                        var answers: [Bool] = []
-                        let decision = window.requestQuit { answers.append($0) }
-                        for _ in 0..<50 where answers.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
-                        guard decision == .terminateLater, answers == [true], !window.codeHost.installed, window.codeHost.sealed,
-                              window.notesSealed, (web.window?.firstResponder as? NSView)?.isDescendant(of: web) != true,
-                              window.requestQuit({ _ in }) == .terminateCancel else { exit(14) }
-                        window.resumeAfterQuitCheck()
-                        guard !window.notesSealed, !window.codeHost.sealed else { exit(14) }
-                        print("code attempt=\(attempt) quit=\(answers)")
+                        await checkQuit(window, web: web, attempt: attempt)
                     }
                     await post(home, ["type": "request", "id": "test\(attempt)", "text": "open Safari"])
                     await post(home, ["type": "voice.start"])
@@ -180,8 +142,56 @@ enum HomeHarness {
             }
             if let codeDirectory { try? FileManager.default.removeItem(at: codeDirectory) }
             print("PASS \(scenario) loaded=\(loaded) frames=\(sent)")
+            NotificationCenter.default.removeObserver(observer)
+            if let monitor { NSEvent.removeMonitor(monitor) }
             exit(0)
         }
+    }
+
+    private static func visitViews(_ home: HomeLink, web: WKWebView, gallery: Bool, directory: URL,
+                                   check: @MainActor (String) -> Void, answers: @MainActor () -> [Bool]) async {
+        let views = gallery ? ["Home", "Chat", "Calendar", "Tasks", "Inbox", "Devices", "Memory", "Activity", "Settings"] : ["Chat", "Calendar", "Settings"]
+        for view in views {
+            let result = try? await web.evaluateJavaScript("""
+                (() => { const b = [...document.querySelectorAll('nav button')].find(b => b.textContent.includes('\(view)'));
+                b?.click(); return !!b && window.remyAppOnly === true; })()
+                """)
+            guard result as? Bool == true else { exit(7) }
+            try? await Task.sleep(for: .milliseconds(350))
+            check(view)
+            let active = try? await web.evaluateJavaScript("document.querySelector('nav button[aria-current=page]')?.textContent.includes('\(view)')")
+            guard active as? Bool == true else { exit(10) }
+            if gallery {
+                if view == "Home" {
+                    home.fromBrain(.object(["type": .string("confirm"), "id": .string("fixture"), "kind": .string("other"),
+                                            "prompt": .string("Move the design review to 3 pm?"),
+                                            "expires_at": .number(Date.now.addingTimeInterval(180).timeIntervalSince1970 * 1000)]))
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                await shot(home, directory, view)
+                if view == "Home" {
+                    await home.window.evaluate("""
+                        const button = [...document.querySelectorAll('[data-live] button')].find(b => b.textContent === 'Not now');
+                        button?.click(); button?.click();
+                        """)
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard answers() == [false] else { exit(11) }
+                    home.fromBrain(.object(["type": .string("confirm.cleared"), "id": .string("fixture"), "outcome": .string("no")]))
+                }
+            }
+        }
+    }
+
+    private static func checkQuit(_ window: HomeWindow, web: WKWebView, attempt: Int) async {
+        var answers: [Bool] = []
+        let decision = window.requestQuit { answers.append($0) }
+        for _ in 0..<50 where answers.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+        guard decision == .terminateLater, answers == [true], !window.codeHost.installed, window.codeHost.sealed,
+              window.notesSealed, (web.window?.firstResponder as? NSView)?.isDescendant(of: web) != true,
+              window.requestQuit({ _ in }) == .terminateCancel else { exit(14) }
+        window.resumeAfterQuitCheck()
+        guard !window.notesSealed, !window.codeHost.sealed else { exit(14) }
+        print("code attempt=\(attempt) quit=\(answers)")
     }
 
     static func run(_ arguments: [String]) -> Never {
@@ -315,6 +325,24 @@ enum HomeHarness {
                 ["id": "h1.remy", "conversation": "c1", "at": now - 26 * hour + 4000, "who": "remy", "text": "Okay, I'll remind you tomorrow at 5 pm."],
             ]],
         ]
+    }
+}
+
+extension HomeLink {
+    /// The harnesses' Home, on stand-in data only: held, so it looks up no
+    /// account, and it never reads this Mac's sign-in or its saved Home.
+    static func staged(brain: BrainLink? = nil) -> HomeLink {
+        guard let defaults = UserDefaults(suiteName: "RemyHomeHarness-\(UUID().uuidString)") else {
+            print("Couldn’t create an isolated Home for the harness.")
+            exit(2)
+        }
+        let home = HomeLink(brain: brain ?? BrainLink(tools: NodeTools()), defaults: defaults,
+                            eventKit: HomeEventKit(defaults: defaults, access: false))
+        home.held = { true }
+        home.localSignIn = { nil }
+        home.window.forgetStoredPage = {}
+        home.travelTime = TravelTime(locate: { nil }, route: { _, _, _ in nil })
+        return home
     }
 }
 

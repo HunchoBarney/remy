@@ -109,7 +109,7 @@ export async function billingSession(binding: Binding, account: string, request:
   try {
     const url = new URL(result.url);
     if (url.origin === `https://${host}` && !url.username && !url.password) return { url: url.href };
-  } catch {}
+  } catch { return { error: "billing_unavailable" }; }
   return { error: "billing_unavailable" };
 }
 

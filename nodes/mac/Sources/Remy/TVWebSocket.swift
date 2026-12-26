@@ -29,10 +29,10 @@ final class TVWebSocket: TVWebSocketLink, Sendable {
 
     private let session: URLSession
     private let task: URLSessionWebSocketTask
-    private let delegate: PinningDelegate
+    private let handshake: Handshake
     private let openTimeout: Duration
 
-    var peerPin: Data? { delegate.observedPin.withLock { $0 } }
+    var peerPin: Data? { handshake.observedPin.withLock { $0 } }
 
     init(host: String, port: Int, path: String = "", query: String? = nil, trust: Trust,
          openTimeout: Duration = .seconds(5)) throws {
@@ -51,7 +51,7 @@ final class TVWebSocket: TVWebSocketLink, Sendable {
         config.timeoutIntervalForRequest = 5
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         self.session = session
-        self.delegate = delegate
+        self.handshake = delegate.handshake
         self.openTimeout = openTimeout
         self.task = session.webSocketTask(with: url)
         task.maximumMessageSize = 1_048_576
@@ -73,7 +73,7 @@ final class TVWebSocket: TVWebSocketLink, Sendable {
 
     func ready() async throws {
         try await bounded(until: .now + openTimeout) {
-            var events = self.delegate.opened.makeAsyncIterator()
+            var events = self.handshake.opened.stream.makeAsyncIterator()
             guard let _ = await events.next() else { throw TVWebSocketError.disconnected }
         }
     }
@@ -103,7 +103,7 @@ final class TVWebSocket: TVWebSocketLink, Sendable {
                     return result
                 } catch {
                     close()
-                    if delegate.pinChanged.withLock({ $0 }) { throw TVWebSocketError.identityChanged }
+                    if handshake.pinChanged.withLock({ $0 }) { throw TVWebSocketError.identityChanged }
                     if error is CancellationError { throw error }
                     throw (error as? TVWebSocketError) ?? .disconnected
                 }
@@ -113,29 +113,31 @@ final class TVWebSocket: TVWebSocketLink, Sendable {
         }
     }
 
+    private final class Handshake: Sendable {
+        let observedPin = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
+        let pinChanged = OSAllocatedUnfairLock(initialState: false)
+        let opened = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+    }
+
     private final class PinningDelegate: NSObject, URLSessionWebSocketDelegate, Sendable {
         let host: String
         let port: Int
         let trust: Trust
-        let observedPin = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
-        let pinChanged = OSAllocatedUnfairLock(initialState: false)
-        let opened: AsyncStream<Void>
-        private let event: AsyncStream<Void>.Continuation
+        let handshake = Handshake()
 
         init(host: String, port: Int, trust: Trust) {
             self.host = host
             self.port = port
             self.trust = trust
-            (opened, event) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         }
 
         func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol proto: String?) {
-            event.yield(())
-            event.finish()
+            handshake.opened.continuation.yield(())
+            handshake.opened.continuation.finish()
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            event.finish()
+            handshake.opened.continuation.finish()
         }
 
         func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
@@ -149,10 +151,10 @@ final class TVWebSocket: TVWebSocketLink, Sendable {
             }
             let fingerprint = Data(SHA256.hash(data: representation))
             if case .pinned(let expected) = trust, fingerprint != expected {
-                pinChanged.withLock { $0 = true }
+                handshake.pinChanged.withLock { $0 = true }
                 return (.cancelAuthenticationChallenge, nil)
             }
-            observedPin.withLock { $0 = fingerprint }
+            handshake.observedPin.withLock { $0 = fingerprint }
             return (.useCredential, URLCredential(trust: identity))
         }
 

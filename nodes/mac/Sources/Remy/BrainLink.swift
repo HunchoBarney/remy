@@ -7,8 +7,8 @@ import RemyCode
 /// calls the brain makes and reports the brain's status and replies.
 @MainActor
 final class BrainLink {
-    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
-    private static let disconnectedMessage = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
+    static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
+    static let disconnectedMessage = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
     private static let notSentMessage = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
     private static let stoppedMessage = "Remy stopped anything more from happening, but a step may already have gone out. Check what happened."
     private static let stopOwedMessage = "Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then."
@@ -79,8 +79,6 @@ final class BrainLink {
     private(set) var github: GitHubRelay?
     /// The Brain's coding work for this Mac, once the coding harness wants it. Its frames stop here too.
     private(set) var runner: BrainRunner?
-    /// The Brain sends all the work that waits for this Mac in one message. Cloudflare carries none longer.
-    private static let workLimit = 32 << 20
     /// The brain's progress on a request, for Home's Working on.
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
@@ -98,24 +96,24 @@ final class BrainLink {
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
     private var relinking: CheckedContinuation<Relink.Code, Never>?
 
-    private let tools: NodeTools?
+    let tools: NodeTools?
     /// App-only Chat's own Mac tools, and whether this connection's brain will use them.
     let chatTools: ChatTools?
     private var chatToolsOn = false
     var appOnly: Bool { tools == nil }
     private static let noControl = "Mac control isn't available in this version of Remy."
-    private var socket: URLSessionWebSocketTask?
-    private var connecting: Task<Void, Never>?
+    var socket: URLSessionWebSocketTask?
+    var connecting: Task<Void, Never>?
     private var calls: [String: (run: String?, task: Task<Void, Never>)] = [:]
-    private var running = false
-    private var generation = 0
-    private var backoff = 1.0
+    var running = false
+    var generation = 0
+    var backoff = 1.0
     /// The wait between connection attempts, which a held request cuts short.
     let retry = RetryWait()
     /// When the connection attempt now under way began; nil between attempts.
-    private var attempt: ContinuousClock.Instant?
+    var attempt: ContinuousClock.Instant?
     /// The brain stopped answering pings, so the link closed the socket itself.
-    private var unanswered = false
+    var unanswered = false
     let connections: ConnectionLog
     private var sentAt: [String: ContinuousClock.Instant] = [:]
     /// The brain's last "acting" status, shown once its call names the app.
@@ -235,7 +233,7 @@ final class BrainLink {
     /// How many connections have ended, so what an earlier one's frame came to never speaks for this one.
     private var drops = 0
 
-    private let requiresReceipts: Bool
+    let requiresReceipts: Bool
 
     init(tools: NodeTools? = nil, chatTools: ChatTools? = nil, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts,
          connections: ConnectionLog? = nil) {
@@ -250,66 +248,6 @@ final class BrainLink {
             }
         }
         scan.send = { [weak self] message in self?.send(message) }
-    }
-
-    /// What this link's hello offers; the required-receipt profile adds its own capability to the ordinary set.
-    static func capabilities(requiresReceipts: Bool) -> [String] {
-        [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability,
-         scanProgressCapability, pipelineCapability]
-            + (requiresReceipts ? [requiredReceiptsCapability] : [])
-    }
-
-    func start() {
-        guard !running else { return }
-        running = true
-        backoff = 1
-        generation += 1
-        let generation = generation
-        connecting = Task { await connect(generation) }
-    }
-
-    /// Connects now instead of waiting out the backoff, which starts over: he pressed Try again, the Mac woke, or the
-    /// network came back. A connection that looks live is asked to prove it, since a socket can outlive a sleep on this side only.
-    func reconnect(_ cause: ReconnectCause) {
-        guard running else { return }
-        connections.reconnecting(cause, connected: connected)
-        backoff = 1
-        if connected { return checkAnswers() }
-        if retry.waiting { return retry.now() }
-        if cause == .asked, attempt.map({ ContinuousClock.now - $0 < .seconds(10) }) ?? true { return }
-        restart()
-    }
-
-    private func restart() {
-        generation += 1
-        connecting?.cancel()
-        disconnect(message: Self.disconnectedMessage, wasActive: connected, reconnecting: true)
-        onRetry?(Date())
-        let generation = generation
-        connecting = Task { await connect(generation) }
-    }
-
-    private func checkAnswers() {
-        guard let socket else { return }
-        Task { [weak self] in
-            let answered = await Self.answers { done in socket.sendPing { done($0 == nil) } }
-            guard let self, !answered, self.socket === socket else { return }
-            connections.failed(LinkFailure(step: .live, unanswered: true))
-            restart()
-        }
-    }
-
-    /// Whether a ping is answered within `limit`.
-    static func answers(within limit: Duration = .seconds(5), ping: (@escaping @Sendable (Bool) -> Void) -> Void) async -> Bool {
-        let (replies, reply) = AsyncStream.makeStream(of: Bool.self)
-        ping { reply.yield($0) }
-        let deadline = Task {
-            try? await Task.sleep(for: limit)
-            reply.yield(false)
-        }
-        defer { deadline.cancel() }
-        for await answered in replies { return answered }
-        return false
     }
 
     func stop(pausing: Bool = false) {
@@ -340,27 +278,6 @@ final class BrainLink {
             socket.cancel(with: .goingAway, reason: nil)
             connecting?.cancel()
         })
-    }
-
-    static func closeAfterStop(send: (String, @escaping @Sendable (Error?) -> Void) -> Void,
-                               close: @escaping @Sendable () -> Void, grace: Duration = .seconds(1)) {
-        let closing = OSAllocatedUnfairLock(initialState: false)
-        let finish: @Sendable () -> Void = {
-            let first = closing.withLock { closed in
-                if closed { return false }
-                closed = true
-                return true
-            }
-            if first { close() }
-        }
-        let deadline = Task {
-            do { try await Task.sleep(for: grace) } catch { return }
-            finish()
-        }
-        send(#"{"type":"stop"}"#) { _ in
-            deadline.cancel()
-            finish()
-        }
     }
 
     /// `reconnecting`: the link will try again by itself, so requests that never reached the brain stay held, and
@@ -873,35 +790,6 @@ final class BrainLink {
         })
     }
 
-    func hello() async -> [String: Any] {
-        var frame: [String: Any] = [
-            "type": "hello", "device": "mac", "appOnly": appOnly, "runs": true,
-            "time_zone": TimeZone.current.identifier, "remote_requester": !appOnly,
-            "screen": false, "tools": [], "phone": false, "tv": false, "tv_paired": false,
-        ]
-        if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { frame["onboarded"] = true }
-        if let tools {
-            let tv = TVSettings(.standard)
-            frame["tools"] = await tools.describeTools()
-            frame["screen"] = CGPreflightScreenCaptureAccess()
-            frame["phone"] = PhoneSettings(.standard).enabled
-            frame["tv"] = tv.enabled
-            frame["tv_paired"] = tv.host != nil || tv.service != nil
-            frame["capabilities"] = Self.capabilities(requiresReceipts: requiresReceipts)
-                + (offerClarification ? [ClarificationPrompt.capability] : [])
-                + ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.coreRemindersCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
-        } else {
-            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.coreRemindersCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
-                + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
-                + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
-                + (chatTools == nil ? [] : [ChatTools.capability])
-            if chatTools != nil { frame["tools"] = ChatTools.offer }
-        }
-        if github != nil { frame["capabilities"] = (frame["capabilities"] as? [String] ?? []) + [GitHubRelay.capability] }
-        if runner != nil { frame["capabilities"] = (frame["capabilities"] as? [String] ?? []) + [BrainRunner.capability] }
-        return frame
-    }
-
     /// Offers this link to GitHub, from its next connection on.
     func offerGitHub() -> GitHubRelay {
         let relay = github ?? GitHubRelay { [weak self] in self?.send($0) }
@@ -914,105 +802,6 @@ final class BrainLink {
         let relay = runner ?? BrainRunner(terms: terms) { [weak self] in self?.send($0) }
         runner = relay
         return relay
-    }
-
-    private func connect(_ generation: Int) async {
-        while isCurrent(generation) {
-            var signedIn = false
-            attempt = .now
-            connections.began()
-            do {
-                if let dial {
-                    signedIn = true
-                    try await dial()
-                    throw URLError(.networkConnectionLost)
-                }
-                let token = try await Services.installToken()
-                guard isCurrent(generation) else { return }
-                signedIn = true
-                var request = URLRequest(url: Services.brain.appending(path: "v1/node"))
-                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                if let node = Services.pairedNodeToken { request.setValue(node, forHTTPHeaderField: "X-Remy-Node") }
-                do {
-                    for (name, value) in try await DeviceKey.connectHeaders(token: token) { request.setValue(value, forHTTPHeaderField: name) }
-                } catch {
-                    guard isCurrent(generation) else { return }
-                    connections.failed(LinkFailure(step: .deviceKey, error: error))
-                }
-                guard isCurrent(generation) else { return }
-                let socket = Services.session.webSocketTask(with: request)
-                if runner != nil { socket.maximumMessageSize = Self.workLimit }
-                self.socket = socket
-                socket.resume()
-                let hello = await hello()
-                guard isCurrent(generation), self.socket === socket else { return }
-                send(hello)
-                let ponged = OSAllocatedUnfairLock(initialState: true)
-                let pinger = Task { [weak self, weak socket] in
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(20))
-                        guard !Task.isCancelled, let socket else { return }
-                        guard ponged.withLock({ $0 }) else {
-                            Self.log.notice("brain_ping_unanswered")
-                            self?.unanswered = true
-                            socket.cancel(with: .goingAway, reason: nil)
-                            return
-                        }
-                        ponged.withLock { $0 = false }
-                        socket.sendPing { [weak socket] error in
-                            guard let error else { return ponged.withLock { $0 = true } }
-                            Self.log.notice("brain_ping_failed \(error.localizedDescription, privacy: .public)")
-                            socket?.cancel(with: .goingAway, reason: nil)
-                        }
-                    }
-                }
-                defer { pinger.cancel() }
-                try await receive(on: socket)
-            } catch {
-                guard isCurrent(generation) else { return }
-                let response = socket?.response as? HTTPURLResponse
-                let failure = LinkFailure(step: signedIn ? LinkFailure.step(connected: connected, status: response?.statusCode) : .signIn, error: error,
-                                          response: response, close: socket?.closeCode.rawValue, unanswered: unanswered)
-                connections.failed(failure)
-                Self.log.error("brain_link step=\(failure.step.rawValue, privacy: .public) why=\(failure.why, privacy: .public) \(error.localizedDescription, privacy: .public)")
-                if [401, 403].contains((socket?.response as? HTTPURLResponse)?.statusCode) || socket?.closeCode.rawValue == 4401 || socket?.response == nil {
-                    onRefused?()
-                }
-            }
-            guard isCurrent(generation) else { return }
-            disconnect(message: Self.disconnectedMessage, reconnecting: true)
-            let wait = backoff
-            backoff = min(backoff * 2, 30)
-            guard await waitToRetry(seconds: wait) else { return }
-        }
-    }
-
-    /// Waits out the reconnect backoff, telling Home when the next try is, and again when a held request cuts the wait short.
-    func waitToRetry(seconds: Double) async -> Bool {
-        let cut = retry.cut
-        onRetry?(Date().addingTimeInterval(seconds))
-        guard await retry.wait(.seconds(seconds)) else { return false }
-        if retry.cut != cut { onRetry?(Date()) }
-        return true
-    }
-
-    private func isCurrent(_ generation: Int) -> Bool {
-        running && generation == self.generation && !Task.isCancelled
-    }
-
-    private func receive(on socket: URLSessionWebSocketTask) async throws {
-        while running {
-            let message = try await socket.receive()
-            guard running, self.socket === socket else { return }
-            let data: Data
-            switch message {
-            case .string(let text): data = Data(text.utf8)
-            case .data(let bytes): data = bytes
-            @unknown default: continue
-            }
-            guard let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { continue }
-            handle(value)
-        }
     }
 
     func handle(_ message: JSONValue) {
@@ -1037,48 +826,7 @@ final class BrainLink {
             onConnected?(true)
             Self.log.notice("brain_ready")
         case "call":
-            guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
-            if appOnly { return chatCall(id, tool, message) }
-            guard !requiresReceipts || receipts else {
-                return send(["type": "result", "id": id].merging(Self.wire(.failed(Self.unconfirmedCallMessage), readsUnsure: readsUnsure)) { $1 })
-            }
-            let args = message["args"]?.object ?? [:]
-            let run = message["run"]?.string
-            let localRequest = run.map { localOf[$0] ?? $0 }
-                ?? (message["from"] == nil && sentAt.count == 1 ? sentAt.keys.first : nil)
-            let callSocket = socket
-            let task = Task {
-                defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
-                guard self.socket === callSocket, !Task.isCancelled else { return }
-                let started = ContinuousClock.now
-                let startedUptime = ProcessInfo.processInfo.systemUptime
-                let result: NodeResult
-                if tool == "type_focused", message["from"] != nil {
-                    result = .failed("Typing into the focused field is only available for requests on this Mac.")
-                } else {
-                    result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0,
-                                                label: message["label"]?.string ?? "Agent", localRequest: localRequest)
-                }
-                guard self.socket === callSocket, !Task.isCancelled else { return }
-                if let localRequest { self.onToolTimed?(localRequest, startedUptime, ProcessInfo.processInfo.systemUptime) }
-                let quiet = Self.isPrivate(tool, args)
-                let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
-                if let image = result.image, !quiet { self.onFrame?(image, run) }
-                let ms = (ContinuousClock.now - started).milliseconds
-                Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
-                let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
-                    .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                var logged: [String: Any] = ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
-                                             "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))]
-                if tool == "type_focused" {
-                    logged["typing_method"] = result.typingMethod
-                    logged["typing_verification"] = result.typingVerification ?? "none"
-                    logged["result_code"] = result.resultCode
-                }
-                RequestLog.shared.write("tool", logged)
-                send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
-            }
-            calls[id] = (run, task)
+            handleCall(message)
         case "status":
             if let id = message["id"]?.string { takeSlot(message["slot"]?.integer, for: id) }
             onRunStatus?(message)
@@ -1090,27 +838,7 @@ final class BrainLink {
             default: break
             }
         case "reply":
-            guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
-            acting = nil
-            missing[id] = nil
-            if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
-                if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
-                forgetReceipt(id)
-            }
-            let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
-            Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
-            let quiet = message["private"]?.bool == true || message["location_context"]?.bool == true
-            RequestLog.shared.write("reply", ["id": id, "text": quiet ? "private" : message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
-                                              "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
-                                              "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
-            // Under a receipt the tap's yes goes on in this same run, so app-only Chat keeps it open for that step.
-            if !(appOnly && message["state"]?.string == "confirm") { finish(id) }
-            let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
-            if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
-            if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
-            let items = appOnly ? nil : LocalSpeech.items(message["speak"])
-            onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false || items != nil, brain)
-            if let items { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
+            handleReply(message)
         case "run.stopped":
             guard let id = message["id"]?.string, activeRunIDs.contains(id) else { return }
             finish(id, keepQuestion: false)
@@ -1178,6 +906,75 @@ final class BrainLink {
         }
     }
 
+    private func handleCall(_ message: JSONValue) {
+        guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
+        if appOnly { return chatCall(id, tool, message) }
+        guard !requiresReceipts || receipts else {
+            return send(["type": "result", "id": id].merging(Self.wire(.failed(Self.unconfirmedCallMessage), readsUnsure: readsUnsure)) { $1 })
+        }
+        let args = message["args"]?.object ?? [:]
+        let run = message["run"]?.string
+        let localRequest = run.map { localOf[$0] ?? $0 }
+            ?? (message["from"] == nil && sentAt.count == 1 ? sentAt.keys.first : nil)
+        let callSocket = socket
+        let task = Task {
+            defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
+            guard self.socket === callSocket, !Task.isCancelled else { return }
+            let started = ContinuousClock.now
+            let startedUptime = ProcessInfo.processInfo.systemUptime
+            let result: NodeResult
+            if tool == "type_focused", message["from"] != nil {
+                result = .failed("Typing into the focused field is only available for requests on this Mac.")
+            } else {
+                result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0,
+                                            label: message["label"]?.string ?? "Agent", localRequest: localRequest)
+            }
+            guard self.socket === callSocket, !Task.isCancelled else { return }
+            if let localRequest { self.onToolTimed?(localRequest, startedUptime, ProcessInfo.processInfo.systemUptime) }
+            let quiet = Self.isPrivate(tool, args)
+            let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
+            if let image = result.image, !quiet { self.onFrame?(image, run) }
+            let ms = (ContinuousClock.now - started).milliseconds
+            Self.log.notice("tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\(ms, privacy: .public)")
+            let argsText = (try? JSONSerialization.data(withJSONObject: JSONValue.object(args).foundation ?? [:]))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            var logged: [String: Any] = ["tool": tool, "args": quiet || personal ? "private" : String(argsText.prefix(400)), "ok": result.ok, "ms": ms,
+                                         "result": quiet || personal ? "private" : String((result.text ?? result.error ?? result.consent ?? (result.image == nil ? "" : "screenshot")).prefix(300))]
+            if tool == "type_focused" {
+                logged["typing_method"] = result.typingMethod
+                logged["typing_verification"] = result.typingVerification ?? "none"
+                logged["result_code"] = result.resultCode
+            }
+            RequestLog.shared.write("tool", logged)
+            send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
+        }
+        calls[id] = (run, task)
+    }
+
+    private func handleReply(_ message: JSONValue) {
+        guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
+        acting = nil
+        missing[id] = nil
+        if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
+            if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
+            forgetReceipt(id)
+        }
+        let total = sentAt.removeValue(forKey: id).map { (ContinuousClock.now - $0).milliseconds } ?? 0
+        Self.log.notice("reply id=\(id, privacy: .public) state=\(message["state"]?.string ?? "", privacy: .public) brain_ms=\(message["ms"]?.integer ?? 0, privacy: .public) round_trip_ms=\(total, privacy: .public)")
+        let quiet = message["private"]?.bool == true || message["location_context"]?.bool == true
+        RequestLog.shared.write("reply", ["id": id, "text": quiet ? "private" : message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
+                                          "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
+                                          "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
+        // Under a receipt the tap's yes goes on in this same run, so app-only Chat keeps it open for that step.
+        if !(appOnly && message["state"]?.string == "confirm") { finish(id) }
+        let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
+        if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
+        if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
+        let items = appOnly ? nil : LocalSpeech.items(message["speak"])
+        onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false || items != nil, brain)
+        if let items { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
+    }
+
     /// A call for app-only Chat's own tools (ChatTools), refused unless this connection agreed to them. It answers even
     /// when Stop cut it short, so the brain knows how the step ended; nothing about it goes in the request log.
     private func chatCall(_ id: String, _ tool: String, _ message: JSONValue) {
@@ -1225,9 +1022,10 @@ final class BrainLink {
     /// reads, so it can press the element the question was about.
     func start(_ run: String, slot: Int, label: String) -> NodeTools {
         takeSlot(slot, for: run)
-        let made = NodeTools(run: AgentRun(id: run, label: label, slot: slot, taken: sessions))
+        let agent = AgentRun(id: run, label: label, slot: slot, taken: sessions)
+        let made = NodeTools(run: agent)
         made.showRemyView = tools?.showRemyView
-        sessions.insert(made.run!.session)
+        sessions.insert(agent.session)
         runs[run] = made
         if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) { asked.tools.handOff(to: made) }
         return made
@@ -1256,38 +1054,6 @@ final class BrainLink {
     func takeSlot(_ slot: Int?, for run: String) {
         guard let slot, !ended.contains(run) else { return }
         for (other, tools) in runs where other != run && tools.run?.slot == slot { finish(other) }
-    }
-
-    private func send(_ object: [String: Any], sent: (() -> Void)? = nil, failed: (() -> Void)? = nil) {
-        if let carry { return carry(object) { $0 ? sent?() : failed?() } }
-        if let frames {
-            sentRequest(object)
-            frames(object)
-            sent?()
-            return
-        }
-        guard let socket, let data = try? JSONSerialization.data(withJSONObject: object),
-              let text = String(data: data, encoding: .utf8) else {
-            failed?()
-            return
-        }
-        sentRequest(object)
-        socket.send(.string(text)) { error in
-            guard let error else {
-                if let sent { Task { @MainActor in sent() } }
-                return
-            }
-            Self.log.error("send_failed \(error.localizedDescription, privacy: .public)")
-            if let failed { Task { @MainActor in failed() } }
-        }
-    }
-}
-
-extension BrainLink {
-    /// A request frame is going out: its local id, under a receipt too.
-    fileprivate func sentRequest(_ object: [String: Any]) {
-        guard object["type"] as? String == "request", let wire = object["id"] as? String else { return }
-        onRequestSent?(localID(wire))
     }
 }
 

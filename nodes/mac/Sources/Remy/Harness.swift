@@ -53,7 +53,10 @@ enum Harness {
         let shots = value("--shots")
         MessagesTool.asksForAutomation = false
         FileManager.default.createFile(atPath: outPath, contents: nil)
-        let out = FileHandle(forWritingAtPath: outPath)!
+        guard let out = FileHandle(forWritingAtPath: outPath) else {
+            print("Can't write \(outPath).")
+            exit(2)
+        }
         Task { @MainActor in
             let tools = NodeTools()
             var seen: [String] = []
@@ -87,7 +90,7 @@ enum Harness {
                     if args["open_control_center"]?.bool == true, let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.controlcenter").first?.processIdentifier {
                         var bar: CFTypeRef?, kids: CFTypeRef?
                         AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), "AXExtrasMenuBar" as CFString, &bar)
-                        if let bar { AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXChildrenAttribute as CFString, &kids) }
+                        if let bar = axElement(bar) { AXUIElementCopyAttributeValue(bar, kAXChildrenAttribute as CFString, &kids) }
                         item = (kids as? [AXUIElement])?.first { e in
                             var id: CFTypeRef?
                             AXUIElementCopyAttributeValue(e, kAXIdentifierAttribute as CFString, &id)
@@ -155,7 +158,11 @@ enum Harness {
                     FileManager.default.createFile(atPath: path, contents: image)
                     line["image"] = path
                 }
-                out.write((try! JSONSerialization.data(withJSONObject: line)) + Data("\n".utf8))
+                guard let data = try? JSONSerialization.data(withJSONObject: line) else {
+                    print("Can't encode the tool result.")
+                    exit(1)
+                }
+                out.write(data + Data("\n".utf8))
             }
             try? out.close()
             exit(0)
@@ -244,7 +251,8 @@ enum Harness {
             status.pointee = .haveData
             return input
         }
-        let samples = Array(UnsafeBufferPointer(start: converted.int16ChannelData![0], count: Int(converted.frameLength)))
+        guard let channels = converted.int16ChannelData else { return .failed("Can't read \(path).") }
+        let samples = Array(UnsafeBufferPointer(start: channels[0], count: Int(converted.frameLength)))
             + [Int16](repeating: 0, count: 24_000)
         do {
             let spotter = try WakePhraseSpotter(name: Voice.name, vosk: try Vosk.shared())
