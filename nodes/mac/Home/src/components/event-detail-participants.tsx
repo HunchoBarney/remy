@@ -399,41 +399,13 @@ function RoomRow({ room, onRemove }: RoomRowProps) {
   );
 }
 
-/**
- * Guests and meeting rooms, as in Notion Calendar: a "Participants and
- * Rooms" field until someone is added, then one row per guest (avatar with
- * their answer, "Organizer" / "Optional", hover actions) and per room, and
- * an "Add participant or room" field. Focusing the field lists recent
- * contacts; typing lists matching contacts and rooms (or the typed email).
- * The calendar's account (`calendarEmail`) joins as the organizer, who
- * stays while anyone else is invited. Escape closes the list and adds
- * nobody. Contacts and rooms come from `CalendarProvider`'s `contacts` and
- * `rooms`; without `onEventChange`, the guests are only listed.
- */
-export function EventDetailParticipants<
-  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
->({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+function useParticipantOptions(
+  participants: EventParticipant[],
+  rooms: EventRoom[],
+  showRooms: boolean,
+  trimmed: string,
+) {
   const { contacts, rooms: availableRooms } = useCalendarConfig();
-  const participants = React.useMemo(
-    () => event.participants ?? [],
-    [event.participants],
-  );
-  const rooms = React.useMemo(() => event.rooms ?? [], [event.rooms]);
-  const hasPeople = participants.length > 0 || rooms.length > 0;
-  const canEdit = Boolean(onEventChange);
-  const owner = event.calendarEmail;
-
-  const inputRef = React.useRef<HTMLInputElement>(null);
-  const boxRef = React.useRef<HTMLDivElement>(null);
-  const listId = React.useId();
-  const [query, setQuery] = React.useState("");
-  const [open, setOpen] = React.useState(false);
-  /** Whether the list shows the rooms instead of people */
-  const [showRooms, setShowRooms] = React.useState(false);
-  const [activeIndex, setActiveIndex] = React.useState(-1);
-
-  const trimmed = query.trim();
-
   const options = React.useMemo<ParticipantOption[]>(() => {
     const q = trimmed.toLowerCase();
     const invited = new Set(participants.map((p) => p.email.toLowerCase()));
@@ -490,6 +462,33 @@ export function EventDetailParticipants<
   const hasRoomsList = availableRooms.length > 0;
   /** "View rooms and resources" (or back), the list's last option */
   const hasFooter = !trimmed && hasRoomsList;
+  return { options, hasFooter };
+}
+
+function useParticipantField<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+  const participants = React.useMemo(
+    () => event.participants ?? [],
+    [event.participants],
+  );
+  const rooms = React.useMemo(() => event.rooms ?? [], [event.rooms]);
+  const hasPeople = participants.length > 0 || rooms.length > 0;
+  const canEdit = Boolean(onEventChange);
+  const owner = event.calendarEmail;
+
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const boxRef = React.useRef<HTMLDivElement>(null);
+  const listId = React.useId();
+  const [query, setQuery] = React.useState("");
+  const [open, setOpen] = React.useState(false);
+  /** Whether the list shows the rooms instead of people */
+  const [showRooms, setShowRooms] = React.useState(false);
+  const [activeIndex, setActiveIndex] = React.useState(-1);
+
+  const trimmed = query.trim();
+
+  const { options, hasFooter } = useParticipantOptions(participants, rooms, showRooms, trimmed);
   const optionCount = options.length + (hasFooter ? 1 : 0);
   const listOpen = canEdit && open && optionCount > 0;
 
@@ -593,6 +592,32 @@ export function EventDetailParticipants<
   };
 
   const optionId = (index: number) => `${listId}-option-${index}`;
+  return {
+    participants, rooms, hasPeople, canEdit, toggleOptional, removeParticipant, removeRoom,
+    inputRef, boxRef, query, setQuery, setOpen, closeList, handleKeyDown, listId, listOpen,
+    options, optionId, activeIndex, setActiveIndex, showRooms, hasFooter, pick, pickAt, trimmed,
+  };
+}
+
+/**
+ * Guests and meeting rooms, as in Notion Calendar: a "Participants and
+ * Rooms" field until someone is added, then one row per guest (avatar with
+ * their answer, "Organizer" / "Optional", hover actions) and per room, and
+ * an "Add participant or room" field. Focusing the field lists recent
+ * contacts; typing lists matching contacts and rooms (or the typed email).
+ * The calendar's account (`calendarEmail`) joins as the organizer, who
+ * stays while anyone else is invited. Escape closes the list and adds
+ * nobody. Contacts and rooms come from `CalendarProvider`'s `contacts` and
+ * `rooms`; without `onEventChange`, the guests are only listed.
+ */
+export function EventDetailParticipants<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+  const {
+    participants, rooms, hasPeople, canEdit, toggleOptional, removeParticipant, removeRoom,
+    inputRef, boxRef, query, setQuery, setOpen, closeList, handleKeyDown, listId, listOpen,
+    options, optionId, activeIndex, setActiveIndex, showRooms, hasFooter, pick, pickAt, trimmed,
+  } = useParticipantField({ event, onEventChange });
 
   const field = (
     <div

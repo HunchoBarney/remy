@@ -290,6 +290,7 @@ export class Mac {
       apps: ["Calendar", "Reminders"].map((app) => ({ app, granted: this.saved.permissions[app] === true })),
       ...(this.saved.connectEmail ? { connect_email: true } : {}),
       ...(this.notesSession ? { notes_session: this.notesSession } : {}),
+      ...(this.tv && { tv: this.tv }),
       login: "off", crash_reports: true, floating: false, menu_events: true, version: this.version,
       ...(this.account ? { account: { name, home: name.split(" ")[0] + "'s home", mac: "Sam’s MacBook Pro" } } : {}),
     }
@@ -370,6 +371,11 @@ export class Mac {
         return ok()
       case "pause": this.pause(message.on ?? !this.saved.paused); return ok()
       case "open": this.onOpen(message.target); return ok()
+      case "tv.settings":
+        if (!this.tv) return fail("TV control is unavailable.")
+        this.tv = { ...this.tv, on: message.on }
+        this.send({ type: "settings", settings: this.settings() })
+        return ok()
       case "permission.request":
         this.saved.permissions[message.app] = this.grant?.(message.app) ?? true
         this.save()

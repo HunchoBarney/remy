@@ -230,3 +230,12 @@ it("draws the new app at once when it was the last one shown and its code was lo
   act(() => root!.render(<TooltipProvider><RemyProvider client={new RemyClient(bridge)}><ChosenShell bridge={bridge} native /></RemyProvider></TooltipProvider>))
   expect(el.querySelector("[data-shell=next] header")).not.toBeNull()
 })
+
+it("draws today’s app on the first render when it was preloaded", async () => {
+  await loadChosen()
+  const bridge: Bridge = { send: () => {}, subscribe: () => () => {} }
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  act(() => root!.render(<RemyProvider client={new RemyClient(bridge)}><ChosenShell bridge={bridge} native /></RemyProvider>))
+  expect(el.textContent).toBe("today")
+})

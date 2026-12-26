@@ -154,18 +154,7 @@ export function AddTimeZoneButton() {
   );
 }
 
-/**
- * The label above one time zone column of the time grid ("EST", "GMT−3").
- * A click or right-click opens Notion Calendar's menu for it: "Change time
- * zone", "Make time zone primary" (or secondary) and "Remove time zone
- * from list". The zone the calendar travelled to is filled in the primary
- * color, with "Add as primary time zone", "Add as secondary time zone" and
- * "Travel back home" instead, and an x that travels back home.
- */
-export function TimeZoneAxisLabel({
-  column,
-  hasOtherZones,
-}: TimeZoneAxisLabelProps) {
+function useTimeZoneMenu({ column, hasOtherZones }: TimeZoneAxisLabelProps) {
   const { changeTimeZones, travelToTimeZone } = useCalendar();
   const [open, setOpen] = React.useState(false);
   /** "Change time zone" swaps the menu for a zone list */
@@ -257,6 +246,31 @@ export function TimeZoneAxisLabel({
   const actions = items.filter((item) => !item.destructive);
   const destructive = items.filter((item) => item.destructive);
 
+  return {
+    label, city, isTravel, actions, destructive, open, handleOpenChange, isChanging,
+    close: () => setOpen(false),
+    travelHome: () => travelToTimeZone(null),
+    changeZone: (zone: string) => {
+      setOpen(false);
+      changeTimeZones((zones) => replaceTimeZone(zones, timeZone, zone));
+    },
+  };
+}
+
+/**
+ * The label above one time zone column of the time grid ("EST", "GMT−3").
+ * A click or right-click opens Notion Calendar's menu for it: "Change time
+ * zone", "Make time zone primary" (or secondary) and "Remove time zone
+ * from list". The zone the calendar travelled to is filled in the primary
+ * color, with "Add as primary time zone", "Add as secondary time zone" and
+ * "Travel back home" instead, and an x that travels back home.
+ */
+export function TimeZoneAxisLabel(props: TimeZoneAxisLabelProps) {
+  const {
+    label, city, isTravel, actions, destructive, open, handleOpenChange, isChanging,
+    close, travelHome, changeZone,
+  } = useTimeZoneMenu(props);
+
   const renderItem = (item: LabelMenuItem) => {
     const Icon = item.icon;
     return (
@@ -327,18 +341,11 @@ export function TimeZoneAxisLabel({
               if (e.key !== "Escape") return;
               // The calendar's Escape would deselect, or travel back home
               e.stopPropagation();
-              setOpen(false);
+                close();
             }}
           >
             {isChanging ? (
-              <TimeZoneMenuList
-                onSelect={(zone) => {
-                  setOpen(false);
-                  changeTimeZones((zones) =>
-                    replaceTimeZone(zones, timeZone, zone),
-                  );
-                }}
-              />
+              <TimeZoneMenuList onSelect={changeZone} />
             ) : (
               <Command
                 label={`${label} time zone`}
@@ -371,7 +378,7 @@ export function TimeZoneAxisLabel({
               <button
                 type="button"
                 aria-label="Travel back home"
-                onClick={() => travelToTimeZone(null)}
+                onClick={travelHome}
                 className="absolute top-0.5 right-0.5 flex size-3 items-center justify-center rounded-full bg-primary text-primary-foreground ring-1 ring-primary-foreground/80"
               >
                 <X className="size-2" strokeWidth={3} />

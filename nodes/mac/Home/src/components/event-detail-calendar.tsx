@@ -165,12 +165,7 @@ function ColorSwatchItem({
   );
 }
 
-/**
- * The calendar the event belongs to, with its color swatch. Opens a menu to
- * move the event to another calendar (grouped by account) and to give it its
- * own color.
- */
-export function EventDetailCalendar<
+function useCalendarPicker<
   TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
 >({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
   const sectionRef = React.useRef<HTMLDivElement>(null);
@@ -235,6 +230,35 @@ export function EventDetailCalendar<
     },
     [event, onEventChange],
   );
+
+  const previewCalendarItem = (item: CalendarInfo | null) => {
+    if (item) setPointed(true);
+    setPreviewCalendar(item);
+  };
+  const previewColorItem = (color: EventColor | null) => {
+    if (color) setPointed(true);
+    setPreviewColor(color);
+  };
+  return {
+    sectionRef, triggerRef, open, sideOffset, pointed, handleOpenChange,
+    groups, name, shownName, shownCalendar, shownColor, eventColor, eventColors,
+    handleCalendarPick, handleColorPick, previewCalendarItem, previewColorItem,
+  };
+}
+
+/**
+ * The calendar the event belongs to, with its color swatch. Opens a menu to
+ * move the event to another calendar (grouped by account) and to give it its
+ * own color.
+ */
+export function EventDetailCalendar<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+  const {
+    sectionRef, triggerRef, open, sideOffset, pointed, handleOpenChange,
+    groups, name, shownName, shownCalendar, shownColor, eventColor, eventColors,
+    handleCalendarPick, handleColorPick, previewCalendarItem, previewColorItem,
+  } = useCalendarPicker({ event, onEventChange });
 
   const swatchAndName = (
     <>
@@ -317,16 +341,10 @@ export function EventDetailCalendar<
                       selected && !pointed && PANEL_MENU_ITEM_CURRENT_CLASS,
                     )}
                     onClick={() => handleCalendarPick(item)}
-                    onMouseEnter={() => {
-                      setPointed(true);
-                      setPreviewCalendar(item);
-                    }}
-                    onMouseLeave={() => setPreviewCalendar(null)}
-                    onFocus={() => {
-                      setPointed(true);
-                      setPreviewCalendar(item);
-                    }}
-                    onBlur={() => setPreviewCalendar(null)}
+                    onMouseEnter={() => previewCalendarItem(item)}
+                    onMouseLeave={() => previewCalendarItem(null)}
+                    onFocus={() => previewCalendarItem(item)}
+                    onBlur={() => previewCalendarItem(null)}
                   >
                     <span className="flex w-3.5 shrink-0 items-center justify-center">
                       {selected && <Check className="size-3.5 !text-current" />}
@@ -360,10 +378,7 @@ export function EventDetailCalendar<
                     color={color}
                     checked={color === eventColor}
                     onPick={handleColorPick}
-                    onPreview={(color) => {
-                      if (color) setPointed(true);
-                      setPreviewColor(color);
-                    }}
+                    onPreview={previewColorItem}
                   />
                 ))}
               </div>

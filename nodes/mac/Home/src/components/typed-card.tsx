@@ -86,6 +86,49 @@ function TicketPicker({ s, feedback }: { s: Suggestion; feedback: ReactNode }) {
   } />
 }
 
+function AppliedSteps({ applied }: { applied: Applied }) {
+  return (
+    <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What Remy added">
+      {applied.steps.map((step) => {
+        const ok = !step.error && step.made.length > 0 && step.made.every((m) => m.verified !== false)
+        const StatusIcon = ok ? BadgeCheck : CircleAlert
+        return (
+          <li key={step.step} className="flex min-w-0 items-start gap-2 text-small">
+            <StatusIcon className={cn("mt-px size-4 shrink-0", ok ? "text-lime-600 dark:text-lime-400" : "text-coral")} aria-hidden />
+            <span className="min-w-0">
+              <span className="block">{step.label}</span>
+              <span className="block text-small text-muted-foreground">{step.error ?? (!step.made.length ? "Not confirmed. Check before adding again." : step.made.every((m) => m.existing) ? "Already there" : step.made.some((m) => m.verified === false) ? "Added, not confirmed" : "Added")}</span>
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function StepChoices({ card, chosen, toggle, busy, writing }: {
+  card: TypedCard; chosen: Set<string>; toggle: (id: string, on: boolean) => void; busy: boolean; writing: boolean
+}) {
+  return (
+    <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What one yes adds">
+      {card.steps.map((step) => (
+        <li key={step.id}>
+          <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
+            <Checkbox className="mt-px" checked={chosen.has(step.id)} onCheckedChange={(on) => toggle(step.id, on === true)} disabled={busy} />
+            <span className="min-w-0">
+              <span className="block">{step.label}</span>
+              {step.detail && <span className="block line-clamp-2 text-small text-muted-foreground wrap-anywhere">{step.detail}</span>}
+              {chosen.has(step.id) && stepWrites(step, writing).map((entry, i) => (
+                <span key={i} data-writes="" className="block text-small text-faint wrap-anywhere">{"“" + entry.title + "”" + (entry.place ? " at " + entry.place : "")}</span>
+              ))}
+            </span>
+          </label>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /** A typed card in From Remy: the facts for its kind, a preselected checklist, and one yes that adds the checked items, with Undo for a day. */
 export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Suggestion; card: TypedCard; feedback: ReactNode; dateField?: ReactNode; inline?: boolean }) {
   const client = useClient()
@@ -163,38 +206,9 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
         <RowActions className="mt-2.5 flex-col items-stretch gap-0 cursor-default">
           {!applied && dateField && <fieldset disabled={Boolean(busy)} className="mb-1.5 min-w-0">{dateField}</fieldset>}
           {applied ? (
-            <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What Remy added">
-              {applied.steps.map((step) => {
-                const ok = !step.error && step.made.length > 0 && step.made.every((m) => m.verified !== false)
-                const StatusIcon = ok ? BadgeCheck : CircleAlert
-                return (
-                  <li key={step.step} className="flex min-w-0 items-start gap-2 text-small">
-                    <StatusIcon className={cn("mt-px size-4 shrink-0", ok ? "text-lime-600 dark:text-lime-400" : "text-coral")} aria-hidden />
-                    <span className="min-w-0">
-                      <span className="block">{step.label}</span>
-                      <span className="block text-small text-muted-foreground">{step.error ?? (!step.made.length ? "Not confirmed. Check before adding again." : step.made.every((m) => m.existing) ? "Already there" : step.made.some((m) => m.verified === false) ? "Added, not confirmed" : "Added")}</span>
-                    </span>
-                  </li>
-                )
-              })}
-            </ul>
+            <AppliedSteps applied={applied} />
           ) : (
-            <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What one yes adds">
-              {card.steps.map((step) => (
-                <li key={step.id}>
-                  <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
-                    <Checkbox className="mt-px" checked={chosen.has(step.id)} onCheckedChange={(on) => toggle(step.id, on === true)} disabled={Boolean(busy)} />
-                    <span className="min-w-0">
-                      <span className="block">{step.label}</span>
-                      {step.detail && <span className="block line-clamp-2 text-small text-muted-foreground wrap-anywhere">{step.detail}</span>}
-                      {chosen.has(step.id) && stepWrites(step, writing).map((entry, i) => (
-                        <span key={i} data-writes="" className="block text-small text-faint wrap-anywhere">{"“" + entry.title + "”" + (entry.place ? " at " + entry.place : "")}</span>
-                      ))}
-                    </span>
-                  </label>
-                </li>
-              ))}
-            </ul>
+            <StepChoices card={card} chosen={chosen} toggle={toggle} busy={Boolean(busy)} writing={writing} />
           )}
           {!applied && hasExact(card, chosen) && (
             <label className="mt-1.5 flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">

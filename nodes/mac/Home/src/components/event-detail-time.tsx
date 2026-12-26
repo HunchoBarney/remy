@@ -69,23 +69,8 @@ function TimeArrow({ className }: { className?: string }) {
   );
 }
 
-/**
- * Start and end time with the duration, then the date, laid out on Notion
- * Calendar's columns: the times' text at 45px and 156px from the panel's
- * edge, the dates' under them. An all-day event shows its times muted and
- * inert (or none, when it has none) and its end date; so does a timed event
- * that ends on a later day. Without `onEventChange`, the fields only show
- * the event.
- */
-export function EventDetailTime<
-  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
->({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+function useTimeOptions(event: DetailedCalendarEvent) {
   const { hourCycle, locale } = useCalendarConfig();
-  const sectionRef = React.useRef<HTMLDivElement>(null);
-  const allDay = event.isAllDay ?? false;
-  const showTimes = !allDay || hasTimeOfDay(event);
-  const showEndDate = allDay || endsOnLaterDay(event.start, event.end);
-  const readOnly = !onEventChange;
 
   /** "3 PM" / "3:30 PM", or "15:00" / "15:30" on a 24-hour clock */
   const formatTimeValue = React.useCallback(
@@ -124,6 +109,28 @@ export function EventDetailTime<
       ),
     [startMs, endMs, hourCycle, formatTimeValue],
   );
+
+  return { startMs, endMs, formatTimeValue, getStartOptions, getEndOptions, getStartMatches, getEndMatches };
+}
+
+/**
+ * Start and end time with the duration, then the date, laid out on Notion
+ * Calendar's columns: the times' text at 45px and 156px from the panel's
+ * edge, the dates' under them. An all-day event shows its times muted and
+ * inert (or none, when it has none) and its end date; so does a timed event
+ * that ends on a later day. Without `onEventChange`, the fields only show
+ * the event.
+ */
+export function EventDetailTime<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>({ event, onEventChange }: EventDetailSectionProps<TEvent>) {
+  const { startMs, endMs, formatTimeValue, getStartOptions, getEndOptions, getStartMatches, getEndMatches } =
+    useTimeOptions(event);
+  const sectionRef = React.useRef<HTMLDivElement>(null);
+  const allDay = event.isAllDay ?? false;
+  const showTimes = !allDay || hasTimeOfDay(event);
+  const showEndDate = allDay || endsOnLaterDay(event.start, event.end);
+  const readOnly = !onEventChange;
 
   /** A new start keeps the duration, as in Notion Calendar */
   const commitStart = (date: Date) => {

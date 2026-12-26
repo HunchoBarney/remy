@@ -799,13 +799,7 @@ interface AddLinkRowProps {
   onAttachFiles: (files: File[]) => void;
 }
 
-/**
- * The muted "Add links and attachments" row. Clicking turns it into a
- * "Paste link..." input with Notion's menu beside the panel: Enter adds a
- * typed link, and with nothing typed the menu attaches a file instead.
- * Text that isn't a link is dropped. Escape closes the menu, then the input.
- */
-function AddLinkRow({ hasIcon, onAddLink, onAttachFiles }: AddLinkRowProps) {
+function useLinkInput(onAddLink: AddLinkRowProps["onAddLink"]) {
   const menuId = React.useId();
 
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -933,6 +927,27 @@ function AddLinkRow({ hasIcon, onAddLink, onAttachFiles }: AddLinkRowProps) {
     [choose, finish, highlighted, highlightedIndex, isMenuOpen, options, text],
   );
 
+  const isMenuShown = isEditing && isMenuOpen && options.length > 0;
+  return {
+    inputRef, fileInputRef, text, isEditing, setIsEditing, hasJustAdded,
+    rowElement, setRowElement, menuId, isMenuShown, options, highlighted,
+    highlightedIndex, setActiveIndex, choose, handleChange, handleFocus, handleBlur, handleKeyDown,
+  };
+}
+
+/**
+ * The muted "Add links and attachments" row. Clicking turns it into a
+ * "Paste link..." input with Notion's menu beside the panel: Enter adds a
+ * typed link, and with nothing typed the menu attaches a file instead.
+ * Text that isn't a link is dropped. Escape closes the menu, then the input.
+ */
+function AddLinkRow({ hasIcon, onAddLink, onAttachFiles }: AddLinkRowProps) {
+  const {
+    inputRef, fileInputRef, text, isEditing, setIsEditing, hasJustAdded,
+    rowElement, setRowElement, menuId, isMenuShown, options, highlighted,
+    highlightedIndex, setActiveIndex, choose, handleChange, handleFocus, handleBlur, handleKeyDown,
+  } = useLinkInput(onAddLink);
+
   const handleFilesPicked = React.useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = Array.from(e.target.files ?? []);
@@ -949,7 +964,6 @@ function AddLinkRow({ hasIcon, onAddLink, onAttachFiles }: AddLinkRowProps) {
       <Link className={EVENT_DETAIL_ICON_CLASS} />
     </span>
   );
-  const isMenuShown = isEditing && isMenuOpen && options.length > 0;
 
   return (
     <>

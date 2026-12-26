@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
-import { decodePng, diffPngBuffers, encodePng } from "./visual.mjs"
+import { decodePng, diffPngBuffers, encodePng, validateState } from "./visual.mjs"
 
 function solidRgba(width, height, [r, g, b, a = 255]) {
   const data = new Uint8Array(width * height * 4)
@@ -73,4 +76,34 @@ test("diffPngBuffers detects dimension mismatches cleanly", () => {
   assert.equal(res.match, false)
   assert.equal(res.dimensionMismatch, true)
   assert.equal(res.diffRatio, 1)
+})
+
+test("visual checks require a baseline, allow small variations, and save actual and diff PNGs on failure", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "flow-visual-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const rgba = solidRgba(10, 10, [100, 120, 140])
+  const page = {
+    isClosed: () => false,
+    evaluate: async () => ({ issues: [], metrics: {} }),
+    screenshot: async () => encodePng(10, 10, rgba),
+  }
+  const check = (updateBaselines = false) => validateState({ page, errors: [] }, "state", {
+    baselinesDir: join(dir, "baselines"), shotsDir: join(dir, "shots"), updateBaselines, visualCheck: !updateBaselines,
+  })
+  const missing = await check()
+  assert.equal(missing.ok, false)
+  assert.equal(missing.visual.status, "no-baseline")
+  assert.equal((await check(true)).visual.status, "updated")
+  assert.equal((await check()).visual.diffPixels, 0)
+  rgba[0] += 13
+  rgba[4] += 12
+  const within = await check()
+  assert.equal(within.ok, true)
+  assert.equal(within.visual.diffRatio, 0.01)
+  rgba[4]++
+  const over = await check()
+  assert.equal(over.ok, false)
+  assert.equal(over.visual.diffRatio, 0.02)
+  assert.deepEqual(readFileSync(over.visual.actualPath), await page.screenshot())
+  assert.equal(decodePng(readFileSync(over.visual.diffPath)).width, 10)
 })

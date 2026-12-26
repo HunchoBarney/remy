@@ -17,6 +17,7 @@ const shared = async () => {
 }
 const area = (name) => page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name, exact: true }).click()
 const shown = (text) => page.getByText(text).filter({ visible: true }).first().waitFor()
+const todayInGrid = () => page.locator("[data-remy-calendar] > :not(aside)").getByRole("button", { name: /^Design review,/ }).waitFor()
 /** What he had open is there whole, not only what Home already knew of it. */
 const read = (waiting) => waiting.waitFor({ state: "hidden" })
 const box = (name) => page.getByRole("textbox", { name }).first()
@@ -43,7 +44,7 @@ after(async () => { await me?.close(); await rig?.stop() })
 
 test("what he had open stays readable offline", async () => {
   await area("Calendar")
-  await shown("Lunch with Jordan")
+  await todayInGrid()
   await read(page.getByText("Loading events…"))
   await area("Mail")
   await shown("Re: Q4 deck")
@@ -55,7 +56,7 @@ test("what he had open stays readable offline", async () => {
 
   await area("Calendar")
   await shown("Offline. These events are from before the connection dropped.")
-  await shown("Lunch with Jordan")
+  await todayInGrid()
 
   await area("Mail")
   await shown("I present at 9 the morning after.")
@@ -87,7 +88,7 @@ test("what he writes offline stays where he wrote it", async () => {
 
   // Drawing on an empty hour of the week opens the New event dialog
   await area("Calendar")
-  await shown("Lunch with Jordan")
+  await todayInGrid()
   const grid = await page.getByRole("region", { name: "Calendar grid" }).boundingBox()
   const x = grid.x + grid.width * 0.55, y = grid.y + grid.height * 0.48
   await page.mouse.move(x, y)

@@ -125,48 +125,8 @@ function DescriptionText({ description }: { description: string }) {
   );
 }
 
-/**
- * The event's notes. At rest they read as text whose web addresses are
- * links, or a muted "Description"; clicking (anywhere but a link) or Tab
- * turns them into an editor that is three lines tall and grows with the
- * text. Blur keeps the edit and Escape puts back the text from before. It
- * has no icon: the text starts on the panel's left column.
- */
-export function EventDetailDescription<
-  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
->({
-  event,
-  onEventChange,
-  onPreview,
-}: EventDetailSectionProps<TEvent> & {
-  /** Set for a draft, which keeps each keystroke itself */
-  onPreview?: (event: TEvent) => void;
-}) {
-  const description = event.description ?? "";
-
+function useDescriptionTextarea(isEditing: boolean, text: string) {
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
-  /** Set by Escape so the blur that follows doesn't commit */
-  const escapePressedRef = React.useRef(false);
-  /** Description when editing started, put back on Escape */
-  const descriptionOnFocusRef = React.useRef(description);
-  /**
-   * Set while a press is on the box: its focus waits for the click, which
-   * knows whether a link was pressed. Safari focuses the box, not the link.
-   */
-  const isPressingRef = React.useRef(false);
-
-  const [isEditing, setIsEditing] = React.useState(false);
-  /** Typed before and never saved: the window closed on it */
-  const [unsaved, keep] = useEventWords(event, "description");
-  const resting = unsaved ?? description;
-  const [text, setText] = React.useState(resting);
-
-  // Follow the event while the description isn't being typed into
-  React.useEffect(() => {
-    if (isEditing) return;
-    setText(resting);
-  }, [resting, isEditing]);
-
   // Open the editor with the caret after the text
   React.useLayoutEffect(() => {
     if (!isEditing) return;
@@ -194,6 +154,52 @@ export function EventDetailDescription<
     observer.observe(textarea);
     return () => observer.disconnect();
   }, [isEditing]);
+
+  return textareaRef;
+}
+
+/**
+ * The event's notes. At rest they read as text whose web addresses are
+ * links, or a muted "Description"; clicking (anywhere but a link) or Tab
+ * turns them into an editor that is three lines tall and grows with the
+ * text. Blur keeps the edit and Escape puts back the text from before. It
+ * has no icon: the text starts on the panel's left column.
+ */
+export function EventDetailDescription<
+  TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
+>({
+  event,
+  onEventChange,
+  onPreview,
+}: EventDetailSectionProps<TEvent> & {
+  /** Set for a draft, which keeps each keystroke itself */
+  onPreview?: (event: TEvent) => void;
+}) {
+  const description = event.description ?? "";
+
+  /** Set by Escape so the blur that follows doesn't commit */
+  const escapePressedRef = React.useRef(false);
+  /** Description when editing started, put back on Escape */
+  const descriptionOnFocusRef = React.useRef(description);
+  /**
+   * Set while a press is on the box: its focus waits for the click, which
+   * knows whether a link was pressed. Safari focuses the box, not the link.
+   */
+  const isPressingRef = React.useRef(false);
+
+  const [isEditing, setIsEditing] = React.useState(false);
+  /** Typed before and never saved: the window closed on it */
+  const [unsaved, keep] = useEventWords(event, "description");
+  const resting = unsaved ?? description;
+  const [text, setText] = React.useState(resting);
+
+  // Follow the event while the description isn't being typed into
+  React.useEffect(() => {
+    if (isEditing) return;
+    setText(resting);
+  }, [resting, isEditing]);
+
+  const textareaRef = useDescriptionTextarea(isEditing, text);
 
   const startEditing = React.useCallback(() => {
     if (!onEventChange) return;

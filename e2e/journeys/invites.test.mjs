@@ -50,7 +50,12 @@ const search = async (title, page = me.page, nth = 0) => {
 }
 const grid = async (title) => {
   await me.go("Calendar")
-  await me.page.locator("[data-remy-calendar]").getByRole("button", { name: new RegExp(title) }).first().click()
+  const calendar = me.page.getByRole("region", { name: "Calendar grid" })
+  if (new Date().toLocaleDateString("en-US", { timeZone: "America/Los_Angeles", weekday: "short" }) === "Sat") {
+    await calendar.getByRole("button", { name: "Today", exact: true }).click()
+    await calendar.getByRole("button", { name: "Next week", exact: true }).click()
+  }
+  await calendar.getByRole("button", { name: new RegExp(title) }).first().click()
   const card = me.page.locator("[data-calendar-popover]").filter({ visible: true }).first()
   await card.waitFor()
   return card
