@@ -12,7 +12,7 @@ import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
+import { type HomeReply, reviewable, SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -734,7 +734,8 @@ export class Feed {
   reply(item: Kept): Pick<FeedItem, "draft" | "saved_reply"> {
     const saved = this.savedFor(item);
     const draft = !saved ? this.draft(item) : saved.text && saved.to === item.from?.handle?.toLowerCase() && item.at <= saved.version ? saved.text : undefined;
-    return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread, ...(saved.composer ? { key: saved.composer } : {}) } } : {}) };
+    const gmail = saved && reviewable(saved, item.from?.handle);
+    return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread, ...(saved.composer ? { key: saved.composer } : {}), ...(gmail && { gmail }) } } : {}) };
   }
 
   /** The drafts his `reply` to `item` waits for: those he began himself, but for the one it is, or was picked over. */

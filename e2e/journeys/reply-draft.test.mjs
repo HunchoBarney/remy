@@ -54,6 +54,7 @@ test("on Home, his words wait on the card for that draft, and go once it's gone 
   dialog = await card(/^Dana Wu/)
   await dialog.getByText(/Your unsent reply is in/).waitFor()
   await dialog.getByRole("textbox").first().fill("Both are fine.")
+  await dialog.getByText(BEGUN, { exact: true }).waitFor()
   await me.shot("home-begun-before")
   await dialog.getByRole("button", { name: "Keep this one" }).click()
   await until("Gmail has only the one he kept", () => dana.drafts().join() === "Both are fine.")

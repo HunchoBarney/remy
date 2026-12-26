@@ -276,7 +276,7 @@ async function precheckFeedReply(
   const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
   const thread = item.ref?.thread;
   const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-    { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => host.feed.hisDrafts(item, reply, drafts)) : undefined;
+    { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, draft: before?.state === "native" || before?.state === "saved" }, (drafts) => host.feed.hisDrafts(item, reply, drafts)) : undefined;
   const saved = host.feed.savedFor(item);
   const shown = saved && host.feed.reply(item).draft;
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;

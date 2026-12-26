@@ -12,6 +12,9 @@ export function SavedReply({ item, disabled, onLeave }: { item: FeedItem; disabl
   const { behind, base, other } = replyOf(item, state)
   const thread = item.saved_reply?.thread ?? item.conversation
   const text = behind ? other : item.draft
+  const choice = state.replyBases[item.id]?.other
+  const waiting = behind && !text && choice?.version !== undefined && choice.version !== item.saved_reply?.version
+  const gmail = !text && !waiting && item.saved_reply?.gmail
   if (!thread || (!behind && (!item.saved_reply || item.draft || base.key))) return null
   const account = item.connection_key
   const inMail = hasMail(state) && account !== undefined
@@ -25,8 +28,9 @@ export function SavedReply({ item, disabled, onLeave }: { item: FeedItem; disabl
       <div className="min-w-0 flex-1 basis-48">
         <p className="text-muted-foreground">{text ? "You saved another reply in Mail after this" : `${behind ? "You have another reply" : "Your unsent reply is"} in ${inMail ? "Mail" : "Gmail"}`}</p>
         {text && <p className="mt-0.5 line-clamp-3 whitespace-pre-line">{text}</p>}
+        {gmail && <p dir="auto" className="mt-0.5 max-h-28 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{gmail}</p>}
       </div>
-      {behind && <Button size="xs" variant="ghost" className="rounded-full" disabled={disabled} onClick={() => client.settleReply(item, true)}>Keep this one</Button>}
+      {behind && <Button size="xs" variant="ghost" className="rounded-full" disabled={disabled || waiting} onClick={() => client.settleReply(item, true)}>Keep this one</Button>}
       {text
         ? <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={disabled} onClick={() => client.settleReply(item, false)}>Use Mail’s</Button>
         : <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={open}>{inMail ? "Open in Mail" : "Open in Gmail"}</Button>}

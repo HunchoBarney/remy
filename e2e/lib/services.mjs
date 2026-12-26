@@ -35,7 +35,8 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     if (!boxes.has(row.mailbox)) boxes.set(row.mailbox, makeMailbox(row.mailbox, now, row.state.val.displayName))
     return boxes.get(row.mailbox)
   }
-  const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body })
+  const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body,
+    ...(one.labelIds.includes("DRAFT") && { payload: { mimeType: "text/plain", body: { data: Buffer.from(one.body).toString("base64url") } } }) })
   const deliver = (to, subject, body, threadId, quoted) => {
     const messageId = "19sent" + (++made).toString(16).padStart(6, "0")
     const at = Date.now()

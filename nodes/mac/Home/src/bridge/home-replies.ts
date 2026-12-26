@@ -98,7 +98,7 @@ export class HomeReplies {
         continue
       }
       if (blank(composer) && !composer.draft && edits[id] === undefined) continue
-      const base: KeptBase = { key: composer.key, ...(composer.base && { over: composer.base }), ...(composer.other && { other: { text: composer.other.text } }) }
+      const base: KeptBase = { key: composer.key, ...(composer.base && { over: composer.base }), ...(composer.other && { other: { text: composer.other.text, version: composer.other.version } }) }
       if (edits[id] === composer.text && JSON.stringify(bases[id]) === JSON.stringify(base)) continue
       edits[id] = composer.text
       bases[id] = base

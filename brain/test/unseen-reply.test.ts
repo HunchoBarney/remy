@@ -447,6 +447,19 @@ for (const kind of ["file", "quote", "parts"]) test(`Home: he can explicitly sen
   assert.deepEqual([it.replies(), it.mine.drafts.get(id)], [[YES], message]);
 });
 
+for (const missing of ["last page", "draft id", "earlier revision"]) test(`Home: Keep this one cannot send on a read missing the ${missing}`, async (t) => {
+  const it = await kay(t);
+  const { id, message } = it.mine.run("GMAIL_CREATE_EMAIL_DRAFT", { ...TO, body: "Please wait." });
+  assert.equal((await it.card(["a1"])).failed[0].error, HIS);
+  const [{ saved_reply: { version } }] = await it.rows();
+  const messages: Record<string, unknown>[] = [{ messageId: "a1", labelIds: ["INBOX"], sender: DANA }];
+  if (missing === "draft id") messages.push({ labelIds: ["DRAFT"], messageText: "Please wait." });
+  if (missing === "earlier revision") messages.push({ messageId: "d2", labelIds: ["DRAFT"], messageText: "", preview: { body: "" } });
+  answering(t, { messages, ...(missing === "last page" && { nextPageToken: "more" }) });
+  const result = await it.say({ type: "feed.send", replies: [{ item: it.item, text: YES, seen: ["a1"], over: version }] });
+  assert.deepEqual([result.failed?.length, it.replies(), it.mine.drafts.get(id), it.composio.of("GMAIL_DELETE_DRAFT").length], [1, [], message.id, 0]);
+});
+
 test("Home: a new Gmail message under the same draft and words needs a new choice right away", async (t) => {
   const it = await kay(t);
   const args = { ...TO, body: "Reviewing" };

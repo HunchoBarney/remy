@@ -107,7 +107,7 @@ export async function mailReplied(host: FeedHost, home: string | undefined, item
   const over = saved && (its ? saved : host.feed.saved.sent(saved.mailbox, thread, mail));
   const account = await connectionKey("gmail", item.gmailAccount);
   if (key) desk?.outbox.spend(key, account);
-  const gone = over && await desk?.over(account, thread, over);
+  const gone = over && await desk?.over(account, thread, over, key && its ? mail.to[0] : undefined);
   host.tellReplied(home, account, thread, { ...(key ? { key } : {}), ...gone });
 }
 
