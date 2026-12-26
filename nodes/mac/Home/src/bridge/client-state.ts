@@ -428,6 +428,8 @@ export class ClientSession {
   tvChange?: { id: string; value: boolean | "forget" }
   linking?: string
   calParts: CalParts = {}
+  calendarAt: Partial<Record<Part, number>> = {}
+  calendarTimer?: ReturnType<typeof setTimeout>
   todayRead?: TodayRead
   taskParts: TaskParts = {}
   unsubscribe = () => {}

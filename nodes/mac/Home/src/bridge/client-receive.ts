@@ -1,5 +1,7 @@
 import { added, readChecks, withoutRemoved } from "./connections"
 import { freshParts } from "./snapshot"
+import { watchCalendar } from "./client-lifecycle"
+import { isNative } from "./native"
 import { applyInboundFrame } from "./client-apply"
 import { applyInventory, handleRemoveFailed, retireDisconnectedMail, verifyAccountRemoval } from "./client-connections"
 import { LOST_MAIL, homeChanged, listed, wholeMacPart, type ClientHost, type AppList } from "./client-state"
@@ -92,6 +94,10 @@ function finishInboundFrame(host: ClientHost, message: Inbound, id: string | und
   const { client, session } = host
   if (message.type === "error" && id) host.retireAttempt(id)
   markFresh(host, message)
+  if (message.type === "calendar" && (wholeMacPart(message, client.state.calendar) || freshParts(message, client.state.calendar).length)) {
+    session.calendarAt[message.part ?? "brain"] = Date.now() - Math.max(0, message.age ?? 0)
+    watchCalendar(host)
+  }
   if (refresh) client.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
   if (session.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
     session.refreshOnSignIn = false
@@ -203,7 +209,8 @@ export function routeInboundFrame(host: ClientHost, raw: Inbound) {
   if (message.type === "calendar" && handleCalendarRouting(host, message, id, target)) return
   const refresh = Boolean(message.type === "calendar" && !id && client.state.connection === "online" &&
     (client.state.calendarGrid || client.state.calendarYear || client.state.calendar?.checkedAt || (client.state.calendar && (message.from !== client.state.calendar.from || message.to !== client.state.calendar.to))))
-  if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(client.state.settings, message.settings))) host.forgetSaved()
+  if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(client.state.settings, message.settings)) ||
+      (message.type === "home.key" && isNative() && client.words.key && client.words.key !== message.key)) host.forgetSaved()
   if (message.type === "apps") {
     if (!listed(message)) {
       const removed = message.removed

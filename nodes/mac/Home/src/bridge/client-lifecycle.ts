@@ -1,4 +1,5 @@
 import { toast } from "sonner"
+import { CALENDAR_MAX_AGE_MS } from "./snapshot"
 import { CONNECT_MS, FIRST_CONNECT_MS, SNOOZE_UNDO_MS, type ClientHost } from "./client-state"
 import { followFeedReading } from "./client-connections"
 
@@ -63,6 +64,44 @@ export function snoozeFeedItem(host: ClientHost, item: string, until: number, sa
   session.snoozes.set(item, { timer, notice })
   host.set({ snoozed: { ...client.state.snoozed, [item]: until } })
   return true
+}
+
+export function watchCalendar(host: ClientHost) {
+  const { client, session } = host
+  clearTimeout(session.calendarTimer)
+  const { calendar } = client.state
+  if (!calendar) return
+  const now = Date.now()
+  const expired = (["mac", "brain"] as const).filter(part => {
+    const at = session.calendarAt[part]
+    return at !== undefined && (at > now || now - at >= CALENDAR_MAX_AGE_MS)
+  })
+  for (const part of expired) {
+    delete session.calendarAt[part]
+    delete session.calParts[part]
+    client.grid.expireBorrowed(part)
+  }
+  const oldest = Math.min(session.calendarAt.mac ?? Infinity, session.calendarAt.brain ?? Infinity)
+  if (Number.isFinite(oldest)) {
+    session.calendarTimer = setTimeout(() => watchCalendar(host), oldest + CALENDAR_MAX_AGE_MS - now)
+    if (session.freshAt.calendar !== undefined) session.freshAt.calendar = oldest
+  } else delete session.freshAt.calendar
+  if (!expired.length) return
+
+  const stale = { ...client.state.stale }, macFresh = { ...client.state.macFresh }
+  if (expired.includes("mac")) delete macFresh.calendar
+  if (expired.includes("brain")) session.waitingForMac.delete("calendar")
+  if (expired.includes("mac") && session.waitingForMac.delete("calendar")) {
+    delete stale.calendar
+    session.freshAt.calendar = session.calendarAt.brain
+  }
+  const parts = [session.calParts.mac, session.calParts.brain].filter(p => p !== undefined)
+  if (!parts.length || (expired.includes("brain") && macFresh.calendar)) delete stale.calendar
+  host.set({
+    stale, macFresh,
+    calendar: parts.length ? { ...calendar, calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events) } : null,
+  })
+  host.save()
 }
 
 export function beginConnectionWait(host: ClientHost) {

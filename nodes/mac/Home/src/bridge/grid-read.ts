@@ -242,6 +242,18 @@ export class GridRead {
       events: [...this.seen.events.filter(e => !e.calendar.startsWith("mac:") || e.end <= from || e.start >= to), ...events] }
   }
 
+  expireBorrowed(part: Part) {
+    const grid = this.home.state().calendarGrid
+    const days = this.parts[part]
+    if (!grid || !days || !this.borrowed.has(part)) return
+    const seen = new Set(this.seen.events)
+    this.parts[part] = {
+      events: days.events.filter(e => seen.has(e)),
+      calendars: days.calendars.filter(c => this.seen.calendars.includes(c)),
+    }
+    this.show({ saved: grid.saved?.filter(half => half !== part), unseen: true })
+  }
+
   /** Takes an account's calendars out of the kept days. */
   remove(theirs: (calendar: CalendarSource) => boolean, clean: (event: CalEvent) => CalEvent) {
     const left = <T extends Days>(days: T): T => {

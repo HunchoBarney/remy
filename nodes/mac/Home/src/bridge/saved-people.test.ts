@@ -4,7 +4,7 @@ import type { SavedContact } from "@/work/model"
 import { MAIL_CAPABILITY } from "@/lib/mail"
 import { RemyClient } from "./client"
 import { expirePeople, savedPeople } from "./saved-people"
-import { clearing, PEOPLE_KEY } from "./snapshot"
+import { clearing, PEOPLE_KEY, SNAPSHOT_KEY } from "./snapshot"
 import type { ConnectedApp, ContactWork, Inbound, MacContact, Outbound } from "./types"
 
 const DAY = 86_400_000
@@ -111,6 +111,42 @@ it("lets someone's three days run out in an open window too", () => {
   expect(home.names()).toHaveLength(3)
   vi.advanceTimersByTime(3 * DAY + 5000)
   expect(home.names()).toEqual([])
+  expect(disk()).toBeNull()
+})
+
+it("expires saved names and addresses at the three-day boundary, even with a save pending", () => {
+  firstDay()
+  vi.setSystemTime(START + 3 * DAY - 1)
+  const home = open()
+  expect(home.pending()).toHaveLength(3)
+  vi.advanceTimersByTime(1)
+  expect(home.names()).toEqual([])
+  expect(disk()).toBeNull()
+  close()
+  expect(open().names()).toEqual([])
+})
+
+it("forgets the open offline Home if its key changes without a preceding clear", () => {
+  firstDay()
+  const home = open()
+  home.push({ type: "connection", state: "offline" })
+  expect(home.pending()).toHaveLength(3)
+  home.push({ type: "home.key", key: "home-a" })
+  expect(home.pending()).toHaveLength(3)
+  home.push({ type: "home.key", key: "home-b" })
+  expect(home.names()).toEqual([])
+  expect(home.client.state.apps).toEqual([])
+  close()
+  expect(disk()).toBeNull()
+  expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  window.remyHomeKey = "home-a"
+  expect(open().names()).toEqual([])
+})
+
+it("rejects expired names on the very first read at three days", () => {
+  firstDay()
+  vi.setSystemTime(START + 3 * DAY)
+  expect(open().names()).toEqual([])
   expect(disk()).toBeNull()
 })
 

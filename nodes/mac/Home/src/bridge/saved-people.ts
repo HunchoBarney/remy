@@ -28,10 +28,10 @@ const SAVE_MS = 1000
 const MOST = 5000
 const MAC = "mac:"
 const isCard = (id: string) => id.startsWith(MAC) || id.startsWith(savedId(""))
-const current = (person: SavedPerson, now: number) => now - person.at <= SNAPSHOT_MAX_AGE_MS && person.at <= now + 60_000
+const current = (person: SavedPerson, now: number) => now - person.at < SNAPSHOT_MAX_AGE_MS && person.at <= now
 
 /** How long until the first of them is too old to keep. */
-const untilOld = (people: SavedPerson[], now: number) => Math.max(0, people.reduce((least, person) => Math.min(least, person.at), now) + SNAPSHOT_MAX_AGE_MS - now) + 1000
+const untilOld = (people: SavedPerson[], now: number) => Math.max(0, people.reduce((least, person) => Math.min(least, person.at), now) + SNAPSHOT_MAX_AGE_MS - now)
 
 /** The people saved for this home, without those too old to show. A copy under another key, or none, is deleted, and so is whoever expired. */
 function readPeople(key: string | null, now: number): SavedPerson[] {
@@ -282,7 +282,9 @@ class SavedPeople {
   private save = () => {
     clearTimeout(this.saving)
     this.saving = undefined
-    writePeople(this.key, this.shown.held && allRead(this.client) ? this.ordered() : this.rows)
+    const now = Date.now()
+    const rows = this.shown.held && allRead(this.client) ? this.ordered() : this.rows
+    writePeople(this.key, rows.filter(row => current(row, now)))
   }
 
   /** In today's order, for next time, while the list on screen still waits to take it. */
