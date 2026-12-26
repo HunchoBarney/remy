@@ -5,7 +5,7 @@ import Security
 /// Exact upstream integration tested for this migration. Stock auto-updates
 /// must not silently replace the verified build.
 enum CuaDependency {
-    static let sourceRevision = "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19" // cua-driver-rs-v0.38.0
+    static let sourceRevision = "c0d4b49c851fc27859d9ecf39e6e3782900fb264" // cua-driver-rs-v0.86.0
     static var hostBundleID: String { Bundle.main.bundleIdentifier ?? "com.karanvirkang.remy" }
     static let installedExecutable = URL(fileURLWithPath: "/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
     /// `make app` embeds the pinned build at Contents/Resources/cua-driver so
@@ -15,7 +15,7 @@ enum CuaDependency {
         AppBundleLayout.current?.appending(path: "Contents/Resources/cua-driver")
     }
     static var executable: URL { bundledExecutable ?? installedExecutable }
-    static let executableSHA256 = "b4d974a9c1c92a700cd7be7ede987aea4a1e6835e37039ce3d628b71bd5f0ca8"
+    static let executableSHA256 = "2c9772bf04ddb9ea59f4f198067a7611d6c00027e4f58d030eefe291a7086c18"
 
     struct SealedDriver: Equatable {
         let sha256: String
