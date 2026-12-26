@@ -1707,6 +1707,27 @@ it("keeps an open issue's comment corrections through late delivery and a remova
   expect(comments()).toEqual([])
 })
 
+it("refreshes earlier comments on reconnect without losing the part before the latest page", async () => {
+  const h = await open()
+  const features = [CORE, "issue.comment.update"]
+  await h.connect(features)
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Long discussion" } }).made!
+  h.source.open(issue)
+  await settle()
+  for (let i = 0; i < 60; i++) h.elsewhere({ op: "issue.comment", issue, text: "Note " + i })
+  await settle()
+  const comments = () => h.read().issues[0].comments!
+  expect(comments()).toHaveLength(60)
+  const first = comments()[0]
+  h.drop()
+  h.elsewhere({ op: "issue.comment.update", issue, seq: first.seq, was: first.text, text: "Correction" })
+  await settle()
+  await h.connect(features)
+  expect(comments()).toHaveLength(60)
+  expect(comments()[0]).toEqual({ ...first, text: "Correction" })
+  expect(comments().at(-1)?.text).toBe("Note 59")
+})
+
 it("keeps an open issue's whole description when it changes elsewhere", async () => {
   const h = await open()
   await h.connect()

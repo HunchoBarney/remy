@@ -655,7 +655,7 @@ export class CoreSource implements WorkSource {
       const read = reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === log ? [c.object as Issue] : [])).at(0)
       if (read && reply.body !== undefined) this.bodies.set(log, { at: read.body_at, text: reply.body })
       if (this.shown.has(log)) {
-        if (!this.copy.logs.has(log) || (read && read.revision === this.copy.get("issue", log)?.revision)) {
+        if (!this.copy.logs.has(log)) {
           for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
         } else if (read) this.copy.append(reply.events)
       }
@@ -663,7 +663,19 @@ export class CoreSource implements WorkSource {
       this.changed()
       this.persist(reply.changes)
       void this.count()
-      if (read && this.shown.has(log) && this.copy.get("issue", log)!.body_at > read.body_at) void this.load(log)
+      if (read && this.shown.has(log)) {
+        if (this.copy.get("issue", log)!.body_at > read.body_at) void this.load(log)
+        const copy = this.copy
+        const first = copy.logs.get(log)?.events[0]?.seq
+        let before = reply.events?.[0]?.seq
+        while (first && before && before > first) {
+          const page = await this.get({ op: "events", log, before, limit: Math.min(50, before - first) })
+          if (copy !== this.copy || !this.shown.has(log)) return
+          copy.append(page.events)
+          this.changed()
+          before = page.more ? page.events?.[0]?.seq : undefined
+        }
+      }
     } catch { /* The next connection loads what is on screen again. */ }
   }
 
