@@ -3,7 +3,7 @@ import { act, cloneElement, type ReactElement } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient, type RemyState } from "@/bridge/client"
-import type { ConnectedApp } from "@/bridge/types"
+import type { ConnectedApp, Inbound } from "@/bridge/types"
 import { RemyProvider } from "@/state"
 import { AppConnections, BrokenApps, stoppedConnections } from "./connection-notice"
 
@@ -45,6 +45,74 @@ function mount(node: ReactElement, state: Partial<RemyState> = {}) {
 }
 
 describe("Managing one connection", () => {
+  it("keeps mail read history with its account through partial reads and sign-out", () => {
+    let receive: (message: Inbound) => void = () => {}
+    const send = vi.fn()
+    const client = new RemyClient({ send, subscribe(listener) { receive = listener; return () => {} } })
+    const push = (message: Inbound) => act(() => receive(message))
+    const el = document.body.appendChild(document.createElement("div"))
+    const root = createRoot(el)
+    unmount = () => { act(() => root.unmount()); client.dispose(); el.remove() }
+    client.start()
+    push({ type: "connection", state: "online" })
+    const second = { ...work, status: personal.status }
+    push({ type: "apps", apps: [{ ...app, accounts: [personal, second] }] })
+    send.mockClear()
+    act(() => root.render(<RemyProvider client={client}><AppConnections uses={() => <span>Permissions</span>} /></RemyProvider>))
+    const row = (n: number) => el.children[n].textContent
+    expect(row(0)).toContain("Reading and sending not verified")
+    expect(send).not.toHaveBeenCalled()
+    const checked_at = Date.now() - 60_000
+    const ok = { slug: "gmail", checked_at, status: "ok" as const }
+    push({ type: "feed", items: [], checks: [ok, { ...ok, key: personal.key }] })
+    expect(row(0)).toContain(`Gmail${personal.account} · Connected`)
+    expect(row(0)).toContain("Last mail read")
+    expect(row(0)).toContain("Sending not verified")
+    expect(row(1)).not.toContain("Last mail read")
+    expect(row(1)).toContain("Reading and sending not verified")
+    push({ type: "feed", items: [], partial: ["gmail"], checks: [
+      { ...ok, key: personal.key, status: "partial", checked_at: Date.now() }, { ...ok, key: second.key },
+    ] })
+    expect(row(0)).toMatch(/Check incomplete.*Last mail read/)
+    expect(row(1)).not.toContain("Check incomplete")
+    push({ type: "apps", apps: [{ ...app, accounts: [personal, work] }] })
+    expect(row(1)).toContain(`${work.account} · Signed out`)
+    expect(row(1)).not.toContain("Last mail read")
+    click(buttons("Reconnect", el)[0])
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "apps.connect", slug: "gmail" }))
+  })
+
+  it("distinguishes calendar reads from invitations and edits, even with Manage", () => {
+    const account = "bartholomew.fitzgerald@northwind-industries-holdings.example.com"
+    const calendar = { slug: "googlecalendar", name: "Google Calendar", status: personal.status, accounts: [{ ...personal, account }] }
+    const at = Date.now() - 60_000
+    const check = { slug: calendar.slug, key: personal.key, status: "ok" as const, checked_at: at, last_success: at, channel: "calendar" as const }
+    const { el, update } = mount(<AppConnections uses={() => <span>Permissions</span>} />, {
+      apps: [calendar], checks: [{ ...check, channel: "feed" }, { ...check, key: work.key }],
+    })
+    expect(el.textContent).toContain("Calendar reads and changes not verified")
+    update({ checks: [check] })
+    expect(el.textContent).toContain(`Google Calendar${account}`)
+    expect(el.textContent).toContain("Last calendar read")
+    expect(el.textContent).toContain("Changes not verified")
+    click(buttons("Manage", el)[0])
+    expect(document.querySelector('[data-slot="popover-content"]')?.textContent).toContain("Permissions")
+    update({ stale: { apps: at } })
+    expect(el.textContent).not.toContain("Connected")
+    expect(el.textContent).not.toContain("Last calendar read")
+  })
+
+  it("does not promote an unsupported app or a missing check to a working account", () => {
+    const unsupported = { ...app, name: "Notion", slug: "notion", accounts: [{ ...personal, account: "王秀英" }] }
+    const { el, update } = mount(settings, { apps: [unsupported] })
+    expect(el.textContent).toContain("No read check available")
+    const check = { slug: "gmail", key: personal.key, channel: "feed" as const, checked_at: Date.now(), status: "unchecked" as const }
+    update({ apps: [app], checks: [check] })
+    expect(el.textContent).toContain("Reading and sending not verified")
+    update({ checks: [{ ...check, status: "ok", last_success: NaN }] })
+    expect(el.textContent).not.toMatch(/Invalid Date|Last mail read/)
+  })
+
   it("shows an unconfirmed removal without offering Remove or Reconnect again", () => {
     const pending = { ...personal, removal: "unconfirmed" as const }
     const { el } = mount(settings, { apps: [{ ...app, accounts: [pending, { ...work, status: "connected" as const }] }] })

@@ -9,6 +9,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppLogo } from "@/components/app-logo"
 import { InlineError } from "@/components/inline-error"
+import { feedSources } from "@/bridge/connections"
+import type { RemyState } from "@/bridge/client"
 import type { ConnectedApp, TaughtSender } from "@/bridge/types"
 import { clock, dayLabel } from "@/lib/format"
 import { clock as currentTime } from "@/lib/clock"
@@ -126,7 +128,7 @@ function RemoveConnection({ row, disabled, removing, onRemove }: { row: Connecti
 }
 
 /** Everything he can do with one account that works, behind one button. */
-function Manage({ row, uses, last, disabled, removing }: { row: Connection; uses: ReactNode; last?: string; disabled: boolean; removing: boolean }) {
+function Manage({ row, uses, disabled, removing }: { row: Connection; uses: ReactNode; disabled: boolean; removing: boolean }) {
   const [open, setOpen] = useState(false)
   const removable = row.key && !row.ambiguous
   return (
@@ -134,31 +136,49 @@ function Manage({ row, uses, last, disabled, removing }: { row: Connection; uses
       <PopoverTrigger asChild><Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={removing} aria-label={`Manage ${label(row)}`}>{removing ? "Removing…" : "Manage"}</Button></PopoverTrigger>
       <PopoverContent align="end" collisionPadding={10} aria-label={label(row)} className="flex max-h-(--radix-popover-content-available-height) w-[340px] flex-col gap-0 p-1.5">
         <div className="min-h-0 overflow-y-auto">{uses}</div>
-        <div className="mt-1.5 flex min-h-9 shrink-0 items-center gap-2 border-t pt-1.5 pl-1.5">
-          <p className="min-w-0 flex-1 text-small text-muted-foreground">{[last, !removable && "Removal unavailable"].filter(Boolean).join(" · ")}</p>
-          {removable && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={false} onRemove={() => setOpen(false)} />}
+        <div className="mt-1.5 flex min-h-9 shrink-0 items-center justify-end border-t pt-1.5 pl-1.5">
+          {removable ? <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={false} onRemove={() => setOpen(false)} /> :
+            <p className="flex-1 text-small text-muted-foreground">Removal unavailable</p>}
         </div>
       </PopoverContent>
     </Popover>
   )
 }
 
+function readHistory({ app: { slug }, key, ambiguous }: Connection, state: RemyState) {
+  if (!feedSources.has(slug)) return "No read check available"
+  const calendar = slug === "googlecalendar"
+  const mail = slug === "gmail" || slug === "outlook"
+  const channel = calendar ? "calendar" : "feed"
+  const checks = state.checks.filter(c => c.slug === slug && c.channel === channel)
+  const account = key && !ambiguous ? checks.find(c => c.key === key) : undefined
+  const provider = checks.find(c => !c.key)
+  const check = account ?? provider
+  const fault = check?.status === "failed" ? "Check failed" : check?.status === "partial" ? "Check incomplete" : undefined
+  const issue = fault ? fault + (account ? "" : " for app") : state.errors[`load-${channel}`] ? "Check failed" :
+    check?.status === "unchecked" || state.stale[channel] !== undefined || state.paused ? "Not checked" : undefined
+  const last = account?.last_success
+  const when = last && last > 0 && last <= Date.now() ? new Date(last).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : undefined
+  const history = when ? `Last ${calendar ? "calendar" : mail ? "mail" : "feed"} read ${when} · ${mail ? "Sending" : "Changes"} not verified` :
+    calendar ? "Calendar reads and changes not verified" : mail ? "Reading and sending not verified" : "Feed read not verified"
+  return [issue, history].filter(Boolean).join(" · ")
+}
+
 function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?: boolean; uses?: Uses }) {
   const client = useClient()
-  const { errors, connection, stale, removing, connectingApps, checks } = useRemyState()
+  const state = useRemyState()
+  const { errors, connection, stale, removing, connectingApps } = state
   const { app, status, key } = row
   const pending = !!key && removing.includes(key)
-  const disabled = removing.length > 0 || connection !== "online" || stale.apps !== undefined || !!errors["load-apps"]
+  const saved = connection !== "online" || stale.apps !== undefined || !!errors["load-apps"] || !state.loaded.apps
+  const disabled = removing.length > 0 || saved
   const phase = connectingApps[app.slug]?.phase
   const signingIn = phase === "opening" || phase === "browser"
   const target = `connect-${app.slug}`
-  const description = row.removal ? "Removal not confirmed · Remy isn't reading it" : status === "connected" ? "Connected" : status === "error" ? "Connection failed" : "Signed out"
-  const check = checks?.find(c => c.slug === app.slug && (!c.key || c.key === key) && c.channel === (app.slug === "googlecalendar" ? "calendar" : "feed"))
-  const last = check?.last_success
-  const reading = status === "connected" && !row.removal && check
-  const fault = reading && (check.status === "failed" ? "Check failed" : check.status === "partial" ? "Check incomplete" : null)
-  const read = reading && last && `Last checked ${new Date(last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`
-  const who = status === "connected" && !row.removal && uses?.(app.slug, key)
+  const connected = status === "connected" && !row.removal
+  const description = row.removal ? "Removal not confirmed · Remy isn't reading it" : connected ? saved ? "Saved connection" : "Connected" : status === "error" ? "Connection failed" : "Signed out"
+  const who = connected && uses?.(app.slug, key)
+  const history = connected && !saved && readHistory(row, state)
   return (
     <div className="px-3.5 py-2.5 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -167,7 +187,7 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
           {notice ? <p className="min-w-0 font-medium">{stopped(row)}</p> : (
             <div className="min-w-0">
               <p className="text-body">{app.name}</p>
-              <p className="mt-0.5 text-small text-muted-foreground">{[accountName(row), description, fault, ...(who ? [] : [read, (!key || row.ambiguous) && "Removal unavailable"])].filter(Boolean).join(" · ")}</p>
+              <p className="mt-0.5 text-small text-muted-foreground">{[accountName(row), description, !who && (!key || row.ambiguous) && "Removal unavailable", history].filter(Boolean).join(" · ")}</p>
             </div>
           )}
         </div>
@@ -175,7 +195,7 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
           {status !== "connected" && !row.removal && (
             <Button size="xs" variant={notice ? "outline" : "pill"} className="rounded-full px-2.5" disabled={disabled || signingIn} aria-label={`Reconnect ${label(row)}`} onClick={() => client.send({ type: "apps.connect", slug: app.slug }, target)}>Reconnect</Button>
           )}
-          {who ? <Manage row={row} uses={who} last={read || undefined} disabled={disabled} removing={pending} /> : key && !(notice && row.ambiguous) && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={pending} />}
+          {who ? <Manage row={row} uses={who} disabled={disabled} removing={pending} /> : key && !(notice && row.ambiguous) && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={pending} />}
           {notice && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" aria-label={`Hide ${label(row)} notice`} disabled={pending} onClick={() => client.hideNotice(row.id)}>Hide</Button>}
         </div>
       </div>
