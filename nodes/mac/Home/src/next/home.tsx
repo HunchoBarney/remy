@@ -1,5 +1,5 @@
 import { AudioLines, BellDot, History, ListTodo, Search, Sun } from "lucide-react"
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { NewButton } from "@/components/new-button"
 import { later } from "@/components/later"
@@ -19,7 +19,7 @@ import { useRun, useStore, useWork } from "@/work/store"
 import { atWork, closed, live, type IssueState } from "@/work/model"
 import { isTask } from "@/work/from-core"
 import { hasTime } from "@/lib/format"
-import { Ask, typed } from "./ask"
+import { Ask, hasDraft } from "./ask"
 import { Issues, matching } from "./code/issues"
 import { agentOf, Dot, Face, Since, statusOf, useClockAt, useMinute } from "./bits"
 import { useNeeds, useNeedsCount } from "./calls"
@@ -69,10 +69,10 @@ export function HomeSide({ route }: { route: Route }) {
 
 function HomeAsk({ route, place }: { route: Route; place: "home" | "new" }) {
   const client = useClient()
-  const origin = useAreaPlace(route, "home")
+  const visit = useSyncExternalStore(route.subscribe, route.visit, route.visit)
   return <Ask place={place} quiet={place === "home"} autoFocus={place === "new"} onAddDevice={() => route.go(addDevice)}
     onStarted={(thread) => {
-      if (route.read() === origin && !typed(client, place)) route.go(threadPlace(thread))
+      if (route.visit() === visit && !hasDraft(client, place)) route.go(threadPlace(thread))
     }} />
 }
 
