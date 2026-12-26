@@ -21,8 +21,10 @@ import {
 import { formatFullDate, getEventColorStyle } from "@/lib/event-utils";
 import type {
   AvailabilityRange,
+  CalendarConfig,
   EventColor,
   PointerGestureStart,
+  SchedulingContextValue,
 } from "@/components/calendar-types";
 import type { AvailabilityLayerProps } from "@/components/week-view-types";
 
@@ -100,48 +102,13 @@ function getUncoveredSpans(
   return gaps;
 }
 
-/**
- * The time grid's layer for marking open times, shown while scheduling
- * (`useScheduling().isPicking`): a hatch over the times not marked, and
- * the marked times as blocks. Press and drag on a day to mark a time (a
- * click marks one meeting length), drag a block to move it, its top or
- * bottom edge to resize it, and its × to remove it. Touch starts each with
- * a long press, so a swipe still scrolls. It covers the events, so they
- * can't be dragged or opened while times are marked.
- */
-export function AvailabilityLayer({
-  days,
-  hourHeight,
-  visibleStartIndex,
-  visibleCount,
-  className,
-}: AvailabilityLayerProps) {
-  const scheduling = useScheduling();
-  const {
-    dayStartHour,
-    dayEndHour,
-    snapMinutes,
-    hourCycle,
-    locale,
-    calendars,
-  } = useCalendarConfig();
+function usePickGeometry(
+  { days, hourHeight, visibleStartIndex, visibleCount }: AvailabilityLayerProps,
+  { dayStartHour, dayEndHour, snapMinutes }: CalendarConfig,
+) {
   const layerRef = React.useRef<HTMLDivElement>(null);
-  const { startGesture } = usePointerGesture({ containerRef: layerRef });
-  const [drag, setDrag] = React.useState<PickDrag | null>(null);
-  /** The running drag, read by the window listeners */
-  const dragRef = React.useRef<PickDrag | null>(null);
-  const handlePointerMoveRef = React.useRef<((e: PointerEvent) => void) | null>(
-    null,
-  );
-  const handlePointerUpRef = React.useRef<((e: PointerEvent) => void) | null>(
-    null,
-  );
-
   const firstMinute = dayStartHour * 60;
   const lastMinute = dayEndHour * 60;
-  // Notion Calendar edges the marked times in the default calendar's color
-  const accent = EVENT_COLOR_CLASSES;
-  const accentColor = calendars[0]?.color ?? DEFAULT_ACCENT_COLOR;
 
   /** Minutes of the day at a viewport Y position, unsnapped */
   const minutesAt = React.useCallback(
@@ -179,11 +146,6 @@ export function AvailabilityLayer({
     },
     [snapMinutes],
   );
-
-  const updateDrag = React.useCallback((next: PickDrag | null) => {
-    dragRef.current = next;
-    setDrag(next);
-  }, []);
 
   /** The drag's time after the pointer moved to (clientX, clientY) */
   const followPointer = React.useCallback(
@@ -244,6 +206,37 @@ export function AvailabilityLayer({
     },
     [minutesAt, snap, firstMinute, lastMinute, snapMinutes, dayIndexAt],
   );
+
+  return {
+    layerRef,
+    firstMinute,
+    lastMinute,
+    snapMinutes,
+    minutesAt,
+    snap,
+    followPointer,
+  };
+}
+
+function usePickDrag(
+  days: AvailabilityLayerProps["days"],
+  scheduling: SchedulingContextValue | null,
+  { followPointer, lastMinute }: ReturnType<typeof usePickGeometry>,
+) {
+  const [drag, setDrag] = React.useState<PickDrag | null>(null);
+  /** The running drag, read by the window listeners */
+  const dragRef = React.useRef<PickDrag | null>(null);
+  const handlePointerMoveRef = React.useRef<((e: PointerEvent) => void) | null>(
+    null,
+  );
+  const handlePointerUpRef = React.useRef<((e: PointerEvent) => void) | null>(
+    null,
+  );
+
+  const updateDrag = React.useCallback((next: PickDrag | null) => {
+    dragRef.current = next;
+    setDrag(next);
+  }, []);
 
   /** Commits the finished drag: marks, moves or resizes a time, or selects it */
   const finishDrag = React.useCallback(
@@ -337,6 +330,19 @@ export function AvailabilityLayer({
     [updateDrag],
   );
 
+  return { drag, beginDrag };
+}
+
+function usePickGestures(
+  days: AvailabilityLayerProps["days"],
+  scheduling: SchedulingContextValue | null,
+  geometry: ReturnType<typeof usePickGeometry>,
+) {
+  const { layerRef, firstMinute, lastMinute, snapMinutes, minutesAt, snap } =
+    geometry;
+  const { startGesture } = usePointerGesture({ containerRef: layerRef });
+  const { drag, beginDrag } = usePickDrag(days, scheduling, geometry);
+
   /** A press on a day's free space: marks a new time from the pressed slot */
   const handleColumnPointerDown = React.useCallback(
     (e: React.PointerEvent<HTMLDivElement>, dayIndex: number) => {
@@ -404,7 +410,70 @@ export function AvailabilityLayer({
     [startGesture, minutesAt, beginDrag],
   );
 
+  return { drag, handleColumnPointerDown, handleRangePointerDown };
+}
+
+function renderPreview(
+  date: Date,
+  preview: MinuteSpan,
+  style: React.CSSProperties,
+  { hourCycle, locale }: CalendarConfig,
+) {
+  const accent = EVENT_COLOR_CLASSES;
+  return (
+    <div
+      aria-hidden
+      data-testid="availability-preview"
+      className={cn(
+        "pointer-events-none absolute inset-x-0 rounded-sm border",
+        accent.borderLine,
+      )}
+      style={style}
+    >
+      <div
+        className={cn(
+          "absolute top-0.5 bottom-0.5 left-0.5 w-1 rounded-full",
+          accent.border,
+        )}
+      />
+      <p className="text-muted-foreground truncate pt-0.5 pl-3 text-[11px] leading-4 font-medium">
+        {formatAvailabilityTimeRange(
+          {
+            start: atMinutesOfDay(date, preview.startMinutes),
+            end: atMinutesOfDay(date, preview.endMinutes),
+          },
+          hourCycle,
+          locale,
+        )}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The time grid's layer for marking open times, shown while scheduling
+ * (`useScheduling().isPicking`): a hatch over the times not marked, and
+ * the marked times as blocks. Press and drag on a day to mark a time (a
+ * click marks one meeting length), drag a block to move it, its top or
+ * bottom edge to resize it, and its × to remove it. Touch starts each with
+ * a long press, so a swipe still scrolls. It covers the events, so they
+ * can't be dragged or opened while times are marked.
+ */
+export function AvailabilityLayer(props: AvailabilityLayerProps) {
+  const { days, hourHeight, visibleStartIndex, visibleCount, className } =
+    props;
+  const scheduling = useScheduling();
+  const config = useCalendarConfig();
+  const geometry = usePickGeometry(props, config);
+  const { layerRef, firstMinute, lastMinute } = geometry;
+  const { drag, handleColumnPointerDown, handleRangePointerDown } =
+    usePickGestures(days, scheduling, geometry);
   if (!scheduling?.isPicking) return null;
+
+  const { hourCycle, locale, calendars } = config;
+  // Notion Calendar edges the marked times in the default calendar's color
+  const accent = EVENT_COLOR_CLASSES;
+  const accentColor = calendars[0]?.color ?? DEFAULT_ACCENT_COLOR;
 
   /** Top and height in px of a stretch of the day */
   const spanStyle = (span: MinuteSpan): React.CSSProperties => ({
@@ -527,34 +596,8 @@ export function AvailabilityLayer({
                 </div>
               );
             })}
-            {preview && (
-              <div
-                aria-hidden
-                data-testid="availability-preview"
-                className={cn(
-                  "pointer-events-none absolute inset-x-0 rounded-sm border",
-                  accent.borderLine,
-                )}
-                style={spanStyle(preview)}
-              >
-                <div
-                  className={cn(
-                    "absolute top-0.5 bottom-0.5 left-0.5 w-1 rounded-full",
-                    accent.border,
-                  )}
-                />
-                <p className="text-muted-foreground truncate pt-0.5 pl-3 text-[11px] leading-4 font-medium">
-                  {formatAvailabilityTimeRange(
-                    {
-                      start: atMinutesOfDay(day.date, preview.startMinutes),
-                      end: atMinutesOfDay(day.date, preview.endMinutes),
-                    },
-                    hourCycle,
-                    locale,
-                  )}
-                </p>
-              </div>
-            )}
+            {preview &&
+              renderPreview(day.date, preview, spanStyle(preview), config)}
           </div>
         );
       })}

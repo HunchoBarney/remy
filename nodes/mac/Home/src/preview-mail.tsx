@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useTheme } from "next-themes"
 import { MotionConfig } from "motion/react"
 import { RemyClient } from "@/bridge/client"
@@ -7,7 +7,7 @@ import { withContactFixtures } from "@/bridge/mock-contacts"
 import { type DeskScene, deskScenes, withMailDesk } from "@/bridge/mock-mail-desk"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
-import { useClientFor } from "@/lib/use-client-for"
+import { useStartedClient } from "@/lib/use-started-client"
 import { Shell } from "@/shell"
 import { RemyProvider } from "@/state"
 import { MailPage } from "@/views/mail"
@@ -21,10 +21,11 @@ export default function MailPreview() {
   const { setTheme } = useTheme()
   const theme = params.get("theme")
   useEffect(() => { if (theme) setTheme(theme) }, [theme, setTheme])
-  const client = useClientFor(() => {
+  const client = useMemo(() => {
     mock.setMode("live", "", "")
     return new RemyClient(withMailDesk(withContactFixtures(mock), scene))
   }, [scene])
+  useStartedClient(client)
   const dither = useDither()
   if (params.has("shell")) return <MotionConfig reducedMotion="user"><RemyProvider client={client}><div className="h-dvh"><Shell native={false} /></div></RemyProvider></MotionConfig>
   return (

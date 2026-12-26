@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Archive, CalendarPlus, ChevronDown, ChevronLeft, ChevronUp, CornerUpLeft, Ellipsis, ExternalLink, Forward, Inbox, ListPlus, Mail, PenLine, ReplyAll, ShieldAlert, Star, Tag, TextQuote, Trash2, X } from "lucide-react"
 import { AddToDo } from "@/components/add-todo"
 import { InlineError } from "@/components/inline-error"
@@ -175,12 +175,12 @@ function Conversation({ thread, row, drafting, asks }: { thread: MailThread; row
     if (whole) desk.resume(thread, { ...whole, draft: message.draft }, whole.text ?? (whole.html ? mailText(whole.html) : ""))
   }
   const resumed = useRef(false)
-  useEffect(() => {
+  const resumeDraft = useEffectEvent(() => {
     if (resumed.current || composer || !drafts.length || (messages.length && !inDrafts && !drafting)) return
     resumed.current = true
     void resume(drafts.at(-1)!)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [composer, drafts.length, inDrafts, drafting])
+  })
+  useEffect(() => { resumeDraft() }, [composer, drafts.length, inDrafts, drafting])
 
   const flip = (id: string) => setOpen((now) => { const next = new Set(now); next.has(id) ? next.delete(id) : next.add(id); return next })
   const closed = messages.filter((message) => !open.has(message.id))

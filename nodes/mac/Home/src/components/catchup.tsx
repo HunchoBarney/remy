@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useEffectEvent, useState } from "react"
 import { Check, ChevronRight } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -74,9 +74,8 @@ export function CatchUp({ s }: { s: Suggestion }) {
   const found = catchups[s.id]
   const target = `catchup-${s.id}`
   const read = () => client.send({ type: "catchup.get", suggestion: s.id }, target)
-  useEffect(() => {
-    if (!found) read()
-  }, [s.id])
+  const readMissing = useEffectEvent(() => { if (!found) read() })
+  useEffect(() => { readMissing() }, [s.id])
   if (!found && errors[target]) return <InlineError message={errors[target]} onRetry={read} />
   if (!found) return <TextShimmer as="p" duration={1.6} className="text-body">Reading what they need…</TextShimmer>
   if (!found.rows.length) return <p className="text-body text-muted-foreground">Nothing here needs you. They were updates, not asks.</p>

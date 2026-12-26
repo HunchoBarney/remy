@@ -31,7 +31,7 @@ const ROW = 56, HEADING = 36, OVERSCAN = 420
 
 type Line = { key: string; top: number; height: number; row?: MailRow; heading?: string; /** How many there are under it, when that is more than it shows. */ all?: string }
 
-function linesOf({ rows, needs, view }: Pick<MailList, "rows" | "needs" | "view">, now: number): { lines: Line[]; height: number } {
+function linesOf({ rows, needs }: Pick<MailList, "rows" | "needs">, query: MailList["view"]["query"], now: number): { lines: Line[]; height: number } {
   const lines: Line[] = []
   let top = 0, last = ""
   if (needs) {
@@ -39,7 +39,7 @@ function linesOf({ rows, needs, view }: Pick<MailList, "rows" | "needs" | "view"
     top += HEADING
   }
   for (const [i, row] of rows.entries()) {
-    const heading = view.query || i < (needs?.shown ?? 0) ? last : group(row.at, now)
+    const heading = query || i < (needs?.shown ?? 0) ? last : group(row.at, now)
     if (heading !== last) {
       lines.push({ key: "day:" + heading, top, height: HEADING, heading })
       top += HEADING
@@ -220,7 +220,7 @@ function asMail(row: HomeMailRow, says: ReturnType<typeof verdicts>): MailRow {
 function LastInbox({ rows, view, now, asked, ask }: { rows: HomeMailRow[]; view: MailList["view"]; now: number; asked?: HomeMailRow; ask: (row: HomeMailRow) => void }) {
   const { lines, height } = useMemo(() => {
     const says = verdicts(rows), all = rows.map((row) => asMail(row, says))
-    return linesOf({ view, ...onTop(all, needsOf(all, false, now), []) }, now)
+    return linesOf(onTop(all, needsOf(all, false, now), []), view.query, now)
   }, [rows, view, now])
   const of = new Map(rows.map((row) => [row.id, row]))
   return (
@@ -291,7 +291,7 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
   const selected = useMail((state) => state.selected)
   const scroller = useRef<HTMLDivElement>(null)
   const now = clock()
-  const today = new Date(now).toDateString()
+  const today = new Date(now).setHours(0, 0, 0, 0)
   const { mail } = useRemyState()
   const last = useMemo(() => (mail ?? []).filter((row) => row.app === "gmail" && (!list.account || row.connection_key === list.account)).sort((a, b) => b.at - a.at), [mail, list.account])
   const inbox = list.view.label === "INBOX" && !list.view.query && !list.sorted
@@ -309,7 +309,8 @@ export function ConversationList({ onLabel, folders }: { onLabel: () => void; fo
     setPress(undefined)
     if (row) desk.go(row)
   }, [press, asked, reading, inbox, list.waiting, desk])
-  const { lines, height } = useMemo(() => linesOf(list, clock()), [list.rows, list.needs, list.view.query, today])
+  const { rows, needs, view: { query } } = list
+  const { lines, height } = useMemo(() => linesOf({ rows, needs }, query, today), [rows, needs, query, today])
   const id = desk.listId
   const [view, setView] = useState({ top: desk.scroll.get(id) ?? 0, height: 900 })
   const shown = lines.slice(lineAt(lines, view.top - OVERSCAN), lineAt(lines, view.top + view.height + OVERSCAN) + 1)

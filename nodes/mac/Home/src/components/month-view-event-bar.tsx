@@ -62,21 +62,82 @@ export interface MonthViewEventBarProps {
   className?: string;
 }
 
-export function MonthViewEventBar({
+function getBarHandlers({
   event,
   roundedLeft,
   roundedRight,
-  isSelected: isSelectedProp = false,
-  isGhost,
-  detailsTriggerProps,
-  isDragging = false,
-  isResizing = false,
   onClick,
   onContextMenu,
   onDragPointerDown,
   onResizePointerDown,
-  className,
 }: MonthViewEventBarProps) {
+  function handleClick(e: React.MouseEvent) {
+    e.stopPropagation();
+    onClick?.(event);
+  }
+
+  function handleContextMenu(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    onContextMenu?.(e, event);
+  }
+
+  function getResizeEdge(e: React.MouseEvent<HTMLElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const offsetX = e.clientX - rect.left;
+    if (roundedLeft && offsetX <= RESIZE_HOTZONE_PX) return "left";
+    if (roundedRight && offsetX >= rect.width - RESIZE_HOTZONE_PX) return "right";
+    return null;
+  }
+
+  function handleBarMouseMove(e: React.MouseEvent<HTMLElement>) {
+    if (!onResizePointerDown) return;
+    if (getResizeEdge(e)) {
+      e.currentTarget.style.setProperty("--cursor", "col-resize");
+      return;
+    }
+    e.currentTarget.style.removeProperty("--cursor");
+  }
+
+  function handlePointerDown(e: React.PointerEvent<HTMLElement>) {
+    if (!isPrimaryPress(e)) return;
+    e.stopPropagation();
+
+    const edge = onResizePointerDown && getResizeEdge(e);
+    if (edge) {
+      onResizePointerDown(e, event, edge);
+      return;
+    }
+    onDragPointerDown?.(e, event);
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    onClick?.(event);
+  }
+
+  return {
+    onClick: handleClick,
+    onContextMenu: handleContextMenu,
+    onPointerDown: handlePointerDown,
+    onMouseMove: handleBarMouseMove,
+    onKeyDown: handleKeyDown,
+  };
+}
+
+export function MonthViewEventBar(props: MonthViewEventBarProps) {
+  const {
+    event,
+    roundedLeft,
+    roundedRight,
+    isSelected: isSelectedProp = false,
+    isGhost,
+    detailsTriggerProps,
+    isDragging = false,
+    isResizing = false,
+    className,
+  } = props;
   // One of several selected events looks selected too
   const isInSelection =
     useIsEventInSelection(event.id) && !isGhost && !isDragging;
@@ -90,63 +151,6 @@ export function MonthViewEventBar({
   // `false` on the server and during hydration, so the markup matches
   const eventIsPast = useIsPast(overAt(event), timeZone);
 
-  function handleClick(e: React.MouseEvent) {
-    e.stopPropagation();
-    onClick?.(event);
-  }
-
-  function handleContextMenu(e: React.MouseEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    onContextMenu?.(e, event);
-  }
-
-  function handleBarMouseMove(e: React.MouseEvent) {
-    if (!onResizePointerDown) return;
-    const target = e.currentTarget as HTMLElement;
-    const rect = target.getBoundingClientRect();
-    const offsetX = e.clientX - rect.left;
-    const width = rect.width;
-
-    if (roundedLeft && offsetX <= RESIZE_HOTZONE_PX) {
-      target.style.setProperty("--cursor", "col-resize");
-      return;
-    }
-    if (roundedRight && offsetX >= width - RESIZE_HOTZONE_PX) {
-      target.style.setProperty("--cursor", "col-resize");
-      return;
-    }
-    target.style.removeProperty("--cursor");
-  }
-
-  function handlePointerDown(e: React.PointerEvent<HTMLElement>) {
-    if (!isPrimaryPress(e)) return;
-    e.stopPropagation();
-
-    if (onResizePointerDown) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const offsetX = e.clientX - rect.left;
-      const width = rect.width;
-
-      if (roundedLeft && offsetX <= RESIZE_HOTZONE_PX) {
-        onResizePointerDown(e, event, "left");
-        return;
-      }
-      if (roundedRight && offsetX >= width - RESIZE_HOTZONE_PX) {
-        onResizePointerDown(e, event, "right");
-        return;
-      }
-    }
-
-    onDragPointerDown?.(e, event);
-  }
-
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    onClick?.(event);
-  }
-
   return (
     <div
       role="button"
@@ -157,11 +161,7 @@ export function MonthViewEventBar({
       aria-pressed={isSelected}
       {...(!isGhost && !isDragging && detailsTriggerProps)}
       data-event-id={isGhost || isDragging ? undefined : event.id}
-      onClick={handleClick}
-      onContextMenu={handleContextMenu}
-      onPointerDown={handlePointerDown}
-      onMouseMove={handleBarMouseMove}
-      onKeyDown={handleKeyDown}
+      {...getBarHandlers(props)}
       className={cn(
         "relative flex items-center overflow-hidden",
         "cursor-default select-none",

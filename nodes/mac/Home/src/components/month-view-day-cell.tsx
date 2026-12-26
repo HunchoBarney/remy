@@ -13,7 +13,7 @@ import type { Locale } from "date-fns";
 import { cn } from "@/lib/utils";
 import { useDoubleClick } from "@/hooks/use-double-click";
 import { useToday } from "@/hooks/use-now";
-import type { CalendarEvent } from "./calendar-types";
+import type { CalendarConfig, CalendarEvent } from "./calendar-types";
 import type { MonthCellSlot } from "@/lib/event-utils";
 import {
   formatCellDate,
@@ -94,77 +94,41 @@ function getMonthName(date: Date, locale: Locale): string {
 /** Border of a drag placeholder's outline, in the dragged event's color */
 const PLACEHOLDER_BORDER_CLASS = "border-event-border";
 
-export function MonthViewDayCell({
-  date,
-  currentMonth,
-  barSlots,
-  eventSlots,
-  onEventClick,
-  onContextMenu,
-  onMoreClick,
-  onDayNumberClick,
-  onBackgroundClick,
-  onDayCreate,
-  onDayDrawPointerDown,
-  onDragPointerDown,
-  onResizePointerDown,
-  selectedEventId,
-  dragEventId,
-  resizeEventId,
-  dragTargetDate,
-  dragEvent,
-  showEventPopover,
-  onEventChange,
-  onEventPopoverExpand,
-  onEventPopoverClose,
-  className,
-}: MonthViewDayCellProps) {
-  const dayNumber = date.getDate();
-  const { calendars, locale, timeZone } = useCalendarConfig();
-  // The event being created: its days are tinted while it is a draft nothing
-  // was typed into, and its details popover (EventDraftPopover) opens
-  // beside the first of them
-  const { event: createdEvent, isTinted: isDraftTinted } =
-    useCalendarEventDraft();
-  const createdDays = createdEvent ? getEventDayRange(createdEvent) : null;
-  const isCreatedDay =
-    createdDays !== null &&
-    date >= createdDays.first &&
-    date <= createdDays.last;
-  const isDoubleClick = useDoubleClick();
-  /** The cell: the selected event's details popover opens beside it */
-  const cellRef = useRef<HTMLDivElement>(null);
-  /** The selected event's details popover, for its event's `aria-controls` */
-  const detailsId = useId();
-  // `null` on the server and during hydration, so no cell is marked as today
-  const today = useToday(timeZone);
-  const todayDate = today !== null && isSameDay(date, today);
-  const isAdjacentMonth = !isSameMonth(date, currentMonth);
-  const isWeekend = date.getDay() === 0 || date.getDay() === 6;
-  const isFirstOfMonth = dayNumber === 1;
-
+function getSelectedCellEvent(
+  { selectedEventId, showEventPopover, dragEventId, resizeEventId, barSlots, eventSlots }: MonthViewDayCellProps,
+  createdEvent: CalendarEvent | null,
+) {
   // Find the selected event in this cell's slots (for cell-level popover).
   // An event may be drawn as several bars: only the cell of the first one
   // shows the popover, to avoid duplicates.
-  const selectedCellEvent =
-    selectedEventId &&
-    selectedEventId !== createdEvent?.id &&
-    showEventPopover &&
-    !dragEventId &&
-    !resizeEventId
-      ? (() => {
-          for (const slot of [...barSlots, ...eventSlots]) {
-            if (
-              (slot.type === "event-item" ||
-                (slot.type === "event-bar" && slot.isFirst)) &&
-              slot.event.id === selectedEventId
-            )
-              return slot.event;
-          }
-          return null;
-        })()
-      : null;
+  if (
+    !selectedEventId ||
+    selectedEventId === createdEvent?.id ||
+    !showEventPopover ||
+    dragEventId ||
+    resizeEventId
+  ) return null;
 
+  for (const slot of [...barSlots, ...eventSlots]) {
+    if (
+      (slot.type === "event-item" ||
+        (slot.type === "event-bar" && slot.isFirst)) &&
+      slot.event.id === selectedEventId
+    )
+      return slot.event;
+  }
+  return null;
+}
+
+function getSlotRenderers(
+  {
+    date, selectedEventId, dragEventId, resizeEventId, showEventPopover,
+    onEventClick, onContextMenu, onDragPointerDown, onResizePointerDown, onMoreClick,
+  }: MonthViewDayCellProps,
+  fullDate: string,
+  detailsId: string,
+  selectedCellEvent: CalendarEvent | null,
+) {
   /** ARIA for an event in this cell: the selected one controls the popover */
   const detailsTriggerProps = (eventId: string) =>
     getEventDetailsTriggerProps({
@@ -172,60 +136,6 @@ export function MonthViewDayCell({
       showPopover: selectedCellEvent?.id === eventId,
       detailsId,
     });
-
-  const showPlaceholder =
-    dragEventId &&
-    dragTargetDate &&
-    dragEvent &&
-    isSameDay(date, dragTargetDate);
-  const placeholderColorStyle = dragEvent
-    ? resolveEventColorStyle(dragEvent, calendars)
-    : undefined;
-
-  // Calculate placeholder span for multi-day events
-  const isMultiDay = dragEvent
-    ? dragEvent.isAllDay || isMultiDayEvent(dragEvent)
-    : false;
-  const placeholderSpan = dragEvent
-    ? isMultiDay
-      ? differenceInCalendarDays(
-          dragEvent.isAllDay
-            ? addDays(startOfDay(dragEvent.end), 1)
-            : dragEvent.end,
-          dragEvent.start,
-        )
-      : 1
-    : 1;
-
-  /** Whether a press or click landed on the cell's empty space, not on an event or a button */
-  function isOnEmptySpace(e: React.MouseEvent) {
-    return (
-      e.target instanceof Element &&
-      !e.target.closest("[role=button]") &&
-      !e.target.closest("button")
-    );
-  }
-
-  /**
-   * A double-click on empty space creates an all-day event on this day, as
-   * in Notion Calendar. A single click clears the selection.
-   */
-  function handleBackgroundClick(e: React.MouseEvent) {
-    if (!isOnEmptySpace(e)) return;
-    if (isDoubleClick(e) && onDayCreate) {
-      // It has just selected the new event: the view must not clear that
-      e.stopPropagation();
-      onDayCreate(date);
-      return;
-    }
-    onBackgroundClick?.();
-  }
-
-  /** A press on empty space may become a drag that draws an all-day event */
-  function handleBackgroundPointerDown(e: React.PointerEvent<HTMLElement>) {
-    if (!isOnEmptySpace(e)) return;
-    onDayDrawPointerDown?.(e, date);
-  }
 
   /** A timed event or "N more" */
   function renderItem(slot: MonthCellSlot, index: number) {
@@ -262,9 +172,213 @@ export function MonthViewDayCell({
     return null;
   }
 
+  function renderBar(slot: MonthCellSlot, index: number) {
+    if (slot.type === "event-bar") {
+      return (
+        <div
+          key={`${slot.event.id}-${index}`}
+          className="relative px-0.5"
+          style={{ width: `${slot.colSpan * 100}%`, zIndex: 1 }}
+        >
+          <MonthViewEventBar
+            event={slot.event}
+            colSpan={slot.colSpan}
+            roundedLeft={slot.roundedLeft}
+            roundedRight={slot.roundedRight}
+            isSelected={
+              selectedEventId === slot.event.id ||
+              resizeEventId === slot.event.id
+            }
+            isGhost={dragEventId === slot.event.id}
+            isResizing={resizeEventId === slot.event.id}
+            detailsTriggerProps={detailsTriggerProps(slot.event.id)}
+            onClick={onEventClick}
+            onContextMenu={onContextMenu}
+            onDragPointerDown={onDragPointerDown}
+            onResizePointerDown={onResizePointerDown}
+          />
+        </div>
+      );
+    }
+
+    // Between two bars, where there is no room left under them
+    if (slot.type !== "spacer") {
+      return (
+        <div key={`item-${index}`} className="flex flex-col px-0.5">
+          {renderItem(slot, index)}
+        </div>
+      );
+    }
+
+    // spacer — a day of a bar drawn from an earlier cell, or a gap
+    // that keeps bars aligned with those on other days
+    return (
+      <div
+        key={`spacer-${index}`}
+        className="shrink-0"
+        style={{ height: MONTH_EVENT_HEIGHT }}
+      />
+    );
+  }
+
+  return { renderItem, renderBar };
+}
+
+function renderCellEvents(
+  props: MonthViewDayCellProps,
+  calendars: CalendarConfig["calendars"],
+  fullDate: string,
+  detailsId: string,
+  selectedCellEvent: CalendarEvent | null,
+) {
+  const { date, dragEventId, dragTargetDate, dragEvent, barSlots, eventSlots } = props;
+  const { renderItem, renderBar } = getSlotRenderers(props, fullDate, detailsId, selectedCellEvent);
+  const showPlaceholder =
+    dragEventId &&
+    dragTargetDate &&
+    dragEvent &&
+    isSameDay(date, dragTargetDate);
+  const placeholderColorStyle = dragEvent
+    ? resolveEventColorStyle(dragEvent, calendars)
+    : undefined;
+
+  // Calculate placeholder span for multi-day events
+  const isMultiDay = dragEvent
+    ? dragEvent.isAllDay || isMultiDayEvent(dragEvent)
+    : false;
+  const placeholderSpan = dragEvent
+    ? isMultiDay
+      ? differenceInCalendarDays(
+          dragEvent.isAllDay
+            ? addDays(startOfDay(dragEvent.end), 1)
+            : dragEvent.end,
+          dragEvent.start,
+        )
+      : 1
+    : 1;
+
+  // Spanning bars + multi-day drag placeholder
+  const bars = (barSlots.length > 0 || (showPlaceholder && isMultiDay)) && (
+    <div
+      className="relative flex flex-col"
+      style={{
+        gap: MONTH_EVENT_GAP,
+        paddingBottom:
+          barSlots.length > 0 && eventSlots.length > 0 ? MONTH_EVENT_GAP : 0,
+      }}
+    >
+      {/* Multi-day drag placeholder — absolute overlay */}
+      {showPlaceholder && isMultiDay && (
+        <div
+          aria-hidden
+          className={cn(
+            "absolute top-0 left-0.5 right-0.5 rounded-sm border-2 pointer-events-none",
+            PLACEHOLDER_BORDER_CLASS,
+          )}
+          style={{
+            ...placeholderColorStyle,
+            height: MONTH_EVENT_HEIGHT,
+            width: `calc(${placeholderSpan * 100}% - 4px)`,
+            zIndex: 30,
+          }}
+        />
+      )}
+      {barSlots.map(renderBar)}
+    </div>
+  );
+
+  // Timed events — overflow-hidden to clip excess
+  const timedEvents = (
+    <div
+      className="relative flex flex-col px-0.5 overflow-hidden min-h-0 flex-1"
+      style={{
+        gap: MONTH_EVENT_GAP,
+        paddingBottom: MONTH_CELL_PADDING_BOTTOM,
+      }}
+    >
+      {/* Timed event drag placeholder — absolute overlay, doesn't push events */}
+      {showPlaceholder && !isMultiDay && (
+        <div
+          aria-hidden
+          className={cn(
+            "absolute inset-x-0.5 top-0 rounded-sm border-2 pointer-events-none z-30",
+            PLACEHOLDER_BORDER_CLASS,
+          )}
+          style={{ ...placeholderColorStyle, height: MONTH_EVENT_HEIGHT }}
+        />
+      )}
+      {eventSlots.map(renderItem)}
+    </div>
+  );
+
+  return { bars, timedEvents };
+}
+
+/** Whether a press or click landed on the cell's empty space, not on an event or a button */
+function isOnEmptySpace(e: React.MouseEvent) {
+  return (
+    e.target instanceof Element &&
+    !e.target.closest("[role=button]") &&
+    !e.target.closest("button")
+  );
+}
+
+export function MonthViewDayCell(props: MonthViewDayCellProps) {
+  const {
+    date, currentMonth, className, onDayNumberClick, onBackgroundClick, onDayCreate,
+    onDayDrawPointerDown, onEventChange, onEventPopoverExpand, onEventPopoverClose,
+  } = props;
+  const dayNumber = date.getDate();
+  const { calendars, locale, timeZone } = useCalendarConfig();
+  // The event being created: its days are tinted while it is a draft nothing
+  // was typed into, and its details popover (EventDraftPopover) opens
+  // beside the first of them
+  const { event: createdEvent, isTinted: isDraftTinted } =
+    useCalendarEventDraft();
+  const createdDays = createdEvent ? getEventDayRange(createdEvent) : null;
+  const isCreatedDay =
+    createdDays !== null &&
+    date >= createdDays.first &&
+    date <= createdDays.last;
+  const isDoubleClick = useDoubleClick();
+  /** The cell: the selected event's details popover opens beside it */
+  const cellRef = useRef<HTMLDivElement>(null);
+  /** The selected event's details popover, for its event's `aria-controls` */
+  const detailsId = useId();
+  // `null` on the server and during hydration, so no cell is marked as today
+  const today = useToday(timeZone);
+  const todayDate = today !== null && isSameDay(date, today);
+  const isAdjacentMonth = !isSameMonth(date, currentMonth);
+  const isWeekend = date.getDay() === 0 || date.getDay() === 6;
+  const isFirstOfMonth = dayNumber === 1;
+
+  const selectedCellEvent = getSelectedCellEvent(props, createdEvent);
+
+  /**
+   * A double-click on empty space creates an all-day event on this day, as
+   * in Notion Calendar. A single click clears the selection.
+   */
+  function handleBackgroundClick(e: React.MouseEvent) {
+    if (!isOnEmptySpace(e)) return;
+    if (isDoubleClick(e) && onDayCreate) {
+      // It has just selected the new event: the view must not clear that
+      e.stopPropagation();
+      onDayCreate(date);
+      return;
+    }
+    onBackgroundClick?.();
+  }
+
+  /** A press on empty space may become a drag that draws an all-day event */
+  function handleBackgroundPointerDown(e: React.PointerEvent<HTMLElement>) {
+    if (!isOnEmptySpace(e)) return;
+    onDayDrawPointerDown?.(e, date);
+  }
+
   /** The cell's day in full ("Tuesday, October 31"), its accessible name */
   const fullDate = formatFullDate(date, locale);
 
+  const { bars, timedEvents } = renderCellEvents(props, calendars, fullDate, detailsId, selectedCellEvent);
   const cellContent = (
     <div
       ref={cellRef}
@@ -318,104 +432,8 @@ export function MonthViewDayCell({
         </button>
       </div>
 
-      {/* Spanning bars + multi-day drag placeholder */}
-      {(barSlots.length > 0 || (showPlaceholder && isMultiDay)) && (
-        <div
-          className="relative flex flex-col"
-          style={{
-            gap: MONTH_EVENT_GAP,
-            paddingBottom:
-              barSlots.length > 0 && eventSlots.length > 0 ? MONTH_EVENT_GAP : 0,
-          }}
-        >
-          {/* Multi-day drag placeholder — absolute overlay */}
-          {showPlaceholder && isMultiDay && (
-            <div
-              aria-hidden
-              className={cn(
-                "absolute top-0 left-0.5 right-0.5 rounded-sm border-2 pointer-events-none",
-                PLACEHOLDER_BORDER_CLASS,
-              )}
-              style={{
-                ...placeholderColorStyle,
-                height: MONTH_EVENT_HEIGHT,
-                width: `calc(${placeholderSpan * 100}% - 4px)`,
-                zIndex: 30,
-              }}
-            />
-          )}
-          {barSlots.map((slot, index) => {
-            if (slot.type === "event-bar") {
-              return (
-                <div
-                  key={`${slot.event.id}-${index}`}
-                  className="relative px-0.5"
-                  style={{ width: `${slot.colSpan * 100}%`, zIndex: 1 }}
-                >
-                  <MonthViewEventBar
-                    event={slot.event}
-                    colSpan={slot.colSpan}
-                    roundedLeft={slot.roundedLeft}
-                    roundedRight={slot.roundedRight}
-                    isSelected={
-                      selectedEventId === slot.event.id ||
-                      resizeEventId === slot.event.id
-                    }
-                    isGhost={dragEventId === slot.event.id}
-                    isResizing={resizeEventId === slot.event.id}
-                    detailsTriggerProps={detailsTriggerProps(slot.event.id)}
-                    onClick={onEventClick}
-                    onContextMenu={onContextMenu}
-                    onDragPointerDown={onDragPointerDown}
-                    onResizePointerDown={onResizePointerDown}
-                  />
-                </div>
-              );
-            }
-
-            // Between two bars, where there is no room left under them
-            if (slot.type !== "spacer") {
-              return (
-                <div key={`item-${index}`} className="flex flex-col px-0.5">
-                  {renderItem(slot, index)}
-                </div>
-              );
-            }
-
-            // spacer — a day of a bar drawn from an earlier cell, or a gap
-            // that keeps bars aligned with those on other days
-            return (
-              <div
-                key={`spacer-${index}`}
-                className="shrink-0"
-                style={{ height: MONTH_EVENT_HEIGHT }}
-              />
-            );
-          })}
-        </div>
-      )}
-
-      {/* Timed events — overflow-hidden to clip excess */}
-      <div
-        className="relative flex flex-col px-0.5 overflow-hidden min-h-0 flex-1"
-        style={{
-          gap: MONTH_EVENT_GAP,
-          paddingBottom: MONTH_CELL_PADDING_BOTTOM,
-        }}
-      >
-        {/* Timed event drag placeholder — absolute overlay, doesn't push events */}
-        {showPlaceholder && !isMultiDay && (
-          <div
-            aria-hidden
-            className={cn(
-              "absolute inset-x-0.5 top-0 rounded-sm border-2 pointer-events-none z-30",
-              PLACEHOLDER_BORDER_CLASS,
-            )}
-            style={{ ...placeholderColorStyle, height: MONTH_EVENT_HEIGHT }}
-          />
-        )}
-        {eventSlots.map(renderItem)}
-      </div>
+      {bars}
+      {timedEvents}
     </div>
   );
 

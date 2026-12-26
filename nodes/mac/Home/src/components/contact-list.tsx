@@ -68,15 +68,15 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
   const [from, to] = range(view.top, view.height)
   const selected = useMemo(() => items.findIndex(item => item.person === chosen), [items, chosen])
 
+  const initial = useRef({ scroll, selectedTop: tops[Math.max(0, selected)] })
   useLayoutEffect(() => {
     const el = box.current!
-    el.scrollTop = scroll ?? Math.max(0, tops[Math.max(0, selected)] - el.clientHeight / 3)
+    el.scrollTop = initial.current.scroll ?? Math.max(0, initial.current.selectedTop - el.clientHeight / 3)
     const measure = () => setView({ top: el.scrollTop, height: el.clientHeight || 900 })
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const shown = useRef(chosen)

@@ -1,4 +1,4 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react"
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type RefObject } from "react"
 import { defaultKeymap, history, historyKeymap, invertedEffects, isolateHistory, redo, undo } from "@codemirror/commands"
 import { markdown } from "@codemirror/lang-markdown"
 import { Compartment, EditorState, StateEffect, type Transaction } from "@codemirror/state"
@@ -85,15 +85,7 @@ const access = (readOnly: boolean) => [
   EditorView.contentAttributes.of({ "aria-label": "Note text", "aria-readonly": String(readOnly), tabindex: "0" }),
 ]
 
-export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readOnly, ref }: Props) {
-  const host = useRef<HTMLDivElement>(null)
-  const editor = useRef<EditorView | null>(null)
-  const file = useRef<HTMLInputElement>(null)
-  const [link, setLink] = useState(false)
-  const [error, setError] = useState("")
-  const callbacks = useRef({ onChange, onTitle, onBack, onSelection })
-  useLayoutEffect(() => { callbacks.current = { onChange, onTitle, onBack, onSelection } })
-
+function useEditorHandle(ref: Props["ref"], editor: RefObject<EditorView | null>) {
   useImperativeHandle(ref, () => ({
     start() {
       editor.current?.dispatch({ selection: { anchor: 0 }, scrollIntoView: true })
@@ -117,7 +109,19 @@ export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readO
       view!.dispatch(next)
       return true
     },
-  }), [])
+  }), [editor])
+}
+
+export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readOnly, ref }: Props) {
+  const host = useRef<HTMLDivElement>(null)
+  const editor = useRef<EditorView | null>(null)
+  const file = useRef<HTMLInputElement>(null)
+  const [link, setLink] = useState(false)
+  const [error, setError] = useState("")
+  const callbacks = useRef({ onChange, onTitle, onBack, onSelection })
+  useLayoutEffect(() => { callbacks.current = { onChange, onTitle, onBack, onSelection } })
+
+  useEditorHandle(ref, editor)
 
   function attach(image: File) {
     const view = editor.current
@@ -128,12 +132,13 @@ export function NoteEditor({ body, onChange, onTitle, onBack, onSelection, readO
     })
   }
 
+  const initial = useRef({ body, readOnly })
   useLayoutEffect(() => {
     const view = new EditorView({
       parent: host.current!,
-      doc: body,
+      doc: initial.current.body,
       extensions: [
-        mode.of(access(readOnly)),
+        mode.of(access(initial.current.readOnly)),
         limitBody,
         EditorView.lineWrapping,
         EditorView.domEventHandlers({

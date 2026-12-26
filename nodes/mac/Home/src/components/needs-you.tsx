@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react"
+import { type MouseEvent, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
@@ -393,12 +393,46 @@ export function NeedsYou(props: NeedsYouProps) {
   )
 }
 
+function useAutoDrafts(candidates: FeedItem[], { replyEdits, connection, writing, stale }: RemyState) {
+  const client = useClient()
+  const unasked = candidates.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && !i.saved_reply && replyEdits[i.id] === undefined && !i.maybe_sent && !askedFor(client).has(i.id)).map((i) => i.id)
+  const ids = unasked.join()
+  const drafting = writing["auto-drafts"]
+  const requestDrafts = useEffectEvent(() => {
+    if (!unasked.length || drafting || connection !== "online") return
+    const asked = askedFor(client)
+    unasked.forEach((id) => asked.add(id))
+    void client.write({ type: "feed.draft", items: unasked }, "auto-drafts", "feed")
+  })
+  useEffect(() => { requestDrafts() }, [client, connection, stale.feed, drafting, ids])
+}
+
+function useDraftReview(drafts: FeedItem[], current: boolean, { writing, replyEdits }: RemyState) {
+  const client = useClient()
+  const [review, setReview] = useState<string[] | null>(null)
+  /** What Review drafts has asked for since it opened. */
+  const wanted = useRef(new Set<string>())
+  const draftAll = () => {
+    if (!current || review || !drafts.length) return
+    wanted.current.clear()
+    setReview(drafts.slice(0, DRAFT_BATCH).map((i) => i.id))
+  }
+  // Where an earlier opening's drafts are still coming, this one's are asked for after those.
+  useEffect(() => {
+    if (!review || !current || writing["bulk-draft"]) return
+    const missing = drafts.filter((i) => review.includes(i.id) && !i.draft && !i.saved_reply && replyEdits[i.id] === undefined && !wanted.current.has(i.id)).map((i) => i.id)
+    missing.forEach((id) => wanted.current.add(id))
+    if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
+  })
+  return { review, setReview, draftAll }
+}
+
 function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, judged, decisions, decided = 0, clear }: NeedsYouProps) {
   const newRows = useNewRows()
   const client = useClient()
   const state = useRemyState()
   useMailFallback()
-  const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
+  const { apps, confirms, loaded, connection, errors, replyEdits, paused, stale, reading } = state
   const { feed, count: inboxCount, needs, pendingMail } = inboxItems(state, judged)
   const incomplete = issues(state)
   const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
@@ -421,31 +455,10 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = empty && !loaded.apps
   const drafts = all.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent && !(i.saved_reply && !replyOf(i, state).text))
-  const [review, setReview] = useState<string[] | null>(null)
   const current = stale.feed === undefined && stale.apps === undefined
   const candidates = !current ? [] : stream || full ? forYou.filter((f) => !f.bundle).slice(0, Math.min(2, limit)) : top
-  const unasked = candidates.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && !i.saved_reply && replyEdits[i.id] === undefined && !i.maybe_sent && !askedFor(client).has(i.id)).map((i) => i.id)
-  useEffect(() => {
-    if (!unasked.length || writing["auto-drafts"] || connection !== "online") return
-    const asked = askedFor(client)
-    unasked.forEach((id) => asked.add(id))
-    void client.write({ type: "feed.draft", items: unasked }, "auto-drafts", "feed")
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, connection, stale.feed, writing["auto-drafts"], unasked.join()])
-  /** What Review drafts has asked for since it opened. */
-  const wanted = useRef(new Set<string>())
-  const draftAll = () => {
-    if (!current || review || !drafts.length) return
-    wanted.current.clear()
-    setReview(drafts.slice(0, DRAFT_BATCH).map((i) => i.id))
-  }
-  // Where an earlier opening's drafts are still coming, this one's are asked for after those.
-  useEffect(() => {
-    if (!review || !current || writing["bulk-draft"]) return
-    const missing = drafts.filter((i) => review.includes(i.id) && !i.draft && !i.saved_reply && replyEdits[i.id] === undefined && !wanted.current.has(i.id)).map((i) => i.id)
-    missing.forEach((id) => wanted.current.add(id))
-    if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
-  })
+  useAutoDrafts(candidates, state)
+  const { review, setReview, draftAll } = useDraftReview(drafts, current, state)
   useTriageKeys(current && Boolean(cards || onSeeAll))
   useEffect(() => {
     const open = () => draftAll()

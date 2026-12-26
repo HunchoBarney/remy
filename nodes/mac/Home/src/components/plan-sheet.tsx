@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { Check } from "lucide-react"
@@ -17,13 +17,9 @@ const blurIn = { initial: { opacity: 0, filter: "blur(2px)" }, animate: { opacit
 
 type Ask = PlanId | "topup" | "annual" | "portal" | "site"
 
-/** What the plan is doing about it. Change plan opens the plans; a used-up month opens its soft landing first, with more for this month or a bigger plan. */
-export function PlanSheet({ paused, container, open }: { paused: boolean; container: HTMLElement | null; open: boolean }) {
+function usePlanActions(open: boolean, paused: boolean, { features, errors, sent }: ReturnType<typeof useRemyState>) {
   const client = useClient()
-  const { usage, billing, features, planEvent, errors, sent } = useRemyState()
   const testBilling = features.includes("billing.test")
-  const subscribed = billing && billing.state !== "free"
-  const endsOn = accessUntil(billing)
   const [view, setView] = useState<"landing" | "plans">(paused ? "landing" : "plans")
   const [sending, setSending] = useState<Ask | null>(null)
   const [asked, setAsked] = useState<Ask | null>(null)
@@ -36,22 +32,19 @@ export function PlanSheet({ paused, container, open }: { paused: boolean; contai
     setAsked(null)
     setSending(null)
     client.clearError(target)
-  }, [open, paused])
+  }, [open, paused, client, target])
 
+  const sentAt = sent[target]
+  const sendError = errors[target]
   useEffect(() => {
     if (!sending) return
-    if ((sent[target] ?? 0) > since.current) {
+    if ((sentAt ?? 0) > since.current) {
       if (!testBilling || sending === "topup") setAsked(sending)
       setSending(null)
-    } else if (errors[target]) {
+    } else if (sendError) {
       setSending(null)
     }
-  }, [sending, sent[target], errors[target], testBilling])
-
-  const current = PLANS.findIndex((p) => p.id === usage?.plan)
-  const top = current === PLANS.length - 1
-  const trial = usage?.plan === TRIAL.id
-  const renews = planEvent?.kind === "paused" ? planEvent.resets_at : usage ? resetsAt(usage.month) : null
+  }, [sending, sentAt, sendError, testBilling])
 
   const request = (ask: Ask, text: string) => {
     if (sending) return
@@ -70,6 +63,21 @@ export function PlanSheet({ paused, container, open }: { paused: boolean; contai
       client.send({ type: "billing.open", action, plan, interval: ask === "annual" ? "year" : "month" }, target)
     } else client.send({ type: "billing.open", action }, target)
   }
+
+  return { view, setView, sending, asked, request, openBilling, testBilling, sendError, clearError: () => client.clearError(target) }
+}
+
+/** What the plan is doing about it. Change plan opens the plans; a used-up month opens its soft landing first, with more for this month or a bigger plan. */
+export function PlanSheet({ paused, container, open }: { paused: boolean; container: HTMLElement | null; open: boolean }) {
+  const state = useRemyState()
+  const { usage, billing, features, planEvent } = state
+  const { view, setView, sending, asked, request, openBilling, testBilling, sendError, clearError } = usePlanActions(open, paused, state)
+  const subscribed = billing && billing.state !== "free"
+  const endsOn = accessUntil(billing)
+  const current = PLANS.findIndex((p) => p.id === usage?.plan)
+  const top = current === PLANS.length - 1
+  const trial = usage?.plan === TRIAL.id
+  const renews = planEvent?.kind === "paused" ? planEvent.resets_at : usage ? resetsAt(usage.month) : null
 
   const title = billing?.state === "past_due" ? "Update your payment method" : !paused ? "Plans" :
     trial || !renews ? "Answers still work. Big jobs wait for a plan." : <>Answers still work. Big jobs wait until <span className="tabular">{renewsOn(renews)}</span>.</>
@@ -163,7 +171,7 @@ export function PlanSheet({ paused, container, open }: { paused: boolean; contai
             )}
           </div>
         )}
-        <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
+        <InlineError message={sendError} onDismiss={clearError} />
       </div>
     </DetailCard>
   )
@@ -184,7 +192,7 @@ function Swap({ on, children }: { on: boolean; children: string }) {
 export function PlanEvents() {
   const client = useClient()
   const { planEvent, usage } = useRemyState()
-  useEffect(() => {
+  const notify = useEffectEvent(() => {
     if (!planEvent) return
     if (planEvent.kind === "paused") return openDetail({ kind: "plan", id: "paused" })
     if (planEvent.kind === "spending") {
@@ -194,6 +202,7 @@ export function PlanEvents() {
     }
     const of = usage?.plan === TRIAL.id ? "your trial" : "this month's plan"
     toast(`You've used ${usage ? planPercent(usage) : 80}% of ${of}`, { id: "plan-notice", duration: 8000, action: { label: "See plans", onClick: () => openDetail({ kind: "plan", id: "change" }) } })
-  }, [planEvent?.at])
+  })
+  useEffect(() => { notify() }, [planEvent?.at])
   return null
 }

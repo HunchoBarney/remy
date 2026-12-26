@@ -173,7 +173,7 @@ function readChoices(): Record<string, Choice> {
   try { return JSON.parse(localStorage.getItem(CHOICES) ?? "{}") ?? {} } catch { return {} }
 }
 function rememberChoice(folderId: string, choice: Choice) {
-  try { localStorage.setItem(CHOICES, JSON.stringify({ ...readChoices(), [folderId]: choice })) } catch {}
+  try { localStorage.setItem(CHOICES, JSON.stringify({ ...readChoices(), [folderId]: choice })) } catch { return }
 }
 /** What to use for a project: his last pick there while it still exists, otherwise the default. */
 export function pickModel(models: CodeModel[], defaultModel: string | undefined, choice: Choice | undefined) {

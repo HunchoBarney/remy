@@ -19,8 +19,11 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
   const [at, setAt] = useState(0)
   const field = useRef<HTMLInputElement>(null)
   const id = useId()
-  const known = useMemo(() => mailPeople(people, desk.all(), (accounts ?? []).flatMap((account) => account.address ?? [])), [people, desk, accounts, on])
-  const found = on && text.trim() ? matchPeople(known, text, without ?? value) : []
+  const { known, suggest } = useMemo(() => {
+    const known = mailPeople(people, desk.all(), (accounts ?? []).flatMap((account) => account.address ?? []))
+    return { known, suggest: on ? (query: string, omit: string[]) => matchPeople(known, query, omit) : undefined }
+  }, [people, desk, accounts, on])
+  const found = suggest && text.trim() ? suggest(text, without ?? value) : []
   const nameOf = (email: string) => known.get(email.toLowerCase())?.name || email
   const add = (emails: string[], rest = "") => {
     onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)

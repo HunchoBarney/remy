@@ -178,86 +178,104 @@ function mailboxes(scene: DeskScene) {
   return mails
 }
 
-/** A Gmail that keeps state for the preview and tests: two mailboxes that answer slowly, fail, refuse or are signed out by scene. */
-export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = false): Bridge {
-  let mails = mailboxes(scene)
-  let emit: (message: Inbound) => void = () => {}
+const inbox = (mail: Mail) => !mail.labels.includes("TRASH") && !mail.labels.includes("SPAM")
+
+function rowsOf(list: Mail[], account: string): MailRow[] {
+  const threads = new Map<string, Mail[]>()
+  for (const mail of list) threads.set(mail.thread, [...threads.get(mail.thread) ?? [], mail])
+  return [...threads].map(([id, group]) => {
+    const messages = group.sort((a, b) => a.at - b.at)
+    const last = messages.at(-1)!
+    const people = new Map<string, MailRow["people"][number]>()
+    for (const mail of messages) if (!people.has(mail.from.email)) people.set(mail.from.email, mail.from)
+    const mine = [...people.values()].every((person) => person.you)
+    const labels = [...new Set(messages.flatMap((mail) => mail.labels))]
+    return {
+      id, account, subject: last.subject, people: mine ? [...people.values(), ...last.to.map((person) => ({ ...person, to: true as const }))] : [...people.values()],
+      snippet: last.snippet, at: last.at, unread: labels.includes("UNREAD"), starred: labels.includes("STARRED"), labels, messages: messages.map((mail) => mail.id),
+      ...(messages.some((mail) => mail.files.length) && { files: true as const }), ...(labels.includes("DRAFT") && { draft: true as const }), ...(last.sort && { sort: last.sort }),
+    }
+  }).sort((a, b) => b.at - a.at)
+}
+
+function page(mails: Mail[], scene: DeskScene, account: string, message: Extract<MailRequest, { type: "mail.list" }>): MailPage {
+  const { label, query } = message.view
+  if (scene === "revoked" && account === HOME) return { account, rows: [], error: "Gmail signed Remy out" }
+  if (scene === "failing" && account === HOME) return { account, rows: [], error: "Gmail didn't answer" }
+  let list = mails.filter((mail) => mail.account === account && (label === "TRASH" || label === "SPAM" ? mail.labels.includes(label) : inbox(mail) && (!label || mail.labels.includes(label))))
+  if (query) {
+    const match = mailMatcher(query, clock())
+    const found = new Set(match ? rowsOf(list, account).filter(match).map((row) => row.id) : [])
+    const words = query.toLowerCase()
+    list = list.filter((mail) => found.has(mail.thread) || (!/[a-z]+:/i.test(query) && (mail.text ?? "").toLowerCase().includes(words)))
+  }
+  list.sort((a, b) => b.at - a.at)
+  const start = Number(message.cursors?.[account] ?? 0)
+  const next = start + MAIL_PAGE_SIZE
+  return { account, rows: rowsOf(list.slice(start, next), account), ...(next < list.length && { next: String(next) }) }
+}
+
+const relabel = (mail: Mail, change: MailChange): string[] => {
+  const set = (add: string[], drop: string[]) => [...mail.labels.filter((label) => !drop.includes(label) && !add.includes(label)), ...add]
+  switch (change) {
+    case "archive": return set([], ["INBOX"])
+    case "inbox": return set(["INBOX"], [])
+    case "read": return set([], ["UNREAD"])
+    case "unread": return set(["UNREAD"], [])
+    case "star": return set(["STARRED"], [])
+    case "unstar": return set([], ["STARRED"])
+    case "trash": return set(["TRASH"], ["INBOX", "SPAM"])
+    case "untrash": return set(["INBOX"], ["TRASH"])
+    case "spam": return set(["SPAM"], ["INBOX"])
+    case "not_spam": return set(["INBOX"], ["SPAM"])
+    default: return change.on ? set([change.label], []) : set([], [change.label])
+  }
+}
+
+function help(mails: Mail[], message: Extract<MailRequest, { type: "mail.help" }>): MailHelp {
+  const thread = mails.filter((mail) => mail.thread === message.thread)
+  const last = thread.filter((mail) => !mail.from.you).at(-1) ?? thread[0]
+  const start = new Date(clock() + 4 * DAY).setHours(15, 0, 0, 0)
+  switch (message.kind) {
+    case "summary": return last.thread === "t-kitchen"
+      ? { kind: "summary", summary: "Mike sent two prices for the kitchen and holds them until January 9.", points: ["With the island: $24,800", "Without: $19,300", "Counters and removal are in both"], asks: ["Choose a version by January 9"] }
+      : { kind: "summary", summary: last.from.name + " wrote about " + last.subject.toLowerCase() + ".", points: [last.snippet.slice(0, 90)], asks: last.sort?.reply === "yes" ? ["Answer " + last.from.name.split(" ")[0]] : [] }
+    case "reply": return { kind: "reply", text: "Hi " + last.from.name.split(" ")[0] + ",\n\n" + (message.note ? message.note.replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, ".") : "Thanks for this. That works for me.") + "\n\nKaran" }
+    case "event": {
+      const event: MailEventDraft | null = ["t-sync", "t-planning", "t-flight"].includes(last.thread) ? { title: last.subject.replace(/^Invitation: /, ""), start, end: start + HOUR, place: last.thread === "t-sync" ? "14 Mill Street" : "Room 4B", guests: [last.from.email] } : null
+      return { kind: "event", event }
+    }
+    case "task": return { kind: "task", task: { title: last.sort?.kind === "renewal" ? "Sign the lease renewal" : "Answer " + last.from.name, notes: last.subject, due: last.sort?.due } }
+  }
+}
+
+type Later = (message: Inbound, ms: number) => ReturnType<typeof setTimeout>
+
+function attachments(later: Later) {
+  const going = new Map<string, ReturnType<typeof setTimeout>[]>()
+  const refused = new Set<string>()
+  /** The Mac's half: a file goes up in steps, one called "broken" fails the first time, and one that's stopped says nothing more. */
+  return function carry(message: MailFileOut) {
+    if (message.type === "mail.save") return later({ type: "ok", id: message.id }, 200)
+    if (message.type === "mail.attach.stop") {
+      going.get(message.id)?.forEach(clearTimeout)
+      return
+    }
+    const size = Math.floor(message.data.length * 0.75)
+    if (message.name.startsWith("broken") && !refused.has(message.name)) {
+      refused.add(message.name)
+      return later({ type: "error", id: message.id, error: "Gmail didn't take the file" }, 700)
+    }
+    going.set(message.id, [...[0, 0.3, 0.7, 1].map((part, i) => later({ type: "mail.attach.sent", id: message.id, sent: Math.round(size * part) }, 200 + i * 300)),
+      later({ type: "mail.attached", id: message.id, key: "requests/gmail/" + message.id }, 1_400)])
+  }
+}
+
+function mailOutbox(quick: boolean, later: Later, emit: (message: Inbound) => void, deliver: (compose: MailCompose) => Mail) {
   const outbox = new Map<string, { out: MailOut; timer?: ReturnType<typeof setTimeout> }>()
-  const keys = scene === "none" ? [] : scene === "one" ? [WORK] : [WORK, HOME]
   /** Keys he took back or dealt with: the brain never sends one of these again. */
   const spent = new Set<string>()
-  let connected = [...keys]
-  let made = 0
-  const later = (message: Inbound, ms: number) => setTimeout(() => emit(message), quick ? 0 : ms)
-  const gmail = (apps: ConnectedApp[]): ConnectedApp[] => {
-    const rest = apps.filter((app) => app.slug !== "gmail")
-    if (!connected.length) return rest
-    const was = apps.find((app) => app.slug === "gmail")
-    return [{ slug: "gmail", name: "Gmail", logo: was?.logo, account: kay[connected[0]].email, status: "connected", accounts: connected.map((key) => ({ key, account: kay[key].email, status: scene === "revoked" && key === HOME ? "needs_auth" as const : "connected" as const })) }, ...rest]
-  }
-  const inbox = (mail: Mail) => !mail.labels.includes("TRASH") && !mail.labels.includes("SPAM")
-
-  function rowsOf(list: Mail[], account: string): MailRow[] {
-    const threads = new Map<string, Mail[]>()
-    for (const mail of list) threads.set(mail.thread, [...threads.get(mail.thread) ?? [], mail])
-    return [...threads].map(([id, group]) => {
-      const messages = group.sort((a, b) => a.at - b.at)
-      const last = messages.at(-1)!
-      const people = new Map<string, MailRow["people"][number]>()
-      for (const mail of messages) if (!people.has(mail.from.email)) people.set(mail.from.email, mail.from)
-      const mine = [...people.values()].every((person) => person.you)
-      const labels = [...new Set(messages.flatMap((mail) => mail.labels))]
-      return {
-        id, account, subject: last.subject, people: mine ? [...people.values(), ...last.to.map((person) => ({ ...person, to: true as const }))] : [...people.values()],
-        snippet: last.snippet, at: last.at, unread: labels.includes("UNREAD"), starred: labels.includes("STARRED"), labels, messages: messages.map((mail) => mail.id),
-        ...(messages.some((mail) => mail.files.length) && { files: true as const }), ...(labels.includes("DRAFT") && { draft: true as const }), ...(last.sort && { sort: last.sort }),
-      }
-    }).sort((a, b) => b.at - a.at)
-  }
-
-  function page(account: string, message: Extract<MailRequest, { type: "mail.list" }>): MailPage {
-    const { label, query } = message.view
-    if (scene === "revoked" && account === HOME) return { account, rows: [], error: "Gmail signed Remy out" }
-    if (scene === "failing" && account === HOME) return { account, rows: [], error: "Gmail didn't answer" }
-    let list = mails.filter((mail) => mail.account === account && (label === "TRASH" || label === "SPAM" ? mail.labels.includes(label) : inbox(mail) && (!label || mail.labels.includes(label))))
-    if (query) {
-      const match = mailMatcher(query, clock())
-      const found = new Set(match ? rowsOf(list, account).filter(match).map((row) => row.id) : [])
-      const words = query.toLowerCase()
-      list = list.filter((mail) => found.has(mail.thread) || (!/[a-z]+:/i.test(query) && (mail.text ?? "").toLowerCase().includes(words)))
-    }
-    list.sort((a, b) => b.at - a.at)
-    const start = Number(message.cursors?.[account] ?? 0)
-    const next = start + MAIL_PAGE_SIZE
-    return { account, rows: rowsOf(list.slice(start, next), account), ...(next < list.length && { next: String(next) }) }
-  }
-
-  const relabel = (mail: Mail, change: MailChange): string[] => {
-    const set = (add: string[], drop: string[]) => [...mail.labels.filter((label) => !drop.includes(label) && !add.includes(label)), ...add]
-    switch (change) {
-      case "archive": return set([], ["INBOX"])
-      case "inbox": return set(["INBOX"], [])
-      case "read": return set([], ["UNREAD"])
-      case "unread": return set(["UNREAD"], [])
-      case "star": return set(["STARRED"], [])
-      case "unstar": return set([], ["STARRED"])
-      case "trash": return set(["TRASH"], ["INBOX", "SPAM"])
-      case "untrash": return set(["INBOX"], ["TRASH"])
-      case "spam": return set(["SPAM"], ["INBOX"])
-      case "not_spam": return set(["INBOX"], ["SPAM"])
-      default: return change.on ? set([change.label], []) : set([], [change.label])
-    }
-  }
-
   const items = () => [...outbox.values()].map(({ out }) => out).sort((a, b) => b.at - a.at)
-  const write = (compose: MailCompose, labels: string[], draft?: string): Mail => {
-    const account = compose.account
-    const earlier = mails.filter((mail) => mail.thread === compose.thread)
-    const id = "sent-" + ++made
-    const address = (value: string) => ({ name: Object.values({ priya, alex, sam, dana, lena, maya, mike, jordan }).find((person) => person.email === value)?.name ?? value, email: value })
-    return { id, thread: compose.thread ?? id, account, subject: earlier[0]?.subject ?? compose.subject, from: { ...kay[account], you: true }, to: compose.to.map(address), cc: (compose.cc ?? []).map(address),
-      at: clock(), labels, snippet: compose.text.replace(/\s+/g, " ").slice(0, 160), text: compose.text, files: (compose.files ?? []).map(({ key, name, mime, size }) => ({ id: key, name, mime, size })), sort: earlier[0]?.sort, ...(draft !== undefined && { draft }) }
-  }
 
   function send(compose: MailCompose, hold: number, id: string) {
     const before = outbox.get(compose.key)?.out.state
@@ -273,9 +291,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
         entry.timer = setTimeout(() => {
           if (refused) return push({ ...base, state: "failed", due: undefined, error: "Gmail didn't accept that address" })
           if (unsure) return push({ ...base, state: "unsure", due: undefined })
-          mails = mails.filter((mail) => !compose.draft || mail.draft !== compose.draft)
-          const mail = write(compose, ["SENT"])
-          mails.push(mail)
+          const mail = deliver(compose)
           push({ ...base, state: "sent", due: undefined, compose: undefined, thread: mail.thread })
         }, quick ? 0 : 900)
       }, hold)
@@ -283,40 +299,58 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
     later({ type: "mail.outbox", id, items: items() }, 120)
   }
 
-  function help(message: Extract<MailRequest, { type: "mail.help" }>): MailHelp {
-    const thread = mails.filter((mail) => mail.thread === message.thread)
-    const last = thread.filter((mail) => !mail.from.you).at(-1) ?? thread[0]
-    const start = new Date(clock() + 4 * DAY).setHours(15, 0, 0, 0)
-    switch (message.kind) {
-      case "summary": return last.thread === "t-kitchen"
-        ? { kind: "summary", summary: "Mike sent two prices for the kitchen and holds them until January 9.", points: ["With the island: $24,800", "Without: $19,300", "Counters and removal are in both"], asks: ["Choose a version by January 9"] }
-        : { kind: "summary", summary: last.from.name + " wrote about " + last.subject.toLowerCase() + ".", points: [last.snippet.slice(0, 90)], asks: last.sort?.reply === "yes" ? ["Answer " + last.from.name.split(" ")[0]] : [] }
-      case "reply": return { kind: "reply", text: "Hi " + last.from.name.split(" ")[0] + ",\n\n" + (message.note ? message.note.replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, ".") : "Thanks for this. That works for me.") + "\n\nKaran" }
-      case "event": {
-        const event: MailEventDraft | null = ["t-sync", "t-planning", "t-flight"].includes(last.thread) ? { title: last.subject.replace(/^Invitation: /, ""), start, end: start + HOUR, place: last.thread === "t-sync" ? "14 Mill Street" : "Room 4B", guests: [last.from.email] } : null
-        return { kind: "event", event }
+  return function answer(message: Extract<MailRequest, { type: "mail.send" | "mail.unsend" | "mail.outbox" | "mail.outbox.clear" }>) {
+    const { id } = message
+    switch (message.type) {
+      case "mail.send": return send(message.compose, message.hold ?? 8_000, id)
+      case "mail.unsend": {
+        const entry = outbox.get(message.key)
+        if (entry?.out.state === "held") {
+          clearTimeout(entry.timer)
+          outbox.delete(message.key)
+          spent.add(message.key)
+        }
+        return later({ type: "mail.outbox", id, items: items() }, 90)
       }
-      case "task": return { kind: "task", task: { title: last.sort?.kind === "renewal" ? "Sign the lease renewal" : "Answer " + last.from.name, notes: last.subject, due: last.sort?.due } }
+      case "mail.outbox": return later({ type: "mail.outbox", id, items: items() }, 120)
+      case "mail.outbox.clear":
+        outbox.delete(message.key)
+        spent.add(message.key)
+        return later({ type: "mail.outbox", id, items: items() }, 90)
     }
+  }
+}
+
+/** A Gmail that keeps state for the preview and tests: two mailboxes that answer slowly, fail, refuse or are signed out by scene. */
+export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = false): Bridge {
+  let mails = mailboxes(scene)
+  let emit: (message: Inbound) => void = () => {}
+  const keys = scene === "none" ? [] : scene === "one" ? [WORK] : [WORK, HOME]
+  let connected = [...keys]
+  let made = 0
+  const later = (message: Inbound, ms: number) => setTimeout(() => emit(message), quick ? 0 : ms)
+  const gmail = (apps: ConnectedApp[]): ConnectedApp[] => {
+    const rest = apps.filter((app) => app.slug !== "gmail")
+    if (!connected.length) return rest
+    const was = apps.find((app) => app.slug === "gmail")
+    return [{ slug: "gmail", name: "Gmail", logo: was?.logo, account: kay[connected[0]].email, status: "connected", accounts: connected.map((key) => ({ key, account: kay[key].email, status: scene === "revoked" && key === HOME ? "needs_auth" as const : "connected" as const })) }, ...rest]
+  }
+  const write = (compose: MailCompose, labels: string[], draft?: string): Mail => {
+    const account = compose.account
+    const earlier = mails.filter((mail) => mail.thread === compose.thread)
+    const id = "sent-" + ++made
+    const address = (value: string) => ({ name: Object.values({ priya, alex, sam, dana, lena, maya, mike, jordan }).find((person) => person.email === value)?.name ?? value, email: value })
+    return { id, thread: compose.thread ?? id, account, subject: earlier[0]?.subject ?? compose.subject, from: { ...kay[account], you: true }, to: compose.to.map(address), cc: (compose.cc ?? []).map(address),
+      at: clock(), labels, snippet: compose.text.replace(/\s+/g, " ").slice(0, 160), text: compose.text, files: (compose.files ?? []).map(({ key, name, mime, size }) => ({ id: key, name, mime, size })), sort: earlier[0]?.sort, ...(draft !== undefined && { draft }) }
   }
 
-  const going = new Map<string, ReturnType<typeof setTimeout>[]>()
-  const refused = new Set<string>()
-  /** The Mac's half: a file goes up in steps, one called "broken" fails the first time, and one that's stopped says nothing more. */
-  function carry(message: MailFileOut) {
-    if (message.type === "mail.save") return later({ type: "ok", id: message.id }, 200)
-    if (message.type === "mail.attach.stop") {
-      going.get(message.id)?.forEach(clearTimeout)
-      return
-    }
-    const size = Math.floor(message.data.length * 0.75)
-    if (message.name.startsWith("broken") && !refused.has(message.name)) {
-      refused.add(message.name)
-      return later({ type: "error", id: message.id, error: "Gmail didn't take the file" }, 700)
-    }
-    going.set(message.id, [...[0, 0.3, 0.7, 1].map((part, i) => later({ type: "mail.attach.sent", id: message.id, sent: Math.round(size * part) }, 200 + i * 300)),
-      later({ type: "mail.attached", id: message.id, key: "requests/gmail/" + message.id }, 1_400)])
-  }
+  const carry = attachments(later)
+  const outbox = mailOutbox(quick, later, (message) => emit(message), (compose) => {
+    mails = mails.filter((mail) => !compose.draft || mail.draft !== compose.draft)
+    const mail = write(compose, ["SENT"])
+    mails.push(mail)
+    return mail
+  })
 
   /** What Remy's own reading of the mail adds: something to do with a message, and somebody who owes him an answer. */
   const offers = (): Suggestion[] => connected.includes(HOME) ? [{ id: "gmail.next:gmail:" + HOME + ":t-flight-1", connection_key: HOME, kind: "offer", at: clock(), title: "Your flight to Vancouver", detail: "9:10 am, seat 14A",
@@ -337,7 +371,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
         const wanted = connected.filter((key) => message.cursors ? key in message.cursors : !message.accounts || message.accounts.includes(key))
         if (!wanted.length) return later({ type: "mail.page", id, left: 0 }, 120)
         const order = wanted.map((key) => ({ key, ms: key === HOME ? (scene === "slow" ? 7_000 : 620) : 380 })).sort((a, b) => a.ms - b.ms)
-        return order.forEach(({ key, ms }, i) => setTimeout(() => emit({ type: "mail.page", id, page: page(key, message), left: order.length - 1 - i }), quick ? 0 : ms))
+        return order.forEach(({ key, ms }, i) => setTimeout(() => emit({ type: "mail.page", id, page: page(mails, scene, key, message), left: order.length - 1 - i }), quick ? 0 : ms))
       }
       case "mail.thread": {
         const found = mails.filter((mail) => mail.thread === message.thread && mail.account === message.account).sort((a, b) => a.at - b.at)
@@ -360,21 +394,10 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
         for (const mail of mails) if (mail.account === message.account && message.threads.includes(mail.thread)) mail.labels = relabel(mail, message.change)
         return later({ type: "mail.changed", id, done: message.threads, failed: [] }, 240)
       }
-      case "mail.send": return send(message.compose, message.hold ?? 8_000, id)
-      case "mail.unsend": {
-        const entry = outbox.get(message.key)
-        if (entry?.out.state === "held") {
-          clearTimeout(entry.timer)
-          outbox.delete(message.key)
-          spent.add(message.key)
-        }
-        return later({ type: "mail.outbox", id, items: items() }, 90)
-      }
-      case "mail.outbox": return later({ type: "mail.outbox", id, items: items() }, 120)
-      case "mail.outbox.clear":
-        outbox.delete(message.key)
-        spent.add(message.key)
-        return later({ type: "mail.outbox", id, items: items() }, 90)
+      case "mail.send":
+      case "mail.unsend":
+      case "mail.outbox":
+      case "mail.outbox.clear": return outbox(message)
       case "mail.draft.save": {
         const { compose } = message
         const draft = compose.draft || "r-" + (++made + 100)
@@ -385,7 +408,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
       case "mail.draft.discard":
         mails = mails.filter((mail) => mail.draft !== message.draft)
         return later({ type: "ok", id }, 160)
-      case "mail.help": return message.thread === "t-hire" ? error("Remy couldn't read this one", 900) : later({ type: "mail.help", id, ...help(message) }, 1_300)
+      case "mail.help": return message.thread === "t-hire" ? error("Remy couldn't read this one", 900) : later({ type: "mail.help", id, ...help(mails, message) }, 1_300)
       case "mail.upload": return error("Files aren't available yet")
     }
   }

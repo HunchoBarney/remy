@@ -116,11 +116,13 @@ export function writeSnapshot(snapshot: Snapshot) {
     ...(tasks ? { tasks: { ...tasks, parts: halves(tasks.parts, (half) => ({ lists: half.lists, tasks: half.tasks.map(taskRow) })) } } : {}),
     ...(calendar ? { calendar: { ...calendar, parts: halves(calendar.parts, (half) => ({ calendars: half.calendars, events: half.events.map(eventRow) })) } } : {}),
   }
-  try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(slim)) } catch {}
+  try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(slim)) } catch { return }
 }
 
 export function clearSnapshot() {
-  try { localStorage.removeItem(SNAPSHOT_KEY); localStorage.removeItem(ROOM_KEY); localStorage.removeItem(FRAME_KEY); localStorage.removeItem(WHOOP_LINE_KEY); localStorage.removeItem(PEOPLE_KEY) } catch {}
+  for (const key of [SNAPSHOT_KEY, ROOM_KEY, FRAME_KEY, WHOOP_LINE_KEY, PEOPLE_KEY]) {
+    try { localStorage.removeItem(key) } catch { continue }
+  }
   clearing.forEach((clear) => clear())
 }
 

@@ -230,12 +230,9 @@ function NoteResults({ query, select }: { query: string; select: (id: string) =>
   </PaletteGroup>
 }
 
-export function Shell({ native }: { native: boolean }) {
-  const client = useClient()
-  const { learning, link, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
+function useShellNavigation(native: boolean) {
   const nav = useNav()
   const mail = nav === withMail
-  const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>(() => !native && new URLSearchParams(location.search).get("gallery") === "notes" ? "memory" : "home")
   const [memoryTarget, setMemoryTarget] = useState<{ tab?: "notes"; id: string; query?: string }>()
   useEffect(() => {
@@ -257,16 +254,15 @@ export function Shell({ native }: { native: boolean }) {
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
   const sidebar = useSidebar()
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
-  const openSettings = (section?: SettingsSection) => {
-    sidebar.setPeek(false)
+  const { setPeek } = sidebar
+  const openSettings = useCallback((section?: SettingsSection) => {
+    setPeek(false)
     if (section) setSettingsOpen(({ n }) => ({ section, n: n + 1 }))
     setView("settings")
-  }
+  }, [setPeek])
   useEffect(() => { if (view !== "settings") setSettingsOpen(({ n }) => ({ n })) }, [view])
   const [root, setRoot] = useState<HTMLElement | null>(null)
   const [palette, setPalette] = useState(false)
-  const [feedback, setFeedback] = useState(false)
-  const [query, setQuery] = useState("")
   const overlay = useMediaQuery("(max-width: 740px)") && !sidebar.collapsed
   const sidebarButton = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -287,14 +283,13 @@ export function Shell({ native }: { native: boolean }) {
     if (view !== "memory") setMemoryTarget(undefined)
     if (view !== "chat") setChatTarget(undefined)
   }, [view])
-  useEffect(() => { if (!palette) setQuery("") }, [palette])
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
   useMinute()
 
   useLayoutEffect(() => {
-    sidebar.setPeek(false)
-  }, [view, nativeViewRevision, palette, sidebar.setPeek])
+    setPeek(false)
+  }, [view, nativeViewRevision, palette, setPeek])
 
   useLayoutEffect(() => {
     if (!overlay || !root) return
@@ -322,7 +317,7 @@ export function Shell({ native }: { native: boolean }) {
     }
     window.addEventListener("remy:navigate", navigate)
     return () => window.removeEventListener("remy:navigate", navigate)
-  }, [native, nav])
+  }, [native, nav, openSettings])
 
   useLayoutEffect(() => {
     if (native) acknowledgeNativeView(view, nativeViewRevision)
@@ -346,6 +341,118 @@ export function Shell({ native }: { native: boolean }) {
     return () => window.removeEventListener("keydown", onKey)
   }, [sidebar, palette, nav])
 
+  return {
+    nav, mail, view, setView, sidebar, sidebarButton, openSettings, settingsOpen, root, setRoot, overlay,
+    heading, viewSlot, slot, holdFocus, landFocus, m, dither, palette, setPalette,
+    memoryTarget, setMemoryTarget, chatTarget, setChatTarget,
+  }
+}
+
+function ShellPalette({ navigation, feedback }: { navigation: ReturnType<typeof useShellNavigation>; feedback: () => void }) {
+  const { nav, mail, palette, setPalette, setView, setChatTarget, setMemoryTarget, viewSlot } = navigation
+  const client = useClient()
+  const { learning, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
+  const { resolvedTheme, setTheme } = useTheme()
+  const [query, setQuery] = useState("")
+  useEffect(() => { if (!palette) setQuery("") }, [palette])
+  const run = (fn: () => void) => {
+    if (client.state.homeGeneration !== homeGeneration) return
+    pick(() => { setPalette(false); setQuery("") }, fn, () => viewSlot.current)
+  }
+  const needle = query.trim().toLowerCase()
+  const matches = (text?: string) => text?.toLowerCase().includes(needle)
+  const memories = needle ? facts.filter((fact) => matches(fact.text)) : []
+  const conversations = new Map<string, Turn>()
+  if (needle) {
+    for (const turn of turns) {
+      if (matches(turn.text)) conversations.set(turn.conversation, turn)
+    }
+  }
+  const threads = needle && stale.feed === undefined ? feed.filter((item) => !(item.kind === "reply" && (item.app === "gmail" || item.app === "outlook"))).filter((item) =>
+    matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
+  ) : []
+  const contacts = nav.find((item) => String(item.view) === "contacts")
+  return (
+    <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Search mail, memory, conversations and Inbox, or run an action">
+      <Command filter={(value, search, keywords) => (keywords?.length ? 1 : value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 0.5 : 0)}>
+      <CommandInput placeholder="Search or ask Remy…" value={query} onValueChange={setQuery} />
+      <CommandList className="max-h-[min(320px,55vh)]">
+        <CommandEmpty>No matches.</CommandEmpty>
+        {query.trim() && <ContactSearch query={query} openContacts={contacts && ((id) => run(() => { client.contacts.select(id); setView(contacts.view) }))} />}
+        {palette && <MailSearch query={query} run={run} />}
+        <PaletteGroup heading="Memory" items={memories}>
+          {(fact) => (
+            <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
+              <NotebookText /><span className="truncate">{fact.text}</span>
+            </CommandItem>
+          )}
+        </PaletteGroup>
+        <PaletteGroup heading="Chat" items={[...conversations.values()].reverse()}>
+          {(turn) => (
+            <CommandItem key={turn.id} value={`turn:${turn.id}`} keywords={[turn.text]} onSelect={() => run(() => { setChatTarget({ id: turn.id }); setView("chat") })}>
+              <MessageCircle /><span className="truncate">{turn.text}</span>
+            </CommandItem>
+          )}
+        </PaletteGroup>
+        <PaletteGroup heading="Inbox" items={threads}>
+          {(item) => (
+            <CommandItem key={item.id} value={`feed:${item.id}`} keywords={[item.title]} onSelect={() => run(() => openDetail({ kind: "feed", id: item.id }))}>
+              <Inbox /><span className="truncate">{item.title}</span>
+            </CommandItem>
+          )}
+        </PaletteGroup>
+        {palette && !!query.trim() && <NoteResults query={query} select={id => run(() => {
+          setMemoryTarget({ tab: "notes", id })
+          setView("memory")
+        })} />}
+        <CommandGroup heading="Go to">
+          {nav.map(({ view: v, label, icon: Icon }, i) => (
+            <CommandItem key={v} value={label} onSelect={() => run(() => setView(v))}>
+              <Icon /> {label} {i < 9 && <CommandShortcut>⌘{i + 1}</CommandShortcut>}
+            </CommandItem>
+          ))}
+          {mail && <CommandItem value="Inbox" onSelect={() => run(() => setView("inbox"))}><Inbox /> Inbox</CommandItem>}
+        </CommandGroup>
+        {quick.length > 0 && (
+          <CommandGroup heading="You ask often">
+            {[...quick].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.count - a.count).slice(0, 5).map((q) => (
+              <CommandItem key={q.text} value={q.text} disabled={paused} onSelect={() => run(() => { client.ask(q.text); setView("chat") })}>{q.text}</CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+        <CommandGroup heading="Actions">
+          {(!appOnly || settings?.talk) && <CommandItem value="Talk to Remy" disabled={paused || (!appOnly && settings?.wake?.on === false)} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
+          <CommandItem value="Stop everything" onSelect={() => run(() => {
+            const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
+            import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
+          })}>Stop everything</CommandItem>
+          <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
+          <CommandItem value="Send feedback" onSelect={() => run(feedback)}>Send feedback</CommandItem>
+          <CommandItem value="Toggle appearance dark light" onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>
+        </CommandGroup>
+        {query.trim() && (
+          <CommandGroup heading="Ask">
+            <CommandItem value={`ask ${query}`} disabled={paused} onSelect={() => run(() => { client.ask(query.trim()); setView("chat") })}>
+              <MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span>
+            </CommandItem>
+          </CommandGroup>
+        )}
+      </CommandList>
+      </Command>
+    </CommandDialog>
+  )
+}
+
+export function Shell({ native }: { native: boolean }) {
+  const navigation = useShellNavigation(native)
+  const {
+    mail, view, setView, sidebar, sidebarButton, openSettings, settingsOpen, root, setRoot, overlay,
+    heading, slot, holdFocus, landFocus, m, dither, setPalette,
+    memoryTarget, chatTarget,
+  } = navigation
+  const [feedback, setFeedback] = useState(false)
+  const client = useClient()
+  const { link } = useRemyState()
   useMailCheck()
 
   useEffect(() => {
@@ -363,25 +470,8 @@ export function Shell({ native }: { native: boolean }) {
     else if (link.error === "unavailable") toast("Connecting apps isn't available right now")
   }, [link])
 
-  const run = (fn: () => void) => {
-    if (client.state.homeGeneration !== homeGeneration) return
-    pick(() => { setPalette(false); setQuery("") }, fn, () => viewSlot.current)
-  }
-  const needle = query.trim().toLowerCase()
-  const matches = (text?: string) => text?.toLowerCase().includes(needle)
-  const memories = needle ? facts.filter((fact) => matches(fact.text)) : []
-  const conversations = new Map<string, Turn>()
-  if (needle) {
-    for (const turn of turns) {
-      if (matches(turn.text)) conversations.set(turn.conversation, turn)
-    }
-  }
-  const threads = needle && stale.feed === undefined ? feed.filter((item) => !(item.kind === "reply" && (item.app === "gmail" || item.app === "outlook"))).filter((item) =>
-    matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
-  ) : []
-  const openCode = useCallback(() => setView("code"), [])
+  const openCode = useCallback(() => setView("code"), [setView])
   const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
-  const contacts = nav.find((item) => String(item.view) === "contacts")
 
   return (
     <div ref={setRoot} data-shell={view} data-collapsed={sidebar.collapsed} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
@@ -442,73 +532,7 @@ export function Shell({ native }: { native: boolean }) {
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
-      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Search mail, memory, conversations and Inbox, or run an action">
-        <Command filter={(value, search, keywords) => (keywords?.length ? 1 : value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 0.5 : 0)}>
-        <CommandInput placeholder="Search or ask Remy…" value={query} onValueChange={setQuery} />
-        <CommandList className="max-h-[min(320px,55vh)]">
-          <CommandEmpty>No matches.</CommandEmpty>
-          {query.trim() && <ContactSearch query={query} openContacts={contacts && ((id) => run(() => { client.contacts.select(id); setView(contacts.view) }))} />}
-          {palette && <MailSearch query={query} run={run} />}
-          <PaletteGroup heading="Memory" items={memories}>
-            {(fact) => (
-              <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
-                <NotebookText /><span className="truncate">{fact.text}</span>
-              </CommandItem>
-            )}
-          </PaletteGroup>
-          <PaletteGroup heading="Chat" items={[...conversations.values()].reverse()}>
-            {(turn) => (
-              <CommandItem key={turn.id} value={`turn:${turn.id}`} keywords={[turn.text]} onSelect={() => run(() => { setChatTarget({ id: turn.id }); setView("chat") })}>
-                <MessageCircle /><span className="truncate">{turn.text}</span>
-              </CommandItem>
-            )}
-          </PaletteGroup>
-          <PaletteGroup heading="Inbox" items={threads}>
-            {(item) => (
-              <CommandItem key={item.id} value={`feed:${item.id}`} keywords={[item.title]} onSelect={() => run(() => openDetail({ kind: "feed", id: item.id }))}>
-                <Inbox /><span className="truncate">{item.title}</span>
-              </CommandItem>
-            )}
-          </PaletteGroup>
-          {palette && !!query.trim() && <NoteResults query={query} select={id => run(() => {
-            setMemoryTarget({ tab: "notes", id })
-            setView("memory")
-          })} />}
-          <CommandGroup heading="Go to">
-            {nav.map(({ view: v, label, icon: Icon }, i) => (
-              <CommandItem key={v} value={label} onSelect={() => run(() => setView(v))}>
-                <Icon /> {label} {i < 9 && <CommandShortcut>⌘{i + 1}</CommandShortcut>}
-              </CommandItem>
-            ))}
-            {mail && <CommandItem value="Inbox" onSelect={() => run(() => setView("inbox"))}><Inbox /> Inbox</CommandItem>}
-          </CommandGroup>
-          {quick.length > 0 && (
-            <CommandGroup heading="You ask often">
-              {[...quick].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.count - a.count).slice(0, 5).map((q) => (
-                <CommandItem key={q.text} value={q.text} disabled={paused} onSelect={() => run(() => { client.ask(q.text); setView("chat") })}>{q.text}</CommandItem>
-              ))}
-            </CommandGroup>
-          )}
-          <CommandGroup heading="Actions">
-            {(!appOnly || settings?.talk) && <CommandItem value="Talk to Remy" disabled={paused || (!appOnly && settings?.wake?.on === false)} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
-            <CommandItem value="Stop everything" onSelect={() => run(() => {
-              const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
-              import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
-            })}>Stop everything</CommandItem>
-            <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
-            <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
-            <CommandItem value="Toggle appearance dark light" onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>
-          </CommandGroup>
-          {query.trim() && (
-            <CommandGroup heading="Ask">
-              <CommandItem value={`ask ${query}`} disabled={paused} onSelect={() => run(() => { client.ask(query.trim()); setView("chat") })}>
-                <MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span>
-              </CommandItem>
-            </CommandGroup>
-          )}
-        </CommandList>
-        </Command>
-      </CommandDialog>
+      <ShellPalette navigation={navigation} feedback={() => setFeedback(true)} />
     </div>
   )
 }

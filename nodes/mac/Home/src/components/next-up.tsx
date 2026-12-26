@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { motion } from "motion/react"
 import { AnimatePresence } from "@/components/in-place"
 import { Car, MapPin, Video } from "lucide-react"
@@ -58,13 +58,14 @@ export function useLeave(e: CalEvent | undefined, now: number) {
   const client = useClient()
   const { travel, stale } = useRemyState()
   const ask = stale.calendar === undefined && e && !e.all_day && drivable(e.place) && e.start > now && e.start - now < TRAVEL_AHEAD ? e : undefined
+  const refresh = useEffectEvent(() => { if (ask) client.loadTravel(ask) })
+  const eligible = Boolean(ask)
   useEffect(() => {
-    if (!ask) return
-    client.loadTravel(ask)
-    const timer = setInterval(() => client.loadTravel(ask), TRAVEL_EVERY)
+    if (!eligible) return
+    refresh()
+    const timer = setInterval(() => refresh(), TRAVEL_EVERY)
     return () => clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, ask?.id, ask?.place, ask?.start])
+  }, [client, eligible, ask?.id, ask?.place, ask?.start])
   return e ? leaveFor(e, travel[e.id], now) : undefined
 }
 

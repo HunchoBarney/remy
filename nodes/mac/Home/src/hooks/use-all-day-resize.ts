@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useGestureListeners,
+  useGestureValue,
+} from "@/hooks/use-gesture-listeners";
 import { addDays, differenceInCalendarDays } from "date-fns";
 
 import {
@@ -78,6 +82,139 @@ interface ResizeInfo {
   currentEndColumn: number;
 }
 
+function beginResizeInfo(
+  { clientX, pointerId, pointerType }: PointerGestureStart,
+  event: CalendarEvent,
+  edge: ResizeInfo["edge"],
+  startColumn: number,
+  endColumn: number,
+  container: HTMLDivElement | null,
+  colWidth: number,
+  dayCount: number,
+): ResizeInfo {
+  // Compute the column under the cursor at the start for move delta
+  let startColumnIndex = startColumn;
+  let cursorOffsetX = 0;
+  const cursorOffsetY = 0;
+  if (container) {
+    const rect = container.getBoundingClientRect();
+    startColumnIndex = clamp(
+      Math.floor((clientX - rect.left) / colWidth),
+      0,
+      dayCount - 1,
+    );
+    // Compute offset from cursor to the event element's top-left
+    const eventLeft = rect.left + startColumn * colWidth;
+    cursorOffsetX = clientX - eventLeft;
+  }
+
+  return {
+    eventId: event.id,
+    event,
+    pointerId,
+    pointerType,
+    edge,
+    startClientX: clientX,
+    isResizing: false,
+    originalStartColumn: startColumn,
+    originalEndColumn: endColumn,
+    startColumnIndex,
+    cursorOffsetX,
+    cursorOffsetY,
+    currentStartColumn: startColumn,
+    currentEndColumn: endColumn,
+  };
+}
+
+function resizePreview(
+  resize: ResizeInfo,
+  e: PointerEvent,
+  container: HTMLDivElement,
+  colWidth: number,
+  currentDays: Date[],
+): AllDayResizeState {
+  const rect = container.getBoundingClientRect();
+  const columnIndex = clamp(
+    Math.floor((e.clientX - rect.left) / colWidth),
+    0,
+    currentDays.length - 1,
+  );
+
+  let newStartColumn = resize.originalStartColumn;
+  let newEndColumn = resize.originalEndColumn;
+
+  if (resize.edge === "move") {
+    const span = resize.originalEndColumn - resize.originalStartColumn;
+    const delta = columnIndex - resize.startColumnIndex;
+    newStartColumn = clamp(
+      resize.originalStartColumn + delta,
+      0,
+      currentDays.length - 1 - span,
+    );
+    newEndColumn = newStartColumn + span;
+  } else if (resize.edge === "right") {
+    newEndColumn = Math.max(columnIndex, resize.originalStartColumn);
+  } else {
+    newStartColumn = Math.min(columnIndex, resize.originalEndColumn);
+  }
+
+  return {
+    eventId: resize.eventId,
+    event: resize.event,
+    originalStartColumn: resize.originalStartColumn,
+    originalEndColumn: resize.originalEndColumn,
+    currentStartColumn: newStartColumn,
+    currentEndColumn: newEndColumn,
+    edge: resize.edge,
+    isResizing: true,
+    ...(resize.edge === "move"
+      ? {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          cursorOffsetX: resize.cursorOffsetX,
+          cursorOffsetY: resize.cursorOffsetY,
+        }
+      : {}),
+  };
+}
+
+function resizedDates(
+  resize: ResizeInfo,
+  event: CalendarEvent,
+  currentDays: Date[],
+) {
+  // The columns are clipped to the rendered days, so they only say
+  // which edge moved and how far. An edge that did not move keeps the
+  // event's own date.
+  const startMoved = resize.currentStartColumn !== resize.originalStartColumn;
+  const endMoved = resize.currentEndColumn !== resize.originalEndColumn;
+  if (!startMoved && !endMoved) return;
+
+  let newStart = event.start;
+  let newEnd = event.end;
+
+  if (resize.edge === "move") {
+    // The columns' own dates: a hidden weekend between them counts
+    const fromDay = currentDays[resize.originalStartColumn];
+    const toDay = currentDays[resize.currentStartColumn];
+    if (!fromDay || !toDay) return;
+    const daysMoved = differenceInCalendarDays(toDay, fromDay);
+    newStart = addDays(event.start, daysMoved);
+    newEnd = addDays(event.end, daysMoved);
+  } else {
+    const startDay = currentDays[resize.currentStartColumn];
+    const endDay = currentDays[resize.currentEndColumn];
+    if (!startDay || !endDay) return;
+    if (startMoved) newStart = atTimeOf(startDay, event.start);
+    if (endMoved) newEnd = atTimeOf(endDay, event.end);
+  }
+
+  // A timed event keeps its times of day, so an edge can land on a day
+  // where the end would not be after the start
+  if (!event.isAllDay && newEnd.getTime() <= newStart.getTime()) return;
+  return { start: newStart, end: newEnd };
+}
+
 export function useAllDayResize({
   days,
   dayColumnWidth,
@@ -93,52 +230,21 @@ export function useAllDayResize({
   });
 
   const resizeRef = useRef<ResizeInfo | null>(null);
-  const onEventChangeRef = useRef(onEventChange);
-  const onEventClickRef = useRef(onEventClick);
-  const eventsRef = useRef(events);
-  const daysRef = useRef(days);
-  const dayColumnWidthRef = useRef(dayColumnWidth);
+  const onEventChangeRef = useGestureValue(onEventChange);
+  const onEventClickRef = useGestureValue(onEventClick);
+  const eventsRef = useGestureValue(events);
+  const daysRef = useGestureValue(days);
+  const dayColumnWidthRef = useGestureValue(dayColumnWidth);
 
-  useEffect(() => {
-    onEventChangeRef.current = onEventChange;
-  }, [onEventChange]);
-  useEffect(() => {
-    onEventClickRef.current = onEventClick;
-  }, [onEventClick]);
-  useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
-  useEffect(() => {
-    daysRef.current = days;
-  }, [days]);
-  useEffect(() => {
-    dayColumnWidthRef.current = dayColumnWidth;
-  }, [dayColumnWidth]);
-
-  const handlePointerMoveRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerUpRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerCancelRef = useRef<((e: PointerEvent) => void) | null>(
-    null,
-  );
+  const { handlers, listen, stopListening } = useGestureListeners();
 
   const cleanup = useCallback(() => {
-    if (handlePointerMoveRef.current) {
-      window.removeEventListener("pointermove", handlePointerMoveRef.current);
-    }
-    if (handlePointerUpRef.current) {
-      window.removeEventListener("pointerup", handlePointerUpRef.current);
-    }
-    if (handlePointerCancelRef.current) {
-      window.removeEventListener(
-        "pointercancel",
-        handlePointerCancelRef.current,
-      );
-    }
+    stopListening();
     document.body.style.removeProperty("--cursor");
-  }, []);
+  }, [stopListening]);
 
   useEffect(() => {
-    handlePointerMoveRef.current = (e: PointerEvent) => {
+    handlers.current.move = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
 
@@ -156,57 +262,19 @@ export function useAllDayResize({
       const container = allDayContainerRef.current;
       if (!container) return;
 
-      const rect = container.getBoundingClientRect();
-      const colWidth = dayColumnWidthRef.current;
-      const currentDays = daysRef.current;
-      const columnIndex = clamp(
-        Math.floor((e.clientX - rect.left) / colWidth),
-        0,
-        currentDays.length - 1,
+      const preview = resizePreview(
+        resize,
+        e,
+        container,
+        dayColumnWidthRef.current,
+        daysRef.current,
       );
-
-      let newStartColumn = resize.originalStartColumn;
-      let newEndColumn = resize.originalEndColumn;
-
-      if (resize.edge === "move") {
-        const span = resize.originalEndColumn - resize.originalStartColumn;
-        const delta = columnIndex - resize.startColumnIndex;
-        newStartColumn = clamp(
-          resize.originalStartColumn + delta,
-          0,
-          currentDays.length - 1 - span,
-        );
-        newEndColumn = newStartColumn + span;
-      } else if (resize.edge === "right") {
-        newEndColumn = Math.max(columnIndex, resize.originalStartColumn);
-      } else {
-        newStartColumn = Math.min(columnIndex, resize.originalEndColumn);
-      }
-
-      resize.currentStartColumn = newStartColumn;
-      resize.currentEndColumn = newEndColumn;
-
-      setAllDayResizeState({
-        eventId: resize.eventId,
-        event: resize.event,
-        originalStartColumn: resize.originalStartColumn,
-        originalEndColumn: resize.originalEndColumn,
-        currentStartColumn: newStartColumn,
-        currentEndColumn: newEndColumn,
-        edge: resize.edge,
-        isResizing: true,
-        ...(resize.edge === "move"
-          ? {
-              clientX: e.clientX,
-              clientY: e.clientY,
-              cursorOffsetX: resize.cursorOffsetX,
-              cursorOffsetY: resize.cursorOffsetY,
-            }
-          : {}),
-      });
+      resize.currentStartColumn = preview.currentStartColumn;
+      resize.currentEndColumn = preview.currentEndColumn;
+      setAllDayResizeState(preview);
     };
 
-    handlePointerUpRef.current = (e: PointerEvent) => {
+    handlers.current.up = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
 
@@ -231,45 +299,14 @@ export function useAllDayResize({
       const event =
         eventsRef.current.find((e) => e.id === resize.eventId) ?? resize.event;
 
-      // The columns are clipped to the rendered days, so they only say
-      // which edge moved and how far. An edge that did not move keeps the
-      // event's own date.
-      const startMoved =
-        resize.currentStartColumn !== resize.originalStartColumn;
-      const endMoved = resize.currentEndColumn !== resize.originalEndColumn;
-      if (!startMoved && !endMoved) return;
-
-      let newStart = event.start;
-      let newEnd = event.end;
-
-      const currentDays = daysRef.current;
-      if (resize.edge === "move") {
-        // The columns' own dates: a hidden weekend between them counts
-        const fromDay = currentDays[resize.originalStartColumn];
-        const toDay = currentDays[resize.currentStartColumn];
-        if (!fromDay || !toDay) return;
-        const daysMoved = differenceInCalendarDays(toDay, fromDay);
-        newStart = addDays(event.start, daysMoved);
-        newEnd = addDays(event.end, daysMoved);
-      } else {
-        const startDay = currentDays[resize.currentStartColumn];
-        const endDay = currentDays[resize.currentEndColumn];
-        if (!startDay || !endDay) return;
-        if (startMoved) newStart = atTimeOf(startDay, event.start);
-        if (endMoved) newEnd = atTimeOf(endDay, event.end);
-      }
-
-      // A timed event keeps its times of day, so an edge can land on a day
-      // where the end would not be after the start
-      if (!event.isAllDay && newEnd.getTime() <= newStart.getTime()) return;
-
+      const dates = resizedDates(resize, event, daysRef.current);
       // The event keeps its own isAllDay: its length never decides it
-      onEventChangeRef.current?.({ ...event, start: newStart, end: newEnd });
+      if (dates) onEventChangeRef.current?.({ ...event, ...dates });
     };
 
     // The browser took the pointer over (e.g. for a system gesture): drop
     // the gesture without committing it
-    handlePointerCancelRef.current = (e: PointerEvent) => {
+    handlers.current.cancel = (e: PointerEvent) => {
       const resize = resizeRef.current;
       if (!resize || e.pointerId !== resize.pointerId) return;
 
@@ -277,53 +314,38 @@ export function useAllDayResize({
       resizeRef.current = null;
       setAllDayResizeState(null);
     };
-  }, [allDayContainerRef, cleanup]);
+  }, [
+    allDayContainerRef,
+    cleanup,
+    handlers,
+    dayColumnWidthRef,
+    daysRef,
+    onEventClickRef,
+    eventsRef,
+    onEventChangeRef,
+  ]);
 
   const beginResize = useCallback(
     (
-      { clientX, pointerId, pointerType }: PointerGestureStart,
+      start: PointerGestureStart,
       event: CalendarEvent,
       edge: "left" | "right" | "move",
       startColumn: number,
       endColumn: number,
     ) => {
       // Mouse and pen select the event immediately
-      if (pointerType !== "touch") onEventClickRef.current?.(event);
+      if (start.pointerType !== "touch") onEventClickRef.current?.(event);
 
-      // Compute the column under the cursor at the start for move delta
-      const container = allDayContainerRef.current;
-      let startColumnIndex = startColumn;
-      let cursorOffsetX = 0;
-      const cursorOffsetY = 0;
-      if (container) {
-        const rect = container.getBoundingClientRect();
-        const colWidth = dayColumnWidthRef.current;
-        startColumnIndex = clamp(
-          Math.floor((clientX - rect.left) / colWidth),
-          0,
-          daysRef.current.length - 1,
-        );
-        // Compute offset from cursor to the event element's top-left
-        const eventLeft = rect.left + startColumn * colWidth;
-        cursorOffsetX = clientX - eventLeft;
-      }
-
-      resizeRef.current = {
-        eventId: event.id,
+      resizeRef.current = beginResizeInfo(
+        start,
         event,
-        pointerId,
-        pointerType,
         edge,
-        startClientX: clientX,
-        isResizing: false,
-        originalStartColumn: startColumn,
-        originalEndColumn: endColumn,
-        startColumnIndex,
-        cursorOffsetX,
-        cursorOffsetY,
-        currentStartColumn: startColumn,
-        currentEndColumn: endColumn,
-      };
+        startColumn,
+        endColumn,
+        allDayContainerRef.current,
+        dayColumnWidthRef.current,
+        daysRef.current.length,
+      );
 
       setAllDayResizeState({
         eventId: event.id,
@@ -336,20 +358,9 @@ export function useAllDayResize({
         isResizing: false,
       });
 
-      if (handlePointerMoveRef.current) {
-        window.addEventListener("pointermove", handlePointerMoveRef.current);
-      }
-      if (handlePointerUpRef.current) {
-        window.addEventListener("pointerup", handlePointerUpRef.current);
-      }
-      if (handlePointerCancelRef.current) {
-        window.addEventListener(
-          "pointercancel",
-          handlePointerCancelRef.current,
-        );
-      }
+      listen();
     },
-    [allDayContainerRef],
+    [allDayContainerRef, onEventClickRef, dayColumnWidthRef, daysRef, listen],
   );
 
   const handleAllDayResizePointerDown = useCallback(

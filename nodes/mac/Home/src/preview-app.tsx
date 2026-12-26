@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react"
+import { lazy, Suspense, useMemo, useState } from "react"
 import { MotionConfig } from "motion/react"
 import { RemyClient } from "@/bridge/client"
 import { MockBrain, scanScenes, type MockMode } from "@/bridge/mock"
@@ -15,7 +15,7 @@ import { MenuBarStill } from "@/components/next-up"
 import { HomeDither } from "@/components/home-dither"
 import { clock as clockNow, setHour as setClockHour } from "@/lib/clock"
 import { openDetail } from "@/lib/detail"
-import { useClientFor } from "@/lib/use-client-for"
+import { useStartedClient } from "@/lib/use-started-client"
 
 const mock = new MockBrain()
 const NextPreview = lazy(() => import("./preview/next-app"))
@@ -50,14 +50,17 @@ function TodayPreview() {
     return phoneScenes.some(([id]) => id === scene) ? scene! : ""
   })
   const [epoch, setEpoch] = useState(0)
-  const client = useClientFor(() => {
+  const { client, key } = useMemo(() => {
+    const params = new URLSearchParams(location.search)
     if (DayPreview) setClockHour(14, 0)
     else setClockHour(hour === "now" ? null : Number(hour))
     mock.setMode(mode, mail, scan)
     const scene = params.get("contacts")
     const contacts = withContactFixtures(mock, contactScenes.find(id => id === scene) ?? (mode === "worst" ? "long" : mode === "empty" ? "empty" : "default"))
-    return new RemyClient(withWhoopFixtures(withDidFixtures(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites), mode === "empty"), params.get("whoop") ?? ""))
-  }, [epoch])
+    const client = new RemyClient(withWhoopFixtures(withDidFixtures(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites), mode === "empty"), params.get("whoop") ?? ""))
+    return { client, key: epoch }
+  }, [epoch, hour, mode, mail, scan, phone])
+  useStartedClient(client)
   const changeHour = (next: string) => {
     setHourState(next)
     setEpoch((e) => e + 1)
@@ -110,7 +113,7 @@ function TodayPreview() {
             return offer && <NotificationPreview scene={alert} title={offer.title} detail={offer.detail} onClose={() => setAlert("")} onOpen={() => { setAlert(""); openDetail({ kind: "suggestion", id: offer.id }) }} />
           })()}
           <PreviewBar mock={mock} mode={mode} setMode={change} reduce={reduce} setReduce={setReduce} hour={hour} setHour={changeHour} mail={mail} setMail={changeMail} scan={scan} setScan={changeScan} phone={phone} setPhone={changePhone} />
-          <div className="h-[min(720px,calc(100dvh-120px))] min-h-[560px] w-full max-w-[1080px] overflow-hidden rounded-[12px] shadow-[var(--window-shadow)]" key={epoch}>
+          <div className="h-[min(720px,calc(100dvh-120px))] min-h-[560px] w-full max-w-[1080px] overflow-hidden rounded-[12px] shadow-[var(--window-shadow)]" key={key}>
             <Shell native={false} />
           </div>
         </div>

@@ -13,7 +13,7 @@ import { clock } from "@/lib/clock"
 import { clock as timeOf } from "@/lib/format"
 import { callTitle, callWhen, outcomeText, over, pinProblem, readNumber, showNumber, US_ONLY } from "@/lib/phone"
 import { cn } from "@/lib/utils"
-import { Group, Row } from "./settings"
+import { Group, Row } from "./settings-group"
 import { useWords } from "@/hooks/use-words"
 
 const small = "shrink-0 rounded-full px-2.5"

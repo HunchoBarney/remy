@@ -102,27 +102,13 @@ const Message = memo(function Message({ turn, turns, at, found, enters, connect,
   )
 })
 
-export function Chat({ openCode, target }: { openCode?: () => void; target?: { id: string } } = {}) {
+function useChatScroll(turns: Turn[], loadingHistory: boolean, progress: string, waiting: number, standby: boolean, target?: { id: string }) {
   const client = useClient()
-  const { turns, runs, moreHistory, loadingHistory, loaded, voice, errors, connection, writing, settings, confirms } = useRemyState()
-  const working = runs.filter((run) => run.state === "running").reverse()
-  const empty = !turns.length && !working.length
-  const progress = working.map((run) => run.id + (run.steps?.length ?? 0) + (run.stuck ?? run.step ?? "") + (run.partial?.length ?? 0)).join()
-  const waiting = settings?.talk ? confirms : []
-  const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
   const firstMessage = useRef<HTMLLIElement>(null)
   const anchor = useRef<{ message: HTMLLIElement; top: number } | null>(null)
   const [following, setFollowing] = useState(true)
   const last = turns.at(-1)
-  const [doomed, setDoomed] = useState<string | null>(null)
-  const sections = new Set<string>()
-  const remove = async () => {
-    if (!doomed) return
-    const result = await client.write({ type: "history.delete", conversation: doomed }, "chat-delete", "history.deleted")
-    if (result?.turns.length) toast.success("Conversation deleted")
-  }
-
   const latest = () => {
     const el = scroller.current
     if (el) el.scrollTop = el.scrollHeight
@@ -140,7 +126,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
   const followLatest = useEffectEvent(() => {
     if (following && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
   })
-  useLayoutEffect(() => { followLatest() }, [last, progress, waiting.length, voice.state === "standby"])
+  useLayoutEffect(() => { followLatest() }, [last, progress, waiting, standby])
   useEffect(() => {
     const resized = new ResizeObserver(() => followLatest())
     if (scroller.current) resized.observe(scroller.current)
@@ -156,6 +142,26 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
     const message = firstMessage.current
     if (message) anchor.current = { message, top: message.offsetTop }
     client.loadEarlier()
+  }
+
+  return { scroller, firstMessage, following, setFollowing, earlier, latest }
+}
+
+export function Chat({ openCode, target }: { openCode?: () => void; target?: { id: string } } = {}) {
+  const client = useClient()
+  const { turns, runs, moreHistory, loadingHistory, loaded, voice, errors, connection, writing, settings, confirms } = useRemyState()
+  const working = runs.filter((run) => run.state === "running").reverse()
+  const empty = !turns.length && !working.length
+  const progress = working.map((run) => run.id + (run.steps?.length ?? 0) + (run.stuck ?? run.step ?? "") + (run.partial?.length ?? 0)).join()
+  const waiting = settings?.talk ? confirms : []
+  const character = useCharacterState()
+  const { scroller, firstMessage, following, setFollowing, earlier, latest } = useChatScroll(turns, loadingHistory, progress, waiting.length, voice.state === "standby", target)
+  const [doomed, setDoomed] = useState<string | null>(null)
+  const sections = new Set<string>()
+  const remove = async () => {
+    if (!doomed) return
+    const result = await client.write({ type: "history.delete", conversation: doomed }, "chat-delete", "history.deleted")
+    if (result?.turns.length) toast.success("Conversation deleted")
   }
 
   return (

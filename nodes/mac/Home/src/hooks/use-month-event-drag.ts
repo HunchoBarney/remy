@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useGestureListeners,
+  useGestureValue,
+} from "@/hooks/use-gesture-listeners";
 import { addDays, differenceInCalendarDays } from "date-fns";
 
 import {
@@ -103,45 +107,16 @@ export function useMonthEventDrag({
   const { startGesture } = usePointerGesture({ containerRef: gridRef });
 
   const dragRef = useRef<DragInfo | null>(null);
-  const onEventChangeRef = useRef(onEventChange);
-  const onEventClickRef = useRef(onEventClick);
-  const eventsRef = useRef(events);
-
-  useEffect(() => {
-    onEventChangeRef.current = onEventChange;
-  }, [onEventChange]);
-  useEffect(() => {
-    onEventClickRef.current = onEventClick;
-  }, [onEventClick]);
-  useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
+  const onEventChangeRef = useGestureValue(onEventChange);
+  const onEventClickRef = useGestureValue(onEventClick);
+  const eventsRef = useGestureValue(events);
 
   // Store handlers in refs to break circular dependency
-  const handlePointerMoveRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerUpRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerCancelRef = useRef<((e: PointerEvent) => void) | null>(
-    null,
-  );
-
-  const cleanup = useCallback(() => {
-    if (handlePointerMoveRef.current) {
-      window.removeEventListener("pointermove", handlePointerMoveRef.current);
-    }
-    if (handlePointerUpRef.current) {
-      window.removeEventListener("pointerup", handlePointerUpRef.current);
-    }
-    if (handlePointerCancelRef.current) {
-      window.removeEventListener(
-        "pointercancel",
-        handlePointerCancelRef.current,
-      );
-    }
-  }, []);
+  const { handlers, listen, stopListening: cleanup } = useGestureListeners();
 
   // Initialize handlers once (stable references via refs)
   useEffect(() => {
-    handlePointerMoveRef.current = (e: PointerEvent) => {
+    handlers.current.move = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
 
@@ -177,7 +152,7 @@ export function useMonthEventDrag({
       });
     };
 
-    handlePointerUpRef.current = (e: PointerEvent) => {
+    handlers.current.up = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
 
@@ -224,7 +199,7 @@ export function useMonthEventDrag({
 
     // The browser took the pointer over (e.g. for a system gesture): drop
     // the drag without committing it
-    handlePointerCancelRef.current = (e: PointerEvent) => {
+    handlers.current.cancel = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
 
@@ -232,7 +207,14 @@ export function useMonthEventDrag({
       dragRef.current = null;
       setDragState(null);
     };
-  }, [gridRef, cleanup]);
+  }, [
+    gridRef,
+    cleanup,
+    handlers,
+    eventsRef,
+    onEventChangeRef,
+    onEventClickRef,
+  ]);
 
   const beginDrag = useCallback(
     (
@@ -267,20 +249,9 @@ export function useMonthEventDrag({
         clientY,
       });
 
-      if (handlePointerMoveRef.current) {
-        window.addEventListener("pointermove", handlePointerMoveRef.current);
-      }
-      if (handlePointerUpRef.current) {
-        window.addEventListener("pointerup", handlePointerUpRef.current);
-      }
-      if (handlePointerCancelRef.current) {
-        window.addEventListener(
-          "pointercancel",
-          handlePointerCancelRef.current,
-        );
-      }
+      listen();
     },
-    [gridRef],
+    [gridRef, listen],
   );
 
   const handleDragPointerDown = useCallback(

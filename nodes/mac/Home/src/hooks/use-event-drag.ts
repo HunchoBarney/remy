@@ -3,6 +3,17 @@
 import { isSameDay } from "date-fns";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type GestureHandlers,
+  useGestureListeners,
+  useGestureValue,
+} from "@/hooks/use-gesture-listeners";
+import {
+  addMinutesToDate,
+  clamp,
+  useEdgeNavigation,
+  useGridAutoScroll,
+} from "@/hooks/use-grid-gesture";
+import {
   usePointerGesture,
   suppressNextClick,
 } from "@/hooks/use-pointer-gesture";
@@ -10,6 +21,7 @@ import {
   getAutoScrollSpeed,
   SIDEWAYS_THRESHOLD_PX,
   snapMoved,
+  type TimeGridPoint,
 } from "@/lib/event-utils";
 import type {
   CalendarEvent,
@@ -46,22 +58,6 @@ interface UseEventDragReturn {
 }
 
 const DRAG_THRESHOLD_PX = 4;
-const EDGE_ZONE_PX = 40;
-const EDGE_NAV_DELAY_MS = 500;
-const EDGE_NAV_REPEAT_MS = 800;
-
-function addMinutesToDate(date: Date, minutes: number): Date {
-  const result = new Date(date);
-  result.setHours(0, 0, 0, 0);
-  result.setMinutes(minutes);
-  return result;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  if (value < min) return min;
-  if (value > max) return max;
-  return value;
-}
 
 interface DragInfo {
   eventId: string;
@@ -88,166 +84,122 @@ interface DragInfo {
   currentEnd: Date;
 }
 
-export function useEventDrag({
-  hourHeight,
-  scrollContainerRef,
-  events,
-  days,
-  dayColumnWidth,
-  timeAxisWidth,
-  snapMinutes,
-  dayStartHour,
-  dayEndHour,
-  edgeNavigationDays,
-  onEventChange,
-  onEventClick,
-  onDragNavigate,
-}: UseEventDragOptions): UseEventDragReturn {
-  const [dragState, setDragState] = useState<EventDragState | null>(null);
-  const { startGesture } = usePointerGesture({
-    containerRef: scrollContainerRef,
-  });
+function beginDragInfo(
+  { clientX, clientY, pointerId, pointerType, element }: PointerGestureStart,
+  event: CalendarEvent,
+  pressedMinutes: number,
+): DragInfo {
+  // Compute offset within the event element
+  const targetRect = element.getBoundingClientRect();
+  const offsetWithinEvent = clientY - targetRect.top;
+  const offsetWithinEventX = clientX - targetRect.left;
 
-  const dragRef = useRef<DragInfo | null>(null);
-  const onEventChangeRef = useRef(onEventChange);
-  const onEventClickRef = useRef(onEventClick);
-  const onDragNavigateRef = useRef(onDragNavigate);
-  const eventsRef = useRef(events);
-  const hourHeightRef = useRef(hourHeight);
-  const daysRef = useRef(days);
-  const dayColumnWidthRef = useRef(dayColumnWidth);
-  const timeAxisWidthRef = useRef(timeAxisWidth);
-  const snapMinutesRef = useRef(snapMinutes);
-  const dayStartHourRef = useRef(dayStartHour);
-  const dayEndHourRef = useRef(dayEndHour);
-  const edgeNavigationDaysRef = useRef(edgeNavigationDays);
+  const startMinutes = event.start.getHours() * 60 + event.start.getMinutes();
+  // An end at the next midnight is minute 1440 of the event's day, not 0
+  const endMinutes = isSameDay(event.start, event.end)
+    ? event.end.getHours() * 60 + event.end.getMinutes()
+    : 1440;
+  const durationMinutes = endMinutes - startMinutes;
 
-  useEffect(() => {
-    onEventChangeRef.current = onEventChange;
-  }, [onEventChange]);
-  useEffect(() => {
-    onEventClickRef.current = onEventClick;
-  }, [onEventClick]);
-  useEffect(() => {
-    onDragNavigateRef.current = onDragNavigate;
-  }, [onDragNavigate]);
-  useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
-  useEffect(() => {
-    hourHeightRef.current = hourHeight;
-  }, [hourHeight]);
-  useEffect(() => {
-    daysRef.current = days;
-  }, [days]);
-  useEffect(() => {
-    dayColumnWidthRef.current = dayColumnWidth;
-  }, [dayColumnWidth]);
-  useEffect(() => {
-    timeAxisWidthRef.current = timeAxisWidth;
-  }, [timeAxisWidth]);
-  useEffect(() => {
-    snapMinutesRef.current = snapMinutes;
-  }, [snapMinutes]);
-  useEffect(() => {
-    dayStartHourRef.current = dayStartHour;
-  }, [dayStartHour]);
-  useEffect(() => {
-    dayEndHourRef.current = dayEndHour;
-  }, [dayEndHour]);
-  useEffect(() => {
-    edgeNavigationDaysRef.current = edgeNavigationDays;
-  }, [edgeNavigationDays]);
+  return {
+    eventId: event.id,
+    event,
+    pointerId,
+    pointerType,
+    startClientY: clientY,
+    startClientX: clientX,
+    offsetWithinEvent,
+    offsetWithinEventX,
+    pressedMinutes,
+    pressedHeight: targetRect.height,
+    isDragging: false,
+    startMinutes,
+    durationMinutes,
+    currentStart: event.start,
+    currentEnd: event.end,
+  };
+}
 
-  // Edge navigation timer refs
-  const edgeNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const edgeNavDirectionRef = useRef<number | null>(null);
-
-  // Auto-scroll RAF ref
-  const autoScrollRAFRef = useRef<number | null>(null);
-  const autoScrollSpeedRef = useRef(0);
-  const lastMoveRef = useRef<PointerEvent | null>(null);
-
-  // Store handlers in refs to break the circular dependency
-  const handlePointerMoveRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerUpRef = useRef<((e: PointerEvent) => void) | null>(null);
-  const handlePointerCancelRef = useRef<((e: PointerEvent) => void) | null>(
-    null,
+function dragPreview(
+  drag: DragInfo,
+  e: PointerEvent,
+  point: TimeGridPoint,
+  absoluteX: number,
+  absoluteY: number,
+  snapMinutes: number,
+  dayStartHour: number,
+  dayEndHour: number,
+): EventDragState {
+  let startMinutes = snapMoved(
+    drag.startMinutes,
+    point.minutes - drag.pressedMinutes,
+    snapMinutes,
   );
+  if (startMinutes !== drag.startMinutes) {
+    startMinutes = Math.max(
+      dayStartHour * 60,
+      Math.min(startMinutes, dayEndHour * 60 - drag.durationMinutes),
+    );
+  }
 
-  const cancelEdgeNav = useCallback(() => {
-    if (edgeNavTimerRef.current !== null) {
-      clearTimeout(edgeNavTimerRef.current);
-      edgeNavTimerRef.current = null;
-    }
-    edgeNavDirectionRef.current = null;
-  }, []);
+  const hasMoved =
+    !isSameDay(point.day, drag.event.start) ||
+    startMinutes !== drag.startMinutes;
+  const currentStart = hasMoved
+    ? addMinutesToDate(point.day, startMinutes)
+    : drag.event.start;
+  const currentEnd = hasMoved
+    ? addMinutesToDate(point.day, startMinutes + drag.durationMinutes)
+    : drag.event.end;
 
-  const cancelAutoScroll = useCallback(() => {
-    if (autoScrollRAFRef.current !== null) {
-      cancelAnimationFrame(autoScrollRAFRef.current);
-      autoScrollRAFRef.current = null;
-    }
-    autoScrollSpeedRef.current = 0;
-  }, []);
+  return {
+    eventId: drag.eventId,
+    event: drag.event,
+    originalStart: drag.event.start,
+    originalEnd: drag.event.end,
+    currentStart,
+    currentEnd,
+    currentDate: point.day,
+    pressedHeight: drag.pressedHeight,
+    isDragging: true,
+    cursorY: absoluteY,
+    cursorX: absoluteX,
+    clientX: e.clientX - drag.offsetWithinEventX,
+    clientY: e.clientY - drag.offsetWithinEvent,
+  };
+}
 
-  const cleanup = useCallback(() => {
-    if (handlePointerMoveRef.current) {
-      window.removeEventListener("pointermove", handlePointerMoveRef.current);
-    }
-    if (handlePointerUpRef.current) {
-      window.removeEventListener("pointerup", handlePointerUpRef.current);
-    }
-    if (handlePointerCancelRef.current) {
-      window.removeEventListener(
-        "pointercancel",
-        handlePointerCancelRef.current,
-      );
-    }
-    cancelEdgeNav();
-    cancelAutoScroll();
-  }, [cancelEdgeNav, cancelAutoScroll]);
-
-  // Auto-scroll loop
-  const startAutoScrollLoop = useCallback(() => {
-    if (autoScrollRAFRef.current !== null) return;
-
-    const tick = () => {
-      const container = scrollContainerRef.current;
-      if (!container) return;
-
-      const speed = autoScrollSpeedRef.current;
-      if (speed === 0) {
-        autoScrollRAFRef.current = null;
-        return;
-      }
-
-      container.scrollTop += speed;
-      // The grid moved under a pointer that may be held still
-      if (lastMoveRef.current) {
-        handlePointerMoveRef.current?.(lastMoveRef.current);
-      }
-      autoScrollRAFRef.current = requestAnimationFrame(tick);
-    };
-
-    autoScrollRAFRef.current = requestAnimationFrame(tick);
-  }, [scrollContainerRef]);
-
-  const scheduleEdgeNav = useCallback(
-    (direction: number) => {
-      if (edgeNavDirectionRef.current === direction) return;
-
-      cancelEdgeNav();
-      edgeNavDirectionRef.current = direction;
-
-      const fireNav = () => {
-        onDragNavigateRef.current?.(direction);
-        edgeNavTimerRef.current = setTimeout(fireNav, EDGE_NAV_REPEAT_MS);
-      };
-
-      edgeNavTimerRef.current = setTimeout(fireNav, EDGE_NAV_DELAY_MS);
-    },
-    [cancelEdgeNav],
+function useDragMovement(
+  {
+    scrollContainerRef,
+    hourHeight,
+    days,
+    dayColumnWidth,
+    timeAxisWidth,
+    snapMinutes,
+    dayStartHour,
+    dayEndHour,
+    edgeNavigationDays,
+  }: UseEventDragOptions,
+  dragRef: React.RefObject<DragInfo | null>,
+  handlers: React.RefObject<GestureHandlers>,
+  setDragState: (state: EventDragState) => void,
+  onNavigateRef: React.RefObject<UseEventDragOptions["onDragNavigate"]>,
+) {
+  const hourHeightRef = useGestureValue(hourHeight);
+  const daysRef = useGestureValue(days);
+  const dayColumnWidthRef = useGestureValue(dayColumnWidth);
+  const timeAxisWidthRef = useGestureValue(timeAxisWidth);
+  const snapMinutesRef = useGestureValue(snapMinutes);
+  const dayStartHourRef = useGestureValue(dayStartHour);
+  const dayEndHourRef = useGestureValue(dayEndHour);
+  const { updateEdgeNav, cancelEdgeNav } = useEdgeNavigation(
+    onNavigateRef,
+    edgeNavigationDays,
+  );
+  const { lastMoveRef, startAutoScroll, cancelAutoScroll } = useGridAutoScroll(
+    scrollContainerRef,
+    handlers,
   );
 
   /** The day and the clock time under a point of the screen */
@@ -272,12 +224,18 @@ export function useEventDrag({
           60;
       return { day: visibleDays[columnIndex], minutes };
     },
-    [scrollContainerRef],
+    [
+      scrollContainerRef,
+      daysRef,
+      timeAxisWidthRef,
+      dayColumnWidthRef,
+      dayStartHourRef,
+      hourHeightRef,
+    ],
   );
 
-  // Initialize the handlers once (stable references via refs)
-  useEffect(() => {
-    handlePointerMoveRef.current = (e: PointerEvent) => {
+  const move = useCallback(
+    (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
       lastMoveRef.current = e;
@@ -312,68 +270,24 @@ export function useEventDrag({
       );
       if (!point) return;
 
-      let startMinutes = snapMoved(
-        drag.startMinutes,
-        point.minutes - drag.pressedMinutes,
+      const preview = dragPreview(
+        drag,
+        e,
+        point,
+        absoluteX,
+        absoluteY,
         snapMinutesRef.current,
+        dayStartHourRef.current,
+        dayEndHourRef.current,
       );
-      if (startMinutes !== drag.startMinutes) {
-        startMinutes = Math.max(
-          dayStartHourRef.current * 60,
-          Math.min(
-            startMinutes,
-            dayEndHourRef.current * 60 - drag.durationMinutes,
-          ),
-        );
-      }
+      drag.currentStart = preview.currentStart;
+      drag.currentEnd = preview.currentEnd;
+      setDragState(preview);
 
-      const hasMoved =
-        !isSameDay(point.day, drag.event.start) ||
-        startMinutes !== drag.startMinutes;
-      const currentStart = hasMoved
-        ? addMinutesToDate(point.day, startMinutes)
-        : drag.event.start;
-      const currentEnd = hasMoved
-        ? addMinutesToDate(point.day, startMinutes + drag.durationMinutes)
-        : drag.event.end;
-
-      drag.currentStart = currentStart;
-      drag.currentEnd = currentEnd;
-
-      setDragState({
-        eventId: drag.eventId,
-        event: drag.event,
-        originalStart: drag.event.start,
-        originalEnd: drag.event.end,
-        currentStart,
-        currentEnd,
-        currentDate: point.day,
-        pressedHeight: drag.pressedHeight,
-        isDragging: true,
-        cursorY: absoluteY,
-        cursorX: absoluteX,
-        clientX: e.clientX - drag.offsetWithinEventX,
-        clientY: e.clientY - drag.offsetWithinEvent,
-      });
-
-      // Edge-of-view week navigation
-      // Trigger when cursor went sideways to within EDGE_ZONE_PX of the grid
-      // boundary OR past it: a drag straight down beside it stays on its day
       const cursorXInGrid =
         e.clientX - containerRect.left - timeAxisWidthRef.current;
       const gridWidth = dayColumnWidthRef.current * daysRef.current.length;
-
-      if (isSideways && sideways < 0 && cursorXInGrid < EDGE_ZONE_PX) {
-        scheduleEdgeNav(-edgeNavigationDaysRef.current);
-      } else if (
-        isSideways &&
-        sideways > 0 &&
-        cursorXInGrid > gridWidth - EDGE_ZONE_PX
-      ) {
-        scheduleEdgeNav(edgeNavigationDaysRef.current);
-      } else {
-        cancelEdgeNav();
-      }
+      updateEdgeNav(sideways, cursorXInGrid, gridWidth);
 
       // Auto-scroll at top/bottom edges
       const autoScrollSpeed = getAutoScrollSpeed(
@@ -381,12 +295,67 @@ export function useEventDrag({
         drag.startClientY - containerRect.top,
         containerRect.height,
       );
-      autoScrollSpeedRef.current = autoScrollSpeed;
-      if (autoScrollSpeed !== 0) startAutoScrollLoop();
+      if (autoScrollSpeed !== 0) startAutoScroll(autoScrollSpeed);
       else cancelAutoScroll();
-    };
+    },
+    [
+      dragRef,
+      lastMoveRef,
+      scrollContainerRef,
+      getPointAt,
+      snapMinutesRef,
+      dayStartHourRef,
+      dayEndHourRef,
+      setDragState,
+      timeAxisWidthRef,
+      dayColumnWidthRef,
+      daysRef,
+      updateEdgeNav,
+      startAutoScroll,
+      cancelAutoScroll,
+    ],
+  );
 
-    handlePointerUpRef.current = (e: PointerEvent) => {
+  return { move, getPointAt, cancelAutoScroll, cancelEdgeNav };
+}
+
+export function useEventDrag(options: UseEventDragOptions): UseEventDragReturn {
+  const {
+    scrollContainerRef,
+    events,
+    onEventChange,
+    onEventClick,
+    onDragNavigate,
+  } = options;
+  const [dragState, setDragState] = useState<EventDragState | null>(null);
+  const { startGesture } = usePointerGesture({
+    containerRef: scrollContainerRef,
+  });
+
+  const dragRef = useRef<DragInfo | null>(null);
+  const onEventChangeRef = useGestureValue(onEventChange);
+  const onEventClickRef = useGestureValue(onEventClick);
+  const onDragNavigateRef = useGestureValue(onDragNavigate);
+  const eventsRef = useGestureValue(events);
+  const { handlers, listen, stopListening } = useGestureListeners();
+  const { move, getPointAt, cancelAutoScroll, cancelEdgeNav } = useDragMovement(
+    options,
+    dragRef,
+    handlers,
+    setDragState,
+    onDragNavigateRef,
+  );
+
+  const cleanup = useCallback(() => {
+    stopListening();
+    cancelEdgeNav();
+    cancelAutoScroll();
+  }, [stopListening, cancelAutoScroll, cancelEdgeNav]);
+
+  useEffect(() => {
+    handlers.current.move = move;
+
+    handlers.current.up = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
 
@@ -421,7 +390,7 @@ export function useEventDrag({
 
     // The browser took the pointer over (e.g. for a system gesture): drop
     // the drag without committing it
-    handlePointerCancelRef.current = (e: PointerEvent) => {
+    handlers.current.cancel = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
 
@@ -429,63 +398,18 @@ export function useEventDrag({
       dragRef.current = null;
       setDragState(null);
     };
-  }, [
-    scrollContainerRef,
-    getPointAt,
-    cleanup,
-    scheduleEdgeNav,
-    cancelEdgeNav,
-    cancelAutoScroll,
-    startAutoScrollLoop,
-  ]);
+  }, [handlers, move, cleanup, onEventClickRef, eventsRef, onEventChangeRef]);
 
   const beginDrag = useCallback(
-    (
-      {
-        clientX,
-        clientY,
-        pointerId,
-        pointerType,
-        element,
-      }: PointerGestureStart,
-      event: CalendarEvent,
-    ) => {
+    (start: PointerGestureStart, event: CalendarEvent) => {
       // Mouse and pen select the event immediately
-      if (pointerType !== "touch") onEventClickRef.current?.(event);
+      if (start.pointerType !== "touch") onEventClickRef.current?.(event);
 
-      const point = getPointAt(clientX, clientY);
+      const point = getPointAt(start.clientX, start.clientY);
       if (!point) return;
 
-      // Compute offset within the event element
-      const targetRect = element.getBoundingClientRect();
-      const offsetWithinEvent = clientY - targetRect.top;
-      const offsetWithinEventX = clientX - targetRect.left;
-
-      const startMinutes =
-        event.start.getHours() * 60 + event.start.getMinutes();
-      // An end at the next midnight is minute 1440 of the event's day, not 0
-      const endMinutes = isSameDay(event.start, event.end)
-        ? event.end.getHours() * 60 + event.end.getMinutes()
-        : 1440;
-      const durationMinutes = endMinutes - startMinutes;
-
-      dragRef.current = {
-        eventId: event.id,
-        event,
-        pointerId,
-        pointerType,
-        startClientY: clientY,
-        startClientX: clientX,
-        offsetWithinEvent,
-        offsetWithinEventX,
-        pressedMinutes: point.minutes,
-        pressedHeight: targetRect.height,
-        isDragging: false,
-        startMinutes,
-        durationMinutes,
-        currentStart: event.start,
-        currentEnd: event.end,
-      };
+      const drag = beginDragInfo(start, event, point.minutes);
+      dragRef.current = drag;
 
       setDragState({
         eventId: event.id,
@@ -495,7 +419,7 @@ export function useEventDrag({
         currentStart: event.start,
         currentEnd: event.end,
         currentDate: event.start,
-        pressedHeight: targetRect.height,
+        pressedHeight: drag.pressedHeight,
         isDragging: false,
         cursorY: 0,
         cursorX: 0,
@@ -503,20 +427,9 @@ export function useEventDrag({
         clientY: 0,
       });
 
-      if (handlePointerMoveRef.current) {
-        window.addEventListener("pointermove", handlePointerMoveRef.current);
-      }
-      if (handlePointerUpRef.current) {
-        window.addEventListener("pointerup", handlePointerUpRef.current);
-      }
-      if (handlePointerCancelRef.current) {
-        window.addEventListener(
-          "pointercancel",
-          handlePointerCancelRef.current,
-        );
-      }
+      listen();
     },
-    [getPointAt],
+    [getPointAt, onEventClickRef, listen],
   );
 
   const handleEventPointerDown = useCallback(
