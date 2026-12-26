@@ -28,23 +28,55 @@ export interface Used {
   readonly input: number;
   readonly output: number;
   /** The part of `input` that was cached. */
-  readonly cached: number;
+  readonly cached?: number;
 }
 
-/**
- * What a whole conversation used, as Codex counted it. Undefined unless T3 has the full count of every turn that began: one
- * that was stopped or cut off has none or a part, and the agents a turn started aren't in it.
- */
-export const usedBy = (turns: OrchestrationV2ThreadProjection["providerTurns"]): Used | undefined => {
-  const used = { input: 0, output: 0, cached: 0 };
-  for (const { startedAt, turnTokenUsage: usage } of turns) {
-    if (startedAt === null && !usage) continue;
-    if (usage?.usageStatus !== "complete" || usage.hasSubagents) return undefined;
-    used.input += usage.inputTokens;
-    used.output += usage.outputTokens;
-    used.cached += usage.cachedInputTokens ?? 0;
+type Counts = Pick<OrchestrationV2ThreadProjection, "providerTurns" | "subagents">;
+
+/** One cumulative report for the task. T3's per-turn counts cover the main agent of each thread only. */
+export const usedBy = async (
+  root: string,
+  read: (threadId: string) => Promise<Counts | undefined>,
+  knownChildren: () => readonly string[],
+): Promise<Used | undefined> => {
+  const threads = new Map<string, { parent: string; provider: string | null } | undefined>([[root, undefined]]);
+  const owners = new Map<string, string>();
+  let input = 0;
+  let output = 0;
+  let cached: number | undefined = 0;
+  for (const [id, child] of threads) {
+    const projection = await read(id);
+    if (!projection) return undefined;
+    const { providerTurns, subagents } = projection;
+    const nativeParents = new Set<string>();
+    for (const agent of subagents) {
+      const { childThreadId, providerThreadId, status } = agent;
+      if (!childThreadId || agent.remoteChild || agent.parked || (status !== "completed" && status !== "idle")) return undefined;
+      if (agent.origin === "provider_native") {
+        if (!providerThreadId) return undefined;
+        nativeParents.add(agent.parentNodeId);
+      }
+      const prior = threads.get(childThreadId);
+      if (childThreadId === root || (prior && (prior.parent !== id || prior.provider !== providerThreadId))) return undefined;
+      threads.set(childThreadId, { parent: id, provider: providerThreadId });
+    }
+    let counted = false;
+    for (const { startedAt, status, nodeId, providerThreadId, turnTokenUsage: usage } of providerTurns) {
+      if (startedAt === null && !usage && (status === "cancelled" || status === "failed")) continue;
+      if (status !== "completed" || usage?.usageStatus !== "complete" || (usage.hasSubagents && !nativeParents.has(nodeId))) return undefined;
+      if (child?.provider && child.provider !== providerThreadId) return undefined;
+      if (owners.has(providerThreadId) && owners.get(providerThreadId) !== id) return undefined;
+      owners.set(providerThreadId, id);
+      counted = true;
+      input += usage.inputTokens;
+      output += usage.outputTokens;
+      if (usage.cachedInputTokens === undefined) cached = undefined;
+      else if (cached !== undefined) cached += usage.cachedInputTokens;
+    }
+    if (!counted) return undefined;
   }
-  return used.input + used.output > 0 ? used : undefined;
+  if (input + output === 0 || knownChildren().some((id) => !threads.has(id))) return undefined;
+  return { input, output, ...(cached !== undefined && { cached }) };
 };
 
 /** T3's reply when a request names a thread it has no record of (ProjectionStoreThreadNotFoundError), itself or as the cause. */
