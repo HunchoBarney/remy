@@ -472,6 +472,25 @@ it("offers this evening only while it is still ahead", () => {
   expect(snoozes(new Date(2027, 2, 13, 20, 0).getTime()).at(-1)!.at).toBe(new Date(2027, 2, 14, 9, 0).getTime())
 })
 
+it("moves an outside to-do through Tasks, not the issue editor or its end-of-day projection", async () => {
+  const work = new MockWork("empty")
+  const lists = [{ id: "todoist:work", name: "Work", source: "todoist", writable: true }]
+  const item = { id: "todoist:42", list: lists[0].id, title: "Order filters", due: new Date(2100, 2, 9).getTime(), due_all_day: true }
+  const joined = { ...work.read(), issues: [task(item, lists)] }
+  work.read = () => joined
+  const el = await open("todos", work, { type: "tasks", lists, tasks: [item] })
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("main *")].find((n) => !n.children.length && n.textContent === item.title)!.click() })
+  const due = () => document.querySelector<HTMLButtonElement>('section[aria-label="Due"] button')!
+  await act(async () => { due().click() })
+  await act(async () => { await vi.dynamicImportSettled() })
+  const next = new Date(2100, 2, 12)
+  await act(async () => { document.querySelector<HTMLButtonElement>(`[data-day="${next.toLocaleDateString("en-US")}"]`)!.click() })
+  const changes = send.mock.calls.map(([m]) => m).filter((m) => m.type === "tasks.update")
+  expect(changes.map((m) => m.task)).toEqual([{ ...item, due: next.getTime() }])
+  await push({ type: "tasks", id: changes[0].id, lists, tasks: [changes[0].task] })
+  expect(due().textContent).toBe("Mar 12")
+})
+
 it("lets him set, move and take away a reminder on a to-do, only for a time to come", async () => {
   const work = new MockWork("empty")
   work.delay = 0

@@ -149,7 +149,7 @@ function seedSchedule(now: number, at: At) {
   const lists: TaskList[] = [
     { id: "mac:reminders", name: "Reminders", source: "mac", account: "iCloud, on this Mac", writable: true, default: true },
     { id: "mac:groceries", name: "Groceries", source: "mac", account: "iCloud, on this Mac", writable: true },
-    { id: "linear:me", name: "Assigned to me", source: "linear", account: "Northwind", writable: true },
+    { id: "linear:me", name: "Assigned to me", source: "linear", account: "Northwind", writable: false },
     { id: "todoist:inbox", name: "Inbox", source: "todoist", account: "karan@hey.com", writable: true },
     { id: "asana:remy", name: "Remy launch", source: "asana", account: "Northwind", writable: true },
     { id: "remy", name: "Remy", source: "remy", account: "Kept by Remy", writable: true },
