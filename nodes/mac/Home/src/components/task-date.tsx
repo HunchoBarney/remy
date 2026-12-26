@@ -39,7 +39,7 @@ export function TaskDate({ task, list, now, rowLabel }: { task: Task; list?: Tas
     if (day && selected && isSameDay(day, selected)) return
     const allDay = !selected || !!task.due_all_day
     const due = day && (allDay ? startOfDay(day).getTime() : new Date(selected).setFullYear(day.getFullYear(), day.getMonth(), day.getDate()))
-    client.updateTaskDate({ id: task.id, list: task.list, title: task.title, due, due_all_day: due !== null && allDay })
+    client.updateTaskDate({ id: task.id, list: task.list, due, due_all_day: due !== null && allDay })
   }
   return (
     <>

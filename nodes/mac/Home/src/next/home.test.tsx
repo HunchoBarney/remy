@@ -486,8 +486,8 @@ it("moves an outside to-do through Tasks, not the issue editor or its end-of-day
   const next = new Date(2100, 2, 12)
   await act(async () => { document.querySelector<HTMLButtonElement>(`[data-day="${next.toLocaleDateString("en-US")}"]`)!.click() })
   const changes = send.mock.calls.map(([m]) => m).filter((m) => m.type === "tasks.update")
-  expect(changes.map((m) => m.task)).toEqual([{ ...item, due: next.getTime() }])
-  await push({ type: "tasks", id: changes[0].id, lists, tasks: [changes[0].task] })
+  expect(changes.map((m) => m.task)).toEqual([{ id: item.id, list: item.list, due: next.getTime(), due_all_day: true }])
+  await push({ type: "tasks", id: changes[0].id, lists, tasks: [{ ...item, due: next.getTime() }] })
   expect(due().textContent).toBe("Mar 12")
 })
 

@@ -76,7 +76,8 @@ it("moves a task to Friday through the source, keeps it on rejection, then clear
   await click(row())
   await click(date())
   await pick(25)
-  expect(writes.map((m) => m.task)).toEqual([{ ...sourceTask(), due: at(25) }])
+  const { id, list } = sourceTask()
+  expect(writes.map((m) => m.task)).toEqual([{ id, list, due: at(25), due_all_day: true }])
   expect(date()?.disabled).toBe(true)
   expect(date()?.textContent).toBe("Today")
   await click(date())
@@ -105,7 +106,7 @@ it("moves a task to Friday through the source, keeps it on rejection, then clear
   await click(row())
   await click(date())
   await click(remove())
-  expect(writes[2].task).toEqual({ ...sourceTask(), due: null, due_all_day: false })
+  expect(writes[2].task).toEqual({ id, list, due: null, due_all_day: false })
   accept()
   expect(sourceTask().due).toBeUndefined()
   expect(date()?.textContent).toBe("Add a due date")
@@ -117,7 +118,15 @@ it("moves a task to Friday through the source, keeps it on rejection, then clear
   expect(document.body.textContent).not.toContain("Reconnect Todoist")
   await click(date())
   await pick(24)
-  expect(writes[3].task).toEqual({ ...sourceTask(), due: at(24), due_all_day: true })
+  expect(writes[3].task).toEqual({ id, list, due: at(24), due_all_day: true })
+})
+
+it("does not send the displayed Reminders title back when moving a date", async () => {
+  const { writes } = mount("mac")
+  await click(row())
+  await click(date())
+  await pick(25)
+  expect(writes[0].task).toEqual({ id: "mac:1", list: "mac:work", due: at(25), due_all_day: true })
 })
 
 it("keeps the time when moving a timed task from the Tasks row", async () => {
