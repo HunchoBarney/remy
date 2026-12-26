@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -50,6 +50,7 @@ interface Mailboxes {
   upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }>;
 }
 export interface MailHost {
+  replies?: SavedReplies;
   apps(): Promise<Mailboxes | undefined>;
   storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<unknown> };
   sql: Sql;
@@ -123,7 +124,7 @@ export class MailDesk {
   private readonly replies: SavedReplies;
 
   constructor(private readonly host: MailHost) {
-    this.replies = new SavedReplies(host.sql);
+    this.replies = host.replies ?? new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail) => this.deliver(mail),
       sent: async (mail, since, pressed) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed),
@@ -373,10 +374,11 @@ export class MailDesk {
           return id && id !== his ? [{ id, raw, text: raw.messageText ?? raw.preview?.body }] : [];
         });
         for (const one of this.replies.over(mailbox, thread)) {
-          const its = drafts.filter(({ id, text }) => one.draft ? id === one.draft : isOver(one, id, text));
+          const its = drafts.filter(({ id }) => id === one.draft);
           let how: "gone" | "changed" | "filed" = "gone";
           for (const { id, raw, text } of its) {
-            const same = one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
+            const revision = this.replies.messageIn(id);
+            const same = (!revision || messageId(raw) === revision) && one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
             if (same && !carries(raw)) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");
           }
@@ -399,7 +401,7 @@ export class MailDesk {
       const over = this.replies.over(mailbox, thread);
       const hidden = drafts.map(({ id, text }) => !(id && id === before?.draft) && over.some((one) => isOver(one, id, text)));
       if (over.length) this.later(this.bury(route.key, thread));
-      this.replies.seen(mailbox, thread, drafts.filter((_, i) => !hidden[i]).map(({ text }) => text), since);
+      this.replies.seen(mailbox, thread, drafts.filter((_, i) => !hidden[i]).map(({ message, text }) => ({ id: message, text })), since);
       const row = this.replies.find(mailbox, thread);
       if (row?.version !== before?.version) this.host.saved?.();
       const shown = row && (row.state === "native" || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy))));
@@ -421,6 +423,25 @@ export class MailDesk {
     }
   }
 
+  private async nativeDraft(route: Route, thread: string, saved: SavedReply, replacement?: string) {
+    if (!saved.revision || unchanged(saved.copies[0], "")) return;
+    const run = this.reader(route);
+    const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]);
+    const drafts = messages.filter((one) => gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH") && !(replacement && ids.get(messageId(one)!) === replacement));
+    const raw = drafts.length === 1 && drafts[0];
+    const draft = ids.get(saved.revision);
+    if (raw && draft && messageId(raw) === saved.revision && plainDraft(raw, saved.copies[0])) return { raw, draft };
+  }
+
+  private async retireNative(route: Route, thread: string, saved: SavedReply, draft: string, replacement: string, to: string): Promise<void> {
+    try {
+      const now = await this.nativeDraft(route, thread, saved, replacement);
+      if (now?.draft === draft && onlyTo(now.raw, to)) await this.deleteDraft(route, draft);
+    } catch (error) {
+      await this.failed("mail.draft.discard", error);
+    }
+  }
+
   /**
    * Saves a reply where Home finds it too, from before Gmail is asked: what he wrote before it is old from then on. There
    * is one for a conversation, so with `base` it takes the place of that version, and of no other.
@@ -436,6 +457,14 @@ export class MailDesk {
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
     if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text ? { text: other.text } : {}) } };
+    let native: string | undefined;
+    if (his?.state === "native" && (given.draft || (other && his.copies.length === 1))) {
+      const current = await this.nativeDraft(route, thread, his).catch(() => undefined);
+      if (!current || (given.draft && (given.draft !== current.draft || base !== his.version)) || this.replies.find(mailbox, thread)?.version !== his.version) {
+        throw new Refusal("Couldn't verify the draft in Gmail. Finish or delete it there first.");
+      }
+      native = current.draft;
+    }
     const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
     const row = other && this.replies.row(mailbox, thread);
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
@@ -450,7 +479,8 @@ export class MailDesk {
     }
     if (other && other.draft !== draft && !(other.state === "native" && given.draft) && !other.copies.some((copy) => unchanged(copy, mail.text))) {
       this.replies.end(mailbox, thread, other, mail);
-      this.later(this.bury(route.key, thread));
+      if (native && mail.to.length === 1) this.later(this.retireNative(route, thread, other, native, draft, mail.to[0].toLowerCase()));
+      else this.later(this.bury(route.key, thread));
     }
     return { draft, version };
   }

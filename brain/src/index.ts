@@ -2044,6 +2044,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (this.mailDesk?.home !== home) {
       let apps: Promise<ComposioApps | undefined> | undefined;
       this.mailDesk = { home, desk: new MailDesk({
+        replies: this.feed.saved,
         storage: this.ctx.storage, sql: this.ctx.storage.sql, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }),
         push: (items, ended) => {
           if (ended) this.did(rows.mailed(ended));

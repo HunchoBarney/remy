@@ -238,6 +238,11 @@ export function carries(raw: Raw): boolean {
   return files.length > 0 || Boolean(inline) || attached(raw).length > 0;
 }
 
+export function plainDraft(raw: Raw, words: string): boolean {
+  const body = message(raw, true);
+  return raw.messageText === words && body?.text === words && !body.clipped && !body.html && !carries(raw);
+}
+
 /** Whether a message goes to this one address, with no copies, files or pictures. */
 export function onlyTo(raw: Raw, email: string): boolean {
   const { to, cc, bcc = [], files, inline } = message(raw, true) ?? { to: [], cc: [], files: [] };
@@ -399,7 +404,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
 }
 
 /** Told of the unsent drafts in a conversation, says which are over and so aren't shown, and which version his reply is. */
-export type Drafts = (drafts: { id?: string; text: string }[]) => { over: boolean[]; saved?: number; saved_draft?: string };
+export type Drafts = (drafts: { id?: string; message: string; text: string }[]) => { over: boolean[]; saved?: number; saved_draft?: string };
 
 /** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
 export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal, sorting?: () => Promise<Sorter>, unsent?: Drafts): Promise<MailThread> {
@@ -418,7 +423,7 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const ids = await drafts;
   const sort = (sorter.now() ?? await sorter.wait())(raws);
   const written = raws.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH"));
-  const { over, ...his } = unsent?.(written.map((raw) => ({ id: ids?.get(messageId(raw)!), text: text(raw.messageText ?? raw.preview?.body) }))) ?? { over: [] };
+  const { over, ...his } = unsent?.(written.map((raw) => ({ id: ids?.get(messageId(raw)!), message: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) }))) ?? { over: [] };
   const hidden = new Set(written.filter((_, i) => over[i]).map(messageId));
   const all = messages.filter((one): one is MailMessage => one !== undefined && !hidden.has(one.id)).map((one) => one.draft === undefined ? one : { ...one, draft: ids?.get(one.id) ?? "" });
   const kept = all.some((one) => !one.labels.includes("TRASH")) ? all.filter((one) => !one.labels.includes("TRASH")) : all;
