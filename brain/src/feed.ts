@@ -9,8 +9,8 @@ import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { messageAt, type Raw, sentProof, threadId } from "./mail-read.ts";
-import { SavedReplies, type SavedReply } from "./saved-replies.ts";
+import { messageAt, type Raw, sentProof, threadId, type UnsentDraft } from "./mail-read.ts";
+import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -482,7 +482,7 @@ export const SOURCES: Record<string, {
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
   sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
-  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** What his unsent drafts in the conversation say. */ drafts?: string[] }>;
+  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
 }> = {
   outlook: {
     kinds: ["reply", "waiting"],
@@ -561,7 +561,7 @@ export const SOURCES: Record<string, {
           ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), url,
         }))).slice(0, FILES_MAX),
         history: [...earlier.values()],
-        drafts: drafts.map((message) => String(message.messageText ?? message.preview?.body ?? "")),
+        drafts: drafts.map((message) => ({ id: String(message.messageId ?? ""), text: String(message.messageText ?? message.preview?.body ?? "") })),
       };
     },
   },
@@ -866,7 +866,7 @@ export class Feed {
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     if (item.app === "gmail") this.answering(item);
     const mailbox = drafts && mailboxOf(item);
-    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, drafts, now);
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts).map(({ text }) => text), now);
     return { ...base(), ...found };
   }
 
@@ -1299,6 +1299,19 @@ export class Feed {
     const saved = this.savedFor(item);
     const draft = !saved ? this.draft(item) : saved.text && saved.to === item.from?.handle?.toLowerCase() && item.at <= saved.version ? saved.text : undefined;
     return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread, ...(saved.composer ? { key: saved.composer } : {}) } } : {}) };
+  }
+
+  /** The drafts his `reply` to `item` waits for: those he began himself, but for the one it is, or was picked over. */
+  hisDrafts(item: Kept, reply: HomeReply, drafts: UnsentDraft[]): UnsentDraft[] {
+    const saved = this.savedFor(item);
+    const picked = saved !== undefined && (reply.over === saved.version || (reply.key !== undefined && reply.key === saved.composer) || this.reply(item).draft !== undefined);
+    return this.saved.his(mailboxOf(item), item.ref?.thread ?? "", drafts, picked);
+  }
+
+  /** His reply to `item` waits for a draft he began: its card points to that one from now on. */
+  heldForDraft(item: Kept, drafts: UnsentDraft[]): void {
+    const mailbox = mailboxOf(item);
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts).map(({ text }) => text), this.now());
   }
 
   /** The draft Remy wrote for `item`, kept while the item is unchanged. */

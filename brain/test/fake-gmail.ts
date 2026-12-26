@@ -113,7 +113,7 @@ export class FakeMailbox {
         const old = this.get(this.drafts.get(args.draft_id) ?? "");
         if (!old) throw { status: 404 };
         this.messages.splice(this.messages.indexOf(old), 1);
-        const one = this.write(args, ["DRAFT"]);
+        const one = this.write({ ...args, body: args.body ?? old.text }, ["DRAFT"]);
         if (!args.attachment) one.files = old.files;
         this.drafts.set(args.draft_id, one.id);
         return { id: args.draft_id, message: { id: one.id, threadId: one.thread } };
@@ -183,7 +183,7 @@ export class FakeComposio {
     const session = /^\/tool_router\/session\/([^/]+)\/execute$/.exec(path)?.[1];
     if (!session) return Response.json({ items: [] });
     if (!this.sessions.has(session)) return Response.json({ error: { message: "No such session" } }, { status: 404 });
-    const account = this.sessions.get(session) ?? "";
+    const account = this.sessions.get(session) ?? [...this.mailboxes.keys()][0] ?? "";
     const mailbox = this.mailboxes.get(account);
     const tool = String(body.tool_slug);
     this.calls.push({ tool, args: body.arguments, account });

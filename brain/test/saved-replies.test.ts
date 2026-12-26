@@ -166,7 +166,9 @@ test("a draft he turned down keeps the words he has since changed in Gmail, and 
   const changed = await both(t);
   const draft = await changed.save(NEW);
   const over = (await changed.row()).saved_reply.version;
-  changed.mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: `${NEW} Really.`, thread_id: "a", recipient_email: "dana@acme.example" });
+  changed.composio.delay = async (tool) => {
+    if (tool === "GMAIL_REPLY_TO_THREAD") changed.mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: `${NEW} Really.`, thread_id: "a", recipient_email: "dana@acme.example" });
+  };
   await changed.reply("Call me first.", { over });
   assert.deepEqual([changed.mine.drafts.size, changed.said("mail.replied")[0].draft], [1, undefined]);
   const filed = await both(t);
@@ -385,10 +387,12 @@ test("disconnecting Gmail deletes what he sent from Home, also when its mailboxe
 
 test("the draft Home sent stays when Gmail's copy says something else", async (t) => {
   for (const text of [NEW, `${OLD} But send me the full terms first.`]) {
-    const { save, row, reply, mine, said, replies } = await both(t);
+    const { save, row, reply, mine, said, replies, composio } = await both(t);
     const draft = await save(OLD);
     const saved = (await row()).saved_reply.version;
-    mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: text, thread_id: "a", recipient_email: "dana@acme.example" });
+    composio.delay = async (tool) => {
+      if (tool === "GMAIL_REPLY_TO_THREAD") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: text, thread_id: "a", recipient_email: "dana@acme.example" });
+    };
     await reply(OLD, { saved });
     assert.deepEqual([replies(), mine.drafts.size, said("mail.replied")[0].draft], [[OLD], 1, undefined]);
   }
@@ -622,7 +626,7 @@ test("what he keeps on Home over a reply takes its draft, also when an earlier s
   assert.deepEqual([out(), mine.drafts.size], [["Call me instead"], 0]);
 });
 
-test("a Home from before saved replies can't send one he has since changed in Gmail, but can answer beside a draft begun there", async (t) => {
+test("a Home from before saved replies can't send one he has since changed in Gmail, nor answer beside a draft begun there", async (t) => {
   const changed = await both(t);
   const draft = await changed.save(NEW);
   changed.mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: "Definitely no." });
@@ -636,7 +640,7 @@ test("a Home from before saved replies can't send one he has since changed in Gm
   await begun.reply(OLD);
   assert.deepEqual(begun.replies(), []);
   await begun.reply("Call me");
-  assert.deepEqual([begun.replies(), begun.mine.drafts.size], [["Call me"], 1]);
+  assert.deepEqual([begun.replies(), begun.mine.drafts.size], [[], 1]);
 });
 
 test("what another window saves in a draft that is going stays", async (t) => {

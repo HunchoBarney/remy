@@ -447,30 +447,45 @@ export interface HisReply {
   /** When he was asked, if `at` is earlier. */
   asked?: number;
 }
-/** Why a reply can't go: `why` alone, or as a sentence in `text`. `seen` is every message there is now and `newer` the ones he wasn't shown, oldest first. */
-export interface Held { why: string; text: string; seen: string[]; newer: Raw[] }
+/** An unsent draft in a conversation. Gmail gives it a new `id` whenever its words change. */
+export interface UnsentDraft { id: string; text: string }
+/** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
+export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
+/** Whether he took everything out of a draft, going by all Gmail gives of it. */
+const emptied = (raw: Raw) => {
+  const { text: plain, html = "" } = message(raw, true) ?? {};
+  return [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !plain?.trim() && !htmlText(html).trim() && !carries(raw);
+};
+/** Why a reply can't go: `why` alone, or as a sentence in `text`. `seen` is every message there is now and `newer` the ones he wasn't shown, oldest first. `drafts` is every unsent one, when it waits for his. */
+export interface Held { why: string; text: string; seen: string[]; newer: Raw[]; drafts?: UnsentDraft[] }
 const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ why, text: `${why}, so nothing was sent`, seen, newer });
 
 /**
  * Why a reply he said yes to can't go. Gmail's reply action quotes the newest message there is, and nothing turns that
  * off, so his yes covers only a conversation that has no message besides `seen`, those from when he was asked.
  * His own reply isn't held for mail he sent himself, nor because Gmail's answer can't be proven to be all of it, or he could never answer a very long one.
+ * With `written`, it also waits for a draft he began there himself, and goes only when Gmail listed something to look for one in.
  */
-export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply): Promise<Held | undefined> {
+export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply, written?: HisDrafts): Promise<Held | undefined> {
   const limit = AbortSignal.timeout(UNSEEN_MS);
   const all = (his || seen.length) && await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit, true).catch((error) => {
-    if (!his || !(error instanceof Unproven)) return undefined;
+    if (!his || !(error instanceof Unproven) || (written && !error.found.length)) return undefined;
     console.warn(JSON.stringify({ event: "gmail_thread_unproven", stage: "reply", messages: error.found.length }));
     return error.found;
   });
-  if (!all || (!his && !all.length)) return held("That conversation couldn't be read");
+  if (!all || ((!his || written) && !all.length)) return held("That conversation couldn't be read");
   const there = delivered(all);
   const from = (raw: Raw) => sender(raw).email.toLowerCase();
   const me = new Set(there.filter((raw) => gmailLabels(raw).has("SENT")).map(from).filter(Boolean));
   const own = (raw: Raw) => gmailLabels(raw).has("SENT") || (!gmailLabels(raw).size && me.has(from(raw)));
   const newer = there.filter((raw) => !seen.includes(messageId(raw)!) && (!his || (!own(raw) && (his.at === undefined || messageAt(raw) > his.at))));
   const last = newer.at(-1);
-  if (!last) return undefined;
+  if (!last) {
+    const drafts = written ? all.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH") && !emptied(raw)).map((raw) => ({ id: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) })) : [];
+    if (!drafts.length || !(await written!(drafts)).length) return undefined;
+    const why = "You have an unsent draft in that conversation";
+    return { ...held(why, there.map((raw) => messageId(raw)!)), text: `${why}, so nothing was sent. Finish or delete it in Gmail first`, drafts };
+  }
   const { name, email } = sender(last);
   const who = gmailLabels(last).has("SENT") ? "You" : name && !name.includes("@") ? name.slice(0, 60) : email || "Someone";
   const after = his?.asked !== undefined && messageAt(last) <= his.asked ? "the email you're answering" : his?.after ?? "you were asked";
@@ -490,6 +505,13 @@ export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<
     const message = [draft.message?.id, draft.message?.messageId, draft.messageId, draft.message_id].find(gmailId);
     return message && typeof draft.id === "string" ? [[message, draft.id] as [string, string]] : [];
   }));
+}
+
+/** The draft Gmail says it has just written, and the message in it, when it names both. */
+export function draftMade(data: unknown): { draft: string; message: string } | undefined {
+  const value = data as Raw | null | undefined;
+  const made = [value, value?.data, value?.response_data, value?.data?.response_data].find((one) => typeof one?.id === "string" && gmailId(one.message?.id));
+  return made && { draft: made.id, message: made.message.id };
 }
 
 const HIDDEN_LABELS = /^(?:UNREAD|CHAT|[A-Z]+_(?:STAR|CIRCLE|SQUARE|CHECK|BANG|INFO|GUILLEMET|QUESTION))$/;
