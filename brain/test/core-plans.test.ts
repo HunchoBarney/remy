@@ -143,6 +143,70 @@ test("a local plan uses the worker's final commit, not the branch, words, or a l
   assert.equal(mac.started[2].base, head);
 });
 
+test("welcome stops a held tester before a downgraded helper can start it", async (t) => {
+  const { it, mac, device, plan, begin, end, press } = await office(t);
+  const made = await begin(piece("build", device), piece("test", device, ["build"]));
+  await it.until(() => mac.started.length === 1);
+  mac.act = (command) => {
+    if (command.op === "stop") mac.report(command.run, { type: "state", state: "stopped" });
+  };
+  end("build");
+  await it.until(() => mac.started.length === 2);
+  const tester = mac.started[1];
+  assert.equal(tester.pinned, true);
+  const welcomes: string[][] = [];
+  const hear = mac.hear.bind(mac);
+  mac.hear = (message) => {
+    if (message.type === "runner.ready") welcomes.push(message.commands.map(({ op, run }) => `${op}:${run}`));
+    hear(message);
+  };
+  mac.hello();
+  await it.until(() => welcomes.length === 1);
+  assert.deepEqual(welcomes[0], []);
+  mac.pins = false;
+  mac.hello();
+  await it.until(() => welcomes.length === 2);
+  assert.deepEqual(welcomes[1], [`stop:${tester.run}`]);
+  assert.equal(plan(made).pieces[1].state, "blocked");
+  assert.match(plan(made).pieces[1].reason!, /Update Remy/);
+  assert.equal((await press({ op: "plan.go", plan: made, piece: "test" })).code, "refused");
+  mac.pins = true;
+  mac.hello();
+  await it.until(() => welcomes.length === 3);
+  await press({ op: "plan.go", plan: made, piece: "test" });
+  await it.until(() => mac.started.length === 3);
+  const retry = mac.started[2];
+  assert.deepEqual([retry.pinned, retry.base], [true, tester.base]);
+  mac.report(retry.run, { type: "workspace", id: retry.run }, { type: "state", state: "running" });
+  await it.until(() => it.object("run", retry.run).state === "running");
+  mac.pins = false;
+  mac.hello();
+  await it.until(() => welcomes.length === 4);
+  assert.deepEqual(welcomes[3], []);
+});
+
+test("a downgrade cannot replace his pending Stop with a blocked tester", async (t) => {
+  const { it, mac, device, plan, begin, end } = await office(t);
+  const made = await begin(piece("build", device), piece("test", device, ["build"]));
+  await it.until(() => mac.started.length === 1);
+  mac.act = () => {};
+  end("build");
+  await it.until(() => mac.started.length === 2);
+  const { run } = mac.started[1];
+  mac.mute = true;
+  await it.change({ op: "run.stop", run });
+  await it.until(() => mac.told.some((command) => command.op === "stop"));
+  mac.pins = false;
+  mac.mute = false;
+  mac.forget();
+  mac.act = (command) => {
+    if (command.op === "stop") mac.report(command.run, { type: "state", state: "stopped" });
+  };
+  mac.hello();
+  await it.until(() => plan(made).pieces[1].state === "stopped");
+  assert.equal(it.object("run", run).state, "stopped");
+});
+
 test("changing the project while the builder runs cannot retarget the tester", async (t) => {
   const { it, mac, device, project, plan, begin, end } = await office(t);
   const made = await begin(piece("build", device), piece("test", device, ["build"]));

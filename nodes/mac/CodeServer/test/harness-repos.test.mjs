@@ -67,6 +67,24 @@ test("a dependent task checks out the finished worktree's commit even if the bra
   assert.equal(git(folder, "rev-parse", "HEAD"), main);
   git(tester.plan.path, "commit", "-qm", "Wrong commit", "--allow-empty");
   await assert.rejects(harness.verifyPin(tester.threadId, turnId), /doesn't match/);
+  const restarted = makeHarness(root);
+  const { threadId } = tester;
+  for (const retry of ["replay", "replay-again"]) {
+    const [sent] = restarted.task(threadId).sent;
+    const next = { turnId: retry, text: sent.text, messageId: sent.messageId, from: [...(sent.from ?? []), sent.turnId] };
+    assert.equal(restarted.settle(threadId, [{ ...sent, next }], false), true);
+    restarted.resumed(threadId, { ...next, prompt: next.text, mode: "workspaceWrite", model: "m" });
+    restarted.sending(threadId, { turnId: retry, messageId: next.messageId, text: next.text }, true);
+    await assert.rejects(restarted.verifyPin(threadId, retry), /doesn't match/);
+    if (retry === "replay") {
+      git(tester.plan.path, "update-ref", "HEAD", base);
+      await restarted.verifyPin(threadId, retry);
+      write(tester.plan.path, { "src/a.txt": "edited\n" });
+    }
+  }
+  restarted.settle(threadId, restarted.task(threadId).sent, false);
+  restarted.sending(threadId, { turnId: "later", messageId: "follow-up", text: "Continue" }, true);
+  await restarted.verifyPin(threadId, "later");
   for (const change of [{ base: "f".repeat(40) }, { base: builder.plan.branch }, { repository: "another" }, { includeUncommitted: true }]) {
     await assert.rejects(harness.plan({ projectId, ...workspace, ...change }, "Test"), /earlier task/);
   }

@@ -349,7 +349,9 @@ export class Harness {
 
   async verifyPin(threadId: string, turnId: string) {
     const task = this.state.task(threadId);
-    if (task?.pinned && task.firstTurnId === turnId && (await taskCheckout(this.git, task))?.head !== task.baseCommit) {
+    if (!task?.pinned) return;
+    const first = turnId === task.firstTurnId || task.sent?.some((message) => message.turnId === turnId && message.from?.includes(task.firstTurnId));
+    if (first && (await taskCheckout(this.git, task))?.head !== task.baseCommit) {
       refuse("unknownBase", "This folder doesn't match the earlier task's commit. Restore the commit and try again.");
     }
   }

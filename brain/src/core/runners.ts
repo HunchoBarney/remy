@@ -157,18 +157,20 @@ export class Runners {
       for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
-        if (held.has(run.id)) {
-          if (run.lost) store.set("run", run, { lost: undefined });
-          continue;
-        }
-        const start = work.unanswered(run);
-        if (start) {
+        const start = held.has(run.id) ? undefined : work.unanswered(run);
+        if (!run.stopping && (held.get(run.id) || start?.pinned)) {
           const thread = store.need("thread", run.thread);
-          const blocked = start.pinned && thread.pin && unavailable(store, thread.pin, runner, thread.project);
+          const blocked = !thread.workspace && thread.pin && unavailable(store, thread.pin, runner, thread.project);
           if (blocked) {
             work.moveRun(run.id, "failed", { reason: blocked });
             continue;
           }
+        }
+        if (held.has(run.id)) {
+          if (run.lost) store.set("run", run, { lost: undefined });
+          continue;
+        }
+        if (start) {
           // It goes out again below, as it was, unless that may not start any more.
           if (this.barred(run) || work.outdated(run, start)) work.again(run);
         // A merge order goes out again only while nothing came of it: a computer that lost one could ask about something else by now.
