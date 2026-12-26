@@ -246,6 +246,11 @@ export function onlyTo(raw: Raw, email: string): boolean {
   return to.length === 1 && to[0].email.toLowerCase() === email && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length;
 }
 
+export function plainDraft(raw: Raw, copy: string): boolean {
+  const body = message(raw, true);
+  return hasParts(raw) && body?.text === copy && !body.html && !body.clipped && !carries(raw);
+}
+
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });
 
 function fewer(message: MailMessage, most: number): MailMessage {
@@ -390,6 +395,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
     if (!Array.isArray(data?.messages)) throw new Unproven("Gmail did not return that conversation", oldestFirst(found));
     for (const raw of list(data.messages)) {
       const id = messageId(raw);
+      if (whole && !id && gmailLabels(raw).has("DRAFT")) throw new Refusal("Check the draft in Gmail first");
       if (id && !found.has(id)) found.set(id, raw);
     }
     cursor = [data.nextPageToken, data.next_page_token].map(text).find(Boolean) ?? "";
@@ -401,7 +407,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
 }
 
 /** Told of the unsent drafts in a conversation, says which are over and so aren't shown, and which version his reply is. */
-export type Drafts = (drafts: { id?: string; text: string }[]) => { over: boolean[]; saved?: number; saved_draft?: string };
+export type Drafts = (drafts: UnsentDraft[]) => { over: boolean[]; saved?: number; saved_draft?: string };
 
 /** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
 export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal, sorting?: () => Promise<Sorter>, unsent?: Drafts): Promise<MailThread> {
@@ -420,7 +426,7 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const ids = await drafts;
   const sort = (sorter.now() ?? await sorter.wait())(raws);
   const written = raws.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH"));
-  const { over, ...his } = unsent?.(written.map((raw) => ({ id: ids?.get(messageId(raw)!), text: text(raw.messageText ?? raw.preview?.body) }))) ?? { over: [] };
+  const { over, ...his } = unsent?.(written.map((raw) => ({ ...unsentDraft(raw), draft: ids?.get(messageId(raw)!) }))) ?? { over: [] };
   const hidden = new Set(written.filter((_, i) => over[i]).map(messageId));
   const all = messages.filter((one): one is MailMessage => one !== undefined && !hidden.has(one.id)).map((one) => one.draft === undefined ? one : { ...one, draft: ids?.get(one.id) ?? "" });
   const kept = all.some((one) => !one.labels.includes("TRASH")) ? all.filter((one) => !one.labels.includes("TRASH")) : all;
@@ -450,7 +456,8 @@ export interface HisReply {
   asked?: number;
 }
 /** An unsent draft in a conversation. Gmail gives it a new `id` whenever its words change. */
-export interface UnsentDraft { id: string; text: string }
+export interface UnsentDraft { id: string; text: string; draft?: string }
+export const unsentDraft = (raw: Raw): UnsentDraft => ({ id: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) });
 /** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
 /** Whether he took everything out of a draft, going by all Gmail gives of it. */
@@ -483,7 +490,7 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
   const newer = there.filter((raw) => !seen.includes(messageId(raw)!) && (!his || (!own(raw) && (his.at === undefined || messageAt(raw) > his.at))));
   const last = newer.at(-1);
   if (!last) {
-    const drafts = written ? all.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH") && !emptied(raw)).map((raw) => ({ id: messageId(raw)!, text: text(raw.messageText ?? raw.preview?.body) })) : [];
+    const drafts = written ? all.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH") && !emptied(raw)).map(unsentDraft) : [];
     if (!drafts.length || !(await written!(drafts)).length) return undefined;
     const why = "You have an unsent draft in that conversation";
     return { ...held(why, there.map((raw) => messageId(raw)!)), text: `${why}, so nothing was sent. Finish or delete it in Gmail first`, drafts };

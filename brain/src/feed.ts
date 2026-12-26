@@ -302,7 +302,7 @@ export class Feed {
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     if (item.app === "gmail") this.answering(item);
     const mailbox = drafts && mailboxOf(item);
-    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts).map(({ text }) => text), now);
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts), now);
     return { ...base(), ...found };
   }
 
@@ -740,14 +740,14 @@ export class Feed {
   /** The drafts his `reply` to `item` waits for: those he began himself, but for the one it is, or was picked over. */
   hisDrafts(item: Kept, reply: HomeReply, drafts: UnsentDraft[]): UnsentDraft[] {
     const saved = this.savedFor(item);
-    const picked = saved !== undefined && (reply.over === saved.version || (reply.key !== undefined && reply.key === saved.composer) || this.reply(item).draft !== undefined);
+    const picked = saved !== undefined && (reply.over === saved.version || (saved.state !== "native" && ((reply.key !== undefined && reply.key === saved.composer) || this.reply(item).draft !== undefined)));
     return this.saved.his(mailboxOf(item), item.ref?.thread ?? "", drafts, picked);
   }
 
   /** His reply to `item` waits for a draft he began: its card points to that one from now on. */
   heldForDraft(item: Kept, drafts: UnsentDraft[]): void {
     const mailbox = mailboxOf(item);
-    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts).map(({ text }) => text), this.now());
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, this.saved.notMade(drafts), this.now());
   }
 
   /** The draft Remy wrote for `item`, kept while the item is unchanged. */

@@ -32,6 +32,7 @@ export interface SavedReply {
   tried?: string;
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
+  native?: { id: string; draft?: string }[];
   /** The message in Mail it was saved from. */
   composer?: string;
 }
@@ -41,7 +42,7 @@ const WHY = ["sent", "refused", "discarded"] as const;
 type Why = typeof WHY[number];
 
 /** A reply that is over: it went, or he sent another instead (`refused`). `live` until its Gmail draft is known to be gone. */
-export interface OverReply { id: number; thread: string; draft?: string; to?: string; copies: string[]; refused: boolean; at: number }
+export interface OverReply { id: number; thread: string; draft: string; message?: string; to?: string; copies: string[]; refused: boolean; at: number }
 
 /** A reply from Home and what it was made from: the version of his own it is (`saved`, `edited` once he changed it there), or the one he saw and set aside (`over`). */
 export interface HomeReply { text: string; saved?: unknown; edited?: unknown; over?: unknown; /** The message in Mail these words are. */ key?: string }
@@ -70,9 +71,13 @@ const words = (text: string) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">")
 const QUOTED = /\n *On (?=[^\n]*\d)[^\n]{1,300}wrote: *(?:\n *(?:>[^\n]*)?)*$/;
 /** Whether a draft in Gmail still says exactly what was saved, also with the email it answers quoted under it. */
 export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && [copy, copy.replace(/\r/g, "").replace(/&gt;/g, ">").replace(QUOTED, "")].some((one) => words(one) === words(text));
+export function sameNative({ native, copies }: SavedReply, drafts: UnsentDraft[]): boolean {
+  return native?.length === drafts.length && drafts.every(({ id, text, draft }) =>
+    id && native.some((one, i) => one.id === id && copies[i] === text && (!draft || draft === one.draft)));
+}
 /** Whether a draft with these words, and this id if Gmail gave one, is the reply that is over. */
-export const isOver = (over: OverReply, draft: string | undefined, copy: unknown) =>
-  (!over.draft || !draft || draft === over.draft) && over.copies.some((text) => unchanged(copy, text));
+export const isOver = (over: OverReply, { id, draft, text }: UnsentDraft) =>
+  (over.message ? id === over.message : draft === over.draft) && (!draft || draft === over.draft) && over.copies.some((copy) => unchanged(text, copy));
 
 /**
  * The reply he has begun in a conversation and not sent, one for each, so Home offers what he wrote last instead of
@@ -83,6 +88,7 @@ export class SavedReplies {
     sql.exec(`CREATE TABLE IF NOT EXISTS feed_saved (mailbox TEXT NOT NULL, thread TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL,
       person TEXT, draft TEXT, composer TEXT, state TEXT NOT NULL, since INTEGER NOT NULL, tried TEXT, PRIMARY KEY (mailbox, thread))`);
     if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_saved') WHERE name = 'copies'").toArray().length) sql.exec("ALTER TABLE feed_saved ADD COLUMN copies TEXT");
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_saved') WHERE name = 'native'").toArray().length) sql.exec("ALTER TABLE feed_saved ADD COLUMN native TEXT");
     sql.exec(`CREATE TABLE IF NOT EXISTS feed_over (id INTEGER PRIMARY KEY, mailbox TEXT NOT NULL, thread TEXT NOT NULL, draft TEXT, composer TEXT,
       person TEXT, copies TEXT NOT NULL, refused INTEGER NOT NULL, live INTEGER NOT NULL, at INTEGER NOT NULL)`);
     sql.exec("CREATE TABLE IF NOT EXISTS feed_made (draft TEXT PRIMARY KEY, message TEXT NOT NULL, remys INTEGER NOT NULL, at INTEGER NOT NULL)");
@@ -113,8 +119,10 @@ export class SavedReplies {
     const row = mailbox === undefined ? undefined : this.find(mailbox, thread), over = mailbox === undefined ? [] : this.over(mailbox, thread);
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const message = this.messageIn(known?.draft);
-    return drafts.filter(({ id, text }) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys > 0", id).toArray().length
-      && !(known && id === message) && !(text.trim() && (known?.copies.some((copy) => unchanged(text, copy)) || over.some((one) => isOver(one, undefined, text)))));
+    const his = drafts.filter(({ id }) => !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ? AND remys > 0", id).toArray().length);
+    if (row?.state === "native") return picked && his.length === 1 && sameNative(row, his) ? [] : his;
+    return his.filter((draft) => !(known && draft.id === message) && (unchanged(draft.text, "") ||
+      !(known?.copies.some((copy) => unchanged(draft.text, copy)) || over.some((one) => isOver(one, draft)))));
   }
 
   any(mailbox: string): boolean {
@@ -122,11 +130,12 @@ export class SavedReplies {
   }
 
   find(mailbox: string, thread: string): SavedReply | undefined {
-    const row = this.sql.exec("SELECT version, text, person, draft, composer, state, since, tried, copies FROM feed_saved WHERE mailbox = ? AND thread = ?", mailbox, thread).toArray()[0];
+    const row = this.sql.exec("SELECT version, text, person, draft, composer, state, since, tried, copies, native FROM feed_saved WHERE mailbox = ? AND thread = ?", mailbox, thread).toArray()[0];
     if (!row) return undefined;
     const state = row.state === "saving" && this.now() - Number(row.since) >= SAVING_MS ? "failed" : row.state as SavedReply["state"];
     return { version: Number(row.version), text: state === "failed" ? "" : String(row.text), ...(row.person == null ? {} : { to: String(row.person) }),
       ...(row.draft == null ? {} : { draft: String(row.draft) }), state,
+      ...(row.native == null ? {} : { native: JSON.parse(String(row.native)) as SavedReply["native"] }),
       ...(state === "native" && row.composer != null ? { replaced: true as const } : {}), ...(row.tried == null ? {} : { tried: String(row.tried) }),
       ...(row.composer ? { composer: String(row.composer) } : {}), copies: row.copies != null ? JSON.parse(String(row.copies)) as string[] : row.text ? [String(row.text)] : [] };
   }
@@ -161,15 +170,15 @@ export class SavedReplies {
   }
 
   /** What a fresh read of the conversation says of his drafts in it: one he wrote or changed in Gmail is only pointed to, and one that's gone is forgotten. */
-  seen(mailbox: string, thread: string, all: string[], since: number): void {
+  seen(mailbox: string, thread: string, all: UnsentDraft[], since: number): void {
     const over = this.over(mailbox, thread);
     const row = this.find(mailbox, thread);
-    const drafts = all.filter((copy) => row?.copies.some((text) => unchanged(copy, text)) || !over.some((one) => isOver(one, undefined, copy)));
-    for (const one of over) if (one.at < since - LISTED_MS && !all.some((copy) => isOver(one, undefined, copy))) this.settled(one.id);
-    if (row && (row.state === "saving" || row.version > since - LISTED_MS)) return;
+    const drafts = all.filter((draft) => row?.copies.some((copy) => unchanged(draft.text, copy)) || !over.some((one) => isOver(one, draft)));
+    for (const one of over) if (one.at < since - LISTED_MS && !all.some((draft) => isOver(one, draft))) this.settled(one.id);
+    if (row && (row.state === "saving" || ((row.state !== "native" || !drafts.length) && row.version > since - LISTED_MS))) return;
     if (!drafts.length) return row?.state === "failed" && row.version > since - LOST_MS ? undefined : this.gone(mailbox, thread);
-    const known = (copy: string) => row!.copies.some((text) => unchanged(copy, text));
-    if (!row || (row.copies.length && !(row.state === "native" ? drafts.every(known) : drafts.some(known)))) this.put(mailbox, thread, { text: "", composer: row && "", state: "native", copies: drafts });
+    if (row && (row.state === "native" ? sameNative(row, drafts) : !row.copies.length || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy))))) return;
+    this.put(mailbox, thread, { text: "", composer: row && "", state: "native", copies: drafts.map(({ text }) => text), native: drafts.map(({ id, draft }) => ({ id, draft })) });
   }
 
   /** He is throwing this draft away. Home can't send it from here on; call the answer with whether it went. A message that is on its way (`sending`) goes on without the draft. */
@@ -214,13 +223,12 @@ export class SavedReplies {
 
   /**
    * This saved reply is over: `mail` went, which was this one or took its place. Nothing shows it from here on, whatever
-   * Gmail still has. Of what he wrote in Gmail itself only the words are known, so just a single draft to the same person counts.
+   * Gmail still has. A native draft isn't retired by its words.
    */
   end(mailbox: string, thread: string, row: SavedReply, mail: Pick<MailCompose, "text"> & { to?: string[] }): void {
     this.gone(mailbox, thread, row.version);
-    const to = row.to ?? (row.state === "native" && mail.to?.length === 1 ? mail.to[0].toLowerCase() : undefined);
-    if (!row.copies.length || (row.state === "native" && (!to || row.copies.length > 1))) return;
-    this.finish(mailbox, thread, { ...row, to }, unchanged(row.copies[0], mail.text) ? "sent" : "refused");
+    if (!row.copies.length || row.state === "native") return;
+    this.finish(mailbox, thread, row, unchanged(row.copies[0], mail.text) ? "sent" : "refused");
   }
 
   /** A message went that nothing here was kept of, and its Gmail draft with it. */
@@ -238,9 +246,9 @@ export class SavedReplies {
 
   /** The replies that are over and whose Gmail draft may still be there, in one conversation or the whole mailbox. */
   over(mailbox: string, thread?: string): OverReply[] {
-    return this.sql.exec("SELECT id, thread, draft, person, copies, refused, at FROM feed_over WHERE mailbox = ? AND thread = COALESCE(?, thread) AND live = 1", mailbox, thread ?? null).toArray().map((row) => ({
+    return this.sql.exec("SELECT id, thread, draft, person, copies, refused, at FROM feed_over WHERE mailbox = ? AND thread = COALESCE(?, thread) AND live = 1 AND draft IS NOT NULL", mailbox, thread ?? null).toArray().map((row) => ({
       id: Number(row.id), thread: String(row.thread), copies: JSON.parse(String(row.copies)) as string[], refused: Number(row.refused) === 1, at: Number(row.at),
-      ...(row.draft == null ? {} : { draft: String(row.draft) }), ...(row.person == null ? {} : { to: String(row.person) }) }));
+      draft: String(row.draft), message: this.messageIn(String(row.draft)), ...(row.person == null ? {} : { to: String(row.person) }) }));
   }
 
   /** Its Gmail draft is gone, says something else by now (`changed`), or has files Home never showed him (`filed`): then it's his again. */
@@ -292,11 +300,11 @@ export class SavedReplies {
     if (!mailbox) this.sql.exec("DELETE FROM feed_made");
   }
 
-  private put(mailbox: string, thread: string, reply: { text: string; to?: string; draft?: string; composer?: string; state: SavedReply["state"]; copies: string[] }): number {
+  private put(mailbox: string, thread: string, reply: Omit<SavedReply, "version">): number {
     const now = this.now(), before = this.find(mailbox, thread);
     const version = Math.max(now, (before?.version ?? 0) + 1);
-    this.sql.exec("INSERT OR REPLACE INTO feed_saved (mailbox, thread, version, text, person, draft, composer, state, since, tried, copies) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      mailbox, thread, version, reply.text, reply.to ?? null, reply.draft ?? null, reply.composer ?? null, reply.state, now, before?.tried ?? null, JSON.stringify(reply.copies));
+    this.sql.exec("INSERT OR REPLACE INTO feed_saved (mailbox, thread, version, text, person, draft, composer, state, since, tried, copies, native) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      mailbox, thread, version, reply.text, reply.to ?? null, reply.draft ?? null, reply.composer ?? null, reply.state, now, before?.tried ?? null, JSON.stringify(reply.copies), reply.native ? JSON.stringify(reply.native) : null);
     return version;
   }
 }

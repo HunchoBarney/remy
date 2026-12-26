@@ -2,7 +2,7 @@ import { type AppRead, automated, DAY, type Detail, endOfDay, type Execute, feed
   type Kept, line, list, mailbox, type Message, own, person, type Proof, recipient, type Related, same, sender, type SlackMatch, type SlackSearch, slackUser, time } from "./feed-core.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
 import { gmailMailKind } from "./mail-kind.ts";
-import { gmailId, type Raw, sentProof, type UnsentDraft } from "./mail-read.ts";
+import { gmailId, messageId, type Raw, sentProof, type UnsentDraft } from "./mail-read.ts";
 import { type IncomingMail, mailBody, MAIL_HISTORY_DAYS, mailSettled, type MailSource } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
@@ -261,7 +261,7 @@ export const SOURCES: Record<string, {
           ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), url,
         }))).slice(0, FILES_MAX),
         history: [...earlier.values()],
-        drafts: drafts.map((message) => ({ id: String(message.messageId ?? ""), text: String(message.messageText ?? message.preview?.body ?? "") })),
+        drafts: drafts.map((message) => ({ id: messageId(message) ?? "", text: String(message.messageText ?? message.preview?.body ?? "") })),
       };
     },
   },

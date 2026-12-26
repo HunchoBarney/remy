@@ -853,6 +853,47 @@ test("of the drafts he wrote in Gmail, only a single one to the same person goes
   }
 });
 
+for (const body of ["", "Same preview"]) test(`Keep this one: changing a Gmail draft with ${body ? "the same" : "an empty"} preview before autosave needs a fresh choice`, async (t) => {
+  const { say, compose, mine, composio } = await both(t);
+  const args = { thread_id: "a", recipient_email: "dana@acme.example", body };
+  const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+  mine.get(mine.drafts.get(id)!)!.bytes = Buffer.from("Not finished");
+  const { saved } = (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+  assert.ok(saved);
+  const { message } = mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: id });
+  mine.get(message.id)!.bytes = Buffer.from("No, please wait");
+  const result = await say({ type: "mail.draft.save", compose: compose(NEW), base: saved });
+  assert.deepEqual([mine.drafts.get(id), composio.of("GMAIL_DELETE_DRAFT").length], [message.id, 0]);
+  assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length + composio.of("GMAIL_UPDATE_DRAFT").length, 0);
+  assert.ok(result.changed?.version && result.changed.version !== saved);
+});
+
+test("Keep this one: a Gmail edit while saving survives cleanup even with the same words", async (t) => {
+  const { say, compose, mine, composio } = await both(t);
+  const args = { thread_id: "a", recipient_email: "dana@acme.example", body: "Written in Gmail" };
+  const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+  const { saved } = (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+  composio.delay = (tool) => {
+    if (tool === "GMAIL_CREATE_EMAIL_DRAFT") mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: id });
+    return undefined;
+  };
+  assert.ok((await say({ type: "mail.draft.save", compose: compose(NEW), base: saved })).draft);
+  assert.deepEqual([draftsOf(mine), composio.of("GMAIL_DELETE_DRAFT").length], [[args.body, NEW].sort(), 0]);
+});
+
+test("Keep this one: neither a hidden body nor an unverified Gmail draft is overwritten", async (t) => {
+  for (const missing of ["body", "listing"]) {
+    const { say, compose, mine, composio } = await both(t);
+    const { id, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: "Preview" });
+    if (missing === "body") mine.get(message.id)!.bytes = Buffer.from("More than the preview");
+    const { saved } = (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+    if (missing === "listing") composio.fault = (tool) => tool === "GMAIL_LIST_DRAFTS" ? { status: 500 } : undefined;
+    const result = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: id }), base: saved });
+    assert.match(result.error, /check your draft in Gmail/i);
+    assert.deepEqual([mine.drafts.get(id), composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [message.id, 0, 0]);
+  }
+});
+
 test("a reply that may have gone isn't sent again from her next email, also once he has changed it and changed it back", async (t) => {
   for (const between of [[], ["Something else", NEW]]) {
     const { save, row, say, composio, asksAgain, replies, item } = await both(t);

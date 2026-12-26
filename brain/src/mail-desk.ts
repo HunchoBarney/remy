@@ -7,12 +7,12 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, sentWords, type Sorter, threadMessages, unseen, unsentDraft } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
-import { AGENT_DRAFT, isOver, type SavedReply, SavedReplies, unchanged } from "./saved-replies.ts";
+import { AGENT_DRAFT, isOver, sameNative, type SavedReply, SavedReplies, unchanged } from "./saved-replies.ts";
 
 const FILES_GONE = "The draft with these files was sent or deleted. Add the files again.";
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
@@ -373,10 +373,10 @@ export class MailDesk {
           return id && id !== his ? [{ id, raw, text: raw.messageText ?? raw.preview?.body }] : [];
         });
         for (const one of this.replies.over(mailbox, thread)) {
-          const its = drafts.filter(({ id, text }) => one.draft ? id === one.draft : isOver(one, id, text));
+          const its = drafts.filter(({ id }) => id === one.draft);
           let how: "gone" | "changed" | "filed" = "gone";
           for (const { id, raw, text } of its) {
-            const same = one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
+            const same = (!one.message || one.message === messageId(raw)) && one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
             if (same && !carries(raw)) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");
           }
@@ -397,15 +397,15 @@ export class MailDesk {
     return (drafts) => {
       const before = this.replies.find(mailbox, thread);
       const over = this.replies.over(mailbox, thread);
-      const hidden = drafts.map(({ id, text }) => !(id && id === before?.draft) && over.some((one) => isOver(one, id, text)));
+      const hidden = drafts.map((one) => !(one.draft && one.draft === before?.draft) && over.some((prior) => isOver(prior, one)));
       if (over.length) this.later(this.bury(route.key, thread));
-      this.replies.seen(mailbox, thread, drafts.filter((_, i) => !hidden[i]).map(({ text }) => text), since);
+      this.replies.seen(mailbox, thread, drafts.filter((_, i) => !hidden[i]), since);
       const row = this.replies.find(mailbox, thread);
       if (row?.version !== before?.version) this.host.saved?.();
       const shown = row && (row.state === "native" || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy))));
       if (!shown) return { over: hidden };
-      const its = drafts.filter(({ id, text }, i) => !hidden[i] && (row.draft ? id === row.draft : row.copies.some((copy) => unchanged(text, copy))));
-      return { over: hidden, saved: row.version, ...(its.length === 1 && its[0].id ? { saved_draft: its[0].id } : {}) };
+      const its = drafts.filter(({ draft, text }, i) => !hidden[i] && (row.draft ? draft === row.draft : row.copies.some((copy) => unchanged(text, copy))));
+      return { over: hidden, saved: row.version, ...(its.length === 1 && its[0].draft ? { saved_draft: its[0].draft } : {}) };
     };
   }
 
@@ -436,6 +436,21 @@ export class MailDesk {
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
     if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text ? { text: other.text } : {}) } };
+    let replace: { id: string; draft: string } | undefined;
+    if (his?.state === "native" && (other || given.draft)) {
+      if (!other) throw new Refusal("Open the conversation again and check your draft before saving.");
+      const checked = await this.checkNative(route, thread, other, given);
+      if (this.replies.find(mailbox, thread)?.version !== base) throw new Refusal("Your draft changed. Open the conversation again before saving.");
+      if (checked.changed) {
+        this.replies.seen(mailbox, thread, checked.changed, Date.now());
+        const changed = this.replies.find(mailbox, thread);
+        if (!changed || changed.version === base) throw new Refusal("Check your draft in Gmail before saving.");
+        this.host.saved?.();
+        return { draft: "", changed: { version: changed.version } };
+      }
+      replace = checked.replace;
+      this.drafts.delete(given.key);
+    }
     const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
     const row = other && this.replies.row(mailbox, thread);
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
@@ -450,9 +465,39 @@ export class MailDesk {
     }
     if (other && other.draft !== draft && !(other.state === "native" && given.draft) && !other.copies.some((copy) => unchanged(copy, mail.text))) {
       this.replies.end(mailbox, thread, other, mail);
-      this.later(this.bury(route.key, thread));
+      if (replace) this.later(this.removeReplaced(route, thread, replace, other.copies[0], mail.to[0]));
+      else if (other.state !== "native") this.later(this.bury(route.key, thread));
     }
     return { draft, version };
+  }
+
+  private async checkNative(route: Route, thread: string, other: SavedReply, given: MailCompose) {
+    const check = new Refusal("Check your draft in Gmail, then open the conversation again before saving.");
+    const run = this.reader(route);
+    const messages = await threadMessages(run, thread, undefined, true).catch(() => { throw check; });
+    const drafts = messages.filter((one) => gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
+    const current = drafts.map(unsentDraft);
+    if (!sameNative(other, current)) return { changed: current };
+    if (drafts.length === 1 && given.to.length === 1 && onlyTo(drafts[0], given.to[0].toLowerCase())) {
+      const first = other.native?.[0];
+      if (!first?.draft || unchanged(other.copies[0], "") || !plainDraft(drafts[0], other.copies[0])) throw check;
+      const ids = await draftIds(run).catch(() => { throw check; });
+      if (ids.get(first.id) !== first.draft || (given.draft && given.draft !== first.draft)) throw check;
+      return { replace: { id: first.id, draft: first.draft } };
+    }
+    if (given.draft) throw check;
+    return { replace: undefined };
+  }
+
+  private async removeReplaced(route: Route, thread: string, { id, draft }: { id: string; draft: string }, copy: string, to: string): Promise<void> {
+    try {
+      const run = this.reader(route);
+      const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]);
+      const raw = messages.find((one) => messageId(one) === id && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
+      if (raw && ids.get(id) === draft && plainDraft(raw, copy) && onlyTo(raw, to.toLowerCase())) await this.deleteDraft(route, draft);
+    } catch (error) {
+      await this.failed("mail.draft.discard", error);
+    }
   }
 
   /** Leaves an agent's reply in his Drafts as the conversation's one draft. One he began himself stays instead. */
@@ -460,7 +505,7 @@ export class MailDesk {
     const route = await this.route(account);
     if (!mail.thread) return void await saveDraft(this.writer(route), mail);
     const mailbox = await sha256(route.id);
-    this.replies.seen(mailbox, mail.thread, drafts, Date.now());
+    this.replies.seen(mailbox, mail.thread, drafts.map((text) => ({ id: "", text })), Date.now());
     const his = this.replies.find(mailbox, mail.thread);
     if (his && !his.composer?.startsWith(AGENT_DRAFT)) throw new Refusal("He has already begun his own reply there, and it stays. Give him your words instead.");
     await this.saveReply(route, mail.thread, { ...mail, key: AGENT_DRAFT + mail.key }, his?.version ?? 0);
