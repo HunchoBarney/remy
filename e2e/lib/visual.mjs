@@ -473,6 +473,9 @@ export async function validateState(session, stateName, {
 
   if (needsPng && !session.page.isClosed()) {
     if (visualCheck || updateBaselines) {
+      if (expectArea === "calendar") {
+        await session.page.locator("section[aria-label=\x27Next\x27] .animate-pulse, section[aria-label=\x27Free time\x27] .animate-pulse").first().waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {})
+      }
       await session.page.evaluate(() => document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))).catch(() => {})
     }
     const png = await session.page.screenshot({
