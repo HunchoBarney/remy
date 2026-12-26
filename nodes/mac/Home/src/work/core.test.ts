@@ -1682,6 +1682,31 @@ it("shows one comment for one press, and who wrote those from another app", asyn
   expect(h.read().issues[0].comments).toHaveLength(4)
 })
 
+it("keeps an open issue's comment corrections through late delivery and a removal while disconnected", async () => {
+  const h = await open()
+  const features = [CORE, "issue.comment.update"]
+  await h.connect(features)
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Export" } }).made!
+  h.source.open(issue)
+  await settle()
+  await h.store.run({ type: "issue.comment", issue, text: "Teh title" })
+  const comments = () => h.read().issues[0].comments!
+  const seq = comments()[0].seq!
+  const change = { type: "issue.comment.update", issue, seq, was: "Teh title", text: "The title" } as const
+  await h.store.run(change)
+  expect(comments().map((c) => c.text)).toEqual(["The title"])
+  const next = h.elsewhere({ op: change.type, issue, seq, was: change.text, text: "The heading" })
+  await settle()
+  expect(comments().map((c) => c.text)).toEqual(["The heading"])
+  h.drop()
+  h.elsewhere({ op: change.type, issue, seq, was: "The heading", text: null })
+  await settle()
+  await h.connect(features)
+  expect(comments()).toEqual([])
+  h.push({ type: "core.changed", revision: next.revision, changes: next.changes, events: next.events })
+  expect(comments()).toEqual([])
+})
+
 it("keeps an open issue's whole description when it changes elsewhere", async () => {
   const h = await open()
   await h.connect()

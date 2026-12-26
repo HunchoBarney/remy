@@ -844,6 +844,17 @@ export class Work {
     this.store.set("issue", issue, {});
   }
 
+  updateComment(name: string, seq: number, was: string, text: string | null): void {
+    const { store } = this;
+    const issue = store.need("issue", name);
+    const [event] = store.events(name, { after: seq - 1, limit: 1 }).events;
+    if (event?.seq !== seq || event.body.type !== "message") throw new CoreError("not_found", "That comment is no longer here.");
+    if (event.body.from !== "me" || event.run) throw new CoreError("refused", "You can only change your own comments.");
+    if (event.body.text !== was) throw new CoreError("conflict", "That comment changed. Check it and try again.");
+    store.replaceComment(event, text === null ? { type: "changed", what: "Comment removed" } : { ...event.body, text });
+    store.set("issue", issue, {});
+  }
+
   /** Work on an issue began, so it is in progress and someone has it. */
   private taken(name: string, agent: string): void {
     const issue = this.store.get("issue", name);

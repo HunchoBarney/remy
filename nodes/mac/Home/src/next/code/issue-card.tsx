@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react"
+import { useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { ArrowUpRight, Folder, Play, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
@@ -12,7 +12,7 @@ import { ago, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
-import type { IssueState, Thread } from "@/work/model"
+import type { Issue, IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
 import { isTask, TASK } from "@/work/from-core"
 import { useRun, useStore, useWork } from "@/work/store"
@@ -31,6 +31,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const { tasks } = useRemyState()
   const now = useMinute()
   const [text, setText, sendText] = useLine("comment:" + id)
+  const composer = useRef<HTMLInputElement>(null)
   const [sub, setSub, sendSub] = useLine("smaller:" + id)
   const { source } = useStore()
   useEffect(() => (id ? source.open(id) : undefined), [source, id])
@@ -116,12 +117,71 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         </form>}
       </section>
       {own && <section aria-label="Comments" className="mt-5 border-t pt-4">
-        {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <You /> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.name ?? nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
+        {issue.comments?.map((c) => <IssueComment key={c.id} issue={issue.id} comment={c} now={now} onRemoved={() => composer.current?.focus()} />)}
         <form onSubmit={(e) => { e.preventDefault(); void sendText((text, key) => run({ type: "issue.comment", key, issue: issue.id, text })) }}>
-          <input aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
+          <input ref={composer} aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
       </section>}
     </DetailCard>
+  )
+}
+
+function IssueComment({ issue, comment, now, onRemoved }: {
+  issue: string; comment: NonNullable<Issue["comments"]>[number]; now: number; onRemoved: () => void
+}) {
+  const work = useWork()
+  const run = useRun()
+  const { by, name, at, text, seq } = comment
+  const [draft, setDraft] = useState<{ was: string; text: string | null }>()
+  const [saving, setSaving] = useState(false)
+  const action = useRef<HTMLButtonElement>(null)
+  const removing = draft?.text === null
+  const changed = draft && draft.was !== text
+  const cancel = () => {
+    setDraft(undefined)
+    requestAnimationFrame(() => action.current?.focus())
+  }
+  const save = async () => {
+    if (!draft || saving || changed || seq === undefined) return
+    const next = draft.text === null ? null : draft.text.trim()
+    if (next === "" || next === text) return
+    setSaving(true)
+    if (await run({ type: "issue.comment.update", issue, seq, was: draft.was, text: next })) {
+      if (removing) onRemoved()
+      else cancel()
+    }
+    setSaving(false)
+  }
+  return (
+    <div className="mb-3 flex gap-2.5">
+      <span className="mt-px shrink-0">{by === "me" ? <You /> : <Face agent={agentOf(work, by)} size={20} />}</span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-2 text-small text-muted-foreground">
+          <p className="min-w-0 wrap-anywhere"><span className="font-medium text-foreground">{name ?? nameOf(work, by)}</span> · {ago(at, now)}</p>
+          {by === "me" && seq !== undefined && !draft && <>
+            <button ref={action} type="button" aria-label="Edit comment" className="rounded-sm hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => setDraft({ was: text, text })}>Edit</button>
+            <button type="button" aria-label="Remove comment" className="rounded-sm hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => setDraft({ was: text, text: null })}>Remove</button>
+          </>}
+        </div>
+        {(!draft || removing) && <p className="text-body whitespace-pre-wrap wrap-anywhere">{text}</p>}
+        {draft && <form data-keeps-escape data-clear className="mt-1 space-y-1.5" onSubmit={(e) => { e.preventDefault(); void save() }} onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return
+          if (e.key === "Escape" && !saving) cancel()
+          if (!removing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void save() }
+        }}>
+          {draft.text === null ? <p className="text-small">Remove this comment? Other comments will stay.</p>
+            : <textarea aria-label="Edit comment" autoFocus rows={3} maxLength={32000} value={draft.text} readOnly={saving}
+                onChange={(e) => setDraft({ ...draft, text: e.target.value })}
+                className="w-full rounded-md border bg-card px-2 py-1 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />}
+          {changed && !saving && <p role="status" className="text-small text-muted-foreground wrap-anywhere">Changed somewhere else.{!removing && ` It now says: “${text}”`}</p>}
+          <div className="flex flex-wrap gap-1.5">
+            <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" autoFocus={removing} disabled={saving} onClick={cancel}>Cancel</Button>
+            <Button type="submit" size="xs" variant={removing ? "destructive" : "primary"} className="rounded-full px-3"
+              disabled={saving || changed || (!removing && (!draft.text?.trim() || draft.text.trim() === text))}>{removing ? "Remove comment" : "Save"}</Button>
+          </div>
+        </form>}
+      </div>
+    </div>
   )
 }
 

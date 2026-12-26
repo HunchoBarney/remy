@@ -654,7 +654,11 @@ export class CoreSource implements WorkSource {
       this.stale.delete(log)
       const read = reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === log ? [c.object as Issue] : [])).at(0)
       if (read && reply.body !== undefined) this.bodies.set(log, { at: read.body_at, text: reply.body })
-      if (this.shown.has(log) && !this.copy.logs.has(log)) for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
+      if (this.shown.has(log)) {
+        if (!this.copy.logs.has(log) || (read && read.revision === this.copy.get("issue", log)?.revision)) {
+          for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
+        } else if (read) this.copy.append(reply.events)
+      }
       this.cache.touchLog(log, this.copy.logs.get(log))
       this.changed()
       this.persist(reply.changes)
