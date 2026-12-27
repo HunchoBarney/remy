@@ -22,6 +22,8 @@ import { TalkButton } from "./talk"
 
 type Sent = Extract<Command, { type: "thread.start" | "thread.say" | "plan.create" }> & { at?: number }
 /** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
+const noTask = () => () => {}
+
 type Kept = { text: string; files?: FileInfo[]; agent?: string; project?: string | null; issue?: string; effort?: Effort; looks?: true; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; earlier?: Extract<Sent, { type: "thread.say" }>; pressed?: true; /** Words he had wait and took back to change, so they wait again unless he says now. */ waits?: true; /** The words of a press on its way. */ going?: Kept & { personal?: boolean } }
 /** Not a project: the choice that makes one. */
 const NEW = "new"
@@ -231,7 +233,9 @@ function useAskComposer({
   const coder = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
   const here = thread ? work.threads.find((t) => t.id === thread) : undefined
   const local = useContext(CodeHere)
-  const task = useCode(local, (state) => thread && here?.runner_id ? state.threads.find((t) => t.core === thread && !t.parentId) : undefined)
+  const linked = here?.runner_id && thread
+  const task = useSyncExternalStore(linked ? local.subscribe : noTask, () =>
+    linked ? local.getSnapshot().threads.find((t) => t.core === linked && !t.parentId) : undefined)
   const waiting = task?.queue?.length && !isActive(task) ? task : undefined
   const needsPlan = thread ? here && (here.project || here.runner_id || here.agent !== "remy") : team || place.startsWith("bot:") || project || issue || codes || agent && agent.id !== "remy"
   const cannot = work.subscription && needsPlan

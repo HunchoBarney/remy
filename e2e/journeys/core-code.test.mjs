@@ -652,12 +652,25 @@ test("Create shows a local queue and sends only a review of the selected turns",
     await page.evaluate(({ made, held, turn, next }) => {
       const detail = { revision: 1000, harness: true, codex: "ready", claude: "unavailable", modes: [], folders: [],
         threads: [{ core: made, id: "local", folderId: "f1", branch: "feature", title: "Reader", status: "failed", steps: [],
-          queue: [{ turnId: "local-handle", reviewTurn: turn, text: held }, { turnId: next, text: "And this." }] }] }
-      window.dispatchEvent(new CustomEvent("remy:code", { detail }))
+          queue: [{ turnId: "third", text: "Discard this." }, { turnId: "local-handle", reviewTurn: turn, text: held }, { turnId: next, text: "And this." }] }] }
+      window.discarded = []
+      window.webkit.messageHandlers.remyCode = { postMessage: async ({ command }) => {
+        if (command.type === "unqueue") {
+          window.discarded.push(command)
+          detail.threads[0].queue = detail.threads[0].queue.filter((item) => item.turnId !== command.turnId)
+          detail.revision++
+        }
+        return structuredClone(detail)
+      } }
+      window.dispatchEvent(new Event("remy:code-ready"))
     }, { made, held, turn, next })
     const review = page.getByRole("region", { name: "Waiting messages" })
     await review.waitFor()
+    await review.getByRole("button", { name: "Retry all 3 messages" }).waitFor()
+    await review.getByRole("listitem").filter({ hasText: "Discard this." }).getByRole("button", { name: "Discard" }).click()
     const retry = review.getByRole("button", { name: "Retry all 2 messages" })
+    await retry.waitFor()
+    assert.deepEqual(await page.evaluate(() => window.discarded), [{ type: "unqueue", threadId: "local", turnId: "third" }])
     const box = page.getByRole("main").locator("textarea:visible").last()
     await box.fill("What happened?")
     await box.press("Enter")

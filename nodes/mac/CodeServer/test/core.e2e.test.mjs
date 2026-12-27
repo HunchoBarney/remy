@@ -1,7 +1,7 @@
 // The Brain's real core gives the built helper its runs, through a stand-in for Swift that only passes frames on.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -223,6 +223,29 @@ const steady = async (read, ms = 1_500) => {
   const before = JSON.stringify(read());
   await sleep(ms);
   assert.equal(JSON.stringify(read()), before);
+};
+
+const retryWaiting = async (mac, thread, expected, reply) => {
+  const { core } = mac;
+  await core.wait("managed Mac back", () => core.get("runner", "dev_test").codex === "managed");
+  const waiting = async () => (await mac.tasks()).find((task) => task.core === thread).queue;
+  const queue = await waiting();
+  assert.equal(queue.length, 1);
+  assert.match(queue[0].text, expected);
+  const before = mac.given();
+  mac.send(thread, reply);
+  const blocked = await core.ended(core.runs(thread)[1].id);
+  assert.equal(blocked.state, "failed");
+  assert.match(blocked.reason, /waiting/i);
+  assert.deepEqual(await waiting(), queue);
+  assert.deepEqual(mac.given(), before);
+  const review = createHash("sha256").update(JSON.stringify(queue.map(({ turnId }) => turnId))).digest("hex");
+  const { made } = core.change({ op: "thread.retry", thread, review });
+  const { state, reason } = await core.ended(made);
+  assert.deepEqual({ state, reason }, { state: "done", reason: undefined });
+  assert.equal(mac.given().length, before.length + 1);
+  assert.equal(mac.times(reply), 0);
+  assert.equal(await waiting(), undefined);
 };
 
 const managedMac = async () => {
@@ -715,8 +738,10 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     await steady(() => mac.given().length, 4_000);
     assert.equal(mac.begun().length, 3);
     for (const thread of threads) {
+      assert.equal((await mac.tasks()).find((task) => task.core === thread).queue, undefined);
       mac.send(thread, SIMPLE);
-      assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+      const { state, reason } = await core.ended(core.runs(thread)[1].id);
+      assert.deepEqual({ state, reason }, { state: "done", reason: undefined });
     }
     assert.equal(mac.begun().length, 5);
   });
@@ -768,7 +793,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
 
   for (const cut of [false, true]) {
     test(`words that Codex hadn't read when Remy ${cut ? "lost its power" : "closed"} wait for him, and run once when he goes on`, async () => {
-      const mac = await setUp();
+      const mac = await managedMac();
       const { core } = mac;
       const { thread, say, had } = await unreadIn(mac);
       say();
@@ -780,15 +805,14 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
       await mac.tasks();
       await steady(() => mac.given().length, 3_000);
       const before = mac.begun().length;
-      mac.send(thread, "[replay:simple] Go on.");
-      assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+      await retryWaiting(mac, thread, /^One more thing\.$/, "[replay:simple] Go on.");
       await mac.tasks();
       await steady(() => mac.given().length, 3_000);
       assert.equal(mac.begun().length, before + 1);
-      assert.match(mac.begun().at(-1), /One more thing\.[\s\S]*Go on\.$/);
+      assert.match(mac.begun().at(-1), /One more thing\.$/);
       assert.equal(mac.begun().filter((text) => text.includes("One more thing.")).length, 1);
       assert.equal(mac.times(LONG), 1);
-      assert.equal(core.runs(thread).length, 2);
+      assert.equal(core.runs(thread).length, 3);
     });
   }
 
@@ -1682,7 +1706,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
   });
 
   test("a file that was still on its way when Remy closed goes along once he goes on", async () => {
-    const mac = await setUp();
+    const mac = await managedMac();
     const { core } = mac;
     const thread = mac.thread(LONG);
     await mac.working(thread);
@@ -1694,8 +1718,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     await mac.start();
     assert.equal((await core.ended(mac.first(thread))).state, "stopped");
     assert.equal(mac.pictures().flat().length, 0);
-    mac.send(thread, SIMPLE);
-    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    await retryWaiting(mac, thread, /Look at this\./, SIMPLE);
     assert.deepEqual(mac.pictures().flat(), [shot]);
     assert.equal(mac.times("Look at this."), 1);
   });
