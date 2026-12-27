@@ -134,7 +134,10 @@ export class MailDesk extends MailReader {
 
   protected retire(account: string, unsent: UnsentMail) {
     this.writing.retire(account)
-    for (const [key, from] of this.sentFrom) if (from.account === account) this.sentFrom.delete(key)
+    for (const [key, from] of this.sentFrom) if (from.account === account) {
+      this.sentFrom.delete(key)
+      this.handingOff.delete(key)
+    }
     for (const [key, compose] of this.unheard) if (compose.account === account) {
       this.unheard.delete(key)
       this.takingBack.delete(key)
@@ -154,7 +157,7 @@ export class MailDesk extends MailReader {
 
   private wipe() {
     this.clearReader()
-    for (const map of [this.takingBack, this.unheard, this.unsent.told, this.sentFrom]) map.clear()
+    for (const map of [this.takingBack, this.unheard, this.unsent.told, this.sentFrom, this.handingOff]) map.clear()
     this.writing.clear()
     this.sends.clear()
     this.started = this.heard = false
@@ -262,6 +265,7 @@ export class MailDesk extends MailReader {
 
   private sendNotices = new Map<string, string>()
   private sentFrom = new Map<string, Composer>()
+  private handingOff = new Map<string, { running: Promise<string | undefined>; undo: boolean }>()
   /** Messages he pressed Undo on that nobody has said came back. */
   private takingBack = new Set<string>()
   /** Those of them where the brain never answered: its list says next time whether they came back. */
@@ -340,6 +344,33 @@ export class MailDesk extends MailReader {
     this.hold(out)
     const saving = this.writing.saving(compose.key)
     if (saving) saving.next = undefined
+    if (saving?.pending) {
+      const { key, account, thread, shown } = compose
+      const active = this.activeMailbox(account)
+      const pending = saving.pending
+      const wait = { running: saving.running, undo: false }
+      this.handingOff.set(key, wait)
+      const draft = await wait.running
+      if (this.handingOff.get(key) !== wait) return
+      this.handingOff.delete(key)
+      if (this.local.get(key) !== out) return
+      if (active() && original && draft && saving.opened && shown && thread && saving.key === key && saving.account === account
+        && pending === saving.pending && pending.account === account && (!pending.opened || !compose.opened || pending.opened === compose.opened)
+        && pending.draft === compose.draft && pending.thread === thread && pending.base === compose.base
+        && original.account === account && original.thread === thread && original.draft === compose.draft && original.base === compose.base) {
+        const saved = { ...original, shown, draft, base: saving.version, reviewed: undefined, opened: saving.opened,
+          discardRevision: saving.opened, sourceCc: saving.sourceCc, sourceFiles: saving.sourceFiles }
+        this.sentFrom.set(key, saved)
+        compose = { ...composeOf(saved), shown }
+        out.compose = compose
+      } else {
+        if (wait.undo) return
+        return this.hold({ ...out, state: lost, due: undefined, error: DRAFT_CHANGED })
+      }
+      if (wait.undo) return
+      hold -= Date.now() - at
+      if (hold <= 0) return this.hold({ ...out, state: lost, due: undefined, error: "It wasn't sent" })
+    }
     const session = this.session
     try {
       const { items, spent } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
@@ -395,6 +426,17 @@ export class MailDesk extends MailReader {
   async unsend(key: string): Promise<MailCompose | undefined> {
     const out = this.state.outbox.find((one) => one.key === key)
     if (!out) return
+    const wait = this.handingOff.get(key)
+    if (wait) {
+      if (wait.undo) return
+      wait.undo = true
+      await wait.running
+      if (this.local.get(key) !== out) return
+      this.local.delete(key)
+      this.dismissSendNotice(key)
+      this.set({ outbox: this.state.outbox.filter((one) => one.key !== key) })
+      return out.compose
+    }
     let compose = this.wordsOf(out, true)
     try {
       compose ??= await this.askWords(out, false)

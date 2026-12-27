@@ -1695,6 +1695,99 @@ for (const later of ["unchanged", "same words", "evicted", "unknown", "different
   });
 }
 
+for (const secondary of [false, true]) for (const action of ["to", "bcc", "save to", "save bcc", "undo", "retry", "send refused", "changed after refusal", "lost", "500", "408", "claimed", "newer", "changed", "missing", "hidden", "wrong cc", "restart"]) {
+  test(`replace the last upload: ${action} (secondary: ${secondary})`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, mailed, out, restart } = await both(t);
+    const primary = secondary && await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const a = { key: "a", name: "a.pdf", mime: "application/pdf", size: 10 };
+    let saved = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened: message.id, files: [a] }), base: secondary ? undefined : thread.saved });
+    assert.equal(saved.opened, mine.drafts.get(draft));
+    const original = saved.opened, extra = "pat@acme.example";
+    const create = "GMAIL_CREATE_EMAIL_DRAFT", shown = ["a1"];
+    const removal = compose("No files", { draft, opened: original, opened_files: 1, files: [], shown, base: saved.version });
+    const save = () => say({ type: "mail.draft.save", compose: removal, base: saved.version });
+    const writes = () => [composio.of(create).length, ...mutations(composio)];
+    const before = writes();
+    const paused = Promise.withResolvers<void>();
+    composio.delay = (tool) => tool === create ? paused.promise : undefined;
+    const sending = action === "send refused";
+    const refused = sending || action === "retry" || action === "changed after refusal";
+    const unclear = ["lost", "500", "408"].includes(action);
+    composio.fault = (tool) => tool !== create ? undefined : refused ? { status: 429 } : unclear ? action === "lost" ? "lost" : { status: Number(action) } : undefined;
+    const pending = save();
+    await until(() => composio.of(create).length > before[0]);
+    if (action === "claimed") inside.mailDesk.desk.outbox.hold({ ...removal, key: "compose-4" }, 30_000);
+    paused.resolve();
+    const result = await pending;
+    composio.fault = undefined;
+    const change = (id: string) => mine.run("GMAIL_UPDATE_DRAFT", { draft_id: id, thread_id: "a", recipient_email: "dana@acme.example", body: OLD }).message.id;
+    if (refused || unclear || action === "claimed") {
+      assert.ok(result.error);
+      assert.deepEqual(writes(), [before[0] + 1, ...before.slice(1)]);
+      assert.equal(mine.drafts.get(draft), original);
+      if (unclear || action === "claimed" || action === "changed after refusal") {
+        const current = refused ? change(draft) : original;
+        assert.ok((await save()).error);
+        assert.deepEqual(writes(), [before[0] + 1, ...before.slice(1)]);
+        assert.equal(mine.drafts.get(draft), current);
+        assert.deepEqual(out(), []);
+        if (primary) assert.equal(mine.drafts.get(primary.draft), primary.opened);
+        return;
+      }
+    }
+    saved = sending ? saved : refused ? await save() : result;
+    assert.ok(saved.opened && mine.drafts.get(saved.draft) === saved.opened);
+    assert.equal(mine.drafts.has(draft), sending);
+    assert.equal(saved.version === undefined, secondary);
+    let key = "compose-1";
+    const to = ["dana@acme.example", ...(action.endsWith("to") ? [extra] : [])];
+    const bcc = action.endsWith("to") ? undefined : [extra];
+    const final = () => compose("Final", { to, bcc, key, shown, draft: saved.draft, opened: secondary || sending ? saved.opened : undefined, base: saved.version,
+      ...(sending && { files: [], opened_files: 1 }), ...(action === "wrong cc" && { opened: saved.opened, opened_cc: [extra] }) });
+    const edit = () => say({ type: "mail.draft.save", compose: final(), base: saved.version });
+    if (action.startsWith("save ")) {
+      const next = await edit();
+      assert.ok(next.opened && next.opened !== saved.opened && next.draft === saved.draft);
+      saved = next;
+    }
+    const at = writes();
+    if (action === "restart") restart();
+    if (action === "hidden") mine.get(saved.opened)!.bcc = "other@acme.example";
+    if (action === "changed") change(saved.draft);
+    if (action === "missing") mine.run("GMAIL_DELETE_DRAFT", { draft_id: saved.draft });
+    if (action === "newer") mine.add({ thread: "a", from: "dana@acme.example", subject: "Contract", text: "Wait", labels: ["INBOX"], at: Date.now() });
+    if (action === "restart") {
+      if (!secondary) mine.get(saved.opened)!.bcc = extra;
+      const blocked = await edit();
+      assert.ok(blocked.error || blocked.changed);
+      assert.deepEqual(writes(), at);
+      return;
+    }
+    const current = mine.drafts.get(saved.draft);
+    if (action === "undo") {
+      await say({ type: "mail.send", compose: final(), hold: 30_000 });
+      await say({ type: "mail.unsend", key });
+      key = "compose-3";
+    }
+    await say({ type: "mail.send", compose: final(), hold: 30_000 });
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = 1 WHERE key = ?", key);
+    await inside.mailDesk.desk.outbox.run();
+    await settle();
+    if (["hidden", "changed", "missing", "wrong cc", "newer"].includes(action)) {
+      assert.equal(inside.mailDesk.desk.outbox.item(key).state, "failed");
+      assert.deepEqual([out(), writes(), mine.drafts.get(saved.draft)], [[], at, current]);
+    } else {
+      await mailed(key);
+      const sent = mine.messages.find((one) => one.labels.includes("SENT"))!;
+      assert.deepEqual([out(), sent.to, sent.cc, sent.bcc, sent.files ?? []], [["Final"], to.join(", "), undefined, bcc?.[0], []]);
+      assert.equal(mine.drafts.has(saved.draft), false);
+    }
+    if (primary) assert.equal(mine.drafts.get(primary.draft), primary.opened);
+  });
+}
+
 for (const secondary of [false, true]) for (const action of ["to", "bcc", "save to", "save bcc", "open", "undo", "save open", "save undo", "save plain", "restart", "hidden", "wrong cc", "missing shown", "stale", "count", "scope", "newer", "claim", "changed during save", "lost receipt"]) {
   test(`edit an uploaded reply: ${action} (secondary: ${secondary})`, async (t) => {
     const { say, compose, mine, inside, composio, settle, mailed, out, restart } = await both(t);

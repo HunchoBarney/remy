@@ -1,5 +1,5 @@
 import type OpenAI from "openai";
-import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from "./apps.ts";
+import { type AccountRoute, ComposioError, DraftNotStarted, connectionKey, unknownOutcome } from "./apps.ts";
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
@@ -119,7 +119,7 @@ export class MailDesk {
   private readonly labelling = new Map<string, string | undefined>();
   private readonly changingLabels = new Set<{ account: string; label: string }>();
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
-  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number; uploads?: { scope: string; files: string[]; source?: string } }>();
+  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number; uploads?: { scope: string; files: string[]; source: string } }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
   private readonly accepted = new WeakMap<MailCompose, { revision: number; id: string }>();
@@ -338,23 +338,24 @@ export class MailDesk {
   private async uploadProof(mail: MailCompose, draft: string, revision: string) {
     const scope = await this.uploadScope(mail, draft, revision);
     const files = await Promise.all((mail.files ?? []).map((file) => sha256(JSON.stringify([scope, file]))));
-    return { scope, files, source: files.length ? await savedContent(mail.text, mail) : undefined };
+    return { scope, files, source: await savedContent(mail.text, mail) };
   }
 
   private async uploaded(mail: MailCompose, revision: string) {
-    if (!mail.files || !mail.draft || (mail.opened && mail.opened !== revision)) return;
+    if (mail.draft_files || !mail.draft || (mail.opened && mail.opened !== revision)) return;
     const { scope, files: next } = await this.uploadProof(mail, mail.draft, revision);
-    const distinct = new Set(mail.files.map((file) => file.key)).size === next.length;
+    const distinct = new Set((mail.files ?? []).map((file) => file.key)).size === next.length;
     return [...this.drafts.values()].find(({ uploads }) => {
-      if (!uploads?.files.length || uploads.scope !== scope) return false;
+      if (uploads?.scope !== scope) return false;
       const saved = uploads.files;
+      if (!saved.length) return mail.opened_files === undefined;
       if (mail.opened_files === undefined) return saved.length === next.length && saved.every((id, i) => next[i] === id);
       if (!distinct || mail.opened !== revision || mail.opened_files !== saved.length) return false;
       if (saved.length < next.length) return saved.every((id, i) => next[i] === id);
       let kept = 0;
       for (const id of saved) if (next[kept] === id) kept++;
       return kept === next.length;
-    })?.uploads?.source;
+    })?.uploads;
   }
 
   private async rewritten(route: Route, mail: MailCompose): Promise<boolean> {
@@ -387,7 +388,7 @@ export class MailDesk {
     const write: MailRun = async (tool, args) => {
       const data = await run(tool, args);
       const made = draftMade(data);
-      const uploads = mail.thread && made ? await this.uploadProof(mail, made.draft, made.message) : undefined;
+      const uploads = mail.thread && made && !mail.draft_files ? await this.uploadProof(mail, made.draft, made.message) : undefined;
       const entry = this.drafts.get(key);
       if (entry?.id === saving) entry.uploads = uploads;
       return data;
@@ -513,7 +514,7 @@ export class MailDesk {
     const [name, saved] = entry;
     let creating = false;
     const guard = () => {
-      if (revision !== this.revision || this.drafts.get(name) !== saved || saved.uploads?.source !== (creating ? undefined : source)
+      if (revision !== this.revision || this.drafts.get(name) !== saved || saved.uploads !== (creating ? undefined : source)
         || this.replies.messageIn(draft) !== opened || this.replies.find(mailbox, thread)?.version !== his?.version
         || this.replies.ended(draft) || this.outbox.claims(route.key, draft, key) || this.outbox.approved(route.key, draft, key)) throw check;
     };
@@ -538,7 +539,16 @@ export class MailDesk {
       creating = true;
       saved.uploads = undefined;
     });
-    const next = await saveDraft(write, { ...mail, draft: undefined });
+    let next: string;
+    try {
+      next = await saveDraft(write, { ...mail, draft: undefined });
+    } catch (error) {
+      if (creating && !receipt && (error instanceof DraftNotStarted || (error instanceof ComposioError && !unknownOutcome(error)))) {
+        guard();
+        saved.uploads = source;
+      }
+      throw error;
+    }
     if (!receipt || next !== receipt.draft || next === draft || next === his?.draft || receipt.message === opened) throw check;
     const made = receipt;
     const uploads = await this.uploadProof(mail, next, made.message);
@@ -674,7 +684,7 @@ export class MailDesk {
       if (!given.draft && current.some((one) => one.copied)) throw inMail;
     } else if (other.to) {
       if (observed.plainTo !== other.to) throw check;
-      if (!opened && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
+      if (!opened && !(uploaded && base === other.version) && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
     } else if (!opened && (base !== undefined || given.draft)) {
       const kept = given.draft && (given.draft_files || given.cc?.length || given.bcc?.length || given.to.length > 1 || given.files?.length);
       const continuing = other.state === "saved" && other.composer === given.key && base === other.version
@@ -921,7 +931,7 @@ export class MailDesk {
           }
         }
         if (mail.thread && !mail.forward && mail.draft && mail.opened && mail.files?.length && mail.opened_files === undefined
-          && await this.uploaded(mail, mail.opened)) mail.opened_files = mail.files.length;
+          && (await this.uploaded(mail, mail.opened))?.files.length) mail.opened_files = mail.files.length;
         if (Array.isArray(mail.opened_cc)) mail.opened_cc = await ccProof(mail, mail.opened_cc);
         if (connected !== this.revision) throw new Refusal("Check your mailbox before sending");
         this.outbox.hold(mail, message.hold);

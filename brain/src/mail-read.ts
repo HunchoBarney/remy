@@ -279,9 +279,10 @@ export function savedContent(text: string, { to, cc = [], bcc = [] }: Pick<MailC
   return sha256(JSON.stringify([text, ...[to, cc, bcc].map((list) => list.map((email) => email.toLowerCase()))]));
 }
 
-export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, uploaded?: string): Promise<boolean> {
+export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, uploaded?: { source: string; files: string[] }): Promise<boolean> {
   const body = message(raw, false);
-  if ((mail.opened_files !== undefined || uploaded) && (!uploaded || !carries(raw))) return false;
+  if (mail.opened_files !== undefined && mail.opened_files !== uploaded?.files.length) return false;
+  if (uploaded && carries(raw) !== !!uploaded.files.length) return false;
   if (!body || body.text !== copy || body.html || body.clipped || body.inline || (carries(raw) && !mail.draft_files && !uploaded)) return false;
   for (const key of ["to", "cc", "bcc"] as const) {
     const kept = (body[key] ?? []).map(({ email }) => email.toLowerCase());
@@ -294,7 +295,7 @@ export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, up
   }
   if (!uploaded) return true;
   const emails = (list: MailAddress[] = []) => list.map(({ email }) => email);
-  return uploaded === await savedContent(copy, { to: emails(body.to), cc: emails(body.cc), bcc: emails(body.bcc) });
+  return uploaded.source === await savedContent(copy, { to: emails(body.to), cc: emails(body.cc), bcc: emails(body.bcc) });
 }
 
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });

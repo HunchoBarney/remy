@@ -4,7 +4,7 @@ import { missingFile, withoutKept, type Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; opened?: string; sourceCc?: Composer["sourceCc"]; sourceFiles?: Composer["sourceFiles"]; next?: MailCompose; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; pending?: { draft: string; thread: string; account: string; base?: number; opened?: string }; version?: number; opened?: string; sourceCc?: Composer["sourceCc"]; sourceFiles?: Composer["sourceFiles"]; next?: MailCompose; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -159,7 +159,10 @@ export class MailDrafts {
           ? queued ? entry.opened : current.discardRevision
           : undefined
         const source = queued ? { opened: current?.base === undefined ? entry.opened : undefined, opened_cc: undefined, opened_files: undefined, ...ccEdit(entry.sourceCc, next.cc), ...fileEdit(entry.sourceFiles, next.files) } : {}
-        const answer = await this.desk.save({ ...next, ...source, ...(shown && draft && (next.files || current?.sourceFiles) && { shown }), ...(old && { opened: undefined, opened_cc: undefined, opened_files: undefined }), draft: old ? undefined : draft }, old ? undefined : current?.base)
+        const request = { ...next, ...source, ...(shown && draft && { shown }), ...(old && { opened: undefined, opened_cc: undefined, opened_files: undefined }), draft: old ? undefined : draft }
+        const base = old ? undefined : current?.base
+        entry.pending = shown && request.draft && request.thread ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
+        const answer = await this.desk.save(request, base)
         if (this.saves.get(entry.key) !== entry) return
         const { key } = entry
         if (answer.changed) {
@@ -168,6 +171,14 @@ export class MailDrafts {
           this.desk.composer(key, { other: text !== undefined && now && plain(now) ? { version, text, ...(answer.draft && { draft: answer.draft }) } : { version: 0 }, saved: undefined, touched: true, shut: undefined })
           return
         }
+        if (entry.pending) {
+          const replacing = request.opened_files !== undefined && !request.files?.length
+          const valid = base === undefined ? answer.version === undefined : answer.version !== undefined && answer.version > base
+          if (!valid || !answer.opened || answer.opened === request.opened || !answer.draft || (answer.draft !== request.draft) !== replacing) {
+            throw new Error("Check your draft in Gmail before continuing.")
+          }
+        }
+        entry.version = answer.version
         entry.opened = answer.opened
         entry.sourceFiles = answer.opened && next.files?.length ? { id: answer.opened, count: next.files.length } : undefined
         entry.sourceCc = answer.opened ? { id: answer.opened, cc: next.cc ?? [] } : undefined
