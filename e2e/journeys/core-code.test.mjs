@@ -604,6 +604,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
       t.diagnostic("Device list before selection: " + JSON.stringify(before))
       assert.equal(before.notices, stack)
       assert.ok(before.listHeight >= before.rowHeight, "Your devices must have room for a complete device row while notices are up.")
+      assert.ok(before.visible >= before.rowHeight - 1, "the focused or selected device remains visible when notices arrive")
       const other = list.getByRole("button").filter({ has: page.getByText("This Mac", { exact: true }) })
       for (const row of [other, device]) {
         await row.click()
@@ -615,6 +616,9 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
       }
     }
     await pickDevices(1)
+    await failed.click()
+    await conversation().getByText(first, { exact: true }).waitFor()
+    await who.go("Devices")
 
     const last = await started(three)
     await working(third).waitFor()
