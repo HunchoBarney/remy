@@ -7,7 +7,7 @@ import { sha256 } from "./homes.ts";
 import { OVER_ERROR } from "./mail-contract.ts";
 import type { MailDesk } from "./mail-desk.ts";
 import { DisputedSent, gmailId, messageAt, type Recheck, unseen } from "./mail-read.ts";
-import { type ReplySession, REVIEW_REPLY, UPDATE_REPLY } from "./reply-checks.ts";
+import { type Readbacks, type ReplySession, REVIEW_REPLY, UPDATE_REPLY } from "./reply-checks.ts";
 import { type SavedReply, sameReceipt, staleReply } from "./saved-replies.ts";
 
 export type CardSend = { type: "feed.send" | "feed.prepare" | "feed.commit"; id: string; permit?: string; replies: { item: string; text: string; route?: { account: string; thread: string; to: string; version: number | null }; retry?: true; /** The version of his own unsent reply this one is. */ saved?: number; /** He changed it on Home since. */ edited?: true; /** The one he saw and is sending something else over. */ over?: number; /** The emails of its conversation he has been shown. */ seen?: string[]; /** The message in Mail these words are, so it can't go from there too. */ key?: string }[] };
@@ -53,11 +53,11 @@ export async function cardSend(message: CardSend, host: Host, send: (frame: Reco
   if (message.type !== "feed.commit") return deliver(message, host, send, feedForWindow);
   const check = await host.session.take(message.permit, ["feed", message.replies]);
   try {
-    return await deliver(message, host, send, feedForWindow, check.valid, check.writing);
+    return await deliver(message, host, send, feedForWindow, check.valid, check.writing, check.readbacks);
   } finally { check.finish(); }
 }
 
-async function checkedBatch(message: CardSend, host: Host) {
+async function checkedBatch(message: CardSend, host: Host, readbacks: Readbacks) {
   const batch = Array.isArray(message.replies) ? message.replies : [];
   if (batch.length > host.limit) throw new Refusal(`Send up to ${host.limit} replies at a time.`);
   if (!batch.length) throw new Refusal("Choose a reply to send.");
@@ -69,7 +69,7 @@ async function checkedBatch(message: CardSend, host: Host) {
     if (!id.startsWith("gmail:")) continue;
     if (message.type === "feed.send") throw new Refusal(UPDATE_REPLY);
     const item = host.answerable(id);
-    if (!item) throw new Refusal("That item can't be answered here.");
+    if (!item) continue;
     const route = reply.route;
     const current = () => {
       const now = host.answerable(id);
@@ -77,21 +77,31 @@ async function checkedBatch(message: CardSend, host: Host) {
         && now.ref?.message === item.ref?.message && !!route.thread && now.ref?.thread === route.thread
         && !!route.to && now.from?.handle === route.to && (host.feed.savedFor(now)?.version ?? null) === route.version;
     };
-    if (!route || !item.gmailAccount || route.account !== await connectionKey("gmail", item.gmailAccount) || !current()) throw new Refusal(REVIEW_REPLY);
+    if (!route || !item.gmailAccount || !current() || route.account !== await connectionKey("gmail", item.gmailAccount)) throw new Refusal(REVIEW_REPLY);
+    if (message.type === "feed.prepare") {
+      const pending = host.feed.unsent(id);
+      if (pending && pending.text === reply.text) {
+        const { app, kind, at, title, gmailAccount, gmailMulti, from, ref } = item;
+        readbacks.set(id, { item: { id, app, kind, at, title, gmailAccount, gmailMulti, from, ref }, at: pending.at });
+      }
+    }
     scopes.push(route.account + ":" + route.thread);
     if (reply.key) scopes.push("key:" + reply.key);
     matches.set(id, current);
   }
-  return { batch, matches, scopes };
+  const replies = batch
+    .map((reply) => ({ item: String(reply?.item ?? ""), text: String(reply?.text ?? "").trim(), retry: reply?.retry === true, saved: reply?.saved, edited: reply?.edited, over: reply?.over, key: typeof reply?.key === "string" && /^[\w-]{8,100}$/.test(reply.key) ? reply.key : undefined, seen: Array.isArray(reply?.seen) ? reply.seen.filter(gmailId) : [], /** An older Home can't show him what came since, and would lose his words with the card. */ shows: Array.isArray(reply?.seen) }));
+  return { batch, matches, scopes, replies };
 }
 
-async function deliver(message: CardSend, host: Host, send: (frame: Record<string, unknown>) => void, feedForWindow: () => Promise<object>, liveReply?: () => boolean, writing?: () => void) {
-  const { batch, matches, scopes } = await checkedBatch(message, host);
+async function deliver(message: CardSend, host: Host, send: (frame: Record<string, unknown>) => void, feedForWindow: () => Promise<object>, liveReply?: () => boolean, writing?: () => void, readbacks: Readbacks = new Map()) {
+  const { batch, matches, scopes, replies } = await checkedBatch(message, host, readbacks);
   if (message.type === "feed.prepare") {
+    if (!scopes.length) throw new Refusal("That item can't be answered here.");
     const busy = batch.find(({ item }) => host.sending.has(item));
     if (busy) throw new Refusal("That reply is already being sent.");
     let permit: string;
-    try { permit = host.session.prepare(scopes, ["feed", batch]); }
+    try { permit = host.session.prepare(scopes, ["feed", batch], readbacks); }
     catch (error) {
       if (!(error instanceof Refusal) || error.message !== "Your reply is already on its way.") throw error;
       return send({ type: "error", id: message.id, error: error.message, sent: [], failed: batch.map(({ item }) => ({ item, error: error.message })) });
@@ -102,16 +112,17 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
   let stillShown: (() => boolean) | undefined;
   const apps = await host.apps(liveReply && ((read) => !!read || (liveReply() && (!stillShown || stillShown()))));
   if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
-  const replies = batch
-    .map((reply) => ({ item: String(reply?.item ?? ""), text: String(reply?.text ?? "").trim(), retry: reply?.retry === true, saved: reply?.saved, edited: reply?.edited, over: reply?.over, key: typeof reply?.key === "string" && /^[\w-]{8,100}$/.test(reply.key) ? reply.key : undefined, seen: Array.isArray(reply?.seen) ? reply.seen.filter(gmailId) : [], /** An older Home can't show him what came since, and would lose his words with the card. */ shows: Array.isArray(reply?.seen) }));
   const desk = await host.homeMailDesk();
   const failed: { item: string; error: string; maybe_sent?: true; newer?: { seen: string[]; messages: Message[] } }[] = [];
   const sent: string[] = [];
   let refused = false;
   for (const reply of replies) {
-    const item = host.answerable(reply.item);
-    stillShown = matches.get(reply.item);
-    if (item?.app === "gmail" && (!liveReply?.() || !stillShown?.())) {
+    const visible = host.answerable(reply.item);
+    const priorCard = !visible && readbacks.get(reply.item);
+    const checkOnly = priorCard && host.feed.unsent(reply.item)?.at === priorCard.at ? priorCard.item : undefined;
+    const item = visible ?? checkOnly;
+    stillShown = checkOnly ? () => false : matches.get(reply.item);
+    if (item?.app === "gmail" && (!liveReply?.() || (!checkOnly && !stillShown?.()))) {
       failed.push({ item: reply.item, error: REVIEW_REPLY });
       continue;
     }
@@ -168,6 +179,7 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
         const recheck = prior || (guarded && press !== undefined && (earlier.text !== reply.text || (!unsent && press < earlier.at)));
         if (guarded && !unsent) receipt.replay = true;
         const found = await checkSentReply(source.sent!(run, item, earlier.text, earlier.at, receipt));
+        if (checkOnly && (!liveReply?.() || !found?.proof || unsent?.text !== reply.text || host.feed.unsent(item.id)?.at !== unsent.at)) { uncertain(); continue; }
         const replay = recheck || (competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval)));
         const pending = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, to, earlier.text) : undefined;
         const disputed = found?.conflict || unsent?.disputed || host.feed.unsent(item.id)?.disputed || mailRival(earlier.text) || pending?.disputed;
@@ -181,7 +193,7 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
           if (receipt.replay) { sent.push(item.id); continue; }
           if (guarded && !remember(earlier.text, found.proof)) { uncertain(); continue; }
           if (guarded && unsent?.approvals?.length === 1 && pending?.at === unsent.at && pending.text === unsent.text) pending.settle(true);
-          const his = host.feed.savedFor(item);
+          const his = checkOnly ? undefined : host.feed.savedFor(item);
           answered(found.proof, earlier.text, host.feed.saved.wasTried(item.id, his) ? his : undefined, !unsent || guarded, earlier.text === reply.text);
           if (earlier.text !== reply.text) earlierSent();
           continue;
@@ -189,6 +201,7 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
         if (unsent && !reply.retry) { uncertain(); continue; }
         if (!competing && !independent) host.feed.sure(item.id);
       }
+      if (checkOnly) { uncertain(); continue; }
       const review = (snapshot?: unknown) => item.app === "gmail" && thread ? unseen((tool, args, signal) =>
         snapshot && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && !args.page_token ? Promise.resolve(snapshot) : apps.execute(tool, args, signal, item.gmailAccount),
         thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,

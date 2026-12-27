@@ -3245,7 +3245,7 @@ for (const enabled of [false, true]) for (const lookup of ["visible", "restart",
   if (lookup === "untouched") {
     assert.ok(current.answerable(item), "the original question must still be available at the press");
     const replay = await say(fromHome(item, "Yes", { key: "compose-home" }));
-    assert.equal(replay.type, "feed", JSON.stringify({ error: replay.error, stillHere: !!current.answerable(item), pending: !!current.feed.unsent(item) }));
+    assert.equal(replay.type, "feed", replay.error);
     assert.deepEqual([replay.sent, await send("compose-third", ["a1"]), replies()], [[item], "sent", ["Yes", "Yes"]]);
   }
 });
@@ -4220,4 +4220,28 @@ test("Mail prepares without a write, then a deliberate review answers each new q
     assert.match((await wire({ type: "mail.send", ...body })).error, /Update Remy/);
     assert.deepEqual([replies().length, out().length], [shown.length, shown.length]);
   }
+});
+
+for (const visible of [false, true]) test(`a card replaced between review and commit can only check the original receipt: visible ${visible}`, async (t) => {
+  const { inside, composio, item, wire, out, replies, mine } = await both(t);
+  const shown = [{ item, text: NEW, seen: ["a1"], route: { account: work, thread: "a", to: "dana@acme.example", version: null } }];
+  const run = mine.run.bind(mine);
+  let hide = true;
+  mine.run = (tool, args) => {
+    const result = run(tool, args) as any;
+    if (hide && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") result.messages = result.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+    return result;
+  };
+  composio.fault = unclear("lost");
+  const first = await wire({ type: "feed.prepare", replies: shown });
+  assert.equal((await wire({ type: "feed.commit", replies: shown, permit: first.permit })).failed[0].maybe_sent, true);
+  const review = shown.map((one) => ({ ...one, retry: true }));
+  const again = await wire({ type: "feed.prepare", replies: review });
+  assert.ok(again.permit);
+  hide = !visible;
+  composio.fault = undefined;
+  t.mock.method(inside, "answerable", () => undefined);
+  const result = await wire({ type: "feed.commit", replies: review, permit: again.permit });
+  assert.deepEqual([result.sent, result.failed?.[0].maybe_sent], visible ? [[item], undefined] : [[], true]);
+  assert.deepEqual([replies(), out(), composio.of("GMAIL_DELETE_DRAFT")], [[NEW], [NEW], []]);
 });

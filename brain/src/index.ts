@@ -1585,9 +1585,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private sending = new Set<string>();
   private readonly replyChecks = new ReplyChecks();
 
-  private replySession(ws: WebSocket) {
+  private replySession(ws: WebSocket, request: object) {
     const { conn, home, node } = attached(ws);
-    return this.replyChecks.session(ws, () => {
+    return this.replyChecks.session(ws, request, () => {
       const now = attached(ws);
       return !this.wiped && !(ws.readyState >= 2) && this.mayApprove(ws) && conn === now.conn && home === now.home && node === now.node
         && this.ctx.getWebSockets().includes(ws);
@@ -2100,7 +2100,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const mind = helping ? { model: this.env.MODEL,
       client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...this.inLine(install, RANK.first), ms: HELP_MS,
         dispatch: () => { if (this.wiped || ws.readyState >= 2) throw new Error("The window closed"); } }) } : undefined;
-    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); }, mind, this.replySession(ws));
+    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); }, mind, this.replySession(ws, message));
   }
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
@@ -3913,7 +3913,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     const connection = attached(ws);
     if (message.type === "hello") this.replyChecks.cancel(ws);
-    if (message.type === "mail.unsend" || message.type === "mail.draft.discard" || message.type === "apps.disconnect" || message.type === "apps.remove") this.replyChecks.cancel();
+    if (message.type === "feed.prepare" || message.type === "mail.prepare") this.replyChecks.begin(message);
+    if (this.mayApprove(ws)) {
+      if (message.type === "mail.unsend") this.replyChecks.cancel(undefined, "key:" + message.key);
+      if (message.type === "mail.draft.discard" || message.type === "apps.disconnect" || message.type === "apps.remove") this.replyChecks.cancel();
+    }
     if (connection.line && !["request", "confirm.answer", "stop"].includes(message.type)) return;
     if (message.type === "hello" && message.appOnly === true && !connection.appOnly) {
       ws.serializeAttachment({ ...connection, ...APP_ONLY });
@@ -5594,7 +5598,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "feed.send":
         return cardSend(message, {
           limit: DRAFTS_AT_ONCE, names: APP_NAMES, feed: this.feed, sending: this.sending, record: this.record,
-          session: this.replySession(ws), receipts: () => !!attached(ws).did, wiped: () => this.wiped,
+          session: this.replySession(ws, message), receipts: () => !!attached(ws).did, wiped: () => this.wiped,
           gone: () => this.gone(), answerable: (id) => this.answerable(id),
           apps: (current) => this.apps(home, true, current), homeMailDesk: () => this.homeMailDesk(),
           activity: (item) => this.activity(ws, item), did: (entry, by) => this.did(entry, by),
