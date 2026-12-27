@@ -34,6 +34,7 @@ export async function cloudReads(host: CalendarHost, home: string | undefined, c
   apps: string[]; feedApps: string[]; run?: Execute; gmail: MailSource[]; gmailCurrent?: () => boolean; outlook?: MailSource[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
 }> {
   const current = host.feed.current();
+  const calendarCurrent = host.calendar.cache.guard();
   const unchanged = () => current();
   const check = host.mailboxCheck(home);
   const read = host.gmailInventoryRead;
@@ -68,6 +69,11 @@ export async function cloudReads(host: CalendarHost, home: string | undefined, c
   const calendarUnavailable = checkCalendar && calendars.length > 0 && !route;
   const googleKey = route && await sha256(route.id);
   if (!unchanged()) throw new Refusal("A connection changed. Refresh and try again.");
+  if (checkCalendar) {
+    calendarCurrent();
+    const outlookAccounts = active.filter(({ app }) => app === "outlook");
+    host.calendar.cache.outlookCalendarAccount(outlookAccounts.length === 1 ? outlookAccounts[0].id : false);
+  }
   const apps = [...new Set(active.map(({ app }) => app))].filter((app) => app !== "googlecalendar" || route);
   return {
     apps, gmail, gmailCurrent, outlook, calendarUnavailable,
