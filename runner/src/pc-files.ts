@@ -50,6 +50,9 @@ export class PcFiles extends FileStore {
       this.checked.set(path, identity(info, sha256));
       this.checkProof(basename(dirname(dirname(path))), basename(dirname(path)));
     },
+    afterFetch: (path: string) => {
+      try { this.prune(basename(dirname(dirname(path))), basename(dirname(path))); } catch { return; }
+    },
     recheck: (runId: string, id: string) => {
       const run = this.runs.get(runId);
       if (run) this.checkProof(place(run), id);
@@ -85,6 +88,17 @@ export class PcFiles extends FileStore {
     };
   };
 
+  private prune(work: string, id: string): void {
+    if (!/^run_[0-9a-f-]{36}$/.test(work) || !/^fil_[0-9a-f-]{36}$/.test(id)) return;
+    const folder = join(this.root, work), dir = join(folder, id);
+    if (this.active.has(dir)) return;
+    for (const path of [this.root, folder]) {
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return;
+    }
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && !readdirSync(dir).length) rmdirSync(dir);
+    if (!readdirSync(folder).length && ![...this.active.keys()].some((path) => dirname(path) === folder)) rmdirSync(folder);
+  }
+
   private checkProof(work: string, id: string): void {
     try {
       entries(this.root);
@@ -112,7 +126,7 @@ export class PcFiles extends FileStore {
       } else outstanding = true;
     }
     if (proof && mode !== "retire") this.proofs.set(work, id);
-    if (remove && names.includes(id) && !entries(dir).length) rmdirSync(dir);
+    if (remove && (proof || names.includes(id) || parts.length)) this.prune(work, id);
     if (remove && outstanding) throw unconfirmed();
   }
 
@@ -122,7 +136,10 @@ export class PcFiles extends FileStore {
     let pending = false;
     for (const [path, close] of this.active) {
       if (!ids.includes(basename(path))) continue;
-      try { close(); } catch { pending = true; }
+      try {
+        close();
+        this.active.delete(path);
+      } catch { pending = true; }
     }
     try {
       const works = new Set([...entries(this.root), ...this.proofs.works()]);
@@ -147,6 +164,14 @@ export class PcFiles extends FileStore {
       try { ids = Object.keys(this.proofs.read(place)); } catch { continue; }
       for (const id of ids) {
         try { this.reconcile(place, id, work ? "remove" : "retire"); } catch { continue; }
+      }
+    }
+    for (const run of this.runs.values()) {
+      if (work && place(run) !== work) continue;
+      for (const { files } of [run.saved.spec, ...(run.saved.said ?? [])]) {
+        for (const { id } of files ?? []) {
+          try { this.prune(place(run), id); } catch { continue; }
+        }
       }
     }
     if (!work && !this.proofs.retire()) throw unconfirmed();

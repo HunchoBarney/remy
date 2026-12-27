@@ -354,6 +354,8 @@ test("a temporary failure through thread close retains just the proof for restar
   await again();
   await core.wait("same order confirmed", () => !core.orders().some(({ n }) => n === order.n));
   assert.ok(!existsSync(target) && !existsSync(copies));
+  assert.equal(existsSync(dir), false);
+  assert.equal(readdirSync(join(dir, "..")).length, 1);
   assert.ok(!existsSync(record));
 });
 

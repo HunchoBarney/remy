@@ -54,6 +54,7 @@ export class FileStore {
   protected readonly currentFiles?: {
     prepare(runId: string, id: string, path: string): void;
     recheck(runId: string, id: string): void;
+    afterFetch?(path: string): void;
     checked(runId: string, path: string, info: BigIntStats, sha256: string): void;
     has(path: string, bytes?: Buffer): boolean;
   };
@@ -220,6 +221,7 @@ export class FileStore {
     } finally {
       if (copy) copy.close();
       else if (!this.startCopy) rmSync(coming, { force: true });
+      this.currentFiles?.afterFetch?.(path);
     }
   }
 
