@@ -4,7 +4,7 @@ import { missingFile, withoutKept, type Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; pending?: { draft: string; thread: string; account: string; base?: number; opened?: string }; version?: number; opened?: string; sourceRecipients?: Composer["sourceRecipients"]; sourceFiles?: Composer["sourceFiles"]; next?: MailCompose; pressing?: boolean; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; kept?: { request: MailCompose; restored?: string; saved?: Partial<Composer> }; pending?: { draft?: string; thread: string; account: string; base?: number; opened?: string }; version?: number; opened?: string; sourceRecipients?: Composer["sourceRecipients"]; sourceFiles?: Composer["sourceFiles"]; next?: MailCompose; pressing?: boolean; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -91,6 +91,30 @@ export class MailDrafts {
   }
 
   saving(key: string) { return this.saves.get(key) }
+
+  private uncertain(entry: Saving) {
+    this.saves.delete(entry.key)
+    this.desk.composer(entry.key, { other: { version: 0 }, saved: undefined, touched: true, shut: undefined })
+    return undefined
+  }
+
+  undoKept(composer: Composer, entry?: Saving): Composer {
+    if (!entry) return composer
+    const { key, account, thread, draft, base } = composer
+    const { pending, kept } = entry
+    if (kept && pending && pending.account === account && pending.thread === thread && pending.draft === draft && pending.base === base
+      && (kept.restored ?? kept.request.key) === entry.key) {
+      const touched = this.queuedEdit(kept.request, composeOf(composer)) || this.typing(composer)
+      if (kept.saved) return { ...composer, ...kept.saved, reviewed: undefined, touched }
+      if (this.saves.get(entry.key) === entry) {
+        this.saves.delete(entry.key)
+        entry.key = kept.restored = key
+        this.saves.set(key, entry)
+        return { ...composer, touched }
+      }
+    }
+    return { ...composer, saved: undefined, touched: true, other: { version: 0 } }
+  }
 
   /** The reply to a conversation, also one still on its way to Gmail after he closed it. */
   find(account?: string, thread?: string) { return replyFor(this.desk.composers(), account, thread) }
@@ -212,11 +236,14 @@ export class MailDrafts {
         if (!shown && reviewEdit(request)) return this.retryCurrent(entry)
         if (reply && known && request.opened_files === undefined) throw new Error("Check your draft in Gmail before continuing.")
         const base = old ? undefined : current?.base
-        entry.pending = shown && request.draft && request.thread ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
+        entry.kept = reply && request.draft_files ? { request } : undefined
+        entry.pending = request.thread && (shown && (request.draft || base === 0 && this.desk.one()) || entry.kept && request.draft)
+          ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
         const answer = await this.desk.save(request, base)
         if (this.saves.get(entry.key) !== entry) return
         const { key } = entry
-        if (key !== request.key && (answer.changed || !answer.draft || answer.draft === request.draft)) return this.retryCurrent(entry)
+        const moved = key !== request.key && entry.kept?.restored !== key
+        if (moved && (answer.changed || !answer.draft || answer.draft === request.draft)) return this.retryCurrent(entry)
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
           this.saves.delete(key)
@@ -224,15 +251,16 @@ export class MailDrafts {
           return
         }
         if (entry.pending || (reply && request.draft && answer.draft !== request.draft)) {
-          const replacing = key !== request.key || request.opened_files !== undefined && !request.files?.length
+          const replacing = moved || !request.draft || request.opened_files !== undefined && !request.files?.length
           const valid = base === undefined ? answer.version === undefined : answer.version !== undefined && answer.version > base
-          const handoff = key !== request.key && !entry.pending && base !== undefined && !request.opened_files && !request.draft_files && !request.files?.length
+          const handoff = moved && !entry.pending && base !== undefined && !request.opened_files && !request.draft_files && !request.files?.length
           const confirmed = answer.opened ? answer.opened !== request.opened : handoff
           if (!valid || !confirmed || !answer.draft || (answer.draft !== request.draft) !== replacing) {
+            if (!request.draft && !moved) return this.uncertain(entry)
             throw new Error("Check your draft in Gmail before continuing.")
           }
         }
-        if (reply) this.coalesce(entry, request, current)
+        if (reply) this.coalesce(entry, entry.kept?.restored === key ? { ...request, key } : request, current)
         entry.version = answer.version
         entry.opened = answer.opened
         entry.sourceFiles = answer.opened && next.files?.length ? { id: answer.opened, count: next.files.length, original: next.files } : undefined
@@ -249,10 +277,13 @@ export class MailDrafts {
             this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [], reply: owner })
           }
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles, ...((entry.pending || !request.draft || !entry.next) && { opened: answer.version === undefined ? answer.opened : undefined }) }) })
+          const receipt: Partial<Composer> = { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, sourceRecipients: entry.sourceRecipients, sourceFiles: entry.sourceFiles, ...((entry.pending || !request.draft || !entry.next) && { opened: answer.version === undefined ? answer.opened : undefined }) }) }
+          if (entry.kept) entry.kept.saved = receipt
+          this.desk.composer(key, receipt)
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return
+        if (entry.kept?.restored === entry.key) return this.uncertain(entry)
         if (next.key !== entry.key) return this.retryCurrent(entry)
         if (draft && !next.thread && next.account !== entry.account && active() && !this.desk.sent(entry.key)) this.desk.discard(next.account, draft)
         this.saves.delete(entry.key)

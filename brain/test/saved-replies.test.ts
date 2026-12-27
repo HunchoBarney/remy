@@ -2740,6 +2740,45 @@ test("the reply he turned down goes from Gmail although saving the one he kept f
   assert.deepEqual(draftsOf(mine), [NEW]);
 });
 
+for (const upload of [false, true]) for (const action of ["immediate", "saved", "incoming", "replacement", "stale"]) {
+  test(`delivery after confirmed discard: ${action}, uploaded: ${upload}`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, out, mailed } = await both(t);
+    const files = upload ? [{ key: "upload", name: "terms.pdf", mime: "application/pdf", size: 10 }] : undefined;
+    const first = await say({ type: "mail.draft.save", compose: compose(NEW, { files }), base: 0 });
+    assert.ok(first.draft && first.opened && first.version > 0);
+    assert.equal((await say({ type: "mail.draft.discard", account: work, draft: first.draft, opened: first.opened })).type, "ok");
+    await settle();
+    assert.deepEqual(draftsOf(mine), []);
+    const key = "compose-2", shown = ["a1"];
+    const fresh = compose(NEW, { key, shown, files, base: 0 });
+    const replacement = action === "replacement" && await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-3" }), base: 0 });
+    if (replacement) {
+      const save = await say({ type: "mail.draft.save", compose: fresh, base: 0 });
+      assert.equal(save.changed.version, replacement.version);
+    }
+    const saved = action === "saved" && await say({ type: "mail.draft.save", compose: fresh, base: 0 });
+    if (saved) assert.ok(saved.opened && saved.draft !== first.draft);
+    const mail = saved ? { ...fresh, draft: saved.draft, opened: saved.opened, base: saved.version }
+      : action === "stale" ? { ...fresh, base: first.version } : fresh;
+    const before = mutations(composio);
+    await say({ type: "mail.send", compose: mail, hold: 30_000 });
+    if (action === "incoming") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+    await inside.mailDesk.desk.outbox.run();
+    await settle();
+    if (action === "incoming" || action === "stale") {
+      assert.equal(inside.mailDesk.desk.outbox.item(key).state, "failed");
+      assert.deepEqual([out(), mutations(composio)], [[], before]);
+      return;
+    }
+    await mailed(key);
+    const sent = mine.messages.find((one) => one.labels.includes("SENT"))!;
+    assert.deepEqual([out(), sent.to, sent.files?.map((one) => one.id) ?? []], [[NEW], "dana@acme.example", upload ? ["upload"] : []]);
+    assert.deepEqual(draftsOf(mine), replacement ? [OLD] : []);
+    if (replacement) assert.equal(mine.drafts.get(replacement.draft), replacement.opened);
+  });
+}
+
 test("a draft he discarded can't be sent or saved from a window that was away", async (t) => {
   const { save, say, compose, mine } = await both(t);
   const draft = await save(NEW);
