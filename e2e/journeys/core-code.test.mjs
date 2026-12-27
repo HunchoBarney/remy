@@ -215,6 +215,9 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
 })
 
 test("Create keeps the selected helper and its draft while sizing the panes, including a narrow window", async () => {
+  const write = runner.write
+  runner.write = (message) => write(message.type === "runner.hello" ? { ...message, files: true } : message)
+  runner.hello()
   const title = "Check translated headings for Aleksandra Wiśniewska-Kowalczyk in the international launch guide"
   const lead = runner.started.find((one) => one.text === "Run the launch")
   const child = { run: "run_" + randomUUID(), thread: "thr_" + randomUUID() }
@@ -276,5 +279,45 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
     await pane("Details").press("Enter")
     assert.equal(await width("Goals"), 236)
     assert.equal(await width("Details"), original)
-  } finally { await who.close() }
+
+    const draftLines = Array.from({ length: 10 }, (_, i) => "Check heading " + (i + 1)).join("\n")
+    await again.fill(draftLines)
+    await who.page.getByRole("region", { name: title }).locator('input[type="file"]').setInputFiles(Array.from({ length: 4 }, (_, i) => ({
+      name: "Chapter " + (i + 1) + ".pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n% synthetic\n%%EOF"),
+    })))
+    await button("Remove Chapter 4.pdf").waitFor()
+    const reachable = (control) => control.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+    })
+    const size = async (width) => {
+      await who.page.setViewportSize({ width, height: 686 })
+      await pane("Details").waitFor({ state: width >= 948 ? "visible" : "hidden" })
+    }
+    for (const w of [1263, 948, 947, 392, 1263]) {
+      await size(w)
+      assert.ok(await button("Send").isEnabled(), "Send disabled at " + w)
+      assert.ok(await reachable(button("Send")), "Send covered at " + w)
+      assert.ok(await reachable(again), "Reply covered at " + w)
+      assert.equal(await again.inputValue(), draftLines)
+      assert.ok(await again.evaluate((el) => el.clientHeight >= 32 && el.scrollHeight > el.clientHeight))
+      await again.press("Control+Home")
+      await again.press("Control+End")
+      await until("Reply did not scroll at " + w, () => again.evaluate((el) => el.scrollTop > 0))
+      await again.press("Tab")
+      assert.ok(await button("Add pictures or files").evaluate((el) => el === document.activeElement))
+    }
+    await pane("Details").press("End")
+    assert.equal(await width("Details"), 615)
+    await size(1100)
+    assert.equal(await width("Details"), 452)
+    await pane("Details").press("ArrowLeft")
+    await size(1263)
+    assert.equal(await width("Details"), 615)
+    await who.reopen()
+    const restored = await open()
+    assert.equal(await width("Details"), 615)
+    assert.equal(await restored.inputValue(), draftLines)
+    assert.ok(await reachable(button("Send")))
+  } finally { runner.write = write; await who.close() }
 })

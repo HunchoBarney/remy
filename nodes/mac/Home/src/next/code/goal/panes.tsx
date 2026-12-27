@@ -35,7 +35,7 @@ export function Divider({ left = false }: { left?: boolean }) {
       pane.style.removeProperty("--drag")
     }
   }, [left, min])
-  const bound = (width: number) => Math.max(min, Math.min(size.max, Math.round(width)))
+  const bound = (width: number, max = size.max) => Math.max(min, Math.min(max, Math.round(width)))
   const cancel = (e: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.id !== e.pointerId) return
     drag.current = undefined
@@ -73,8 +73,12 @@ export function Divider({ left = false }: { left?: boolean }) {
         if (e.key === "Enter") reset()
         else if (e.key === "Home") choice.set(min)
         else if (e.key === "End") choice.set(size.max)
-        else if (e.key === "ArrowLeft" || e.key === "ArrowRight") choice.set(bound(e.currentTarget.parentElement!.clientWidth + (e.key === "ArrowRight" ? step : -step)))
-        else return
+        else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          const pane = e.currentTarget.parentElement!, width = pane.clientWidth
+          const max = left ? goals.max : pane.parentElement!.clientWidth - 340
+          const next = bound(width + (e.key === "ArrowRight" ? step : -step), max)
+          if (next !== width) choice.set(next)
+        } else return
         e.preventDefault()
         e.stopPropagation()
       }}

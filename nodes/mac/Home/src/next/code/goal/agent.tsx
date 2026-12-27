@@ -59,7 +59,7 @@ export function AgentTalk({ goal, thread, tab, beside, route }: { goal: Goal; th
         <Asks goal={mine.length === goal.asks.length ? goal : { ...goal, asks: mine }} agent={thread} route={route} />
         {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={tab === "live" ? undefined : names[tab]} show={(next) => route.go(agentPlace(goal, thread, tab === paneOf[next] ? "live" : paneOf[next]))} />}
         <Held thread={thread} entries={entries} place={box} />
-        <div className="shrink-0"><Ask key={thread.id} place={box} thread={thread.id} bar={<Where thread={thread} />} running={on} stopping={!work.offline && thread.stopping} onStop={working ? undefined : () => void stop(thread.id)} placeholder={(on ? "Message " : "Reply to ") + name} /></div>
+        <div className="flex min-h-0 flex-col"><Ask key={thread.id} place={box} thread={thread.id} bar={<Where thread={thread} />} running={on} stopping={!work.offline && thread.stopping} onStop={working ? undefined : () => void stop(thread.id)} placeholder={(on ? "Message " : "Reply to ") + name} /></div>
       </div>
     </section>
   )
