@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { applyInventory, applySourceChecks, clearConnectionTracking, followFeedReading, scheduleConnectionCheck, updateConnectAttempt } from "./client-connections"
 import { beginConnectionWait } from "./client-lifecycle"
 import { billingUrl } from "./billing-url"
+import { isNative } from "./native"
 import { PHONE_FEATURE } from "./phone"
 import { setHomeKey } from "./snapshot"
 import { WHOOP_FEATURE } from "./whoop"
@@ -73,7 +74,7 @@ function applyConnectionFrame(host: ClientHost, message: Extract<Inbound, { type
   const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
   const stale = session.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: session.freshAt.apps }
   clearTimeout(session.feedTimer)
-  host.set({ connection, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+  host.set({ connection, featuresCurrent: false, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
   if (s.connection === "online" && client.state.calendarGrid && !hello) client.browseCalendar(client.state.calendarGrid.from, client.state.calendarGrid.to, true)
   const year = client.state.calendarYear
   if (s.connection === "online" && year && !hello) host.year.open(year.from, year.to, true)
@@ -455,12 +456,13 @@ function applySimpleFrame(host: ClientHost, message: Inbound): boolean {
   switch (message.type) {
     case "snapshot.clear": return true
     case "home.key":
+      if (typeof window !== "undefined" && isNative() && client.words.key && client.words.key !== message.key) host.forgetSaved()
       setHomeKey(message.key)
       if (message.key === client.words.key) return true
       client.words.keep(message.key)
       client.files.keep(message.key)
       client.mail.again()
-      host.set(host.typed())
+      host.set({ ...host.typed(), featuresCurrent: s.featuresCurrent })
       return true
     case "contacts.mac":
     case "contacts.revoked":
@@ -509,8 +511,8 @@ function applySimpleFrame(host: ClientHost, message: Inbound): boolean {
       return true
     case "features": {
       const scans = !s.features.includes("scan.connect")
-      const features = list(message.types, s.features)
-      host.set({ features, ...(!features.includes("hosted.settings") ? { hosted: null } : {}) })
+      if (!Array.isArray(message.types)) return true
+      host.set({ features: message.types, featuresCurrent: true, ...(!message.types.includes("hosted.settings") ? { hosted: null } : {}) })
       if (!s.features.includes(PHONE_FEATURE)) host.loadPhone()
       if (!s.features.includes(WHOOP_FEATURE)) host.loadWhoop()
       if (client.state.features.includes("billing.test")) client.loadUsage()

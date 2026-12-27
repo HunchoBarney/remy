@@ -14,9 +14,10 @@ struct HomeHandshakeTests {
         var sent: [String] = []
 
         init() {
+            let defaults = UserDefaults(suiteName: "HomeHandshakeTests-\(UUID().uuidString)")!
             link = BrainLink(scheduleReceiptTimer: { [timer] in timer.schedule($0, $1) },
                              requiresReceipts: false, connections: ConnectionLog(write: { _, _ in }))
-            home = HomeLink(brain: link)
+            home = HomeLink(brain: link, defaults: defaults)
             link.dial = { try await Task.sleep(for: .seconds(60)) }
             link.frames = { [weak self] frame in
                 if let text = frame["text"] as? String { self?.sent.append(text) }
@@ -44,6 +45,42 @@ struct HomeHandshakeTests {
         func ask(_ id: String) {
             home.window.onMessage?(["type": "request", "id": id, "text": "Question \(id)", "receipt": true])
         }
+    }
+
+    @Test func aReplacementHomeGetsOnlyTheCurrentHandshakeAfterItsKey() throws {
+        let rig = Rig()
+        let home = rig.home
+        home.localSignIn = { "install-token" }
+        home.window.forgetStoredPage = { [weak rig] in rig?.page.append("clear") }
+        home.window.sendHomeKey = { [weak rig] key in rig?.page.append(key) }
+        home.savedHome(account: "a")
+        rig.ready()
+        var old = try #require(home.savedHomeKey())
+        let offers: [(String, [String])] = [("b", ["core.v1"]), ("c", ["other"]), ("d", [])]
+        for (account, types) in offers {
+            rig.features(types)
+            rig.page = []
+            home.savedHome(account: account)
+            let key = try #require(home.savedHomeKey())
+            #expect(rig.page == ["clear", key, types.joined(separator: ","), "online"])
+            #expect(!home.acceptsWork(old))
+            #expect(home.acceptsWork(key))
+            rig.page = []
+            home.savedHome(account: account)
+            #expect(rig.page == [key])
+            old = key
+        }
+        rig.features(["core.v1"])
+        home.held = { true }
+        rig.page = []
+        home.savedHome(account: "e")
+        #expect(rig.page == ["clear"])
+        home.held = { false }
+        rig.link.disconnect(message: "lost", reconnecting: true)
+        rig.page = []
+        home.savedHome(account: "f")
+        let offline = try #require(home.savedHomeKey())
+        #expect(rig.page == ["clear", offline])
     }
 
     @Test func onlyFreshFeaturesCanPutHomeOnlineIncludingReloadAndRetry() {
