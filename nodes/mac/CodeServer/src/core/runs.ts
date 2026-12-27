@@ -75,6 +75,7 @@ export class CoreRuns {
       // The engine asks again if it still needs to know. What he is asked to publish is on disk whole, so that stays.
       if (!journal.ended) run.close();
     }
+    for (const run of this.runs.values()) if (run.journal.saved.pinRefused) run.guard(() => this.retirePin(run));
   }
 
   // ---- the link
@@ -321,8 +322,10 @@ export class CoreRuns {
           this.host.log(`core: ${messageOf(error)}`);
           if (!this.mayGo(run)) continue;
           if (error instanceof ProtocolError && error.extra.pinRefused) {
-            run.journal.save({ pinRefused: true });
-            this.end(run, "failed", messageOf(error));
+            run.guard(() => {
+              run.journal.save({ pinRefused: true });
+              this.end(run, "failed", messageOf(error));
+            });
           } else await this.fail(run, messageOf(error) || "Remy couldn't go on with this.").catch((failure) => this.host.log(`core: ${messageOf(failure)}`));
         }
       }
@@ -844,8 +847,18 @@ export class CoreRuns {
     })().finally(() => (run.halting = undefined)));
   }
 
+  private retirePin(run: Run) {
+    const threadId = this.look(run)?.threadId;
+    if (!threadId) return;
+    const pinned = this.newest(run)?.journal.saved.pinnedLeft;
+    const left = pinned && this.left(threadId)?.turns.find((one) => one.turnId === pinned.turnId);
+    this.host.retirePin(threadId, left);
+    if (left) this.forget(left.turnId);
+  }
+
   /** `cut` tells the Brain that he can go on with it. */
   private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false, checkout?: Awaited<ReturnType<Host["checkout"]>>) {
+    if (state === "failed" && run.journal.saved.pinRefused) this.retirePin(run);
     run.writing.keep();
     run.journal.endSteps(state === "done");
     this.withdraw(run);

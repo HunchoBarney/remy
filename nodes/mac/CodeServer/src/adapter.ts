@@ -407,6 +407,7 @@ export class Adapter extends TurnEngine {
           return (now?.queue ?? []).filter(({ turnId }) => !waited.has(turnId));
         });
       },
+      retirePin: (threadId, left) => this.note(() => harness.retirePin(threadId, left)),
       take: (threadId, turnIds) => {
         for (const turnId of turnIds) harness.unqueue(threadId, turnId);
         for (const message of this.core?.left(threadId)?.turns.toReversed() ?? []) this.emit("turn.waits", { ...message, threadId });

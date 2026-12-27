@@ -926,17 +926,30 @@ export class Harness {
     return this.state.tasks.flatMap(({ threadId, queue, sent }) => [...(queue ?? []), ...(sent ?? [])].flatMap((message) => (message.from?.includes(turnId) ? [{ threadId, turnId: message.turnId }] : [])));
   }
 
+  retirePin(threadId: string, left?: Task["refused"]) {
+    const task = this.state.task(threadId);
+    if (!task?.pinned) return;
+    const original = task.queue?.find((one) => one.checkPin) ?? task.sent?.find((one) => one.checkPin) ?? left;
+    if (!original) return;
+    const { turnId, text } = original;
+    const queue = task.queue?.filter((one) => !one.checkPin) ?? [];
+    this.state.saveTask({ ...without(task, (one) => !!one.checkPin), queue, refused: { turnId, text }, outcome: "failed" });
+  }
+
   /** Takes a message out of the queue, or the whole queue. False when there was nothing to take. */
   unqueue(threadId: string, turnId?: string): boolean {
     const task = this.state.task(threadId);
-    const left = turnId === undefined ? [] : (task?.queue ?? []).filter((message) => message.turnId !== turnId);
-    if (!task || left.length === (task.queue ?? []).length) return false;
-    this.state.saveTask({ ...task, queue: left });
+    if (!task) return false;
+    const { refused, ...rest } = task;
+    const left = turnId === undefined ? [] : (task.queue ?? []).filter((message) => message.turnId !== turnId);
+    const dismiss = refused && (turnId === undefined || refused.turnId === turnId);
+    if (!dismiss && left.length === (task.queue ?? []).length) return false;
+    this.state.saveTask({ ...(dismiss ? rest : task), queue: left });
     return true;
   }
 
   queuedOn(turnId: string): Task | undefined {
-    return this.state.tasks.find((task) => task.queue?.some((message) => message.turnId === turnId));
+    return this.state.tasks.find((task) => task.refused?.turnId === turnId || task.queue?.some((message) => message.turnId === turnId));
   }
 
   /** The task whose conversation this is, its own or one of its agents'. */
@@ -973,6 +986,7 @@ export class Harness {
   /** A task as Swift lists it, and then the agents it started. */
   listed(task: Task, live: Live, working: (childId: string) => boolean) {
     const now = live(task.threadId);
+    const waiting = task.refused ? [task.refused, ...(task.queue ?? [])] : task.queue;
     const own = {
       threadId: task.threadId,
       projectId: task.projectId,
@@ -988,7 +1002,7 @@ export class Harness {
       updatedAt: task.updatedAt,
       workspaceMissing: made(task) && !isWorktree(task),
       ...(now !== undefined || waits(task) ? { turnId: now?.turnId ?? task.turnId } : {}),
-      ...(task.queue?.length ? { queue: task.queue.map(({ turnId, text }) => ({ turnId, text })) } : {}),
+      ...(waiting?.length ? { queue: waiting.map(({ turnId, text }) => ({ turnId, text })) } : {}),
       ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
       ...(task.commandId === undefined ? {} : { commandId: task.commandId }),
     };

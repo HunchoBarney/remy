@@ -1,7 +1,8 @@
 // What becomes of his words where a task is both the Brain's and his: Remy closed on a run there, or its helper died. Driven
 // with the real adapter, runs and state on a stand-in engine that has read nothing.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync } from "node:fs";
+import { git, plainRepo } from "./repos.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -147,10 +148,63 @@ describe("words that a closed run left", () => {
       assert.match(state.reason, /folder is gone/);
       assert.equal(state.pinRefused, original ? true : undefined);
       assert.deepEqual(mac.sent, []);
+      if (original) {
+        assert.deepEqual(await mac.waits(), ["Words."]);
+        assert.equal(mac.core.left("task"), undefined);
+      }
+    }));
+
+  test("a refused queued original stays unsent after restoring the exact worktree, listing and reconnecting", () =>
+    trial({}, async (first, again) => {
+      const h = first.adapter.harness;
+      const folder = plainRepo(first.state.task("task").root);
+      const { projectId } = await h.handle("project.open", { path: folder });
+      const [{ repository }] = await h.offered([projectId]);
+      const base = git(folder, "rev-parse", "HEAD");
+      const plan = await h.plan({ projectId, repository, pinned: true, base }, "Words.", undefined);
+      first.state.dropTask("task", false);
+      h.begin(plan, { threadId: "task", turnId: "one", prompt: "Words.", commandId: "core:run_x", mode: "readOnly", model: "m" });
+      await h.build(plan, new AbortController().signal, () => {});
+      h.update("task", { ready: true });
+      h.queue("task", { turnId: "later", text: "Another request." }, "swift-2");
+      assert.equal((await h.checkout("task")).head, base);
+      first.core.shut();
+      renameSync(plan.path, plan.path + "-away");
+      const mac = await again();
+      delete mac.adapter.harness.folder;
+      delete mac.adapter.checkFolder;
+      mac.ready();
+      await until(() => mac.saved().state === "failed");
+      assert.equal(mac.saved().pinRefused, true);
+      assert.deepEqual(mac.state.task("task").queue.map((one) => one.turnId), ["later"]);
+      renameSync(plan.path + "-away", plan.path);
+      const check = async (current) => {
+        assert.equal((await current.adapter.harness.checkout("task")).head, base);
+        assert.deepEqual(await current.waits(), ["Words.", "Another request."]);
+        current.adapter.connected();
+        await current.rests();
+        assert.deepEqual(current.sent, []);
+        assert.equal(current.state.task("task").outcome, "failed");
+      };
+      await check(mac);
+      mac.core.shut();
+      const reopened = await again();
+      delete reopened.adapter.harness.folder;
+      delete reopened.adapter.checkFolder;
+      await check(reopened);
+      reopened.ready();
+      await check(reopened);
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: "one" })).result.removed, true);
+      assert.deepEqual(await reopened.waits(), ["Another request."]);
+      assert.deepEqual(reopened.sent, []);
     }));
 
   test("the pinned checkout can also disappear just before the engine receives it", () =>
     left(pinnedUnread, async (mac) => {
+      delete mac.adapter.checkFolder;
+      let verified = false;
+      const verify = mac.adapter.harness.verifyPin.bind(mac.adapter.harness);
+      mac.adapter.harness.verifyPin = (...args) => { verified = true; return verify(...args); };
       const { sending } = mac.adapter.harness;
       mac.adapter.harness.sending = function (...args) {
         sending.apply(this, args);
@@ -159,6 +213,7 @@ describe("words that a closed run left", () => {
       mac.next("Go on.");
       await until(() => mac.saved("run_y").state === "failed");
       assert.equal(mac.saved("run_y").pinRefused, true);
+      assert.equal(verified, false);
       assert.deepEqual(mac.sent, []);
     }));
 
