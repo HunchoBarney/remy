@@ -56,6 +56,23 @@ it("keeps an open menu, its focus and what he typed when the issue moves to anot
   expect(document.activeElement).toBe(field)
 })
 
+it("keeps locked handoffs out of issue updates and asks for a repository on an eligible Mac", async () => {
+  const subscription = { macs: [], problem: "Reconnect ChatGPT" }
+  const { run, button, row, now } = await open({
+    subscription, issues: [issue("Fix"), issue("Blocked item", { blocked_by: ["Fix"] })],
+    projects: [{ id: "remy", name: "Remy", key: "R", branch: "main", repos: [] }],
+    coders: [{ id: "mac", name: "Mac", kind: "mac", online: true }],
+  })
+  expect(button(row("Fix"), "Start")).toBeUndefined()
+  expect(button(row("Blocked item"), "Set up ChatGPT")).toBeUndefined()
+  await act(async () => button(row("Fix"), "Set up ChatGPT")!.click())
+  expect(run).not.toHaveBeenCalled()
+  await now({ subscription: { macs: ["mac"] } })
+  await act(async () => button(row("Fix"), "Add a repository")!.click())
+  expect(projectChoice.read()).toBe("remy")
+  expect(run).not.toHaveBeenCalled()
+})
+
 it("keeps Start away while the press is saved, also once the issue shows under its new heading", async () => {
   const { run, button, row, now } = await open({ threads: [], issues: [issue("New", { state: "todo" })] })
   let answer = (_: object) => {}

@@ -11,17 +11,34 @@ import { ago, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
-import type { IssueState, Thread } from "@/work/model"
-import { cantCode, closed, live } from "@/work/model"
-import { isTask } from "@/work/from-core"
+import type { IssueState, Thread, Work } from "@/work/model"
+import { blocked, cantCode, closed, live } from "@/work/model"
+import { botMac, isTask } from "@/work/from-core"
 import { useRun, useStore, useWork } from "@/work/store"
 import { taker } from "../ask"
 import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, movesOf, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute, You } from "../bits"
+import { projectChoice } from "../nav"
 import { PullIcon } from "../pane"
 import { issuePlace, threadPlace, type Route } from "../route"
 import { takenBack } from "../undo"
 
 const field = "-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-body outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50"
+
+export function issueSetup(work: Work, project?: string) {
+  if (!work.subscription) return
+  if (work.subscription.problem) return "Set up ChatGPT"
+  if (!botMac(work, project)) return "Add a repository"
+}
+
+export function issueChoices(work: Work, project?: string) {
+  const choices = agentChoices(work, true, project)
+  return issueSetup(work, project) ? choices.filter((c) => c.value === "me") : choices
+}
+
+export function openSetup(route: Route, work: Work, project?: string) {
+  if (project && !work.subscription?.problem) projectChoice.set(project)
+  route.go({ area: "code" })
+}
 
 export function IssueCard({ id, route, container, onClose }: { id?: string; route: Route; container: HTMLElement | null; onClose?: () => void }) {
   const work = useWork()
@@ -63,7 +80,8 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const mine = threads.filter((t) => !t.issue || t.issue === issue.id)
   /** Finished work while the issue waits on him, also when a later try failed. */
   const result = issue.state === "review" && !mine.some((t) => live(t.state)) ? mine.find((t) => t.state === "done") : undefined
-  const startable = idle && bot && issue.source === undefined ? bot : undefined
+  const startable = idle && bot && issue.source === undefined && !blocked(work, issue) ? bot : undefined
+  const setup = startable && issueSetup(work, issue.project)
   const line = (t: Thread, first: boolean) => {
     const said = t.step ?? (t.state && stateWords[t.state])
     if (!first) return ["Earlier", ago(t.at, now), said].filter(Boolean).join(" · ")
@@ -74,7 +92,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
       title={own ? <Words key={issue.id} label="title" value={issue.title} place={"issue:" + issue.id + ":title"} onSave={(text, was) => rewrite("title", text, was)} /> : issue.title}
       aside={<>
         <Group title="Status"><Pick label="Move to" value={issue.state} choices={movesOf(issue)} onPick={(s) => set({ state: s as IssueState })}><button className={field}><IssueGlyph state={issue.state} /> {stateLabel(issue.state)}</button></Pick></Group>
-        {own && <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>}
+        {own && <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={issueChoices(work, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>}
         {own ? <Group title="Priority"><Pick label="Priority" value={String(issue.priority)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}><button className={field}><Priority level={issue.priority} /> {priorities[issue.priority]}</button></Pick></Group>
           : issue.priority > 0 && <Group title="Priority"><span className="flex h-7 items-center gap-2 text-body"><Priority level={issue.priority} /> {priorities[issue.priority]}</span></Group>}
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
@@ -94,7 +112,8 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         : <p className={cn("text-body leading-5 whitespace-pre-wrap text-pretty", !issue.body && "text-muted-foreground")}>{issue.body ?? "No description"}</p>}
       {(result || startable) && <div className="mt-3 flex flex-wrap gap-2">
         {result && <Button size="sm" className="rounded-full px-3.5" onClick={() => route.go(threadPlace(result))}>See the result</Button>}
-        {startable && <Button size="sm" variant={result ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => set({ assignee: startable.id, state: "doing" })}><Play className="size-3! fill-current" /> Start {result && "again "}with {startable.name}</Button>}
+        {setup ? <Button size="sm" variant={result ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => openSetup(route, work, issue.project)}>{setup}</Button>
+          : startable && <Button size="sm" variant={result ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => set({ assignee: startable.id, state: "doing" })}><Play className="size-3! fill-current" /> Start {result && "again "}with {startable.name}</Button>}
       </div>}
       {threads.length > 0 && <section aria-label="Work" className="mt-5">
         <Rows>
