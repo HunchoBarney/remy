@@ -42,15 +42,25 @@ before(async () => {
 })
 after(async () => { await me?.close(); await rig?.stop() })
 
-test("what he had open stays readable offline", async () => {
+test("what he had open stays readable offline", async (t) => {
+  const contract = rig.services.world.gmail.inbox.find((mail) => mail.subject === "Contract redlines, need your OK")
+  assert.ok(contract)
+  const send = rig.mac.send.bind(rig.mac)
+  t.mock.method(rig.mac, "send", (message) => {
+    if (message.type === "mail.thread" && message.thread.id === contract.threadId) return
+    send(message)
+  })
+  const deck = page.getByRole("region", { name: "Re: Q4 deck", exact: true })
+  const notice = "Offline. The rest of this conversation needs a connection."
+
   await area("Calendar")
   await todayInGrid()
   await read(page.getByText("Loading events…"))
   await area("Mail")
   await shown("Re: Q4 deck")
   await read(page.getByLabel("Reading your inbox"))
-  await page.getByText("Re: Q4 deck").filter({ visible: true }).first().click()
-  await shown("I present at 9 the morning after.")
+  await page.getByRole("listitem").getByText("Re: Q4 deck", { exact: true }).click()
+  await deck.getByText("I present at 9 the morning after.").waitFor()
   await area("Home")
   await offline()
 
@@ -59,9 +69,14 @@ test("what he had open stays readable offline", async () => {
   await todayInGrid()
 
   await area("Mail")
-  await shown("I present at 9 the morning after.")
-  await page.getByText("Contract redlines, need your OK").filter({ visible: true }).first().click()
-  await shown("Offline. The rest of this conversation needs a connection.")
+  await deck.getByText("I present at 9 the morning after.").waitFor()
+  assert.equal(await deck.getByText(notice).count(), 0)
+
+  await page.getByRole("listitem").getByText(contract.subject, { exact: true }).click()
+  const listed = page.getByRole("region", { name: contract.subject, exact: true })
+  await listed.getByText(notice, { exact: true }).waitFor()
+  await listed.getByText(contract.body.slice(0, 90).trim(), { exact: true }).waitFor()
+  assert.doesNotMatch(await listed.innerText(), /send it for signature today/)
 })
 
 test("what he writes offline stays where he wrote it", async () => {

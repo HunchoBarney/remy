@@ -60,9 +60,13 @@ export function useNoticePlace(notices: RefObject<HTMLElement | null>) {
       // What he scrolls or opens under them moves without a word, so they look again while they are up.
       timer ??= setInterval(place, 100)
       const hovered = list.matches(":hover")
-      if (hovered && !room) return
       const height = heights.reduce((sum, height) => sum + height + BEHIND, -BEHIND)
-      const page = document.querySelector("[data-shell=next] [data-page]"), left = page?.getBoundingClientRect().left ?? 0, at = left + "," + innerWidth
+      const page = document.querySelector("[data-shell=next] [data-page]")
+      if (hovered && !room) {
+        const edge = parseFloat(root.getPropertyValue("--notice-edge")) || EDGE
+        return set("--notice-under", page ? edge + height + GAP : undefined)
+      }
+      const left = page?.getBoundingClientRect().left ?? 0, at = left + "," + innerWidth
       if (!hovered && (!room || at !== foldedAt)) {
         const keep = page ? boxes("[data-clear]") : [], over = page ? boxes("[data-box]") : [], width = list.offsetWidth
         const clear = clearPlace({ width, height }, { left, top: 0, right: innerWidth, bottom: innerHeight }, innerWidth / 2, [...keep, ...over, ...(keep.length ? boxes("textarea") : [])], over)
