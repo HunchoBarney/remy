@@ -65,6 +65,80 @@ function open() {
   return { client, push, sent, feed, click, render, requests, opened, container }
 }
 
+const permission = (contacts_access: "off" | "ready" | "denied" | "restricted") => ({
+  type: "settings" as const, settings: { apps: [], hotkey: "", contacts: contacts_access === "ready", contacts_access },
+})
+
+it("shows the repair for an existing denial without first asking again, and reads only after a grant", () => {
+  const { push, sent, feed, click, requests, container } = open()
+  push(permission("denied"))
+  push(feed)
+  expect(container.textContent).toContain("Mac Contacts access is off")
+  expect(container.textContent).not.toMatch(/Show Mac Contacts|Connect Gmail/)
+  expect(container.querySelector("[aria-label='Contact details']")).toBeNull()
+  const before = sent.length
+  click("System Settings")
+  act(() => { window.dispatchEvent(new Event("focus")) })
+  push(permission("denied"))
+  expect(sent.slice(before)).toMatchObject([{ type: "contacts.open", how: "settings" }])
+  push(permission("ready"))
+  expect(requests()).toMatchObject([{ requestAccess: false }])
+  push({ type: "contacts.mac", id: requests()[0].id, status: "ready", entries: [address] })
+  expect(container.textContent).toContain(address.name)
+  expect(container.textContent).not.toContain("System Settings")
+})
+
+it("retires an in-flight first read when permission changes before any cards arrive", () => {
+  const { push, feed, requests, container } = open()
+  push(permission("ready"))
+  push(feed)
+  push(permission("denied"))
+  push({ type: "contacts.mac", id: requests()[0].id, status: "ready", entries: [address] })
+  expect(container.textContent).toContain("Mac Contacts access is off")
+  expect(container.textContent).not.toContain(address.name)
+  expect(container.querySelector("[role=listbox]")?.hasAttribute("aria-activedescendant")).toBe(false)
+})
+
+it("keeps an unasked Mac distinct from a denied or restricted one in an empty directory", () => {
+  const { push, feed, click, requests, container } = open()
+  push({ type: "apps", apps: [apps[0]] })
+  push({ ...feed, contacts: [] })
+  push(permission("off"))
+  expect(requests()).toEqual([])
+  click("Show Mac Contacts")
+  expect(requests()).toMatchObject([{ requestAccess: true }])
+  push({ type: "contacts.mac", id: requests()[0].id, status: "denied" })
+  expect(container.textContent).toContain("Open System Settings")
+  push(permission("restricted"))
+  expect(container.textContent).toContain("Mac Contacts access is restricted")
+  expect(container.textContent).not.toMatch(/Show Mac Contacts|System Settings|Connect Gmail/)
+  push(permission("off"))
+  expect(container.textContent).toContain("Show Mac Contacts")
+  expect(requests()).toHaveLength(1)
+})
+
+it("waits for a choice when the selected Mac card disappears, even if an app knows its address", () => {
+  vi.useFakeTimers()
+  const { push, feed, requests, sent, container } = open()
+  push(permission("ready"))
+  push(feed)
+  push({ type: "contacts.mac", id: requests()[0].id, status: "ready", entries: [address] })
+  const choose = () => act(() => { container.querySelector<HTMLElement>("[data-index]")!.click() })
+  choose()
+  expect(container.querySelector("h2")?.textContent).toBe(address.name)
+  push({ type: "contacts.revoked" })
+  push(permission("denied"))
+  act(() => vi.advanceTimersByTime(500))
+  expect(container.textContent).toContain("Choose a contact")
+  expect(container.textContent).not.toContain(address.name)
+  expect(sent.filter(m => m.type === "contacts.messages")).toEqual([])
+  choose()
+  expect(container.querySelector("h2")?.textContent).toBe(work.name)
+  act(() => vi.advanceTimersByTime(500))
+  expect(sent.filter(m => m.type === "contacts.messages")).toMatchObject([{ handle: work.handle }])
+  expect(requests()).toHaveLength(1)
+})
+
 it("asks only on demand, opens a command result in Contacts and never sends its fields back", () => {
   const { push, sent, feed, click, render, requests, opened, container } = open()
   push(feed)

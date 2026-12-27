@@ -1,9 +1,17 @@
+import Contacts
 import Foundation
 import Testing
 @testable import Remy
 
 /// What a person's page in Contacts asks the Mac for: links it can open, and his last texts with them.
 struct ContactsPageTests {
+    @Test func contactsAccessBeforeReadingAnyCards() {
+        #expect(HomeContacts.access(.notDetermined) == .off)
+        #expect(HomeContacts.access(.denied) == .denied)
+        #expect(HomeContacts.access(.restricted) == .restricted)
+        #expect(HomeContacts.access(.authorized) == .ready)
+    }
+
     @Test func opensOnlyTheLinksAPressCanAskFor() {
         #expect(ContactLink.url("call", to: "+15035550100")?.absoluteString == "tel:+15035550100")
         #expect(ContactLink.url("facetime", to: "+15035550100")?.absoluteString == "facetime:+15035550100")
