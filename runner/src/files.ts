@@ -1,4 +1,5 @@
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from "node:fs";
 import { extname, join, sep } from "node:path";
 import type { Identity } from "./proc.ts";
 import type { Down, FileRef, Up } from "./protocol.ts";
@@ -50,7 +51,11 @@ export class FileStore {
   protected readonly root: string;
   protected checkAccess?: () => void;
   protected readonly reading?: Set<{ id: string }>;
-  protected readonly currentFiles?: Set<string>;
+  protected readonly currentFiles?: {
+    prepare(runId: string, id: string, path: string): void;
+    checked(path: string, info: BigIntStats, sha256: string): void;
+    has(path: string, bytes?: Buffer): boolean;
+  };
   protected startCopy?: (runId: string, id: string, coming: string, path: string) => {
     append(bytes: Buffer): void;
     publish(): void;
@@ -80,14 +85,13 @@ export class FileStore {
       this.reading?.add(read);
       const current = () => !this.reading || this.reading.has(read);
       try {
-        if (this.currentFiles && existsSync(path)) {
-          this.currentFiles.delete(path);
-          if (await this.available(runId, file, path, signal) && current()) this.currentFiles.add(path);
-          else missed.add(file);
-        } else if (!existsSync(path)) await this.fetch(runId, file, path, as, signal, current).catch((error) => {
-          if (!late || signal.aborted) throw error;
-          missed.add(file);
-        });
+        this.currentFiles?.prepare(runId, file.id, path);
+        if (!existsSync(path)) await this.fetch(runId, file, path, as, signal, current);
+        else if (this.currentFiles && !(await this.available(runId, file, path, signal, current))) missed.add(file);
+      } catch (error) {
+        if (!late || signal.aborted) throw error;
+        this.checkAccess?.();
+        missed.add(file);
       } finally {
         this.reading?.delete(read);
       }
@@ -96,6 +100,7 @@ export class FileStore {
     // One that came first can be removed while a later one is still on its way.
     const lines = files.map((file) => (existsSync(at(file)) && (!this.currentFiles || this.currentFiles.has(at(file))) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
       : missed.has(file) ? `- A file that this computer couldn't store. Tell him, so he can make room and send it again: ${JSON.stringify(nameOnDisk(file.name))}` : "- A file that he removed again."));
+    this.checkAccess?.();
     return [...(text ? [text] : []), [LEAD, ...lines].join("\n")].join("\n\n");
   }
 
@@ -119,6 +124,7 @@ export class FileStore {
         const { size } = statSync(path);
         if (size > Math.min(left, MAX_PICTURE)) return [];
         const bytes = readFileSync(path);
+        if (this.currentFiles && !this.currentFiles.has(path, bytes)) return [];
         const type = pictureIn(bytes);
         if (!type) return [];
         left -= size;
@@ -142,25 +148,29 @@ export class FileStore {
 
   private remove(path: string): void { rmSync(path, { recursive: true, force: true, maxRetries: 5 }); }
 
-  private async available(runId: string, file: FileRef, path: string, signal: AbortSignal): Promise<boolean> {
+  private async available(runId: string, file: FileRef, path: string, signal: AbortSignal, current: () => boolean): Promise<boolean> {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stored = fstatSync(fd, { bigint: true });
       if (!stored.isFile() || stored.size !== BigInt(file.size)) return false;
+      const hash = createHash("sha256");
       let offset = 0;
       for (;;) {
         const part = await this.part(runId, file.id, offset, signal);
         this.checkAccess?.();
-        if (part.error !== undefined) return false;
+        if (!current() || part.error !== undefined) return false;
         const bytes = Buffer.from(part.data ?? "", "base64");
         const existing = Buffer.alloc(bytes.length);
         if (readSync(fd, existing, 0, bytes.length, null) !== bytes.length || !existing.equals(bytes)) return false;
+        hash.update(bytes);
         offset += bytes.length;
         if (part.next === undefined) break;
         if (!bytes.length || part.next !== offset) return false;
       }
       const now = statSync(path, { bigint: true });
-      return offset === file.size && stored.dev === now.dev && stored.ino === now.ino && stored.ctimeNs === now.ctimeNs;
+      if (offset !== file.size || stored.dev !== now.dev || stored.ino !== now.ino || stored.ctimeNs !== now.ctimeNs) return false;
+      this.currentFiles?.checked(path, stored, hash.digest("hex"));
+      return true;
     } finally {
       closeSync(fd);
     }
@@ -197,7 +207,6 @@ export class FileStore {
       this.checkAccess?.();
       if (copy) {
         copy.publish();
-        this.currentFiles?.add(path);
       } else renameSync(coming, path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOSPC") throw new Error(`There is no room for ${name} on this computer.`);

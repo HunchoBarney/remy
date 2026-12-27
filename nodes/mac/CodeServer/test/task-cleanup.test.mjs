@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { SentFiles } from "../src/core/files.ts";
+import { Brought, SentFiles } from "../src/core/files.ts";
 import { Journal } from "../src/core/journal.ts";
 import { download, inspectCopy } from "../src/core/localCopies.ts";
 import { own } from "../src/owner.ts";
@@ -113,6 +113,88 @@ test("publication waits for the journal and never adopts pre-existing bytes", as
   assert.ok(!Journal.all(join(base, "runs"))[0].saved.localCopies);
 });
 
+function returning(t) {
+  const base = mkdtempSync(join(tmpdir(), "remy-return-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "files");
+  const shown = join(base, "shown");
+  const work = "run_00000000-0000-4000-8000-000000000001";
+  const a = { id: "fil_00000000-0000-4000-8000-000000000002", name: "a.gif", size: 6, type: "image/gif" };
+  const b = { ...a, id: "fil_00000000-0000-4000-8000-000000000003", name: "b.txt", type: "text/plain", size: 1 };
+  const path = join(root, work, a.id, a.name);
+  const journal = Journal.create(join(base, "runs"), work, { runId: work, files: [a, b] });
+  mkdirSync(join(root, work, a.id), { recursive: true });
+  writeFileSync(path, "GIF89a");
+  const open = (beforeSecond = () => {}) => {
+    const store = new SentFiles({ root, shown, journal: () => journal, ask: (part) => queueMicrotask(() => {
+      if (part.file === b.id) beforeSecond();
+      store.got({ ...part, data: part.file === b.id ? "AQ==" : "R0lGODlh" });
+    }) });
+    const message = new Brought(store, work, work);
+    return { store, bring: (files, late) => message.bring({ text: "carry on", files }, late) };
+  };
+  return { base, a, b, path, shown, open, journal };
+}
+
+for (const when of ["waiting", "presenting"]) {
+  test("a returning helper skips a picture edited while " + when, async (t) => {
+    const { a, b, path, shown, open } = returning(t);
+    const prior = await open().bring([a]);
+    const edit = () => writeFileSync(path, "GIF87a");
+    const { store, bring } = open(when === "waiting" ? edit : undefined);
+    const text = await bring([a, b]);
+    assert.ok(text.includes("b.txt"));
+    if (when === "presenting") {
+      assert.ok(text.includes(path));
+      edit();
+    }
+    const pictures = store.attach("thread", prior);
+    assert.deepEqual({ listed: when === "waiting" && text.includes(path), pictures: pictures.length, linked: existsSync(shown) },
+      { listed: false, pictures: 0, linked: false });
+    assert.equal(readFileSync(path, "utf8"), "GIF87a");
+  });
+}
+
+for (const kind of ["permission", "link", "recorded"]) {
+  test("a late message continues with its other file after a cached open fails: " + kind, async (t) => {
+    const { base, a, b, path, open, journal } = returning(t);
+    if (kind === "recorded") {
+      unlinkSync(path);
+      await open().bring([a]);
+      assert.ok(journal.saved.localCopies?.[a.id]);
+    }
+    if (kind === "link") {
+      const other = join(base, "neighbor");
+      writeFileSync(other, "GIF89a");
+      unlinkSync(path);
+      symlinkSync(other, path);
+    } else {
+      chmodSync(path, 0);
+    }
+    const { store, bring } = open();
+    await assert.rejects(bring([a], false), /EACCES|ELOOP/);
+    const text = await bring([a, b]);
+    assert.ok(text.includes("carry on") && !text.includes(path) && text.includes("b.txt"));
+    assert.deepEqual(store.attach("thread", text), []);
+    if (kind === "recorded") assert.ok(journal.saved.localCopies?.[a.id]);
+  });
+}
+
+test("an unchanged cached picture remains usable without adopting it", async (t) => {
+  const { a, b, open, journal } = returning(t);
+  const { store, bring } = open();
+  const text = await bring([a, b]);
+  assert.equal(store.attach("thread", text).length, 1);
+  assert.equal(store.attach("thread", text).length, 1);
+  assert.ok(!journal.saved.localCopies?.[a.id]);
+});
+
+test("an access hold still interrupts a late message", async (t) => {
+  const { a, b, path, open } = returning(t);
+  const { bring } = open(() => writeFileSync(join(path, "..", "..", "..", ".cleanup-pending"), ""));
+  await assert.rejects(bring([a, b]), /not available/);
+});
+
 test("every publication and removal cut can restart without adopting a replacement", async (t) => {
   const base = mkdtempSync(join(tmpdir(), "remy-replay-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -194,4 +276,18 @@ test("ordinary removal denies a late delivery and cached access even while uncon
   assert.ok(!journal.saved.localCopies);
   assert.deepEqual(store.attach("thread", text), []);
   assert.equal(readFileSync(path, "utf8"), "GIF87a");
+});
+
+test("ordinary removal cancels a cached check without blocking the next file", async (t) => {
+  const { a, b, path, open, journal } = returning(t);
+  const { store, bring } = open();
+  const prior = await bring([a]);
+  assert.ok(prior.includes(path));
+  const pending = bring([a, b]);
+  assert.throws(() => store.forget([a.id]));
+  const text = await pending;
+  assert.ok(text.includes("b.txt") && !text.includes(path));
+  assert.deepEqual(store.attach("thread", prior), []);
+  assert.equal(readFileSync(path, "utf8"), "GIF89a");
+  assert.ok(!journal.saved.localCopies?.[a.id]);
 });

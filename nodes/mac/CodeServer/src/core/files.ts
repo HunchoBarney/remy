@@ -1,6 +1,7 @@
-import { linkSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { linkSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
-import { download, inspectCopy, reconcileCopies } from "./localCopies.ts";
+import { download, identity, inspectCopy, reconcileCopies, type LocalCopy } from "./localCopies.ts";
 import { Journal } from "./journal.ts";
 import { checkTaskFiles } from "../owner.ts";
 import type { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
@@ -30,17 +31,9 @@ export class SentFiles extends FileStore {
     this.startCopy = (runId, id, coming, path) => {
       const run = journal(runId);
       if (!run) throw new Error("The task is no longer available.");
-      return download(run, id, coming, path);
+      const copy = download(run, id, coming, path);
+      return { ...copy, publish: () => { this.checked.set(path, copy.publish()); } };
     };
-  }
-
-  override async bring(input: Parameters<FileStore["bring"]>[0]) {
-    if (input.files?.length) {
-      this.checkAccess();
-      const run = this.journal(input.runId);
-      if (run?.saved.localCopies) this.reconcile(run, input.files.map((file) => file.id));
-    }
-    return super.bring(input);
   }
 
   reconcile(journal: Journal, ids?: readonly string[]) {
@@ -48,7 +41,30 @@ export class SentFiles extends FileStore {
   }
 
   protected override readonly reading = new Set<{ id: string }>();
-  protected override readonly currentFiles = new Set<string>();
+  private readonly checked = new Map<string, LocalCopy>();
+  protected override readonly currentFiles = {
+    prepare: (runId: string, id: string, path: string) => {
+      this.checked.delete(path);
+      const run = this.journal(runId);
+      if (run?.saved.localCopies?.[id]) this.reconcile(run, [id]);
+    },
+    checked: (path: string, info: BigIntStats, sha256: string) => {
+      this.checked.set(path, identity(info, sha256));
+    },
+    has: (path: string, bytes?: Buffer) => {
+      const proof = this.checked.get(path);
+      if (!proof) return false;
+      let same = false;
+      try {
+        same = bytes ? createHash("sha256").update(bytes).digest("hex") === proof.sha256 : inspectCopy(path, proof) === "same";
+        return same;
+      } catch {
+        return false;
+      } finally {
+        if (!same) this.checked.delete(path);
+      }
+    },
+  };
   protected override checkAccess = () => checkTaskFiles(this.root);
 
   /** The pictures that came with these words, for T3 to show the model. The agent opens every other file by its path. */
@@ -59,21 +75,28 @@ export class SentFiles extends FileStore {
       const name = `${threadId}-${uuid}`;
       this.checkAccess();
       mkdirSync(this.shown, { recursive: true });
+      const link = join(this.shown, name + ENDS[type]);
+      const proof = this.checked.get(path);
+      if (!proof || !this.currentFiles.has(path)) return [];
       try {
-        linkSync(path, join(this.shown, name + ENDS[type]));
+        linkSync(path, link);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const existing = lstatSync(join(this.shown, name + ENDS[type]), { bigint: true });
-        const source = lstatSync(path, { bigint: true });
-        if (!existing.isFile() || existing.dev !== source.dev || existing.ino !== source.ino) return [];
       }
+      if (inspectCopy(link, proof) !== "same") return [];
+      this.checkAccess();
       return [{ type: "image", id: name as ChatAttachmentId, name: basename(path), mimeType: type, sizeBytes: bytes.length }];
     });
   }
 
+  override clear(work = ""): void {
+    for (const path of this.checked.keys()) if (!work || basename(dirname(dirname(path))) === work) this.checked.delete(path);
+    super.clear(work);
+  }
+
   override forget(ids: readonly string[]): void {
     for (const read of this.reading) if (ids.includes(read.id)) this.reading.delete(read);
-    for (const path of this.currentFiles) if (ids.includes(basename(dirname(path)))) this.currentFiles.delete(path);
+    for (const path of this.checked.keys()) if (ids.includes(basename(dirname(path)))) this.checked.delete(path);
     this.checkAccess();
     const journals = Journal.forFiles(join(this.root, "..", "runs"), this.journal);
     for (const id of ids) {
