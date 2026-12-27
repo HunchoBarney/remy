@@ -28,7 +28,8 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
   const found = on ? matches : []
   const choose = at < 0 && (!!search || !isAddress(text))
   const update = (rest: string, emails?: string[]) => {
-    if (emails) onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)
+    const added = emails?.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)
+    if (added?.length) onChange([...value, ...added], known)
     setSearch("")
     onText(rest || undefined)
     setChoice(undefined)
@@ -79,7 +80,7 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
               if (found[at]) { e.preventDefault(); take(found[at]) }
               else if (!search && isAddress(text)) { e.preventDefault(); commit() }
               else if ((found.length || search) && e.key === "Enter") e.preventDefault()
-            } else if (e.key === "Backspace" && !text) onChange(value.slice(0, -1), known)
+            } else if (e.key === "Backspace" && !text && value.length) onChange(value.slice(0, -1), known)
             else if (e.key === "Escape" && (found.length || search)) { e.stopPropagation(); e.preventDefault(); edit("") }
           }} />
       </div>

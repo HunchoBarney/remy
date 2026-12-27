@@ -850,6 +850,8 @@ it.each(["same", "erased", "failed", "body", "bcc", "file", "rebound"])("closes 
 it.each([
   ["broadcast", "cancel"], ["broadcast", "commit"], ["broadcast", "body"],
   ["restart", "cancel"], ["restart", "commit"], ["restart", "body"],
+  ["broadcast", "separator"], ["restart", "separator"], ["broadcast", "existing"],
+  ["broadcast", "duplicate"], ["broadcast", "mixed"], ["restart", "add"],
   ["both", "cancel"], ["both", "earlier"], ["before", "cancel"],
 ])("keeps unfinished Bcc separate from an edit through %s: %s", async (order, action) => {
   const signedIn = (items: FeedItem[]) => {
@@ -863,7 +865,8 @@ it.each([
   await flush()
   const desk = first.client.mail.desk!
   const key = desk.answer(thread(), "reply")!
-  desk.composer(key, { text: "Noon works", touched: true })
+  const initial = ["existing", "duplicate", "mixed"].includes(action) ? ["bob@example.com"] : []
+  desk.composer(key, { text: "Noon works", bcc: initial, touched: true })
   await first.saved({ draft: "d1", version: 1, opened: "r1" })
   const sending = order === "restart" && first.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
   await flush()
@@ -877,7 +880,7 @@ it.each([
   })
   const start = mountWriter(first)
   try {
-    act(() => Array.from(start.el.querySelectorAll("button")).find((one) => one.textContent === "Cc Bcc")!.click())
+    if (!initial.length) act(() => Array.from(start.el.querySelectorAll("button")).find((one) => one.textContent === "Cc Bcc")!.click())
     type(start.el, value)
     if (action === "earlier") act(() => desk.composer(key, { text: "Later", touched: true }))
     if (order !== "before") await act(async () => {
@@ -906,16 +909,27 @@ it.each([
   expect(t.client.words.get("mail:" + key)).toBeUndefined()
   expect(left.key).not.toBe(key)
   expect(left.draft).toBeUndefined()
-  expect(left).toMatchObject({ typing: { bcc: value }, bcc: [], text: action === "earlier" ? "Later" : "Noon works" })
+  expect(left).toMatchObject({ typing: { bcc: value }, bcc: initial, text: action === "earlier" ? "Later" : "Noon works" })
   await vi.advanceTimersByTimeAsync(2_000)
   const count = (type: string) => first.count(type) + (t === first ? 0 : t.count(type))
   expect(count("mail.draft.save")).toBe(1)
+  const add = action === "add" || action === "mixed"
+  const cancel = ["cancel", "separator", "existing", "duplicate"].includes(action)
+  const expected = add ? [...initial, "new@example.com"] : initial
   const { el, unmount } = mountWriter(t)
   try {
     const box = el.querySelectorAll<HTMLInputElement>("input[role=combobox]")[2]
     expect(box.value).toBe(value)
     if (action === "commit") act(() => { box.focus(); box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
     else {
+      if (add || action === "separator" || action === "existing" || action === "duplicate") {
+        const duplicate = action === "duplicate" || action === "mixed" ? "BOB@example.com," : ""
+        type(el, duplicate + (add ? "new@example.com,b" : "b,"))
+        expect(box.value).toBe("b")
+        expect(t.composers()[0]).toMatchObject({ typing: { bcc: "b" }, bcc: expected })
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+        expect(count("mail.draft.save")).toBe(1)
+      }
       if (action === "body") act(() => t.client.mail.desk!.composer(left.key, { text: "Later", touched: true }))
       type(el, "")
     }
@@ -925,10 +939,12 @@ it.each([
   await vi.advanceTimersByTimeAsync(2_000)
   expect(count("feed.send")).toBe(sending ? 1 : 0)
   expect(count("mail.send") + count("mail.draft.discard")).toBe(0)
-  expect(count("mail.draft.save")).toBe(action === "cancel" ? 1 : 2)
-  if (action === "cancel") {
+  expect(count("mail.draft.save")).toBe(cancel ? 1 : 2)
+  if (cancel) {
     expect(t.composers()).toEqual([])
     expect(t.client.words.get("mail:" + left.key)).toBeUndefined()
+  } else if (add) {
+    expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: { bcc: expected, text: "Noon works" } })
   } else {
     expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: action === "commit" ? { bcc: [email] } : { text: "Later" } })
   }

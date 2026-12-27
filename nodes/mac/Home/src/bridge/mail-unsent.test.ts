@@ -272,6 +272,36 @@ const inGmail = (draft?: object) => ({ type: "mail.thread", thread: { id: "t1", 
   ...(draft ? [{ id: "m2", from: { email: "me@example.com" }, to: [{ email: "ana@example.com" }], cc: [], at: NOW, labels: ["DRAFT"], snippet: "", files: [], draft: "d1", ...draft }] : []),
 ] } })
 
+it.each([false, true])("only renews unsent words for edits after matching reads (edit: %s)", async (edit) => {
+  const first = open()
+  first.desk.composer("k1", { ...saved, shown: ["m1"], opened: "m2" })
+  first.desk.composer("k1", { text: "", touched: true })
+  first.desk.composer("k1", { typing: { bcc: "b" } })
+  first.desk.dispose()
+  const stamp = () => JSON.parse(localStorage.getItem("remy.words")!).places["mail:k1"].at
+  expect(stamp()).toBe(NOW)
+  for (const day of [30, 89]) {
+    vi.setSystemTime(NOW + day * 86_400_000)
+    const next = open()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(next.composers().k1.sourceRecipients).toBeUndefined()
+    await next.say("mail.thread", inGmail({ text: "Friday" }))
+    expect(next.composers().k1).toMatchObject({ text: "", typing: { bcc: "b" }, sourceRecipients: { id: "m2" } })
+    expect(stamp()).toBe(NOW)
+    if (edit && day === 89) {
+      next.desk.composer("k1", { typing: { bcc: "bo" } })
+      expect(stamp()).toBe(Date.now())
+    }
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect([...next.of("mail.draft.save"), ...next.of("mail.send"), ...next.of("mail.draft.discard")]).toEqual([])
+    next.desk.dispose()
+  }
+  vi.setSystemTime(NOW + 91 * 86_400_000)
+  const kept = new Words("home-a").get("mail:k1")
+  if (edit) expect(kept).toMatchObject({ text: "", typing: { bcc: "bo" } })
+  else expect(kept).toBeUndefined()
+})
+
 for (const pause of [false, true]) for (const primary of [false, true]) it(`restores the original recipients before applying unsaved edits (primary: ${primary}, pause: ${pause})`, async () => {
   const before = open()
   const source = { id: "m2", reviewed: true, cc: ["old@example.com"], people: { to: saved.to, bcc: [] } }

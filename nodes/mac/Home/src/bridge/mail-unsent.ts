@@ -98,6 +98,13 @@ function unsentOf({ fragment, reviewed, pressedTo: _to, sourceRecipients: _sourc
   }
 }
 
+function payload(value?: Unsent) {
+  return JSON.stringify(value, (_, part) => {
+    if (!part || typeof part !== "object" || Array.isArray(part)) return part
+    return Object.fromEntries(Object.keys(part).sort().map((key) => [key, part[key]]))
+  })
+}
+
 /** What this needs of the rest of Mail. */
 interface Desk {
   composers(): Record<string, Composer>
@@ -161,7 +168,12 @@ export class UnsentMail {
     const now = new Map(Object.entries(this.desk.composers())), waiting = this.desk.waiting()
     for (const [key, from] of waiting) if (from) now.set(key, from)
     for (const [key, composer] of this.parked) now.set(key, composer)
-    for (const [key, composer] of now) if (this.kept.get(key) !== composer) this.words().set("mail:" + key, unsentOf(composer, waiting.has(key)))
+    for (const [key, composer] of now) {
+      if (this.kept.get(key) === composer) continue
+      const words = this.words(), place = "mail:" + key
+      const before = words.get<Unsent>(place), next = unsentOf(composer, waiting.has(key))
+      if (before?.text !== next?.text || payload(before) !== payload(next)) words.set(place, next)
+    }
     for (const key of this.kept.keys()) if (!now.has(key)) this.words().set("mail:" + key, undefined)
     this.kept = now
   }
