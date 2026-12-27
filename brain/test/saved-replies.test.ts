@@ -936,7 +936,7 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
 
 const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
 
-for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambiguous", "other account"]) for (const delayed of [false, true]) {
+for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambiguous", "other account", "In-Reply-To", "References", "older message", "missing root", "later with other account"]) for (const delayed of [false, true]) {
   test("a standalone draft after Home: " + JSON.stringify({ outcome, delayed }), async (t) => {
     const start = Math.floor(Date.now() / 1000) * 1000;
     let now = start;
@@ -948,8 +948,10 @@ for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambi
       await open();
       const sql = inside.feed.sql;
       const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
-      if (pair) {
+      if (pair || outcome === "later with other account") {
         inside.feed.unsure("approval:another", await sha256(JSON.stringify(["ca_other", "a", mail.to[0], mail.text])), now);
+      }
+      if (pair) {
         const add = mine.add.bind(mine);
         t.mock.method(mine, "add", (one: Parameters<typeof add>[0]) => add(one.labels?.includes("SENT") ? { ...one, id: "copy", thread: "a" } : one));
         if (home) {
@@ -973,13 +975,16 @@ for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambi
         const data = run(tool, args) as any;
         if (tool === "GMAIL_SEND_EMAIL") {
           const copy = mine.get(data.id)!;
-          if (outcome !== "unrelated") copy.thread = data.threadId = "a";
-          if (outcome === "later" || outcome === "ambiguous") {
+          if (outcome === "In-Reply-To" || outcome === "References") copy.headers = { [outcome]: "<earlier@example.org>" };
+          else if (outcome === "older message") mine.add({ thread: copy.thread, from: mail.to[0], at: start - HOUR });
+          else if (outcome !== "unrelated" && outcome !== "missing root") copy.thread = data.threadId = "a";
+          if (outcome.startsWith("later") || outcome === "ambiguous") {
             now += 1500;
             copy.at = now;
             if (outcome === "ambiguous") mine.add({ ...copy, id: "duplicate" });
           }
         }
+        if (outcome === "missing root" && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && args.thread_id !== "a") data.messages = [];
         if (hidden && data?.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
         for (const one of data?.messages ?? [data]) if (one?.labelIds?.includes("SENT") && one.messageTimestamp) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
         return data;
@@ -990,7 +995,7 @@ for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambi
       await say({ type: "mail.send", compose: { ...mail, draft, opened }, hold: 0 });
       await desk().outbox.run();
       await settle();
-      const proven = ["direct", "later", "unrelated"].includes(outcome);
+      const proven = ["direct", "later", "unrelated", "later with other account"].includes(outcome);
       const status = () => [desk().outbox.items()[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length];
       const sent = ["sent", undefined, 1], kept = ["unsure", opened, 0];
       assert.deepEqual(status(), proven && (!delayed || outcome === "direct") ? sent : kept);
@@ -1008,6 +1013,7 @@ for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambi
       const state = pair && {
         data: tables.map((name) => sql.exec("SELECT * FROM " + name).toArray()),
         copy: mine.run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: "copy", format: "full" }),
+        thread: mine.run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: "a" }),
         list: mine.run("GMAIL_FETCH_EMAILS", { query: "in:sent", max_results: 20 }),
       };
       await say({ type: "mail.outbox", check: mail.key });

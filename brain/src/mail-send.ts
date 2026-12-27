@@ -3,7 +3,7 @@ import { Refusal } from "./calendar-store.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, couldBeHome, gmailId, jsonBytes, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
+import { addresses, couldBeHome, gmailId, jsonBytes, replyHeaders, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -153,7 +153,9 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
     const conversation = await sentRows(run, { thread });
     if (conversation.some((row) => threadId(row) !== thread || !messageId(row))) return;
     const roots = conversation.filter((row) => messageId(row) === id);
-    if (roots.length !== 1 || !gmailLabels(roots[0]).has("SENT") || messageAt(roots[0]) !== at) return;
+    if (roots.length !== 1 || messageAt(roots[0]) !== at || replyHeaders(roots[0])) return;
+    const labels = gmailLabels(roots[0]);
+    if (!labels.has("SENT") || labels.has("DRAFT") || labels.has("TRASH")) return;
     if (conversation.some((row) => messageId(row) !== id && !gmailLabels(row).has("DRAFT") && messageAt(row) <= messageThrough(found))) return;
   }
   return { thread, id, at };

@@ -687,6 +687,10 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
 
 export const deliveryText = (text: string) => text.replace(/\r\n/g, "\n");
 
+export function replyHeaders(raw: Raw) {
+  return header(raw, "in-reply-to") != null || header(raw, "references") != null;
+}
+
 export function couldBeHome(mail: MailCompose) {
   return !mail.forward && !mail.files?.length && !mail.draft_files && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length;
 }
@@ -759,7 +763,7 @@ async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run
     if (eligible) {
       const thread = threadId(raw!);
       if (!thread || (threadId(copy) && threadId(copy) !== thread)) throw new Error("Gmail didn't identify the conversation");
-      if (!mail.thread && at <= since && couldBeHome(mail) && (thread !== id || header(raw!, "In-Reply-To") || header(raw!, "References"))) continue;
+      if (!mail.thread && at <= since && couldBeHome(mail) && (thread !== id || replyHeaders(raw!) || replyHeaders(copy))) continue;
       if (!await eligible(thread, at)) continue;
     }
     verified.set(id, { copy: eligible || messageThrough(raw!) > messageThrough(copy) ? raw! : copy, exact: true });
