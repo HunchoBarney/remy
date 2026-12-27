@@ -8,6 +8,7 @@ import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type Ab
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
   readonly generation?: number
+  startsIssue?(command: Extract<Command, { type: "issue.update" }>): boolean
   read(): Work
   subscribe(listener: () => void): () => void
   /** Rejects with a message a person can read. */
@@ -52,12 +53,14 @@ export interface WorkSource {
 
 interface Pending { command: Command; at: number; /** The issue's last comment when he added one. */ last?: string; /** Whether it was taken. */ done?: Promise<boolean> }
 /** The issue or bot a command puts to work, which is told what is saved of it. */
-function startsOn(command: Command, work: Work): { issue?: Issue; agent?: Agent } {
+function startsOn(command: Command, work: Work, source: WorkSource): { issue?: Issue; agent?: Agent } {
   const issue = (id?: string) => ({ issue: work.issues.find((i) => i.id === id) })
   const agent = (id?: string) => ({ agent: work.agents.find((a) => a.id === id) })
   if (command.type === "issue.update") {
     const { assignee } = command.patch
-    return assignee && assignee !== "me" ? { ...issue(command.issue), ...agent(assignee) } : {}
+    if (!assignee || assignee === "me") return {}
+    const starts = !command.was && (source.startsIssue?.(command) ?? command.patch.state === "doing")
+    return starts ? { ...issue(command.issue), ...agent(assignee) } : issue(command.issue)
   }
   if (command.type === "thread.start") return { ...issue(command.issue), ...agent(command.agent) }
   return command.type === "agent.run" ? agent(command.agent) : {}
@@ -233,7 +236,7 @@ export class WorkStore {
 
   /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. All of it is taken as he presses, so what he writes after that stays his. Rejects when some of it isn't saved. Undefined with nothing to save. */
   private saveFirst(command: Command, generation: number | undefined): Promise<void> | undefined {
-    const { issue, agent } = startsOn(command, this.read()), words = this.words()
+    const { issue, agent } = startsOn(command, this.read(), this.source), words = this.words()
     const fields = [
       ...(issue ? [{ of: issue.key || "It", place: "issue:" + issue.id + ":title", field: "title", value: issue.title }, { of: issue.key || "It", place: "issue:" + issue.id + ":body", field: "body", value: issue.body ?? "", partial: issue.partial }] : []),
       ...(agent ? [{ of: "What " + agent.name + " does", place: "bot:" + agent.id + ":instructions", field: "instructions", value: agent.instructions }] : []),

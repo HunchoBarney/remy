@@ -3,7 +3,7 @@ import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { isShown, onShown } from "@/hooks/use-awake"
 import { doneRows } from "@/lib/did"
 import { share } from "@/lib/share"
-import { editIssue, type IssueCommand } from "./core-issue"
+import { editIssue, startsIssue, type IssueCommand } from "./core-issue"
 import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreFile, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Carrier } from "./carry"
@@ -744,6 +744,8 @@ export class CoreSource implements WorkSource {
       if (!left().length) end()
     })
   }
+
+  startsIssue = (command: Extract<Command, { type: "issue.update" }>) => startsIssue(this.copy, this.copy.get("issue", command.issue), command.patch)
 
   private issue(command: IssueCommand) {
     const { copy, client, bodies, read, get, reminds } = this

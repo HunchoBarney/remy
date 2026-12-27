@@ -1690,6 +1690,35 @@ it("opens exactly once when Work mounts between the offer and online, never from
   expect(opens()).toHaveLength(2)
 })
 
+it("gives a done issue to a bot without retrying its rejected instructions", async () => {
+  const h = await sharedBot()
+  const words = new Words()
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const issue = (await store.run({ type: "issue.create", title: "Checked fares", patch: { state: "done" } }))!.id!
+  const place = "bot:" + h.id + ":instructions"
+  const draft = { text: "Only check trains.", was: h.bot().instructions }
+  h.hold()
+  const save = store.run({ type: "agent.update", agent: h.id, patch: { instructions: draft.text } })
+  sendDraft(words, place, draft, save.then(Boolean))
+  const request = h.mac.sent.at(-1)!
+  expect(request).toMatchObject({ type: "core.change", command: { op: "agent.update" } })
+  h.take()
+  h.release()
+  h.push({ type: "error", id: request.id, error: "Not saved." })
+  expect(await save).toBeUndefined()
+  await vi.waitFor(() => expect(words.get(place)).toEqual(draft))
+  const before = h.mac.sent.length
+  expect(await store.run({ type: "issue.update", issue, patch: { assignee: h.id } })).toBeDefined()
+  expect(h.mac.sent.slice(before).filter(m => m.type === "core.change").map(m => m.command)).toEqual([
+    { op: "issue.update", issue, set: { assignee: { agent: h.id } } },
+  ])
+  expect(h.core.store.need("issue", issue)).toMatchObject({ state: "done", assignee: { agent: h.id } })
+  expect(h.bot().instructions).toBe(draft.was)
+  expect(words.get(place)).toEqual(draft)
+  words.set(place, { ...draft, text: "Check buses too." })
+  expect(words.get(place)).toEqual({ ...draft, text: "Check buses too." })
+})
+
 it("does not start an issue with older bot instructions when the issue save succeeds last", async () => {
   const h = await sharedBot()
   const words = new Words()
