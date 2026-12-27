@@ -228,6 +228,7 @@ export class MailDrafts {
             throw new Error("Check your draft in Gmail before continuing.")
           }
         }
+        if (reply) this.coalesce(entry, request, current)
         entry.version = answer.version
         entry.opened = answer.opened
         entry.sourceFiles = answer.opened && next.files?.length ? { id: answer.opened, count: next.files.length, original: next.files } : undefined
@@ -266,12 +267,18 @@ export class MailDrafts {
     return draft
   }
 
+  private coalesce(entry: Saving, sent: MailCompose, before: Composer | undefined) {
+    const next = entry.next, now = this.desk.composers()[entry.key]
+    if (!next || !before || !now || sent.key !== entry.key || sent.key !== next.key || sent.draft !== next.draft
+      || before.draft !== now.draft || before.base !== now.base || before.base !== next.base || before.shown !== now.shown
+      || before.opened !== now.opened || before.reviewed !== now.reviewed || before.sourceRecipients !== now.sourceRecipients || before.sourceFiles !== now.sourceFiles) return
+    if (!this.queuedEdit(sent, next)) entry.next = undefined
+  }
+
   private queuedEdit(last: MailCompose, next?: MailCompose) {
-    if (!next) return false
-    return (["to", "cc", "bcc"] as const).some((field) => {
-      const before = last[field] ?? [], after = next[field] ?? []
-      return before.length !== after.length || before.some((one, i) => !sameAddress(one, after[i]))
-    })
+    const proposal = ({ account, thread, forward, subject, text, to, cc, bcc, files, draft_files, opened_kept }: MailCompose) =>
+      JSON.stringify([account, thread, forward, subject, text, to, cc, bcc, files ?? [], draft_files, opened_kept])
+    return !!next && proposal(last) !== proposal(next)
   }
 
   private missed(key: string, account: string, text: string, queued: boolean, { kind, message }: Error & { kind?: string }) {
@@ -396,8 +403,9 @@ export class MailDrafts {
     }
     const composer = this.desk.composers()[key]
     if (!composer || composer.other) return
-    const changed = !plain(composer) || !sameAddress(before.to[0], composer.to[0]) || composer.subject !== before.subject || composer.typing !== before.typing || composer.text !== before.text
-    this.desk.composer(key, { pressed: changed ? "changed" : "same", pressedTo: before.to[0], touched: changed })
+    const changed = !plain(composer) || !sameAddress(before.to[0], composer.to[0]) || composer.subject !== before.subject || composer.text !== before.text
+    const typing = this.typing(composer)
+    this.desk.composer(key, { pressed: changed || typing ? "changed" : "same", pressedTo: before.to[0], touched: changed || typing, fragment: !changed && typing ? "clean" : undefined })
     return composer
   }
 
@@ -431,7 +439,8 @@ export class MailDrafts {
     this.desk.composer(key, null)
     if (!newer && card?.text === undefined) return
     const left: Composer = {
-      ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true, pressed: undefined, pressedTo: undefined, ...(base !== undefined && { base: 0 }),
+      ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true,
+      fragment: composer.fragment && composer.pressed === "changed" && !this.saves.has(key) ? "sent" : undefined, pressed: undefined, pressedTo: undefined, ...(base !== undefined && { base: 0 }),
       opened: undefined, reviewed: undefined, discardRevision: undefined, sourceRecipients: undefined, sourceFiles: undefined, keptProof: undefined,
       ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }

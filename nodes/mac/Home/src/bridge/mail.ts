@@ -566,8 +566,17 @@ export class MailDesk extends MailReader {
       return
     }
     if (was && ("opened" in change || "base" in change || "draft" in change)) change = { reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined, ...change }
-    if (was && change.typing && this.writing.typing({ ...was, typing: change.typing })) change = { ...change, touched: true }
-    if (was?.reviewed === null && change.touched && !("draft" in change)) change = { ...change, other: { version: 0 } }
+    if (was?.fragment && change.touched && !change.fragment) change = { ...change, fragment: undefined }
+    if (was && change.typing && !change.touched) {
+      if (this.writing.typing({ ...was, typing: change.typing })) {
+        const fragment = was.fragment ?? (!was.touched && was.pressed !== "changed" ? "clean" : undefined)
+        change = { ...change, touched: true, fragment }
+      } else if (was.fragment) {
+        if (was.fragment === "sent" && !was.other) return this.set({ composers: rest })
+        change = { ...change, touched: false, fragment: undefined, ...(was.pressed && { pressed: "same" }) }
+      }
+    }
+    if (was?.reviewed === null && change.touched && !change.fragment && !("draft" in change)) change = { ...change, other: { version: 0 } }
     if (was && (was.kind === "reply" || was.kind === "all") && change.text !== undefined && change.text !== was.text) {
       change = { ...change, cleared: Boolean(change.touched && !change.text.trim() && (was.text.trim() || was.cleared)) }
     }
@@ -726,7 +735,7 @@ export class MailDesk extends MailReader {
       const mime = file.type.split(";")[0].trim()
       return { id: newKey(), name: file.name || "File", mime: /^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : "application/octet-stream", size: file.size, file }
     })
-    this.composer(key, { files: [...composer.files ?? [], ...added], trouble: fits.length < files.length ? "Gmail takes up to 20 MB of files" : undefined })
+    this.composer(key, { files: [...composer.files ?? [], ...added], ...(added.length && (composer.pressed || composer.fragment) && { touched: true }), trouble: fits.length < files.length ? "Gmail takes up to 20 MB of files" : undefined })
     for (const { id } of added) void this.upload(id)
   }
 

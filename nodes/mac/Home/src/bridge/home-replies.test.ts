@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react"
 import { createRoot } from "react-dom/client"
+import { toast } from "sonner"
 import { useDesk, useMail } from "@/components/mail/use-mail"
 import { Writer } from "@/components/mail/writer"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -732,6 +733,116 @@ it.each(["to", "add", "swap", "remove", "id only", "refused"])("reviews the late
     expect(last.compose.files ?? []).toEqual(proposal)
     expect(last.compose.opened_uploads ?? last.compose.opened_people ?? last.compose.opened_files).toBeUndefined()
     expect(t.composers()).toMatchObject([{ draft, base: 4, saved: "saved" }])
+  }
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+})
+
+it.each(["close", "sent", "early", "across", "after", "body", "file"])("cancels only an erased Bcc fragment: %s", async (when) => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  const key = desk.answer(thread(), "reply")!
+  desk.composer(key, { text: "Noon works", touched: true })
+  const waiting = when === "early" || when === "across"
+  const ack = () => t.saved({ draft: "d1", version: 1, opened: "r1" })
+  if (waiting) await vi.advanceTimersByTimeAsync(1_500)
+  else await ack()
+  const sending = when !== "close" && t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const { el, unmount } = mountWriter(t)
+  const type = (value: string) => act(() => {
+    const box = el.querySelectorAll<HTMLInputElement>("input[role=combobox]")[2]
+    box.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, value)
+    box.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const settle = () => act(async () => {
+    const sent = t.last("feed.send")
+    expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, seen: [] }])
+    t.push({ type: "feed", id: sent.id, sent: [ana.id], items: [] } as never)
+    await sending
+  })
+  const file = { key: "a", name: "A.pdf", mime: "application/pdf", size: 10 }
+  const edit = when === "body" || when === "file"
+  try {
+    act(() => Array.from(el.querySelectorAll("button")).find((one) => one.textContent === "Cc Bcc")!.click())
+    type("b")
+    expect(t.composers()[0].typing).toMatchObject({ bcc: "b" })
+    expect(t.client.words.get("mail:" + key)).not.toHaveProperty("fragment")
+    if (when === "across") await act(ack)
+    if (when === "after") await settle()
+    if (edit) act(() => desk.composer(key, { touched: true, ...(when === "body" ? { text: "Later" } : { files: [{ ...file, id: "a" }] }) }))
+    type("")
+    if (when === "early") await act(ack)
+    if (when === "close") {
+      expect(el.textContent).toContain("Draft saved")
+      act(() => el.querySelector<HTMLButtonElement>('[aria-label="Close reply"]')!.click())
+    } else if (when !== "after") {
+      expect(t.composers()[0].pressed).toBe(edit ? "changed" : "same")
+      await settle()
+    }
+  } finally {
+    unmount()
+  }
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(edit ? 2 : 1)
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+  expect(t.client.words.get("mail:" + key)).toBeUndefined()
+  if (!edit) return expect(t.composers()).toEqual([])
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: when === "body" ? { text: "Later" } : { files: [file] } })
+})
+
+it.each(["same", "erased", "failed", "body", "bcc", "file", "rebound"])("closes during autosave without repeating the confirmed proposal: %s", async (when) => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  const key = desk.answer(thread(), "reply")!
+  desk.composer(key, { text: "Noon", shown: ["previous"], touched: true })
+  await t.saved({ draft: "d1", version: 1, opened: "r1" })
+  desk.composer(key, { text: "One", touched: true })
+  await vi.advanceTimersByTimeAsync(1_500)
+  const last = () => t.last("mail.draft.save")
+  expect(last()).toMatchObject({ base: 1, compose: { text: "One", shown: ["previous"] } })
+  const ack = async (version: number) => {
+    t.push({ type: "mail.draft", id: last().id, draft: "d1", version, opened: "r" + version } as never)
+    await flush()
+  }
+  const file = { key: "a", name: "A.pdf", mime: "application/pdf", size: 10 }
+  const edit = when === "body" || when === "rebound" ? { text: "Two" } : when === "bcc" ? { bcc: ["bob@example.com"] } : when === "file" ? { files: [{ ...file, id: "a" }] } : undefined
+  if (edit) desk.composer(key, { ...edit, touched: true })
+  if (when === "erased") {
+    desk.composer(key, { typing: { bcc: "b" } })
+    desk.composer(key, { typing: {} })
+  }
+  if (when === "rebound") {
+    await vi.advanceTimersByTimeAsync(1_500)
+    await ack(2)
+    expect(last()).toMatchObject({ base: 2, compose: { text: "Two", shown: ["previous"] } })
+  }
+  vi.mocked(toast.error).mockClear()
+  inWriter(t, "clean", "click")
+  expect(t.composers()[0]).toMatchObject({ shut: true, saved: "saving" })
+  if (when !== "failed") await ack(when === "rebound" ? 3 : 2)
+  expect(t.count("mail.draft.save")).toBe(edit ? 3 : 2)
+  if (edit && when !== "rebound") expect(last()).toMatchObject({ base: 2, compose: { shown: ["previous"], ...(when === "file" ? { files: [file] } : edit) } })
+  if (when === "failed" || (edit && when !== "rebound")) {
+    t.push({ type: "error", id: last().id, error: DRAFT_INCOMING } as never)
+    await flush()
+    expect(toast.error).toHaveBeenCalledWith("Draft not saved", expect.anything())
+    expect(t.composers()[0]).toMatchObject({ text: "One", ...edit, saved: "failed", touched: true })
+    desk.composer(key, { shut: undefined })
+    const { el, unmount } = mountWriter(t)
+    try {
+      expect(el.textContent).toContain("Not saved")
+      expect(el.textContent).toContain("Save changes")
+    } finally {
+      unmount()
+    }
+  } else {
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.composers()).toEqual([])
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(t.count("mail.draft.save")).toBe(edit ? 3 : 2)
   }
   expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
 })

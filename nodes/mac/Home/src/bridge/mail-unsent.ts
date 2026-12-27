@@ -52,6 +52,7 @@ export interface Composer {
   /** What he had written before Remy's words took its place. */
   before?: string
   /** Addresses he is part way through typing. */
+  fragment?: "clean" | "sent"
   typing?: { to?: string; cc?: string; bcc?: string }
   /** What he has typed for Remy's draft to say. */
   note?: string
@@ -83,7 +84,7 @@ export function withoutKept({ kept, files }: Composer) {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ fragment: _fragment, reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {
