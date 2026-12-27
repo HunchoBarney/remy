@@ -80,7 +80,6 @@
     "nodes/mac/Home/src/components/time-grid.tsx TimeGrid": 636,
     "nodes/mac/Home/src/components/time-zone-axis-label.tsx TimeZoneAxisLabel": 212,
     "nodes/mac/Home/src/components/tv-setup.tsx SearchTV": 167,
-    "nodes/mac/Home/src/components/typed-card.tsx TypedCardView": 170,
     "nodes/mac/Home/src/components/ui/calendar.tsx Calendar": 168,
     "nodes/mac/Home/src/components/week-view-all-day-row.tsx WeekViewAllDayRow": 227,
     "nodes/mac/Home/src/components/week-view-grid.tsx WeekViewGrid": 221,
