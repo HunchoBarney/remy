@@ -3,7 +3,7 @@ import { Words } from "@/bridge/words"
 import { sendDraft, type Draft } from "@/lib/draft"
 import { useFields } from "@/lib/fields"
 import { lineAt } from "@/lib/line"
-import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Agent, type Answer, type Command, type Entry, type FileInfo, type Issue, type Printed, type Request, type Step, type StepId, type Thread, type Work, type Workspace } from "./model"
+import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Answer, type Command, type Entry, type FileInfo, type Issue, type Printed, type Request, type Step, type StepId, type Thread, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
