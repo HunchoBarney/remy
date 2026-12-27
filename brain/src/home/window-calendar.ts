@@ -70,15 +70,13 @@ async function handleCalendarWrite(
     host.undos.claim(key);
   } : undefined;
   if (key && !recheck) host.undos.claim(key);
-  const edit = message.type === "calendar.update" ? String(message.event?.id ?? "") : "";
-  const account = /^googlecalendar:([0-9a-f]{64}):/.exec(edit)?.[1];
-  const bound = account ? host.calendar.updateCheck(edit, account) : undefined;
-  const current = bound && (() => ctx.admission?.live() !== false && bound());
+  const bound = host.calendar.presses.get(message);
+  const current = bound && (() => ctx.admission?.live() !== false && bound.current());
   const { apps, run, google } = await host.cloudReads(home, true, current);
   if (current && !current()) throw new Refusal("Refresh the calendar first.");
   const item = message.type === "calendar.create"
     ? await host.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim)
-    : await host.calendar.update(apps, run, message.event, timeZone, google);
+    : await host.calendar.update(apps, run, message.event, timeZone, google, bound);
   const action = host.undos.peek(item.id);
   const row = card && action?.tool === REMY_DELETE_EVENT ? host.calendar.ownRow(String(action.arguments.id)) : undefined;
   const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
@@ -170,7 +168,8 @@ export async function handleCalendarWindow(host: WindowCalendarHost, ctx: Window
       const target = String(message.event?.calendar ?? "");
       const googleTarget = target.startsWith("googlecalendar:");
       const pressed = Array.isArray(message.seen) && target.startsWith("outlook:") ? host.calendar.remove(message.event, timeZone, undefined, true) : undefined;
-      const current = pressed && "prompt" in pressed ? host.calendar.deleteCheck(pressed.action) : undefined;
+      const current = pressed && "prompt" in pressed ? host.calendar.deleteCheck(pressed.action,
+        { id: String(message.event.id), calendar: target }, host.calendar.presses.get(message)) : undefined;
       const stopped = () => ws.readyState >= 2 || admission?.live() === false;
       const { google, run } = googleTarget || message.seen ? await host.cloudReads(home, true, current && (() => !stopped() && current())) : {};
       if (ws.readyState >= 2) return;

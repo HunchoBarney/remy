@@ -158,7 +158,7 @@ async function handleFeedAct(host: WindowMailHost, ctx: WindowContext, message: 
     }
     if (host.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
     const { apps: calApps, run, google, current } = await host.inviteRoute(home, item.id, timeZone);
-    const ask = await host.calendar.rsvp(calApps, run, item.id, message.answer ?? "yes", timeZone, google, true);
+    const ask = await host.calendar.rsvp(calApps, run, item.id, message.answer ?? "yes", timeZone, google, true, host.calendar.presses.get(message));
     if (ws.readyState >= 2) return;
     if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
     if (host.waiting(ws)) throw new Refusal("Answer the open confirmation first.");

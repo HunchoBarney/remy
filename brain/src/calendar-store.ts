@@ -120,6 +120,9 @@ const calendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[^:]+:)
 const calendarList = /^cal:.*:calendars(?::today)?$/;
 const outlookEvent = /^cal:outlook:(?:~[^~]*~:)?events:/;
 const legacyCalendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[0-9a-f]{64}:)?|outlook:(?:~[^~]*~:)?)events:[^]+:(?:\d+:\d+(?::year)?|today:\d+-\d+)$/;
+type Evidence = { current?: string; until?: number; recheck: boolean; variants: string[] };
+export type EventPress = { until: number; recheck: boolean; current(): boolean; match(digest: string): boolean };
+
 type EventRead = { at: number; value: unknown };
 class CalendarPages {
   readonly pages = new Map<string, EventRead>();
@@ -201,10 +204,28 @@ export class PlanCache {
     return () => this.now() < until && sources.get(prefix) === source;
   }
 
-  guard(): () => void {
+  press(prefix: string, read: () => Evidence): EventPress {
+    const first = read(), until = first.until ?? this.now() + this.keeps;
+    const valid = this.eventCurrent(prefix, until);
+    let expected = first.current ?? first.variants[0];
+    const current = () => {
+      if (!valid()) return false;
+      const next = read();
+      if (first.current) return next.current === expected && next.variants.every((value) => first.variants.includes(value));
+      if (!first.recheck || (!next.current && !next.recheck)) return false;
+      expected ??= next.variants[0];
+      return first.variants.every((value) => value === expected) && next.variants.every((value) => value === expected);
+    };
+    return { until, current, recheck: first.recheck, match(digest) {
+      expected ??= digest;
+      return expected === digest && current();
+    } };
+  }
+
+  guard(press?: EventPress): () => void {
     const started = this.generation, events = this.calendarPages.generation;
     return () => {
-      if (started !== this.generation || events !== this.calendarPages.generation) throw new Refusal("Your apps changed. Refresh and try again.");
+      if (press ? !press.current() : started !== this.generation || events !== this.calendarPages.generation) throw new Refusal("Your apps changed. Refresh and try again.");
     };
   }
 

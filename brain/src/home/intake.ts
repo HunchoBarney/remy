@@ -68,6 +68,12 @@ export async function webSocketMessage(host: IntakeHost, input: Intake, ws: WebS
       && node && !host.wiped && host.usesCore(ws) && stopsOnce(host.core(), node, String(message.id).slice(0, 80).toLowerCase())) {
     for (const heard of host.hearing.values()) if (heard.waits) host.unhear(heard);
   }
+  const id = message.type === "calendar.update" ? message.event?.id : message.type === "feed.act" && message.action === "rsvp" && !(message.shown && message.answer === "yes") ? message.item : undefined;
+  const account = typeof id === "string" ? /^googlecalendar:([0-9a-f]{64}):/.exec(id)?.[1] : undefined;
+  if (account) host.calendar.presses.set(message, host.calendar.press(String(id), `cal:googlecalendar:${account}:events:`));
+  if (message.type === "calendar.delete" && Array.isArray(message.seen) && typeof message.event?.calendar === "string" && message.event.calendar.startsWith("outlook:")) {
+    host.calendar.presses.set(message, host.calendar.press(String(message.event.id), "cal:outlook:events:", message.event.calendar.slice("outlook:".length)));
+  }
   const ingress: RequestContext = {
     heard: message.type === "request" && message.via === "voice" && node && !host.wiped && typeof message.id === "string" && isRequestId(message.id) && typeof message.text === "string" && message.text.trim() && host.speaks(ws)
       ? hear(host, input, ws, message.id, message.text) : undefined,
@@ -75,7 +81,7 @@ export async function webSocketMessage(host: IntakeHost, input: Intake, ws: WebS
     prompt: clarificationScope ? host.clarifications.get(ws) : undefined,
     confirmation: message.type === "request" && host.waiting(ws) ? host.pendingConfirm?.id : undefined,
     admission: message.type === "request" && !requestReceipts ? host.trackLocal(node, message.id, conn)
-      : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? host.trackLocal(node, undefined, conn) : undefined,
+      : (message.type === "calendar.update" && account) || message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? host.trackLocal(node, undefined, conn) : undefined,
   };
   ingress.halfHeard = message.type === "request" && message.via === "voice" && message.final !== true && (message.final === false || host.usesCore(ws))
     && typeof message.text === "string" && stopsEverything(message.text);

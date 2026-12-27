@@ -6502,6 +6502,174 @@ test("the same window can ask again at the original RSVP cutoff without reviving
   assert.deepEqual(writes.map((row) => row.rsvp_response), ["accepted"]);
 });
 
+test("a Google move stays on the original press through install checks, Stop and another window write", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  for (const phase of ["lookup", "list", "get", "stop", "install expiry", "install reset", "changed at dispatch"]) {
+    const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
+    const row = { id: "single", summary: "Reading", start: at(3), end: at(4) };
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const creating = Promise.withResolvers<void>(), complete = Promise.withResolvers<void>();
+    let waiting = false;
+    const hold = async (point: string) => {
+      if (!waiting || point !== phase) return;
+      waiting = false;
+      entered.resolve();
+      await release.promise;
+    };
+    const provider = homeReadProvider(async (tool) => {
+      const done = (data: unknown) => Response.json({ result_type: "completed", data });
+      if (tool === "GOOGLECALENDAR_LIST_CALENDARS") {
+        await hold("list");
+        return done({ items: [{ id: "work", primary: true, accessRole: "owner" }] });
+      }
+      if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [row] });
+      if (tool === "GOOGLECALENDAR_EVENTS_GET") {
+        await hold("get");
+        await hold("stop");
+        return done({ response_data: row });
+      }
+      if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
+      if (tool === "OUTLOOK_GET_CALENDAR_VIEW") return done({ value: [] });
+      if (tool === "OUTLOOK_CALENDAR_CREATE_EVENT" && phase === "list") {
+        creating.resolve();
+        await complete.promise;
+      }
+      return done({});
+    });
+    const route = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/connected_accounts")) return Response.json({ items: ["googlecalendar", "outlook"].map((slug) => ({
+        id: slug === "outlook" ? "ca-out" : "ca-cal", toolkit: { slug }, status: "ACTIVE", user_id: "owner",
+      })) });
+      if (path.endsWith("/toolkits")) await hold("lookup");
+      return route(input, init);
+    }) as typeof fetch;
+    try {
+      const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", KEYS_URL: "https://keys.example.test",
+        KEYS: { fetch: async () => { await hold(phase); return new Response(null, { status: 503 }); } } });
+      ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
+      const day = { from: now, to: now + DAY };
+      await say({ type: "calendar.get", id: "first", ...day });
+      const [event] = sent.find((frame) => frame.id === "first").events;
+      const create = () => say({ type: "calendar.create", id: "create", event: {
+        calendar: "outlook:work", title: "Other", start: now + HOUR, end: now + 2 * HOUR,
+      } });
+      const other = phase === "list" ? create() : undefined;
+      if (other) await Promise.race([creating.promise, other.then(() => assert.fail("missed Outlook create"))]);
+      if (phase.startsWith("install")) {
+        t.mock.timers.tick(HOUR - 1000);
+        ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), install: "fixture", checked: Date.now() - 5 * 60_000 });
+      } else instance.calendar.invalidate("googlecalendar");
+      if (phase === "changed at dispatch") beforeCalendarDispatch(instance, "GOOGLECALENDAR_PATCH_EVENT", () => hold(phase));
+      waiting = true;
+      const move = say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
+      await Promise.race([entered.promise, move.then(() => assert.fail("missed " + phase))]);
+      const success = ["lookup", "list", "get"].includes(phase);
+      if (success) {
+        complete.resolve();
+        await (other ?? create());
+        assert.equal(sent.find((frame) => frame.id === "create")?.events?.[0]?.id, event.id, phase);
+      } else if (phase === "stop") await say({ type: "stop" });
+      else if (phase === "install expiry") t.mock.timers.tick(1000);
+      else {
+        if (phase === "install reset") instance.calendar.cache.clearCalendarEvents();
+        else row.summary = "Different";
+        await say({ type: "calendar.get", id: "refresh", ...day, check_today: true });
+        assert.equal(sent.find((frame) => frame.id === "refresh")?.events?.[0]?.title, row.summary);
+      }
+      release.resolve();
+      await move;
+      assert.equal(provider.calls.filter(({ tool }) => tool === "GOOGLECALENDAR_PATCH_EVENT").length, success ? 1 : 0, phase);
+      assert.equal(sent.find((frame) => frame.id === "move")?.type, success ? "calendar" : "error", phase);
+    } finally {
+      complete.resolve();
+      release.resolve();
+      provider.restore();
+    }
+  }
+});
+
+function beforeCalendarDispatch(instance: ReturnType<typeof home>["instance"], tool: string, before: () => Promise<void>) {
+  const metered = instance.metered.bind(instance);
+  instance.metered = (...args) => {
+    const dispatch = metered(...args);
+    return (async (input, init) => {
+      if (String(input).endsWith("/execute") && JSON.parse(String(init?.body)).tool_slug === tool) await before();
+      return dispatch(input, init);
+    }) as typeof fetch;
+  };
+}
+
+test("Outlook checks a new Today copy after the live view and before metered delete", async () => {
+  for (const outdated of [false, true]) for (const guests of [false, true]) {
+    const now = Date.now(), at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+    const late = { id: "late", subject: "Reading", start: at(80), end: at(81) };
+    let early = false, refreshed = false;
+    const provider = homeReadProvider((tool) => {
+      const done = (data: unknown) => Response.json({ result_type: "completed", data });
+      if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
+      if (tool === "OUTLOOK_GET_CALENDAR_VIEW") return done({ value: [early ? { id: "early", subject: "New", start: at(2), end: at(3) }
+        : refreshed && guests ? { ...late, attendees: [{ emailAddress: { address: "guest@example.test" } }] } : late] });
+      return done({});
+    });
+    const route = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => new URL(String(input)).pathname.endsWith("/connected_accounts")
+      ? Response.json({ items: [{ id: "ca-out", toolkit: { slug: "outlook" }, status: "ACTIVE", user_id: "owner" }] })
+      : route(input, init)) as typeof fetch;
+    try {
+      const { instance, say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+      await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+      const week = { from: now, to: now + 7 * DAY };
+      await say({ type: "calendar.get", id: "first", ...week });
+      const [event] = sent.find((frame) => frame.id === "first").events;
+      if (outdated) {
+        early = true;
+        await say({ type: "calendar.get", id: "early", from: now, to: now + 3 * DAY, check_today: true });
+        early = false;
+      } else instance.calendar.invalidate("outlook");
+      assert.equal(instance.calendar.cached(event.id), false);
+      beforeCalendarDispatch(instance, "OUTLOOK_DELETE_CALENDAR_EVENT", async () => {
+        refreshed = true;
+        await say({ type: "calendar.get", id: "refresh", ...week, check_today: true });
+      });
+      await say({ type: "calendar.delete", id: "press", event, seen: [] });
+      assert.equal(Boolean(sent.find((frame) => frame.id === "refresh").events[0].guests), guests);
+      assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT").length, guests ? 0 : 1);
+      assert.equal(sent.find((frame) => frame.id === "press")?.type, guests ? "error" : "calendar");
+    } finally {
+      provider.restore();
+    }
+  }
+});
+
+test("an identical Today refill during Feed lookup cannot extend the decline card", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const { invite, say, sent, writes } = await invited(t, { start: at(3), end: at(4) });
+  const day = { from: now, to: now + DAY, check_today: true };
+  await say({ type: "calendar.get", id: "first", ...day });
+  t.mock.timers.tick(HOUR - 1000);
+  const route = globalThis.fetch;
+  let waiting = true;
+  globalThis.fetch = (async (input, init) => {
+    if (waiting && new URL(String(input)).pathname.endsWith("/toolkits")) {
+      waiting = false;
+      await say({ type: "calendar.get", id: "refill", ...day });
+    }
+    return route(input, init);
+  }) as typeof fetch;
+  await say({ type: "feed.act", id: "decline", item: invite.id, action: "rsvp", answer: "no" });
+  assert.equal(sent.find((frame) => frame.id === "refill")?.events?.[0]?.id, invite.id);
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.equal(card.expires_at, now + HOUR);
+  t.mock.timers.tick(1000);
+  await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  assert.deepEqual(writes, []);
+});
+
 test("a scoped Google move keeps its evidence through account lookup and the final dispatch check", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   for (const change of ["Outlook at lookup", "sign out at lookup", "cold disconnect", "identical", "changed", "expired"]) {
