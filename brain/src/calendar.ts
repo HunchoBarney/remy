@@ -964,7 +964,11 @@ export class Calendar {
       console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "update" }));
       return activity({ app: REMY, text: said(Number(before.start_at)), undoable: false, verified: true });
     }
-    const initial = cachedCopies(this.cache, this.now, changed.id, eventKey(changed.calendar.split(":")[0], google));
+    const prefix = eventKey(changed.calendar.split(":")[0], google);
+    const initial = cachedCopies(this.cache, this.now, changed.id, prefix);
+    const reread = initial.reread;
+    const source = google && changed.calendar.startsWith("googlecalendar:") && reread ? this.cache.providerCurrent(prefix) : undefined;
+    const until = this.now() + this.cache.keeps;
     const target = await this.writable(changed.calendar, apps, run, google);
     const app = target.source;
     const route = app === "googlecalendar" ? google : undefined;
@@ -975,11 +979,15 @@ export class Calendar {
     const { current, copies } = cachedCopies(this.cache, this.now, changed.id, eventKey(app, route), calendar);
     const before = current?.cached;
     if (app === "outlook" && copies.some(({ guests }) => guests)) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
-    const check = initial.current?.check ?? (route && initial.reread
-      ? () => cachedCopies(this.cache, this.now, changed.id, eventKey(app, route), calendar).reread === initial.reread : undefined);
+    const check = initial.current?.check ?? (route && source
+      ? () => source() && this.now() < until && cachedCopies(this.cache, this.now, changed.id, prefix, calendar).reread === reread : undefined);
     if ((route || app === "outlook") && (!check?.() || (initial.current && !current))) throw new Refusal("Refresh the calendar first.");
     if (check) guard?.(check);
-    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, calendar, changed.id.slice(eventScope.length), changed, timeZone, copies, !before && (!!route || maybeCut(changed)));
+    const execute: Execute = (tool, args) => {
+      if (check?.() === false) throw new Refusal("Refresh the calendar first.");
+      return (route?.run ?? run!)(tool, args);
+    };
+    const written = await CALENDAR_APPS[app].update(execute, calendar, changed.id.slice(eventScope.length), changed, timeZone, copies, !before && (!!route || maybeCut(changed)));
     this.cache.drop(eventKey(app, route));
     console.log(JSON.stringify({ event: "calendar_write", app, op: "update" }));
     return activity({ app, text: said(before?.start), undoable: false, ...proof(written.url) });

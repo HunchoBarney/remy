@@ -406,6 +406,26 @@ test("a change past the calendar title cutoff invalidates an open card on an ove
   assert.ok(calendar.inviteCheck(id, { ...item, title: item.title!.slice(0, -1) + "C" })?.());
 });
 
+test("same-key replacements keep the original scope and deadline, never a removed source", async () => {
+  for (const mode of ["clear", "removed", "forgotten", "other", "refresh"]) {
+    const { calendar, read, ask, at, route } = invitation();
+    await read(WEEK, true);
+    const current = calendar.reviewed.get((await ask()).action)!;
+    at.now += HOUR / 2;
+    await read(WEEK, true);
+    if (mode === "removed") calendar.invalidate("googlecalendar", route.key);
+    if (mode === "forgotten") calendar.forget(route);
+    if (mode === "clear") calendar.cache.clearProviderPages();
+    if (mode === "other") calendar.invalidate("googlecalendar", "other");
+    await read(WEEK, true);
+    assert.equal(current(), mode === "other" || mode === "refresh", mode);
+    assert.ok(calendar.reviewed.get((await ask()).action)?.());
+    at.now += HOUR / 2;
+    assert.equal(current(), false);
+    assert.ok(calendar.reviewed.get((await ask()).action)?.());
+  }
+});
+
 test("a meeting the left column finds reaches the week on its next read", async () => {
   const { google, week, check, titles } = open([event("standup", NOW + 2 * HOUR)]);
   await week();

@@ -3939,7 +3939,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       prompt: clarificationScope ? this.clarifications.get(ws) : undefined,
       confirmation: message.type === "request" && this.waiting(ws) ? this.pendingConfirm?.id : undefined,
       admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id, conn)
-        : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node, undefined, conn) : undefined,
+        : message.type === "calendar.delete" || message.type === "calendar.update" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node, undefined, conn) : undefined,
     };
     ingress.halfHeard = message.type === "request" && message.via === "voice" && message.final !== true && (message.final === false || this.usesCore(ws))
       && typeof message.text === "string" && stopsEverything(message.text);
@@ -6135,8 +6135,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         } : undefined;
         if (key && !recheck) this.undos.claim(key);
         let current: (() => boolean) | undefined = message.type === "calendar.update" ? this.calendar.inviteCheck(String(message.event?.id ?? "")) : undefined;
-        const { apps, run, google } = await this.cloudReads(home, true, () => current?.() ?? true);
-        if (current?.() === false) throw new Refusal("Refresh the calendar first.");
+        const setup = message.type === "calendar.update" && !current ? this.calendar.cache.guard() : undefined;
+        const allowed = () => {
+          if (message.type !== "calendar.update") return true;
+          if (!current) setup?.();
+          return this.reachable(ws) && admission?.live() !== false && (current?.() ?? true);
+        };
+        const { apps, run, google } = await this.cloudReads(home, true, allowed);
+        if (!allowed()) throw new Refusal("Refresh the calendar first.");
         const item = message.type === "calendar.create"
           ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google, (check) => { current ??= check; });
         const action = this.undos.peek(item.id);

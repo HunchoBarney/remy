@@ -19,6 +19,7 @@ export class PlanCache {
   private apps = 0;
   private readonly refreshing = new Map<string, Promise<unknown>>();
   private readonly providerPages = new Map<string, ProviderPage>();
+  private readonly providerTokens = new Map<string, symbol>();
   private readonly root: PlanCache;
   /** How long a read is reused, in ms. */
   readonly keeps = PLAN_CACHE_MS;
@@ -52,12 +53,20 @@ export class PlanCache {
     this.root.generation++;
     this.root.apps++;
     this.root.providerPages.clear();
+    this.root.providerTokens.clear();
     for (const key of this.root.refreshing.keys()) if (key.startsWith("cal:")) this.root.refreshing.delete(key);
   }
 
   expireCalendars(now = this.now()): void {
     this.pruneProviderPages(now);
     this.sql.exec("DELETE FROM plan_cache WHERE at <= ? AND substr(key, 1, 4) = 'cal:'", now - this.keeps);
+  }
+
+  providerCurrent(prefix: string): () => boolean {
+    const key = this.own(prefix);
+    const token = this.root.providerTokens.get(key) ?? Symbol();
+    this.root.providerTokens.set(key, token);
+    return () => this.root.providerTokens.get(key) === token;
   }
 
   guard(): () => void {
@@ -177,6 +186,7 @@ export class PlanCache {
     this.root.refreshing.clear();
     const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
     for (const start of [prefix, `${scoped}:~`]) {
+      for (const key of this.root.providerTokens.keys()) if (key.startsWith(start)) this.root.providerTokens.delete(key);
       for (const key of this.root.providerPages.keys()) if (key.startsWith(start)) this.root.providerPages.delete(key);
       this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
     }

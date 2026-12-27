@@ -82,22 +82,18 @@ export function cachedCopies(cache: PlanCache, now: () => number, id: string, pr
     }
   }
   if (!best || conflict) return { copies: liveDelete && reread !== undefined ? [] : copies, current: undefined, reread };
-  const original = new WeakSet([best.cached]);
-  const check = reviewCheck(cache, now, id, prefix, calendar, original, fingerprint(best.calendar, best.cached), best.until);
+  const check = reviewCheck(cache, now, id, prefix, calendar, fingerprint(best.calendar, best.cached), best.until);
   return { copies, current: { ...best, check }, reread: undefined };
 }
 
 function reviewCheck(cache: PlanCache, now: () => number, id: string, prefix: string, calendar: string | undefined,
-  original: WeakSet<CalEvent>, expected: string, until: number) {
-  const generation = cache.guard();
+  expected: string, until: number) {
+  const current = cache.providerCurrent(prefix);
   let valid = true;
   const check = (): boolean => {
-    if (!valid || now() >= until) return false;
-    const next = cachedCopies(cache, now, id, prefix, calendar);
-    if (!next.copies.some((row) => original.has(row))) {
-      try { generation(); } catch { valid = false; }
-    }
-    valid = valid && now() < until && !!next.current && fingerprint(next.current.calendar, next.current.cached) === expected;
+    if (!valid || !current() || now() >= until) return false;
+    const next = cachedCopies(cache, now, id, prefix, calendar).current;
+    valid = now() < until && !!next && fingerprint(next.calendar, next.cached) === expected;
     return valid;
   };
   return Object.assign(check, { until });

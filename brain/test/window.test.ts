@@ -6408,6 +6408,48 @@ test("switching the default Calendar separates overlapping IDs and never reroute
   assert.deepEqual(writes.at(-1), { tool: "GOOGLECALENDAR_PATCH_EVENT", account: "ca-b", calendar: "same-calendar", event: "same-event" });
 });
 
+for (const during of ["current", "sign out", "stop", "close", "clear", "remove", "other"]) test(`a cold Google move checks the initiating Mac through its exact read: ${during}`, async (t) => {
+  const now = Date.now(), started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const writes: unknown[] = [], closed: number[] = [];
+  const provider = homeReadProvider(async (tool, args, account) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "work", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return done({ items: [] });
+    if (tool === "GOOGLECALENDAR_EVENTS_GET") {
+      assert.deepEqual([account, args.calendar_id, args.event_id], ["ca-cal", "work", "short"]);
+      started.resolve();
+      await release.promise;
+      return done({ id: "short", summary: "Meeting", start: { dateTime: new Date(now + HOUR).toISOString() }, end: { dateTime: new Date(now + 2 * HOUR).toISOString() } });
+    }
+    assert.equal(tool, "GOOGLECALENDAR_PATCH_EVENT");
+    writes.push([account, args.calendar_id, args.event_id, args.summary]);
+    return done({});
+  });
+  t.after(provider.restore);
+  t.after(release.resolve);
+  const { ws, instance, say } = home({ COMPOSIO_API_KEY: "fixture" });
+  Object.assign(ws, { close: (code: number) => { closed.push(code); } });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "moving-mac" });
+  const event = { id: googleEvent("ca-cal", "short"), calendar: googleId("ca-cal", "work"), title: "Moved", start: now + 4 * HOUR, end: now + 5 * HOUR };
+  const moving = say({ type: "calendar.update", id: "move", event });
+  await Promise.race([started.promise, moving]);
+  assert.equal(provider.calls.filter(({ tool }) => tool === "GOOGLECALENDAR_EVENTS_GET").length, 1);
+  if (during === "sign out") {
+    await instance.installSignedOut("moving-mac");
+    assert.deepEqual(closed, [4003]);
+  }
+  if (during === "stop") (instance as any).endWork("moving-mac");
+  if (during === "close") await instance.webSocketClose(ws as never);
+  if (during === "clear") (instance as any).calendar.cache.clearProviderPages();
+  if (during === "remove") (instance as any).calendar.invalidate("googlecalendar", accountKey("ca-cal"));
+  if (during === "other") (instance as any).calendar.invalidate("outlook");
+  release.resolve();
+  await moving;
+  assert.deepEqual(writes, during === "current" || during === "other" ? [["ca-cal", "work", "short", "Moved"]] : []);
+});
+
 test("an invite retains its source calendar when another calendar in the same account has the same event ID", async (t) => {
   const now = Date.now();
   const writes: { account?: string; calendar: unknown; event: unknown }[] = [];
@@ -6661,6 +6703,30 @@ for (const change of ["none", "title", "time", "answer", "series"]) test(`a seco
     assert.equal(cards.length, 1);
     assert.deepEqual(writes, []);
   }
+});
+
+test("a checked-only Today invite survives an identical replacement and an Outlook creation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { say, sent, instance, invite, writes } = await invited(t);
+  const check = (id: string) => say({ type: "calendar.get", id, from: NOW, to: NOW + DAY, check_today: true });
+  await check("today");
+  t.mock.timers.tick(HOUR - 1000);
+  await say({ type: "feed.act", id: "review", item: invite.id, action: "rsvp", answer: "no" });
+  const question = sent.findLast((frame) => frame.type === "confirm");
+  assert.equal(question?.expires_at, NOW + HOUR);
+  t.mock.timers.tick(100);
+  await check("again");
+  assert.ok(sent.find((frame) => frame.id === "again").events.some((event: { id: string }) => event.id === invite.id));
+  const calls: string[] = [];
+  await (instance as any).calendar.create(["outlook"], async (tool: string) => {
+    calls.push(tool);
+    if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "work", canEdit: true }] };
+    assert.equal(tool, "OUTLOOK_CALENDAR_CREATE_EVENT");
+    return {};
+  }, { calendar: "outlook:work", title: "Other", start: NOW + 3 * HOUR }, "UTC");
+  assert.deepEqual(calls, ["OUTLOOK_LIST_CALENDARS", "OUTLOOK_CALENDAR_CREATE_EVENT"]);
+  await say({ type: "confirm.answer", id: question.id, yes: true, source: "tap" });
+  assert.deepEqual(writes, [{ calendar_id: "primary", event_id: "board", rsvp_response: "declined" }]);
 });
 
 test("a reconnected window can see a reviewed invite only for the rest of its original hour", async (t) => {
