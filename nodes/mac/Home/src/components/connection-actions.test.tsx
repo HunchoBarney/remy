@@ -44,22 +44,48 @@ function mount(node: ReactElement, state: Partial<RemyState> = {}) {
   return { el, send, update, removeAccount, hideNotice, client }
 }
 
+function mountInventory(apps: ConnectedApp[]) {
+  let receive: (message: Inbound) => void = () => {}
+  const send = vi.fn()
+  const client = new RemyClient({ send, subscribe(listener) { receive = listener; return () => {} } })
+  const push = (message: Inbound) => act(() => receive(message))
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); client.dispose(); el.remove() }
+  client.start()
+  push({ type: "connection", state: "online" })
+  push({ type: "apps", apps })
+  send.mockClear()
+  act(() => root.render(<RemyProvider client={client}><AppConnections uses={() => <span>Permissions</span>} /></RemyProvider>))
+  const row = (n: number) => el.children[n].textContent
+  return { client, el, push, send, row }
+}
+
 describe("Managing one connection", () => {
-  it("keeps mail read history with its account through partial reads and sign-out", () => {
-    let receive: (message: Inbound) => void = () => {}
-    const send = vi.fn()
-    const client = new RemyClient({ send, subscribe(listener) { receive = listener; return () => {} } })
-    const push = (message: Inbound) => act(() => receive(message))
-    const el = document.body.appendChild(document.createElement("div"))
-    const root = createRoot(el)
-    unmount = () => { act(() => root.unmount()); client.dispose(); el.remove() }
-    client.start()
-    push({ type: "connection", state: "online" })
+  it("keeps a feed error separate from each mailbox's read result", () => {
     const second = { ...work, status: personal.status }
-    push({ type: "apps", apps: [{ ...app, accounts: [personal, second] }] })
-    send.mockClear()
-    act(() => root.render(<RemyProvider client={client}><AppConnections uses={() => <span>Permissions</span>} /></RemyProvider>))
-    const row = (n: number) => el.children[n].textContent
+    const slack = { slug: "slack", name: "Slack", status: personal.status, accounts: [{ ...other, status: personal.status }] }
+    const { client, push, send, row } = mountInventory([{ ...app, accounts: [personal, second] }, slack])
+    act(() => client.refreshFeed(true))
+    const request = send.mock.calls.find(([message]) => message.type === "feed.get")![0]
+    const checked_at = Date.now() - 60_000
+    const error = "Couldn't check Gmail. Try again."
+    push({ type: "error", id: request.id, error, checks: [
+      { slug: "gmail", key: personal.key, checked_at, status: "ok" },
+      { slug: "gmail", key: second.key, checked_at, status: "failed" },
+    ] })
+    expect(client.state.errors["load-feed"]).toBe(error)
+    expect(row(0)).toContain("Last mail read")
+    expect(row(0)).not.toContain("Check failed")
+    expect(row(1)).toContain("Check failed")
+    expect(row(1)).not.toContain("Last mail read")
+    expect(row(2)).toContain("Feed read not verified")
+    expect(row(2)).not.toContain("Check failed")
+  })
+
+  it("keeps mail read history with its account through partial reads and sign-out", () => {
+    const second = { ...work, status: personal.status }
+    const { el, push, send, row } = mountInventory([{ ...app, accounts: [personal, second] }])
     expect(row(0)).toContain("Reading and sending not verified")
     expect(send).not.toHaveBeenCalled()
     const checked_at = Date.now() - 60_000

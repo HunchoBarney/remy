@@ -155,7 +155,7 @@ function readHistory({ app: { slug }, key, ambiguous }: Connection, state: RemyS
   const provider = checks.find(c => !c.key)
   const check = account ?? provider
   const fault = check?.status === "failed" ? "Check failed" : check?.status === "partial" ? "Check incomplete" : undefined
-  const issue = fault ? fault + (account ? "" : " for app") : state.errors[`load-${channel}`] ? "Check failed" :
+  const issue = fault ? fault + (account ? "" : " for app") :
     check?.status === "unchecked" || state.stale[channel] !== undefined || state.paused ? "Not checked" : undefined
   const last = account?.last_success
   const when = last && last > 0 && last <= Date.now() ? new Date(last).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : undefined
