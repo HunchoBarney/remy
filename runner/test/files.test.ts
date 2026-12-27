@@ -494,3 +494,54 @@ test("removal and replay of an unfinished task leave no empty attachment directo
     removed: [], replayed: [], closed: [], retired: [],
   });
 });
+
+test("shared PC close retries an empty attachment path before losing its first journal", { skip }, async (t) => {
+  const { core, put, start, all, root } = await withFiles(t);
+  const { engine, given } = listener();
+  const before = start(engine);
+  await core.online();
+  const file = put("first.txt", Buffer.from("first"));
+  const thread = core.thread(core.project({ checks: [] }), "Look", { files: [file] });
+  await core.wait("an attachment", () => given.length === 1);
+  const work = core.runs(thread)[0]!.id;
+  core.change({ op: "file.delete", file });
+  await core.wait("confirmed removal", () => !core.orders().length);
+  await before.close();
+  const dir = join(all, work, file);
+  const rmdir = fs.rmdirSync;
+  let busy = true;
+  const stop = t.mock.method(fs, "rmdirSync", (path: string) => {
+    if (busy && path === dir) {
+      busy = false;
+      throw new Error("busy");
+    }
+    rmdir(path);
+  });
+  syncBuiltinESMExports();
+  const after = start(engine);
+  try {
+    await core.wait("replayed without the attachment", () => given.length === 2);
+    assert.equal(busy, false);
+    assert.match(given[1]!, /removed again/);
+  } finally {
+    stop.mock.restore();
+    syncBuiltinESMExports();
+  }
+  core.change({ op: "thread.send", thread, text: "stop now" });
+  assert.equal((await core.ended(work)).state, "done");
+  core.change({ op: "thread.send", thread, text: "once without files" });
+  const later = core.runs(thread).find((run) => run.id !== work)!.id;
+  assert.equal((await core.ended(later)).state, "done");
+  const journal = (id: string) => join(root, "runner", "runs", id);
+  const spec = JSON.parse(readFileSync(join(journal(later), "run.json"), "utf8")).spec;
+  assert.equal(spec.workspace, work);
+  assert.equal(spec.files?.length ?? 0, 0);
+  core.change({ op: "thread.delete", thread });
+  assert.deepEqual(core.orders().map(({ command }) => command.op), ["close"]);
+  await core.wait("workspace closed", () => !core.orders().length);
+  assert.ok(!existsSync(journal(work)) && !existsSync(journal(later)));
+  const closed = readdirSync(all, { recursive: true });
+  await after.close();
+  new PcFiles(all, () => assert.fail(), new Map()).clear();
+  assert.deepEqual({ closed, retired: readdirSync(all, { recursive: true }) }, { closed: [], retired: [] });
+});

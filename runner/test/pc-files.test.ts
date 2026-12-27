@@ -416,3 +416,57 @@ test("cleanup waits for an active PC fetch and prunes its empty path on rejectio
   assert.match(await fetch, /removed again/);
   assert.deepEqual(readdirSync(files), []);
 });
+
+for (const cut of ["parent", "staged", "committed"] as const) {
+  for (const action of ["retry", "close", "retire"] as const) {
+    test(`PC ${action} finishes the last attachment after a ${cut} cleanup interruption`, (t) => {
+      const { root, run, work, id, path, record, saved, begin, restart } = fixture(t);
+      const copy = begin();
+      copy.publish();
+      copy.close();
+      run.delete();
+      const files = join(root, "files"), parent = join(files, work);
+      const unrelated = "run_" + randomUUID();
+      mkdirSync(join(files, unrelated));
+      const store = restart();
+      const rmdir = fs.rmdirSync, rename = fs.renameSync, unlink = fs.unlinkSync;
+      let busy = true;
+      const interrupt = () => { busy = false; throw new Error("busy"); };
+      const stop = cut === "parent" ? t.mock.method(fs, "rmdirSync", (dir: string) => {
+        if (busy && dir === parent) interrupt();
+        rmdir(dir);
+      }) : cut === "staged" ? t.mock.method(fs, "renameSync", (from: string, to: string) => {
+        if (busy && to === record) interrupt();
+        rename(from, to);
+      }) : t.mock.method(fs, "unlinkSync", (file: string) => {
+        if (busy && file === record) interrupt();
+        unlink(file);
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.throws(() => store.forget([id]), /confirm/);
+        assert.equal(busy, false);
+      } finally {
+        stop.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.equal(existsSync(path), false);
+      if (cut === "parent") {
+        assert.deepEqual(readdirSync(parent), []);
+        assert.equal(saved()?.[id], undefined);
+      }
+      if (cut === "staged") {
+        assert.ok(saved()[id]);
+        assert.deepEqual(JSON.parse(readFileSync(record + ".next", "utf8")), {});
+      }
+      if (cut === "committed") assert.deepEqual(saved(), {});
+      const again = action === "retry" ? store : restart();
+      if (action === "retry") again.forget([id]);
+      else again.clear(action === "close" ? work : undefined);
+      assert.deepEqual({
+        files: readdirSync(files, { recursive: true }),
+        records: readdirSync(join(root, "local-copies")),
+      }, { files: [unrelated], records: [] });
+    });
+  }
+}
