@@ -1728,6 +1728,79 @@ it("refreshes earlier comments on reconnect without losing the part before the l
   expect(comments().at(-1)?.text).toBe("Note 59")
 })
 
+it("replaces an open issue's history before showing an import under the same key", async () => {
+  const h = await open()
+  const features = [CORE, "issue.comment.update"]
+  await h.connect(features)
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Original", body: "Old details" } }).made!
+  h.source.open(issue)
+  h.elsewhere({ op: "issue.comment", issue, text: "First" })
+  const tail = h.elsewhere({ op: "issue.comment", issue, text: "Last" })
+  await settle()
+  const first = h.read().issues[0].comments![0]
+  const edit = h.elsewhere({ op: "issue.comment.update", issue, seq: first.seq, comment: first.id, was: first.text, text: "Edited" })
+  await settle()
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual(["Edited", "Last"])
+  h.drop()
+  h.elsewhere({ op: "issue.delete", issue })
+  h.elsewhere({ op: "issue.import", issues: [{
+    key: issue, title: "Replacement", body: "New details", source: { app: "tracker", id: "replacement" },
+    comments: [{ from: "other", text: "New", at: 1000 }],
+  }] })
+  await settle()
+  const displayed: string[] = []
+  const off = h.source.subscribe(() => {
+    const row = h.source.read().issues.find(i => i.id === issue)
+    if (row?.title === "Replacement") displayed.push(...(row.comments ?? []).map(c => c.text))
+  })
+  await h.connect(features)
+  for (const old of [edit, tail]) h.push({ type: "core.changed", revision: old.revision, changes: old.changes, events: old.events })
+  off()
+  expect(h.read().issues[0]).toMatchObject({ id: issue, title: "Replacement", body: "New details", comments: [{ text: "New" }] })
+  expect(new Set(displayed)).toEqual(new Set(["New"]))
+})
+
+it("restores the loaded pages of an imported issue when more comments arrive offline", async () => {
+  const h = await open()
+  await h.connect()
+  const comments = Array.from({ length: 70 }, (_, i) => ({ from: "other", text: "Note " + i, at: i }))
+  const imported = { key: "BUG-7", title: "Review", source: { app: "tracker", id: "7" }, created_at: 1000, comments }
+  const issue = h.elsewhere({ op: "issue.import", issues: [imported] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  await h.source.earlier(issue)!()
+  h.drop()
+  h.elsewhere({ op: "issue.comment", issue, text: "Another" })
+  await settle()
+  await h.connect()
+  expect(h.read().issues[0].comments?.map(c => c.text)).toEqual([...comments.map(c => c.text), "Another"])
+  expect(h.source.earlier(issue)).toBeUndefined()
+})
+
+it("ignores an old issue read when the same source and creation time have been imported again", async () => {
+  const h = await open()
+  await h.connect()
+  const imported = { key: "BUG-8", title: "Review", source: { app: "tracker", id: "8" }, created_at: 1000 }
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ ...imported, comments: [{ from: "me", text: "Old", at: 1000 }] }] }).imported![0].issue
+  await settle()
+  h.mac.deaf = true
+  h.source.open(issue)
+  const pending = h.mac.sent.at(-1)!
+  expect(pending).toMatchObject({ type: "core.get", query: { op: "read", kind: "issue", id: issue } })
+  const old = h.core.handle(pending, "mac")
+  h.mac.online = false
+  h.elsewhere({ op: "issue.delete", issue })
+  h.elsewhere({ op: "issue.import", issues: [{ ...imported, title: "Imported again", comments: [] }] })
+  await settle()
+  h.mac.online = true
+  h.mac.deaf = false
+  h.source.reload()
+  await settle()
+  h.push(old)
+  await settle()
+  expect(h.read().issues[0]).toMatchObject({ title: "Imported again", comments: [] })
+})
+
 it("keeps an open issue's whole description when it changes elsewhere", async () => {
   const h = await open()
   await h.connect()

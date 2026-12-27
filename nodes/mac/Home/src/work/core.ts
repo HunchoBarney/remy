@@ -92,6 +92,7 @@ export class CoreSource implements WorkSource {
   private cachedFeatures: string[] = []
   private starting = 0
   private revision?: number
+  private syncedAt = 0
   private hydrating?: Promise<void>
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
@@ -524,6 +525,7 @@ export class CoreSource implements WorkSource {
       if (reply?.reset) void this.cache.wipe()
       if (!reply || reply.reset) reply = await this.get({ op: "open" })
       if (turn !== this.starting) return
+      const previous = new Map([...this.shown.keys()].map(log => [log, this.copy.get("issue", log)]))
       if (fresh) {
         this.copy.clear()
         // What belongs to these went with it, so they are read whole again.
@@ -538,7 +540,18 @@ export class CoreSource implements WorkSource {
       if (fresh) this.code = undefined
       if (fresh) this.people = false
       this.copy.apply(reply.changes)
-      this.revision = reply.revision
+      const restore = new Map<string, number>()
+      for (const [log, issue] of previous) {
+        if (!issue) continue
+        const next = this.copy.get("issue", log)
+        if (next && (!next.source || next.revision === issue.revision)) continue
+        const first = this.copy.logs.get(log)?.events[0]?.seq
+        const sameSource = next?.source?.app === issue.source?.app && next?.source?.id === issue.source?.id
+        if (first && (!next || (sameSource && next.created_at === issue.created_at))) restore.set(log, first)
+        this.forget(log)
+        this.bodies.delete(log)
+      }
+      this.syncedAt = this.revision = reply.revision
       this.synced = true
       this.cachedFeatures = this.client.state.features
       for (const late of this.early.splice(0)) this.receive(late as unknown as Inbound)
@@ -555,7 +568,7 @@ export class CoreSource implements WorkSource {
       }, UNSURE)
       for (const { message, durable } of this.waiting.values()) if (!durable && message.type === "core.change") this.post(message)
       this.replay()
-      for (const log of this.shown.keys()) void this.load(log)
+      for (const log of this.shown.keys()) void this.load(log, restore.get(log))
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
         // His latest chat with Remy may be older than everything opened.
         ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
@@ -636,7 +649,7 @@ export class CoreSource implements WorkSource {
   }
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */
-  private async load(log: string) {
+  private async load(log: string, restoreFrom?: number) {
     const kind = log.startsWith("thr_") ? "thread" : "issue"
     this.copy.expect(log)
     void this.watch()
@@ -666,12 +679,13 @@ export class CoreSource implements WorkSource {
       if (read && this.shown.has(log)) {
         if (this.copy.get("issue", log)!.body_at > read.body_at) void this.load(log)
         const copy = this.copy
-        const first = copy.logs.get(log)?.events[0]?.seq
+        const first = restoreFrom ?? copy.logs.get(log)?.events[0]?.seq
         let before = reply.events?.[0]?.seq
         while (first && before && before > first) {
           const page = await this.get({ op: "events", log, before, limit: Math.min(50, before - first) })
           if (copy !== this.copy || !this.shown.has(log)) return
-          copy.append(page.events)
+          if (restoreFrom && copy.logs.get(log)?.events[0]?.seq === before) copy.prepend(log, page.events ?? [], page.more ?? false)
+          else copy.append(page.events)
           this.changed()
           before = page.more ? page.events?.[0]?.seq : undefined
         }
@@ -700,7 +714,8 @@ export class CoreSource implements WorkSource {
     }
   }
 
-  private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
+  private take({ changes = [], events = [], revision }: Pick<Reply, "changes" | "events"> & { revision?: number }) {
+    if (revision !== undefined && revision <= this.syncedAt) events = events.filter(event => event.log.startsWith("thr_"))
     this.spend(changes, (id) => this.copy.has("runner", id))
     this.copy.apply(changes)
     for (const change of changes) if (change.kind === "file" && "gone" in change) this.carrier.forget(change.gone)
@@ -750,6 +765,11 @@ export class CoreSource implements WorkSource {
         if (!waiting) return
         this.waiting.delete(message.id)
         clearTimeout(waiting.timer)
+        if (message.type === "core" && message.revision < this.syncedAt && waiting.message.type === "core.get") {
+          const { query } = waiting.message
+          const issue = query.op === "read" ? query.kind === "issue" : query.op === "events" && !query.log.startsWith("thr_")
+          if (issue) return waiting.fail(new Refused(OFFLINE))
+        }
         if (message.type !== "error") return waiting.done(message as never)
         if (message.current) this.take({ changes: [message.current] })
         const error = new Refused(message.error || "That didn’t go through. Try again.", message.code)
