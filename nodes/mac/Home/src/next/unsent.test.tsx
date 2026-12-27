@@ -202,7 +202,8 @@ async function connectedReply() {
   const deliver = (id: string, code?: string) => receive((code
     ? { type: "error", id, error: "Try later", code }
     : { type: "core", id, revision: 1, changes: [], events: [] }) as unknown as Inbound)
-  page.client.state = { ...page.client.state, features: [CORE], connection: "online" }
+  page.client.state = { ...page.client.state, connection: "online" }
+  page.push({ type: "features", types: [CORE] })
   const source = new CoreSource({
     subscribe: (listener) => { receive = listener; return () => {} },
     send: (message) => {

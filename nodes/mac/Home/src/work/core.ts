@@ -4,10 +4,10 @@ import { isShown, onShown } from "@/hooks/use-awake"
 import { doneRows } from "@/lib/did"
 import { share } from "@/lib/share"
 import { hasTime, isoDay } from "@/lib/format"
-import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreFile, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
+import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreFile, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Carrier } from "./carry"
-import { chatReceipts, LateReplies, staleReply, uncertainRetry } from "./chat-replies"
+import { chatReceipts, CoreReplies, staleReply, type Answered, type Asked, type Invited, type Sent } from "./chat-replies"
 import { Copy } from "./copy"
 import { CONTACTS, CORE, DELETE, FILES, neededBy, PLAN, REMINDERS, RUNNERS, TELL } from "./features"
 import * as from from "./from-core"
@@ -20,14 +20,6 @@ import type { WorkSource } from "./store"
 export { CORE, Refused }
 
 type Reply = Extract<CoreOutbound, { type: "core" }>
-/** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
-type RunnersInbound = { type: "runners.invite"; id: string } | { type: "runners.remove"; id: string; runner: string }
-type Invited = { type: "runners.invite"; id: string } & ({ code: string; command?: string } | { error: string })
-type Asked = CoreInbound | RunnersInbound
-type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
-type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
-interface Waiting { message: Asked; chat?: Command; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
-
 const ANSWER_MS = 20_000
 const RETRY_MS = 2_000
 /** A part of a file is bigger than anything else he sends, and goes on by itself after a drop. */
@@ -62,8 +54,7 @@ export class CoreSource implements WorkSource {
   private ended = new from.Stops()
   /** Descriptions that were read in full, with the version each one is. */
   private bodies = new Map<string, { at: number; text: string }>()
-  private waiting = new Map<string, Waiting>()
-  private replies = new LateReplies()
+  private replies = new CoreReplies((message) => this.post(message))
   /** The latest edit to each project's repositories, until it ends. */
   private saving = new Map<string, Promise<unknown>>()
   /** Conversations he left last, the newest at the end. Their lines stay, so he finds his place in one and only what is new is read. */
@@ -133,8 +124,7 @@ export class CoreSource implements WorkSource {
     return () => {
       off.forEach((stop) => stop())
       this.timers.forEach(clearTimeout)
-      this.replies = new LateReplies()
-      this.drop(() => true, OFFLINE)
+      this.replies.reset(OFFLINE)
       this.ready = this.loaded = false
       this.starting++
     }
@@ -803,9 +793,8 @@ export class CoreSource implements WorkSource {
   private follow() {
     const { state } = this.client
     if (state.homeGeneration !== this.home) {
-      this.replies = new LateReplies()
       this.home = state.homeGeneration
-      this.drop(() => true, "That was for another home.")
+      this.replies.reset("That was for another home.")
       this.copy = new Copy()
       this.carrier.forget()
       this.lives.clear()
@@ -832,9 +821,9 @@ export class CoreSource implements WorkSource {
         for (const log of this.copy.logs.keys()) this.keep(log)
         this.lives.clear()
         clearTimeout(this.timers.get("retry"))
-        this.drop(({ message }) => message.type === "runners.remove", UNSURE)
+        this.replies.drop(({ message }) => message.type === "runners.remove", UNSURE)
         // Sent again later, a Stop could reach work that began after he pressed it.
-        this.drop(({ message }) => message.type !== "core.change" || message.command.op === "run.stop", OFFLINE)
+        this.replies.drop(({ message }) => message.type !== "core.change" || message.command.op === "run.stop", OFFLINE)
       }
     }
     this.changed()
@@ -879,16 +868,12 @@ export class CoreSource implements WorkSource {
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       const { features } = this.client.state
-      this.drop(({ message, chat }) => {
+      this.replies.drop(({ message, chat }) => {
         if (staleReply(chat)) return true
         const needed = message.type === "core.change" && neededBy(message.command)
         return Boolean(needed && !features.includes(needed))
       }, UNSURE)
-      for (const { message, chat } of this.waiting.values()) if (message.type === "core.change") {
-        const watch = chat && chatReceipts.get(chat)
-        if (watch) watch.retry = true
-        this.post(message)
-      }
+      this.replies.replay()
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
         // His latest chat with Remy may be older than everything opened.
@@ -1055,28 +1040,7 @@ export class CoreSource implements WorkSource {
       case "runners.invite":
       case "ok":
       case "error": {
-        const waiting = this.waiting.get(message.id)
-        if (!waiting) {
-          if ((message.type === "core" || message.type === "error" && message.code) && this.home === this.client.state.homeGeneration) {
-            const chat = this.replies.receive(this.client.words, message.id, message.type === "error" ? message.code : undefined)
-            if (chat && message.type === "core") {
-              for (const [id, pending] of this.waiting) if (pending.chat === chat) {
-                this.waiting.delete(id)
-                clearTimeout(pending.timer)
-                return pending.done(message as never)
-              }
-              this.take(message)
-            }
-          }
-          return
-        }
-        this.waiting.delete(message.id)
-        clearTimeout(waiting.timer)
-        if (staleReply(waiting.chat)) return waiting.fail(new Refused(UNSURE))
-        if (message.type !== "error") return waiting.done(message as never)
-        if (message.current) this.take({ changes: [message.current] })
-        const uncertain = waiting.chat && uncertainRetry(chatReceipts.get(waiting.chat), message.code)
-        waiting.fail(new Refused(message.error || "That didn’t go through. Try again.", uncertain ? undefined : message.code))
+        this.replies.receive(message, this.home === this.client.state.homeGeneration ? this.client.words : undefined, (reply) => this.take(reply))
       }
     }
   }
@@ -1090,32 +1054,10 @@ export class CoreSource implements WorkSource {
   }
   private ask<S extends Sent>(sent: S, limit = ANSWER_MS, chat?: Command) {
     if (!this.ready || staleReply(chat)) return Promise.reject(new Refused(OFFLINE, "unsent"))
-    return new Promise<Answered<S>>((done, fail) => {
-      const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
-      const timer = setTimeout(() => {
-        this.waiting.delete(message.id)
-        if (chat) this.replies.remember(chat, message.id)
-        fail(new Refused(UNSURE))
-      }, limit)
-      this.waiting.set(message.id, { message, done, fail, timer, chat })
-      const watch = chat && chatReceipts.get(chat)
-      if (chat && watch?.timedOut) chatReceipts.set(chat, { ...watch, timedOut: undefined, retry: true })
-      try { this.post(message) } catch (error) {
-        if (chat && watch) chatReceipts.set(chat, watch)
-        this.waiting.delete(message.id)
-        clearTimeout(timer)
-        fail(error)
-      }
-    })
+    const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
+    return this.replies.ask<Answered<S>>(message, limit, chat)
   }
   private post(message: Asked) { this.bridge.send(message as unknown as Outbound) }
-  private drop(which: (waiting: Waiting) => boolean, why: string) {
-    for (const [id, waiting] of this.waiting) if (which(waiting)) {
-      this.waiting.delete(id)
-      clearTimeout(waiting.timer)
-      waiting.fail(new Refused(why))
-    }
-  }
 
   private look(log: string) {
     const thread = this.copy.get("thread", log)

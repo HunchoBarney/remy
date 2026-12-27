@@ -39,12 +39,32 @@ function reopened({ pressed: _, going, ...now }: Kept): Kept | undefined {
   const { personal, ...back } = going
   return restore(back, now, personal)
 }
+const expired = (reply?: Sent) => reply?.at !== undefined && reply.at <= Date.now() - WORDS_MAX_AGE_MS
+function currentDraft(words: RemyClient["words"], place: string): Kept {
+  const entry = words.entry("ask:" + place)
+  if (!entry) return EMPTY
+  const draft = entry.value as Kept
+  const reply = draft.earlier ?? draft.sent ?? draft.going?.sent
+  if (!place.startsWith("thread:") || reply?.type !== "thread.say" || reply.held || reply.files?.length) return draft
+  reply.at ??= entry.at
+  if (!expired(reply)) return draft
+  if (draft.sent || !written(draft)) return EMPTY
+  const next = { ...draft, earlier: undefined, going: undefined }
+  entry.value = next
+  return next
+}
+
 /** Unsent words by where they were typed, so moving around never loses them and two boxes for one chat hold the same ones. Another home starts with none. */
-const drafts = ({ words }: RemyClient) => ({
-  get: (place: string) => words.get<Kept>("ask:" + place) ?? EMPTY,
+const drafts = ({ words }: Pick<RemyClient, "words">) => ({
+  get: (place: string) => currentDraft(words, place),
   set: (place: string, kept: Kept) => {
-    const now = { ...kept, going: "going" in kept ? kept.going : words.get<Kept>("ask:" + place)?.going }
-    words.set("ask:" + place, said(now) || now.going ? now : undefined, reopened(now))
+    const key = "ask:" + place
+    const before = currentDraft(words, place)
+    const now = { ...kept, going: "going" in kept ? kept.going : before.going }
+    const next = reopened(now)
+    const unchanged = place.startsWith("thread:") && now.text && before.text === now.text
+    const at = next?.sent?.at ?? (unchanged ? words.entry(key)?.at : undefined)
+    words.set(key, said(now) || now.going ? now : undefined, next, at)
   },
   subscribe: words.subscribe,
 })
@@ -155,19 +175,78 @@ function Matches<M extends { key: string; label: string; hint?: string; icon: Re
   )
 }
 
-function useReplyExpiry(client: RemyClient, place: string, draft: Kept) {
+function useAskDraft(client: RemyClient, place: string) {
+  const store = useStore()
+  const { words } = client
+  const kept = useMemo(() => drafts({ words }), [words])
+  const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
+  const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
+  const [busy, setSending] = useState(false)
+  const sending = busy || Boolean(draft.going?.personal || draft.earlier)
   const at = (draft.earlier ?? draft.sent ?? draft.going?.sent)?.at
   useEffect(() => {
     if (at === undefined) return
     let timer: ReturnType<typeof setTimeout>
     const check = () => {
       const left = at + WORDS_MAX_AGE_MS - Date.now()
-      if (left <= 0) client.words.expireReply("ask:" + place)
+      if (left <= 0) kept.set(place, kept.get(place))
       else timer = setTimeout(check, Math.min(left, 2_000_000_000))
     }
     check()
     return () => clearTimeout(timer)
-  }, [client, place, at])
+  }, [kept, place, at])
+  // An early press lasts only while its box stays on screen. After that it is words for him to send.
+  useEffect(() => () => {
+    const now = kept.get(place)
+    if (now.pressed) kept.set(place, { ...now, pressed: undefined })
+  }, [kept, place])
+
+  const submit = async (current: Kept, command: Sent, personal: boolean) => {
+    const home = client.words, owner = home.key, generation = client.state.homeGeneration
+    if (personal && !chatReceipts.get(command)?.timedOut) chatReceipts.set(command, {
+      retry: Boolean(current.sent),
+      current: () => {
+        if (client.words !== home || owner !== home.key || generation !== client.state.homeGeneration || expired(command)) return false
+        const now = kept.get(place)
+        return (now.going?.sent ?? now.earlier ?? now.sent) === command
+      },
+      settle: (accepted) => {
+        const now = kept.get(place)
+        if (now.going?.sent === command) {
+          const settled = accepted ? now : restore({ text: now.going.text }, now, true, command)
+          setDraft({ ...settled, going: undefined })
+        }
+        else if (now.earlier === command) setDraft({ ...now, earlier: accepted ? undefined : { ...now.earlier, key: undefined } })
+        else if (now.sent === command) setDraft({ ...now, text: accepted ? "" : now.text, sent: undefined, pressed: undefined })
+      },
+    })
+    setSending(true)
+    const going = { ...current, pressed: undefined, going: undefined, sent: command, personal }
+    setDraft(draft.earlier ? { ...draft, earlier: undefined, going } : { text: "", going })
+    const answer = await store.run(command)
+    setSending(false)
+    if (personal && kept.get(place).going?.sent !== command) return
+    if (!answer) {
+      // One held back here says nothing about an earlier press of it that got no answer.
+      const failure = store.failure(command)
+      const back: Kept = { ...current, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? current.sent : command }
+      return setDraft((now) => ({ ...restore(back, now, personal, back.sent ? undefined : command), going: now.going?.sent === command ? undefined : now.going }))
+    }
+    if (kept.get(place).going?.sent === command) setDraft((now) => ({ ...now, going: undefined }))
+    return answer
+  }
+  return { kept, draft, setDraft, busy, sending, submit }
+}
+
+function ReplyRecovery({ draft, retryable, retry, discard }: { draft: Kept; retryable: boolean; retry: () => void; discard: () => void }) {
+  return <div className="mb-1 px-2 text-small text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-1">
+      <span role="status" className="mr-auto">{draft.earlier && !draft.earlier.key ? "This message wasn’t sent." : "Remy didn’t confirm this message. Check the chat before trying again."}</span>
+      {draft.earlier && <Button variant="ghost" size="xs" disabled={!retryable} onClick={retry}>Try again</Button>}
+      <Button variant="ghost" size="xs" onClick={discard}>Discard copy</Button>
+    </div>
+    {draft.earlier && <p className="max-h-20 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{draft.earlier.text}</p>}
+  </div>
 }
 
 /** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
@@ -190,21 +269,11 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const store = useStore()
   const client = useClient()
   const { features } = useRemyState()
-  const kept = useMemo(() => drafts(client), [client, client.words])
-  const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
-  const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
-  useReplyExpiry(client, place, draft)
-  const [busy, setSending] = useState(false)
-  const sending = busy || Boolean(draft.going?.personal || draft.earlier)
+  const { kept, draft, setDraft, busy, sending, submit } = useAskDraft(client, place)
   const [mention, setMention] = useState<{ query: string; from: number } | null>(null)
   const [at, setAt] = useState(0)
   const area = useRef<HTMLTextAreaElement>(null)
   useBox(place, area)
-  // An early press lasts only while its box stays on screen. After that it is words for him to send.
-  useEffect(() => () => {
-    const now = kept.get(place)
-    if (now.pressed) kept.set(place, { ...now, pressed: undefined })
-  }, [kept, place])
   useGrow(area, draft.text, 180)
 
   const text = draft.text
@@ -251,10 +320,9 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const waits = Boolean(bar && running && (draft.sent?.type === "thread.say" ? draft.sent.held : draft.waits))
   const personal = here?.agent === "remy" && !here.project && !here.runner_id && !here.about && !bar && !files.length
   const retryable = personal && !work.loading && !work.offline && !cannot && draft.earlier?.thread === thread
-  const expired = (reply?: Sent) => reply?.at !== undefined && reply.at <= Date.now() - WORDS_MAX_AGE_MS
   const discard = () => edit(draft.earlier ? { earlier: undefined } : { text: "" })
   const send = async (held = waits, retry = false) => {
-    if (expired(draft.sent) || (retry && expired(draft.earlier))) return client.words.expireReply("ask:" + place)
+    if (expired(draft.sent) || (retry && expired(draft.earlier))) return kept.set(place, kept.get(place))
     if ((draft.earlier || draft.sent) && !draft.pressed && kept.get(place) !== draft) return
     const earlier = expired(draft.earlier) ? undefined : draft.earlier
     const words = earlier?.text ?? text.trim()
@@ -265,37 +333,8 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     const key = crypto.randomUUID(), sends = files.length ? { files } : {}
     const current: Kept = earlier ? { text: earlier.text, sent: earlier.key ? earlier : undefined } : { ...draft, earlier: undefined }
     const command: Sent = current.sent ?? (thread ? { type: "thread.say", thread, text: words, ...(personal && { at: Date.now() }), ...sends, ...(held && { held: true as const }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
-    const home = client.words, owner = home.key, generation = client.state.homeGeneration
-    if (personal && !chatReceipts.get(command)?.timedOut) chatReceipts.set(command, {
-      retry: Boolean(current.sent),
-      current: () => {
-        if (client.words !== home || owner !== home.key || generation !== client.state.homeGeneration || expired(command)) return false
-        const now = kept.get(place)
-        return (now.going?.sent ?? now.earlier ?? now.sent) === command
-      },
-      settle: (accepted) => {
-        const now = kept.get(place)
-        if (now.going?.sent === command) {
-          const settled = accepted ? now : restore({ text: now.going.text }, now, true, command)
-          setDraft({ ...settled, going: undefined })
-        }
-        else if (now.earlier === command) setDraft({ ...now, earlier: accepted ? undefined : { ...now.earlier, key: undefined } })
-        else if (now.sent === command) setDraft({ ...now, text: accepted ? "" : now.text, sent: undefined, pressed: undefined })
-      },
-    })
-    setSending(true)
-    const going = { ...current, pressed: undefined, going: undefined, sent: command, personal }
-    setDraft(earlier ? { ...draft, earlier: undefined, going } : { text: "", going })
-    const answer = await run(command)
-    setSending(false)
-    if (personal && kept.get(place).going?.sent !== command) return
-    if (!answer) {
-      // One held back here says nothing about an earlier press of it that got no answer.
-      const failure = store.failure(command)
-      const back: Kept = { ...current, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? current.sent : command }
-      return setDraft((now) => ({ ...restore(back, now, personal, back.sent ? undefined : command), going: now.going?.sent === command ? undefined : now.going }))
-    }
-    if (kept.get(place).going?.sent === command) setDraft((now) => ({ ...now, going: undefined }))
+    const answer = await submit(current, command, personal)
+    if (!answer) return
     client.files.drop((command.files ?? []).map(({ id }) => id))
     if (command.type === "plan.create") return answer.id && onPlanned?.(answer.id)
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
@@ -326,14 +365,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   return (
     <div className="relative">
       {matches.length > 0 && <Matches all={matches} at={at} below={quiet} setAt={setAt} choose={choose} />}
-      {(draft.earlier || (personal && draft.sent?.type === "thread.say")) && <div className="mb-1 px-2 text-small text-muted-foreground">
-        <div className="flex flex-wrap items-center gap-1">
-          <span role="status" className="mr-auto">{draft.earlier && !draft.earlier.key ? "This message wasn’t sent." : "Remy didn’t confirm this message. Check the chat before trying again."}</span>
-          {draft.earlier && <Button variant="ghost" size="xs" disabled={!retryable} onClick={() => void send(false, true)}>Try again</Button>}
-          <Button variant="ghost" size="xs" onClick={discard}>Discard copy</Button>
-        </div>
-        {draft.earlier && <p className="max-h-20 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{draft.earlier.text}</p>}
-      </div>}
+      {(draft.earlier || (personal && draft.sent?.type === "thread.say")) && <ReplyRecovery draft={draft} retryable={retryable} retry={() => void send(false, true)} discard={discard} />}
       {sending && draft.going?.files && <Going files={draft.going.files} />}
       <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         {attach.list}
