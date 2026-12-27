@@ -238,7 +238,9 @@ export class ContactDirectory {
     const { meetings } = this.state
     if (!meetings) return
     const reread = again || meetings.state === "loading"
-    this.set({ meetings: { ...meetings, rows: said(meetings.rows), ...(reread && { state: "ready" }) } })
+    const rows = said(meetings.rows)
+    if (rows !== meetings.rows) this.sources?.keepMeetingTimes(meetings.rows, rows)
+    this.set({ meetings: { ...meetings, rows, ...(reread && { state: "ready" }) } })
     if (reread) this.sources?.loadMeetings(true)
   }
 

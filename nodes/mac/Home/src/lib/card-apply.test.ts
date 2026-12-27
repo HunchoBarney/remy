@@ -56,6 +56,33 @@ describe("one yes", () => {
     expect(client.sent).toHaveLength(2)
   })
 
+  it.each(["calendar", "list"])("holds both checked steps without a writable %s", async (missing) => {
+    const client = fake(() => undefined)
+    const done = await applyCard(client as never, "s1", card, new Set(["flights", "pack"]), {
+      calendars: [cal("home", "remy", { writable: missing !== "calendar" })],
+      lists: [list("reminders", "remy", { writable: missing !== "list" })], tasks: [],
+    })
+    expect(client.sent).toEqual([])
+    expect(done.steps).toHaveLength(2)
+    expect(done.steps.every((step) => step.error && !step.made.length)).toBe(true)
+  })
+
+  it.each([
+    { connection: "offline", stale: {} },
+    { connection: "connecting", stale: {} },
+    { connection: "online", stale: { tasks: 0 } },
+    { connection: "online", stale: { calendar: 0 } },
+  ])("preflights both steps even on direct apply with %o", async (state) => {
+    const client = fake(() => undefined)
+    const progress = vi.fn()
+    const done = await applyCard({ ...client, state } as never, "s1", card, new Set(["flights", "pack"]), {
+      calendars: [cal("mac:home", "mac")], lists: [list("remote", "remy")], tasks: [],
+    }, 1000, { progress })
+    expect(client.sent).toEqual([])
+    expect(progress).not.toHaveBeenCalled()
+    expect(done.steps.map((step) => step.error)).toEqual([expect.any(String), expect.any(String)])
+  })
+
   it("never writes when there is nowhere to put it", async () => {
     const client = fake(() => undefined)
     const done = await applyCard(client as never, "s1", card, new Set(["flights", "pack"]), { calendars: [cal("mac:family", "mac", { writable: false })], lists: [], tasks: [] })
@@ -104,6 +131,30 @@ describe("what a yes is bound to", () => {
   const where = { calendars: [cal("mac:home", "mac", { default: true, name: "Home" })], lists: [list("mac:reminders", "mac", { default: true, name: "Reminders" })], tasks: [] }
   const ok = (m: Record<string, any>): Inbound => ({ type: "ok", id: "x", made: { id: m.type, activity: "mac-" + (m.event?.title ?? m.task?.title), verified: true, undo: true } })
 
+  it.each([
+    { tasks: null },
+    { tasks: { lists: [] } },
+    { tasks: { lists: [{ ...where.lists[0], writable: false }] } },
+    { tasks: { lists: [{ ...where.lists[0], id: "mac:work" }] } },
+    { calendar: { calendars: [{ ...where.calendars[0], id: "mac:work" }] } },
+    { calendar: { calendars: [{ ...where.calendars[0], connection_key: "other" }] } },
+  ])("holds direct apply before progress when a selected destination changes: %o", async (change) => {
+    const client = fake(ok)
+    const progress = vi.fn()
+    const state = { connection: "online", stale: {}, calendar: { calendars: where.calendars }, tasks: { lists: where.lists }, ...change }
+    const done = await applyCard({ ...client, state } as never, "s1", card, new Set(["flights", "pack"]), where, 1000, { progress })
+    expect(progress).not.toHaveBeenCalled()
+    expect(client.sent).toEqual([])
+    expect(done.steps.map((step) => step.error)).toEqual([expect.any(String), expect.any(String)])
+  })
+
+  it("accepts an equivalent live list and ignores a replacement calendar when only the task is checked", async () => {
+    const client = fake(ok)
+    const state = { connection: "offline", stale: {}, calendar: { calendars: [cal("mac:work", "mac")] }, tasks: { lists: [{ ...where.lists[0] }] } }
+    await applyCard({ ...client, state } as never, "s1", card, new Set(["pack"]), where, 1000)
+    expect(client.sent.map((m) => m.task.list)).toEqual(["mac:reminders"])
+  })
+
   function pendingCard() {
     const sent: Outbound[] = []
     let push!: (message: Inbound) => void
@@ -117,6 +168,9 @@ describe("what a yes is bound to", () => {
     })
     client.start()
     push({ type: "settings", settings: { epoch: "one", account_key: "a", apps: [], hotkey: "" } })
+    push({ type: "tasks", part: "mac", lists: where.lists, tasks: [] })
+    const from = new Date().setHours(0, 0, 0, 0)
+    push({ type: "calendar", part: "mac", from, to: from + 3 * 86_400_000, calendars: where.calendars, events: [] })
     return { client, sent, push, reset: () => push({ type: "snapshot.clear" }) }
   }
 

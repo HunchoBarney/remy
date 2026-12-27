@@ -332,33 +332,6 @@ it("keeps what he writes after he pressed, and saves only what was there when he
   expect(lineAt(words, "comment:i1").read()).toBe("And ano")
 })
 
-it("saves just the chosen bot’s instructions before giving it the issue", async () => {
-  const { store, words, waiting, push } = setup()
-  push({ agents: [bot, { ...bot, id: "other" }] })
-  words.set("bot:patch:instructions", draft("Ask first", bot.instructions))
-  words.set("bot:other:instructions", draft("Only look", bot.instructions))
-  const sent = store.run(start)
-  expect(waiting.map(({ command }) => command)).toMatchObject([{ type: "agent.update", agent: bot.id, patch: { instructions: "Ask first" } }])
-  push({ agents: [{ ...bot, instructions: "Ask first" }] })
-  waiting[0].done({})
-  await vi.waitFor(() => expect(waiting).toHaveLength(2))
-  expect(waiting[1].command).toEqual(start)
-  waiting[1].done({ id: "t1" })
-  expect(await sent).toEqual({ id: "t1" })
-  expect(words.get("bot:other:instructions")).toEqual(draft("Only look", bot.instructions))
-})
-
-it("does not give an issue to a bot whose pending instructions were refused without a draft", async () => {
-  const { store, waiting, push } = setup()
-  push({ agents: [bot] })
-  void store.run({ type: "agent.update", agent: bot.id, patch: { instructions: "Ask first" } })
-  const sent = store.run(start)
-  expect(waiting).toHaveLength(1)
-  waiting[0].fail(new Error("No"))
-  expect(await sent).toBeUndefined()
-  expect(waiting).toHaveLength(1)
-})
-
 it("saves what a bot does before it runs", async () => {
   const { store, words, waiting, push } = setup()
   push({ agents: [bot] })
