@@ -135,6 +135,7 @@ export interface RemyState {
   planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | { kind: "spending"; percent: number; key: string; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
+  featuresCurrent: boolean
   errors: Record<string, string>
   writing: Record<string, boolean>
   readonly composerDraft: string
@@ -216,6 +217,7 @@ const initial: RemyState = {
   billing: null,
   planEvent: null,
   features: [],
+  featuresCurrent: false,
   errors: {},
   writing: {},
   composerDraft: "",
@@ -1954,7 +1956,7 @@ export class RemyClient {
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
         const stale = this.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: this.freshAt.apps }
         clearTimeout(this.feedTimer)
-        this.set({ connection, stale, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        this.set({ connection, featuresCurrent: false, stale, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         // A read cut off part way shows what he had for these days again
         if (s.connection === "online" && this.state.calendarGrid && !hello) this.browseCalendar(this.state.calendarGrid.from, this.state.calendarGrid.to, true)
         const year = this.state.calendarYear
@@ -2116,7 +2118,7 @@ export class RemyClient {
         return this.set({ suggestions: list(message.suggestions, s.suggestions).filter(row => this.contacts.mailVisible(row.id)), suggestionsUsed: message.used ?? 0 })
       case "features": {
         const scans = !s.features.includes("scan.connect")
-        this.set({ features: list(message.types, s.features) })
+        this.set({ features: list(message.types, s.features), featuresCurrent: true })
         if (!s.features.includes(PHONE_FEATURE)) this.loadPhone()
         if (!s.features.includes(WHOOP_FEATURE)) this.loadWhoop()
         if (this.state.features.includes("billing.test")) this.loadUsage()

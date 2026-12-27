@@ -83,8 +83,6 @@ export class CoreSource implements WorkSource {
   /** What was last handed out, which the next keeps the unchanged parts of. */
   private was?: Work
   private said = new Map<string, Entry[] | undefined>()
-  /** This connection said it has the core. The last one's word doesn't count. */
-  private offered = false
   private ready = false
   private loaded = false
   private starting = 0
@@ -127,8 +125,6 @@ export class CoreSource implements WorkSource {
 
   /** Listens until the returned call. The client says when the brain is there and whether it has the core. */
   start(): () => void {
-    const { connection, features } = this.client.state
-    this.offered = connection === "online" && features.includes(CORE)
     const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() }), onShown((shown) => { if (shown && this.late) this.changed() })]
     this.follow()
     return () => {
@@ -764,8 +760,8 @@ export class CoreSource implements WorkSource {
   private from: unknown[] = []
   /** Whether the client changed anything the work is made from. Most of what it does, like a letter he types, is not. */
   private moved() {
-    const { homeGeneration, connection, features, apps, tasks, did, activity, errors } = this.client.state
-    const now = [homeGeneration, connection, features, apps, tasks, did, activity, errors]
+    const { homeGeneration, connection, features, featuresCurrent, apps, tasks, did, activity, errors } = this.client.state
+    const now = [homeGeneration, connection, features, featuresCurrent, apps, tasks, did, activity, errors]
     const moved = now.some((value, i) => value !== this.from[i])
     this.from = now
     return moved
@@ -808,7 +804,7 @@ export class CoreSource implements WorkSource {
       this.history = { since: Infinity, whole: new Set() }
       this.ready = this.loaded = this.people = false
     }
-    const ready = state.connection === "online" && this.offered && key !== null
+    const ready = state.connection === "online" && state.featuresCurrent && state.features.includes(CORE) && key !== null
     if (ready !== this.ready) {
       this.ready = ready
       if (ready) void this.begin()
@@ -1021,11 +1017,6 @@ export class CoreSource implements WorkSource {
 
   private receive(raw: Inbound) {
     if (raw.type === "home.key") return this.follow()
-    if (raw.type === "connection" || raw.type === "features") {
-      if (raw.type === "features") this.offered = raw.types.includes(CORE)
-      else if (raw.state !== "online") this.offered = false
-      return this.follow()
-    }
     const message = raw as unknown as CoreOutbound | Invited | { type: "ok"; id: string }
     switch (message.type) {
       case "core.changed":

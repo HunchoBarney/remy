@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { Words } from "@/bridge/words"
+import { sendDraft } from "@/lib/draft"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import { atWork, type Entry } from "./model"
@@ -1652,6 +1653,69 @@ it("waits for the next native home after sign-out and tags only that home's read
   await h.start("Next home")
   expect(new Set(h.owners)).toEqual(new Set(["b"]))
   expect(h.read().threads).toMatchObject([{ title: "Next home" }])
+})
+
+it("opens exactly once when Work mounts between the offer and online, never from a prior connection", async () => {
+  const h = await open(() => "a")
+  h.stop()
+  const mount = () => {
+    const source = new CoreSource((h.client as unknown as { bridge: ConstructorParameters<typeof CoreSource>[0] }).bridge, h.client)
+    const stop = source.start()
+    stops.push(stop)
+    return { source, stop }
+  }
+  const opens = () => h.mac.sent.filter(m => m.type === "core.get" && m.query.op === "open")
+  h.mac.online = true
+  h.push({ type: "features", types: [CORE] })
+  const first = mount()
+  expect(opens()).toHaveLength(0)
+  h.push({ type: "connection", state: "online" })
+  h.push({ type: "connection", state: "online" })
+  await settle()
+  expect(first.source.read().loading).toBeFalsy()
+  expect(opens()).toHaveLength(1)
+  first.stop()
+  h.drop()
+  h.mac.online = true
+  h.push({ type: "connection", state: "online" })
+  const next = mount()
+  expect(opens()).toHaveLength(1)
+  expect(next.source.read().loading).toBe(true)
+  h.push({ type: "features", types: [CORE] })
+  await settle()
+  expect(next.source.read().loading).toBeFalsy()
+  expect(opens()).toHaveLength(2)
+})
+
+it("does not start an issue with older bot instructions when the issue save succeeds last", async () => {
+  const h = await sharedBot()
+  const words = new Words()
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const issue = (await store.run({ type: "issue.create", title: "Check fares" }))!.id!
+  const place = "bot:" + h.id + ":instructions"
+  const draft = { text: "Only check trains.", was: h.bot().instructions }
+  h.hold()
+  const instructions = store.run({ type: "agent.update", agent: h.id, patch: { instructions: draft.text } })
+  sendDraft(words, place, draft, instructions.then(Boolean))
+  const request = h.mac.sent.at(-1)!
+  expect(request).toMatchObject({ type: "core.change", command: { op: "agent.update" } })
+  h.take()
+  words.set("issue:" + issue + ":title", { text: "Check train fares", was: "Check fares" })
+  const start = { type: "issue.update", issue, patch: { assignee: h.id, state: "doing" } } as const
+  const started = store.run(start)
+  expect(h.mac.sent.at(-1)).toMatchObject({ type: "core.get", query: { op: "read", id: issue } })
+  h.push({ type: "error", id: request.id, error: "Could not save instructions." })
+  expect(await instructions).toBeUndefined()
+  await vi.waitFor(() => expect(words.get(place)).toEqual(draft))
+  h.release()
+  expect(await started).toBeUndefined()
+  expect(h.core.store.need("issue", issue).title).toBe("Check train fares")
+  const creates = () => h.mac.sent.filter(m => m.type === "core.change" && m.command.op === "thread.create")
+  expect(creates()).toHaveLength(0)
+  expect(words.get(place)).toEqual(draft)
+  expect(await store.run(start)).toMatchObject({ id: expect.any(String) })
+  expect(h.bot().instructions).toBe(draft.text)
+  expect(creates()).toHaveLength(1)
 })
 
 it("opens once when features precede online, and waits for fresh features after a drop", async () => {

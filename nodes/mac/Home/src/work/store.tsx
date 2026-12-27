@@ -54,8 +54,11 @@ interface Pending { command: Command; at: number; /** The issue's last comment w
 /** The issue or bot a command puts to work, which is told what is saved of it. */
 function startsOn(command: Command, work: Work): { issue?: Issue; agent?: Agent } {
   const issue = (id?: string) => ({ issue: work.issues.find((i) => i.id === id) })
-  if (command.type === "issue.update") return command.patch.assignee && command.patch.assignee !== "me" ? issue(command.issue) : {}
   const agent = (id?: string) => ({ agent: work.agents.find((a) => a.id === id) })
+  if (command.type === "issue.update") {
+    const { assignee } = command.patch
+    return assignee && assignee !== "me" ? { ...issue(command.issue), ...agent(assignee) } : {}
+  }
   if (command.type === "thread.start") return { ...issue(command.issue), ...agent(command.agent) }
   return command.type === "agent.run" ? agent(command.agent) : {}
 }
