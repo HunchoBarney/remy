@@ -1549,6 +1549,21 @@ describe("sending again", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
+  for (const compact of [true, false]) for (const state of ["unsure", "failed"] as const) it(`opens a changed thread before Send again: ${state}, compact ${compact}`, async () => {
+    const mail = compose({ thread: "a", draft: "d1", opened: "v1", base: 1, shown: ["a1"] })
+    const t = await stuck(state, { thread: "a", ...(compact ? { more: true, compose: undefined } : { compose: mail }) })
+    const read = thread("a")
+    t.desk.go({ account: "work", id: "a" })
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...read, messages: [{ ...read.messages[0], id: "a1" }, { ...read.messages[0], id: "a2", text: "Tomorrow?" }], seen: ["a1", "a2"] } })
+    await flush()
+    expect(t.desk.threadOf({ account: "work", id: "a" }).thread?.seen).toEqual(["a1", "a2"])
+    const sending = t.desk.sendAgain("k1")
+    if (compact) t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...t.item, more: undefined, compose: mail } })
+    await sending
+    expect(t.count("mail.send")).toBe(1)
+    expect(t.last("mail.send")).toMatchObject({ compose: { ...mail, shown: state === "unsure" ? ["a1"] : ["a1", "a2"] }, hold: state === "unsure" ? 0 : 8_000 })
+  })
+
   for (const compact of [true, false]) it(`uses the checked revision from a refused reply on Send again: compact ${compact}`, async () => {
     const mail = { ...compose({ thread: "a", draft: "d1", opened: "v3", draft_files: true, shown: ["a1"], base: 47 }), draft_evidence: "0".repeat(64) }
     const t = await stuck("failed", { thread: "a", ...(compact ? { more: true, compose: undefined } : { compose: mail }) })
