@@ -97,7 +97,7 @@ export class PlanCache {
     return () => this.observers.delete(observe);
   }
 
-  async read<T>(name: string, find: () => Promise<T>, ttl = PLAN_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+  async read<T>(name: string, find: (observed: (rows: unknown[]) => void) => Promise<T>, ttl = PLAN_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     const key = this.own(name), provider = providerPage.test(key);
     const pending = this.root.refreshing.get(key);
     if (pending) return pending as Promise<T>;
@@ -112,9 +112,17 @@ export class PlanCache {
         if (!refresh?.(cached)) return cached;
       }
     }
-    const started = this.root.generation;
+    const started = this.root.generation, apps = this.root.apps;
     const order = provider ? ++this.root.providerOrder : 0;
-    const work = find();
+    const work = find((rows) => {
+      if (!provider || !this.observers.size || apps !== this.root.apps) return;
+      this.pruneProviderPages();
+      const previous = this.root.providerPages.get(key);
+      for (const observe of this.observers) {
+        if (previous) observe(name, previous.order, previous.value);
+        observe(name, order, { rows });
+      }
+    });
     if (refresh) this.root.refreshing.set(key, work);
     let value: T;
     try { value = await work; }
@@ -127,10 +135,6 @@ export class PlanCache {
       this.pruneProviderPages(now);
       if (now - at >= this.keeps) return value;
       const later = this.root.providerPages.get(key);
-      for (const observe of this.observers) {
-        if (later) observe(name, later.order, later.value);
-        observe(name, order, value as ProviderPage["value"]);
-      }
       if (later && later.order > order) return later.value as T;
       this.root.providerPages.set(key, { at, order, value: value as ProviderPage["value"] });
     } else {
