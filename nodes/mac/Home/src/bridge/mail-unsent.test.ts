@@ -653,6 +653,61 @@ for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cance
   expect(of("mail.draft.discard")).toEqual([])
 })
 
+for (const mode of ["hold", "edited", "retry"]) it(`keeps the PDF review when Close queues an autosave already in flight: ${mode}`, async () => {
+  const { desk, say, of, composers } = open("home-a", ["work"], false, true)
+  const pdf = { id: "pdf", name: "A.pdf", mime: "application/pdf", size: 5 }
+  const bcc = ["lee@example.com"]
+  const saves = () => of("mail.draft.save")
+  const read = async (fresh: boolean) => {
+    const { thread } = inGmail({ text: "Friday", files: [pdf], ...(fresh && { id: "m4", bcc: [{ email: bcc[0] }] }) })
+    const copy = { ...thread, seen: fresh ? ["m1", "m3"] : ["m1"], saved: fresh ? 2 : 1, saved_draft: "d1" } as MailThread
+    if (fresh) copy.messages.push({ ...copy.messages[0], id: "m3", text: "Wait" })
+    await say("mail.thread", { type: "mail.thread", thread: copy })
+    return copy
+  }
+  desk.composer("k1", { ...saved, files: [{ ...pdf, key: "A" }], opened: "m2", base: 1 })
+  desk.go({ account: "work", id: "t1" })
+  await read(false)
+  desk.composer("k1", { bcc, touched: true })
+  await vi.advanceTimersByTimeAsync(1_500)
+  desk.close("k1")
+  expect(saves()).toMatchObject([{ opened: "m2", compose: { bcc, shown: ["m1"] } }])
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", version: 2 })
+  expect(saves()).toHaveLength(2)
+  expect(saves()[1]).toMatchObject({ opened: "m4", base: 2, compose: { bcc, shown: ["m1"], files: [{ key: "A" }] } })
+  expect(saves()[1].compose.shown).toBe(saves()[0].compose.shown)
+  const edit = () => desk.composer("k1", { text: "Saturday", touched: true })
+  if (mode === "edited") {
+    void desk.thread("work", "t1", true)
+    const copy = await read(true)
+    desk.resume(copy, copy.messages[1])
+    edit()
+  }
+  await say("mail.draft.save", { type: "error", error: mode === "retry" ? "Try later" : CHECK_REPLY })
+  await vi.advanceTimersByTimeAsync(10_000)
+  if (mode === "hold") {
+    expect(saves().map((one) => one.compose.shown)).toEqual([["m1"], ["m1"]])
+    expect(composers().k1).toMatchObject({ trouble: CHECK_REPLY, reviewRequired: true, opened: "m4", bcc })
+    const copy = await read(true)
+    desk.close("k1")
+    desk.resume(copy, copy.messages[1])
+    desk.composer("k1", { bcc: [...bcc], touched: true })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(saves()).toHaveLength(2)
+    expect(composers().k1.reviewRequired).toBe(true)
+    edit()
+    await vi.advanceTimersByTimeAsync(1_500)
+  }
+  expect(saves()).toHaveLength(3)
+  expect(saves()[2]).toMatchObject({ opened: "m4", base: 2, compose: { draft: "d1", bcc, files: [{ key: "A" }],
+    text: mode === "retry" ? "Friday" : "Saturday", shown: mode === "retry" ? ["m1"] : ["m1", "m3"] } })
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m5", version: 3 })
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(saves()).toHaveLength(3)
+  expect(of("mail.send")).toEqual([])
+  expect(of("mail.draft.discard")).toEqual([])
+})
+
 for (const mode of ["commit", "close", "close retry", "ack", "queued", "stale", "cancel", "retry"]) it(`separates raw input from the edit being saved: ${mode}`, async () => {
   const { desk, say, of, composers } = open("home-a", ["work"], false, true)
   const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }
