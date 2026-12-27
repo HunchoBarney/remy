@@ -54,6 +54,7 @@ async function both(t: TestContext, mail = true, firstAt = Date.now() - HOUR) {
   const ws = { readyState: 1, serializeAttachment: (value: unknown) => { attachment = structuredClone(value); }, deserializeAttachment: () => structuredClone(attachment), send: (message: string) => { sent.push(JSON.parse(message)); } };
   sockets.push(ws);
   const settle = async () => { while (pending.length) await pending.shift(); };
+  t.after(settle);
   let asked = 0;
   /** What answers a request, once everything it started is done. */
   const say = async (message: Record<string, unknown>) => {
@@ -2474,6 +2475,7 @@ for (const enabled of [false, true]) for (const changed of [false, true]) for (c
         composio.of("GMAIL_DELETE_DRAFT").length, sql.exec("SELECT 1 FROM mail_outbox WHERE tried IS NOT NULL").toArray().length],
         [[NEW], missing ? [] : [NEW], revision, saved.version, 0, 0]);
       assert.notEqual(checked.items[0]?.state, "sent");
+      assert.equal(sql.exec("SELECT 1 FROM feed_over").toArray().length, 0);
     });
   }
 }
@@ -2536,6 +2538,24 @@ for (const enabled of [false, true]) for (const via of ["Home", "save", "queued"
     }
   });
 }
+
+for (const enabled of [false, true]) test("a rejected edit while Home is checking the first answer: " + enabled, async (t) => {
+  const { item, saved, sql, mine, inside, home, compose, say, restart, desk, mailbox, replies, composio } = await homeWithSave(t, enabled);
+  sql.exec("UPDATE feed_saved SET tried = ?", item);
+  const saving = inside.feed.saved;
+  const row = saving.row(mailbox, "a");
+  const version = saving.saving(mailbox, "a", compose(OLD, { key: "compose-2", draft: saved.draft }));
+  assert.deepEqual((await home()).sent, [item]);
+  saving.restore(row, version);
+  restart(true);
+  const old = compose(NEW, { shown: ["a1"], draft: saved.draft });
+  await say({ type: "mail.send", compose: old, hold: 0 });
+  await desk().outbox.run();
+  const kept = desk().replies.find(mailbox, "a");
+  assert.deepEqual([replies(), kept?.version, kept?.tried, kept?.recovered?.version, mine.drafts.has(saved.draft),
+    composio.of("GMAIL_DELETE_DRAFT").length, sql.exec("SELECT 1 FROM mail_outbox WHERE tried IS NOT NULL OR state = 'sent'").toArray().length],
+    [[NEW], saved.version, undefined, saved.version, true, 0, 0]);
+});
 
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);

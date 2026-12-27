@@ -39,6 +39,10 @@ export interface SavedReply {
   composer?: string;
 }
 
+function recoveredMarker(prior: NonNullable<SavedReply["recovered"]>, version: number) {
+  return "!" + Math.min(prior.version, version) + ":" + prior.at + ":" + prior.hash;
+}
+
 /** Why a reply is over, as feed_over's `refused` counts them. */
 const WHY = ["sent", "refused", "discarded"] as const;
 type Why = typeof WHY[number];
@@ -144,7 +148,9 @@ export class SavedReplies {
 
   /** Mail is about to save this reply: from here on it's what he wrote last. Returns its version, for `saved`. */
   saving(mailbox: string, thread: string, mail: MailCompose): number {
-    this.sql.exec("DELETE FROM feed_saved WHERE version < ?", this.now() - KEPT_MS);
+    const oldest = this.now() - KEPT_MS;
+    this.sql.exec("DELETE FROM feed_saved WHERE version < ?", oldest);
+    this.sql.exec("UPDATE feed_saved SET tried = NULL WHERE tried GLOB '!*' AND CAST(substr(tried, 2) AS INTEGER) < ?", oldest);
     const plain = mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files && mail.text.length <= TEXT_MAX && mail.text.trim();
     return this.put(mailbox, thread, { text: plain ? mail.text : "", to: plain ? mail.to[0].toLowerCase() : undefined, draft: mail.draft, composer: mail.key, state: "saving",
       copies: [mail.text, ...(this.find(mailbox, thread)?.copies ?? [])].slice(0, 5) });
@@ -158,10 +164,11 @@ export class SavedReplies {
   /** Gmail didn't take what was saved over `row` as `version`, so he still has that one. With `text`, its draft may say that by now. */
   restore(row: Record<string, unknown>, version: number, text?: string): void {
     const mailbox = String(row.mailbox), thread = String(row.thread);
-    const { copies = [], version: now } = this.find(mailbox, thread) ?? {};
+    const { copies = [], version: now, recovered } = this.find(mailbox, thread) ?? {};
     if (now !== version) return;
     const names = Object.keys(row);
     const kept = { ...row, ...(text === undefined ? {} : { copies: JSON.stringify([...copies.slice(1), text]) }) } as Record<string, string | number | null>;
+    if (recovered) kept.tried = recoveredMarker(recovered, Number(row.version));
     this.sql.exec(`INSERT OR REPLACE INTO feed_saved (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...names.map((name) => kept[name]));
   }
 
@@ -316,7 +323,7 @@ export class SavedReplies {
     const now = this.now(), before = this.find(mailbox, thread);
     const version = Math.max(now, (before?.version ?? 0) + 1);
     const prior = before?.recovered;
-    const tried = prior ? "!" + prior.version + ":" + prior.at + ":" + prior.hash : before?.tried;
+    const tried = prior ? recoveredMarker(prior, version) : before?.tried;
     this.sql.exec("INSERT OR REPLACE INTO feed_saved (mailbox, thread, version, text, person, draft, composer, state, since, tried, copies) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       mailbox, thread, version, reply.text, reply.to ?? null, reply.draft ?? null, reply.composer ?? null, reply.state, now, tried ?? null, JSON.stringify(reply.copies));
     return version;
