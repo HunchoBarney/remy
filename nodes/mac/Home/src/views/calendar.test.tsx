@@ -1016,7 +1016,7 @@ describe("an event he moves or stretches", () => {
       push({ ...home, type: "calendar", calendars: [source], events: [other], incomplete: ["Google Calendar"],
         checks: [{ ...partial, checked_at: Date.now() }] })
       fail()
-      act(() => { vi.advanceTimersByTime(15 * 60_000 + 15_000) })
+      act(() => { vi.advanceTimersByTime(15 * 60_000) })
       const check = reads().at(-1)!
       expect(check).toMatchObject({ check_today: true, also: { from: at(0), to: at(168) } })
       expect(check.id).not.toBe(home.id)
@@ -1032,6 +1032,7 @@ describe("an event he moves or stretches", () => {
     const restored = { ...review, start: at(32), end: at(33), notes: "Restored" }
     push({ ...home, type: "calendar", calendars: [{ ...source, writable: !quiet }], events: [restored, other],
       incomplete: ["Google Calendar"], checks: [{ ...partial, checked_at: Date.now() }] })
+    expect(client.state.calendar?.events.find(e => e.id === review.id)?.notes).toBe("Restored")
     act(() => client.browseCalendar(days.from, days.to, true))
     fail()
     expect(provider.props.events.find(e => e.title === "Review")?.description).toBe("Restored")
