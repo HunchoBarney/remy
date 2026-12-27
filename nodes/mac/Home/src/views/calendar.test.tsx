@@ -998,6 +998,86 @@ describe("an event he moves or stretches", () => {
     expect(remove).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])("reconciles a borrowed move after a partial week and retry failure (quiet: %s)", async quiet => {
+    const source = { ...work, connection_key: "studio" }
+    const other = { ...review, id: "other", title: "Other", start: at(36), end: at(37) }
+    const view = open([review, other])
+    const { client, reads, push } = view
+    act(() => client.refreshCalendar())
+    push({ ...reads().at(-1)!, type: "calendar", calendars: [source], events: [review, other] })
+    act(() => client.browseCalendar(at(0), at(168)))
+    const fail = () => push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    fail()
+    await move(view, at(32), at(33))
+    act(() => client.refreshCalendar())
+    const partial = { slug: source.source, key: source.connection_key, status: "partial" as const }
+    let home = reads().at(-2)!
+    if (quiet) {
+      push({ ...home, type: "calendar", calendars: [source], events: [other], incomplete: ["Google Calendar"],
+        checks: [{ ...partial, checked_at: Date.now() }] })
+      fail()
+      act(() => { vi.advanceTimersByTime(15 * 60_000 + 15_000) })
+      const check = reads().at(-1)!
+      expect(check).toMatchObject({ check_today: true, also: { from: at(0), to: at(168) } })
+      expect(check.id).not.toBe(home.id)
+      expect(client.state.calendar?.loading).toBe(false)
+      home = check
+      act(() => client.browseCalendar(at(0), at(336)))
+    }
+    const days = reads().at(-1)!
+    push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
+    push({ ...days, type: "calendar", part: "brain", calendars: [source], events: [other],
+      checks: [{ ...partial, checked_at: Date.now() - 1000 }] })
+    expect(provider.props.events.map(e => e.title)).toEqual(["Other"])
+    const restored = { ...review, start: at(32), end: at(33), notes: "Restored" }
+    push({ ...home, type: "calendar", calendars: [{ ...source, writable: !quiet }], events: [restored, other],
+      incomplete: ["Google Calendar"], checks: [{ ...partial, checked_at: Date.now() }] })
+    act(() => client.browseCalendar(days.from, days.to, true))
+    fail()
+    expect(provider.props.events.find(e => e.title === "Review")?.description).toBe("Restored")
+    expect(client.shown.calendarGrid?.calendars).toMatchObject([{ writable: !quiet }])
+    const remove = vi.spyOn(client.deletes, "remove").mockResolvedValue(undefined)
+    if (quiet) {
+      for (const row of provider.props.events) {
+        act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(34)), end: new Date(at(35)) }))
+        act(() => provider.details.requestDelete(row.id))
+      }
+      await undo()
+    } else {
+      const row = client.shown.calendarGrid!.events.find(e => e.id === review.id)!
+      act(() => client.edits.saved(row, { start: at(180), end: at(181) }))
+      act(() => client.browseCalendar(at(168), at(336)))
+      fail()
+      expect(provider.props.events).toMatchObject([{ description: "Restored", start: new Date(at(180)) }])
+      const [preview] = provider.props.events
+      act(() => provider.props.onEventUpdate({ ...preview, start: new Date(at(182)), end: new Date(at(183)) }))
+      act(() => provider.details.requestDelete(preview.id))
+    }
+    expect(updates(view)).toHaveLength(1)
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])("expires only unanswered moves when reopening a week after a partial read (confirmed: %s)", async confirmed => {
+    const source = { ...work, connection_key: "studio" }
+    const view = open()
+    const { client, reads, push } = view
+    act(() => client.browseCalendar(at(0), at(168)))
+    push({ ...reads().at(-1)!, type: "calendar", calendars: [source], events: [review] })
+    await move(view, at(180), at(181))
+    act(() => client.browseCalendar(at(168), at(336)))
+    const days = reads().at(-1)!
+    const moved = { ...review, start: at(180), end: at(181) }
+    push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
+    push({ ...days, type: "calendar", part: "brain", calendars: [source], events: confirmed ? [moved] : [],
+      checks: [{ slug: source.source, key: source.connection_key, status: "partial", checked_at: Date.now() }] })
+    expect(provider.props.events.map(e => e.title)).toEqual(["Review"])
+    act(() => client.browseCalendar(at(0), at(168)))
+    vi.setSystemTime(Date.now() + 6 * 60_000)
+    act(() => client.browseCalendar(at(168), at(336)))
+    push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    expect(provider.props.events.map(e => e.title)).toEqual(confirmed ? ["Review"] : [])
+  })
+
   it("honors a newer explicit read-only row even when its provider is partial", async () => {
     const other = { ...review, id: "other", title: "Other", start: at(36), end: at(37) }
     const view = grid([review, other])

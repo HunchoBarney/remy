@@ -33,6 +33,7 @@ interface GridHome {
   stopReading: () => void
   fail: (error: string) => void
   today: () => TodayRead | undefined
+  readingToday: () => boolean
   /** Reads today again for the grid's sake. `quiet`: he keeps what it says until the answer comes. */
   checkToday: (quiet: boolean) => void
 }
@@ -115,10 +116,9 @@ export class GridRead {
       const here = events.filter(e => {
         if (!within(e)) return false
         const move = this.move(e, calendars)
-        if (move?.answer === "missing") return false
-        if (!waiting) return true
-        if (move?.answer) return move.answer.home || move.at >= fresh
-        if (!move || move.at < fresh) return false
+        if (!move) return !waiting
+        if (move.answer) return move.answer !== "missing" && (!waiting || move.answer.home || move.at >= fresh)
+        if (move.at < fresh) return false
         move.preview = true
         return true
       })
@@ -160,20 +160,19 @@ export class GridRead {
   /** An event is being or has been changed, so other days than the open ones are read before they show again. */
   changed() { this.changes++ }
 
-  moved({ calendar, id }: CalEvent) {
+  moved(event: CalEvent) {
+    const { calendar, id } = event
+    const { calendarGrid: grid } = this.home.state()
     const part = calendar.startsWith("mac:") ? "mac" : "brain"
-    const days = this.parts[part]
-    const source = days?.calendars.find(c => c.id === calendar) ?? this.seen.calendars.find(c => c.id === calendar)
+    const source = grid?.calendars.find(c => c.id === calendar) ?? this.seen.calendars.find(c => c.id === calendar)
     if (!source?.writable) return
     const sameEvent = (e: CalEvent) => e.calendar === calendar && e.id === id
     let row = this.seen.events.find(sameEvent)
     const borrowed = this.borrowed.has(part) && (!row || !this.seen.spans.length)
-    if (!row && borrowed) {
-      row = days?.events.find(sameEvent)
-      if (row) {
-        this.seen.events.push(row)
-        if (!this.seen.calendars.some(c => c.id === calendar)) this.seen.calendars = [...this.seen.calendars, source]
-      }
+    if (!row && grid?.events.some(sameEvent)) {
+      row = this.parts[part]?.events.find(sameEvent) ?? event
+      this.seen.events.push(row)
+      if (!this.seen.calendars.some(c => c.id === calendar)) this.seen.calendars = [...this.seen.calendars, source]
     }
     if (row) this.moves.set(occurrence(row), { calendar, start: row.start, end: row.end, at: clock(), account: source.connection_key, borrowed })
   }
@@ -223,7 +222,7 @@ export class GridRead {
     const { calendar } = this.home.state()
     for (const [key, move] of this.moves) {
       if (kept.has(key) || (move.answer && clock() - move.at <= FRESH_FOR)) continue
-      if (!move.answer && move.preview && calendar?.loading && move.start < calendar.to && move.end > calendar.from &&
+      if (!move.answer && move.preview && calendar && this.home.readingToday() && move.start < calendar.to && move.end > calendar.from &&
           calendar.calendars.some(c => c.id === move.calendar && c.connection_key === move.account)) continue
       this.moves.delete(key)
     }
