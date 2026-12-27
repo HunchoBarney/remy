@@ -492,7 +492,7 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
   } finally { runner.write = write; await who.close() }
 })
 
-test("Devices shows queued, working and failed tasks, Chat answers mid-run, and focus follows tasks in both window sizes", async () => {
+test("Devices shows queued, working and failed tasks, Chat answers mid-run, and focus follows tasks in both window sizes", async (t) => {
   const name = "開発室" + "NorthwestBuildHost".repeat(3)
   const folder = "長い名前" + "UnbrokenWorkspace".repeat(8)
   const first = "確認" + "UnbrokenTaskTitle".repeat(9)
@@ -579,6 +579,18 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     await failed.getByText(outcome, { exact: true }).waitFor()
     await focused(failed).waitFor()
 
+    const noticeBounds = async (title) => {
+      const notice = page.locator("[data-sonner-toast][data-mounted=true][data-visible=true]:not([data-removed=true])")
+        .filter({ has: page.getByText(title, { exact: true }) })
+      await notice.getByRole("button", { name: "Open", exact: true }).click({ trial: true })
+      return notice.evaluate((el) => {
+        const devices = document.querySelector('[data-shell="devices"] nav[aria-label="Your devices"]').closest("aside").parentElement
+        const stack = [...el.parentElement.querySelectorAll("[data-sonner-toast][data-mounted=true][data-visible=true]:not([data-removed=true])")]
+        return { width: innerWidth, height: innerHeight, devicesBottom: devices.getBoundingClientRect().bottom, noticeTop: Math.min(...stack.map((item) => item.getBoundingClientRect().top)), notices: stack.length }
+      })
+    }
+    const wide = await noticeBounds(first)
+
     const last = await started(three)
     await working(third).waitFor()
     await page.setViewportSize({ width: 392, height: 686 })
@@ -599,6 +611,11 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     await recent(third).getByText("Done", { exact: true }).waitFor()
     await focused(device).waitFor()
     await group("Active tasks").waitFor({ state: "hidden" })
+    const narrow = await noticeBounds(third)
+    t.diagnostic("Live completion notices: " + JSON.stringify({ wide, narrow }))
+    assert.deepEqual([[wide.width, wide.height], [narrow.width, narrow.height]], [[1263, 686], [392, 686]])
+    assert.ok(wide.devicesBottom <= wide.noticeTop && narrow.devicesBottom <= narrow.noticeTop,
+      "Completion notices must leave both Devices panes above the stack.")
     await recent(third).click()
     await conversation().getByText("Archive checked.", { exact: true }).waitFor()
   } finally {
