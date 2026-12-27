@@ -473,7 +473,7 @@ export class Calendar {
   /** The calendars, and the events between `from` and `to` on the shown ones. With `later` they don't wait for the Gmail searches for meetings that have none kept: those come to it. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
     primaryRead?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void,
-    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at?: number }> {
+    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at?: number; calendar_evidence?: Record<string, { list_at?: number; events_at?: number }> }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
     const current = this.cache.guard();
@@ -503,6 +503,12 @@ export class Calendar {
           return { events: [] as CalEvent[], check };
         });
     }));
+    const googleList = lists.get("googlecalendar");
+    const pages = new Map(read.map((calendar, i) => [calendar.id, results[i].check]));
+    const calendar_evidence = googleList && !("error" in googleList) ? Object.fromEntries(calendars.filter(c => c.source === "googlecalendar").map(c => {
+      const page = pages.get(c.id);
+      return [c.id, { list_at: googleList.oldest_at ?? googleList.checked_at, events_at: page && !("error" in page) ? page.oldest_at ?? page.checked_at : undefined }];
+    })) : undefined;
     const key = google && lists.has("googlecalendar") ? await connectionKey("googlecalendar", google.account.id) : undefined;
     current();
     const checks: ReadCheck[] = [];
@@ -544,7 +550,7 @@ export class Calendar {
     const oldest_at = Math.min(...reads.map((read) => read.oldest_at ?? read.checked_at ?? NaN));
     return { age, ...(Number.isFinite(oldest_at) ? { oldest_at } : {}), ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...(reads.some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
       calendar.source === "googlecalendar" && key ? { ...calendar, connection_key: key } : calendar),
-      events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
+      ...(calendar_evidence ? { calendar_evidence } : {}), events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
   }
 
   private async readEvents(calendar: CalendarSource & { default?: boolean }, run: Execute, from: number, to: number,

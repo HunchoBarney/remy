@@ -160,6 +160,28 @@ test("a cached push keeps the oldest list and event check even after a newer rea
   assert.equal(mixed.oldest_at, NOW);
 });
 
+test("a disjoint list refresh leaves a cached occurrence's page evidence unchanged", async () => {
+  const { at, google, get, week } = open([event("standup", NOW + 2 * HOUR)]);
+  const id = "googlecalendar:me@example.com";
+  const original = await week();
+  assert.deepEqual(original.calendar_evidence?.[id], { list_at: NOW, events_at: NOW });
+
+  const moved = NOW + 6 * DAY;
+  google.rows = [event("standup", moved)];
+  at.now += 60_000;
+  const placement = await get(...NEXT, false);
+  assert.equal(placement.events[0].start, moved);
+  assert.deepEqual(placement.calendar_evidence?.[id], { list_at: NOW, events_at: at.now });
+
+  at.now += 60_000;
+  await get(NOW + 15 * DAY, NOW + 18 * DAY, true);
+  const mixed = await week();
+  assert.equal(mixed.events[0].start, NOW + 2 * HOUR);
+  assert.equal(mixed.checks?.[0].checked_at, at.now);
+  assert.equal(mixed.oldest_at, NOW);
+  assert.deepEqual(mixed.calendar_evidence?.[id], { list_at: at.now, events_at: NOW });
+});
+
 test("a partial recheck dates only rows it actually kept from the saved week", async () => {
   for (const before of [[], [event("a", NOW + HOUR)]]) {
     const { at, google, get, week } = open(before);
