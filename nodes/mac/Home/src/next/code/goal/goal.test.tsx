@@ -625,6 +625,35 @@ it("shows a waiting question before one he stepped to that has closed since", as
   expect(asks()).toContain("Which one for a?")
 })
 
+it("keeps a completed plan’s usage partial until Show older brings in its missing tasks and runs", async () => {
+  const done = (id: string, tokens: number) => task(id, { state: "done", run: undefined, spent: { tokens, runs: 1, reported: 1 } })
+  const a = done("a", 30), b = done("b", 50), helper = { ...done("helper", 10), parent: a.id }
+  const plan = planOf([a, b], { state: "done" })
+  plan.pieces.forEach((piece) => { piece.state = "done" })
+  const recent = Array.from({ length: 60 }, (_, i) => done("recent-" + i, 100))
+  const { press, now, button } = await open(recent, { plans: [plan] })
+  await press("Partial token usage")
+  const receipt = () => document.querySelector('[role="dialog"][aria-label="Token usage"]')!.textContent
+  expect(receipt()).toContain("2 tasks aren’t loaded")
+  expect(receipt()).not.toContain("runs reported")
+
+  await now({ threads: [...recent, a] })
+  expect(button("Token usage: 30+ tokens")).toBeDefined()
+  expect(receipt()).toContain("1 task isn’t loaded")
+
+  await now({ threads: [...recent, a, helper] })
+  expect(button("Token usage: 40+ tokens")).toBeDefined()
+  expect(receipt()).toContain("1 task isn’t loaded")
+  expect(receipt()).not.toContain("2 of 2 runs reported")
+
+  await now({ threads: [...recent, a, helper, { ...b, spent: undefined }] })
+  expect(receipt()).toContain("Still counting")
+  await now({ threads: [...recent, a, helper, b] })
+  expect(button("Token usage: 90 tokens")).toBeDefined()
+  expect(receipt()).toContain("3 of 3 runs reported")
+  expect(receipt()).not.toContain("Partial usage")
+})
+
 it("leaves a plan as soon as he closes it", async () => {
   const [a, b] = team().slice(0, 2).map((t) => ({ ...t, state: "done" as const, run: undefined }))
   const done = planOf([a, b])

@@ -38,7 +38,10 @@ export function news(before: Work, after: Work): Alert[] {
 function inFront(work: Work, here: Place, { id, place }: Alert): boolean {
   if (!isAwake()) return false
   const asks = id.startsWith("request:")
-  if (asks && here.area === "home" && here.page === "needs") return true
+  if (asks && here.area === "home") {
+    if (here.page === "needs") return true
+    if (!here.page && document.querySelector<HTMLElement>("[data-detail-card][data-state=open] [data-request]")?.dataset.request === id.slice("request:".length)) return true
+  }
   if (place.page !== "chat" || !place.id) return false
   // A conversation can be on screen in Bots, wherever its alert would open it.
   if (inDock(place.id) || (here.page === "chat" && here.id === place.id)) return true

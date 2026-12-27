@@ -66,7 +66,7 @@ interface Live {
   /** What the engine said to hide, besides the runner's own. */
   secrets: Set<string>;
   /** The last runner process left it unfinished, so its processes may have outlived that one. */
-  recovered: boolean;
+  cleanup?: Promise<boolean>;
 }
 
 /** Takes runs from the Brain, does each in its own clone and process group, and reports them. */
@@ -150,7 +150,7 @@ export class Runner {
     else if (message.type === "welcome") {
       this.files.again();
       const hello = this.hellos;
-      void Promise.all((message.commands ?? []).map((command) => this.answer(command))).then(() => {
+      const ready = () => {
         if (this.hellos !== hello) return;
         this.welcomed = true;
         for (const journal of this.runs.values()) {
@@ -158,7 +158,10 @@ export class Runner {
           journal.update({ seen: Math.min(seen, journal.seq) });
           for (const event of journal.events.slice(seen)) this.link.send({ type: "event", event });
         }
-      });
+        this.next();
+      };
+      if (message.commands?.length) void Promise.all(message.commands.map((command) => this.answer(command))).then(ready);
+      else ready();
     } else if (message.type === "seen") {
       const journal = this.runs.get(message.runId);
       if (journal && message.seq > journal.saved.seen && message.seq <= journal.seq) journal.update({ seen: message.seq });
@@ -448,7 +451,8 @@ export class Runner {
     const { promise: finished, resolve: settle } = Promise.withResolvers<void>();
     const { said = [], summary } = journal.saved;
     const live: Live = {
-      journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [], recovered, printing: new Map(), secrets: new Set(),
+      journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [], printing: new Map(), secrets: new Set(),
+      ...(recovered && journal.saved.attempts > 0 && { cleanup: this.sweep(journal.saved.spec).catch(() => false) }),
       said, ...(summary !== undefined && { heard: "done" }),
     };
     this.live.set(journal.id, live);
@@ -463,7 +467,7 @@ export class Runner {
   }
 
   private next(): void {
-    while (!this.closing && this.working < this.options.info.parallel && this.queue.length) {
+    while (this.welcomed && !this.closing && this.working < this.options.info.parallel && this.queue.length) {
       const live = this.queue.shift()!;
       this.working++;
       void this.work(live).then((summary) => ({ summary }), (error: unknown) => error).then(async (outcome) => {
@@ -478,6 +482,7 @@ export class Runner {
 
   /** Nothing a run started outlives it, however it ended. */
   private async finish(live: Live, outcome: unknown): Promise<void> {
+    await live.cleanup;
     const clean = await this.sweep(live.journal.saved.spec);
     if (!clean) this.emit(live.journal, "step", { title: "Something it started may still be running" });
     // `stopped` promises that nothing is left.
@@ -510,7 +515,8 @@ export class Runner {
     const env = { ...this.options.env, ...this.workspaces.env(spec), [RUN_MARK]: cwd };
     try {
       if (journal.saved.attempts >= ATTEMPTS) throw new Error("The runner restarted too many times during this run.");
-      if ((live.recovered || existsSync(cwd)) && !(await this.sweep(spec))) throw new Error("Something an earlier run started wouldn't stop.");
+      const cleanup = live.cleanup ?? (existsSync(cwd) && this.sweep(spec));
+      if (cleanup && !(await cleanup)) throw new Error("Something an earlier run started wouldn't stop.");
       signal.throwIfAborted();
       journal.update({ attempts: journal.saved.attempts + 1 });
       this.state(journal, "running");

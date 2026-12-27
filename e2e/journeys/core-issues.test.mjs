@@ -98,6 +98,53 @@ test("an issue made by mistake can be removed, and taken back first", async () =
   assert.deepEqual(me.errors, [])
 })
 
+test("he corrects a posted comment, cancels a second edit and removes only his comment", async () => {
+  const page = me.page, card = page.getByRole("dialog")
+  const [{ project }] = await issues()
+  const title = "Keep paragraph breaks"
+  const other = "Verified on the phone."
+  const { imported: [{ issue: id }] } = await change({ op: "issue.import", issues: [{
+    title, project, source: { app: "tracker", id: "paragraphs" },
+    comments: [{ from: "other", name: "Aleksandra Wiśniewska-Kowalczyk", text: other, at: Date.now() }],
+  }] })
+  const row = page.getByRole("option", { name: title })
+  const comments = card.getByRole("region", { name: "Comments" })
+  const button = (name) => comments.getByRole("button", { name, exact: true })
+  const editor = comments.getByRole("textbox", { name: "Edit comment" })
+  const saved = async () => (await get({ op: "read", kind: "issue", id })).events.flatMap(({ body }) => body.type === "message" ? [body.text] : [])
+  await row.click()
+  await comments.getByText(other).waitFor()
+  assert.equal(await button("Edit comment").count(), 0)
+  assert.equal(await button("Remove comment").count(), 0)
+  await comments.getByRole("textbox", { name: "Comment" }).fill("Keep teh breaks.")
+  await page.keyboard.press("Enter")
+  await button("Edit comment").press("Enter")
+  assert.equal(await editor.inputValue(), "Keep teh breaks.")
+  await editor.fill("   ")
+  assert.ok(await button("Save").isDisabled())
+  await editor.fill("Keep the breaks.")
+  await editor.press("ControlOrMeta+Enter")
+  await comments.getByText("Keep the breaks.").waitFor()
+  await card.getByRole("button", { name: "Close" }).click()
+  await row.click()
+  await comments.getByText("Keep the breaks.").waitFor()
+  await button("Edit comment").click()
+  await editor.fill("Discard this edit.")
+  await editor.press("Escape")
+  await comments.getByText("Keep the breaks.").waitFor()
+  await button("Remove comment").click()
+  await button("Cancel").click()
+  assert.deepEqual(await saved(), [other, "Keep the breaks."])
+  await button("Remove comment").click()
+  await comments.getByText("Remove this comment? Other comments will stay.").waitFor()
+  await button("Remove comment").press("Enter")
+  await comments.getByText("Keep the breaks.").waitFor({ state: "detached" })
+  await comments.getByText(other).waitFor()
+  assert.deepEqual(await saved(), [other])
+  await card.getByRole("button", { name: "Close" }).click()
+  assert.deepEqual(me.errors, [])
+})
+
 test("he gives a to-do a day, sees it in Today and ticks it off", async () => {
   const page = me.page, card = page.getByRole("dialog")
   const made = async () => (await issues()).find(({ title }) => title === "Water all the plants")

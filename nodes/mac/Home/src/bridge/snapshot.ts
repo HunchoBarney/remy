@@ -28,12 +28,15 @@ export const PEOPLE_KEY = "remy.home.people"
 export const clearing = new Set<() => void>()
 /** Older than this, a part is too old to be worth showing even as stale. */
 export const SNAPSHOT_MAX_AGE_MS = 3 * 86_400_000
+export const CALENDAR_MAX_AGE_MS = 3_600_000
+
+const currentCalendar = (at: number, now: number) => at <= now && now - at < CALENDAR_MAX_AGE_MS
 
 export type SnapshotPart = "feed" | "suggestions" | "tasks" | "calendar" | "apps" | "devices"
 type Halves<T> = Partial<Record<Part, T>>
 
 export interface Snapshot {
-  v: 2
+  v: 2 | 3
   key: string
   feed?: { at: number; items: FeedItem[]; mail?: MailRow[]; more?: true; partial: string[]; checks?: Check[] }
   suggestions?: { at: number; items: Suggestion[]; used: number }
@@ -66,15 +69,16 @@ export function readSnapshot(now: number, today: number, key: string | null): (S
     const raw = localStorage.getItem(SNAPSHOT_KEY)
     if (!raw) return null
     const saved = JSON.parse(raw) as Snapshot
-    if (!key || saved?.v !== 2 || saved.key !== key) {
+    if (!key || (saved?.v !== 2 && saved?.v !== 3) || saved.key !== key) {
       clearSnapshot()
       return null
     }
-    const kept: Snapshot = { v: 2, key }
+    const kept: Snapshot = { v: 3, key }
     let earlier: Snapshot["calendar"]
     for (const part of parts) {
       const value = saved[part]
       if (!value || typeof value.at !== "number" || now - value.at > SNAPSHOT_MAX_AGE_MS || value.at > now + 60_000) continue
+      if (part === "calendar" && (saved.v === 2 || !currentCalendar(value.at, now))) continue
       if (part === "calendar" && saved.calendar!.from !== today) {
         const { from, to, parts: halves } = saved.calendar!
         // With nothing left from today on, it can't say whether today is free
@@ -84,7 +88,7 @@ export function readSnapshot(now: number, today: number, key: string | null): (S
       Object.assign(kept, { [part]: value })
     }
     if (!parts.some((part) => kept[part])) {
-      clearSnapshot()
+      localStorage.removeItem(SNAPSHOT_KEY)
       return null
     }
     if (parts.some((part) => saved[part] && !kept[part])) localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(kept))
@@ -114,7 +118,7 @@ export function writeSnapshot(snapshot: Snapshot) {
     ...(feed ? { feed: { ...feed, items: feed.items.map(feedRow), ...(feed.mail ? { mail: feed.mail.map(mailRow) } : {}) } } : {}),
     ...(suggestions ? { suggestions: { ...suggestions, items: suggestions.items.map(suggestionRow) } } : {}),
     ...(tasks ? { tasks: { ...tasks, parts: halves(tasks.parts, (half) => ({ lists: half.lists, tasks: half.tasks.map(taskRow) })) } } : {}),
-    ...(calendar ? { calendar: { ...calendar, parts: halves(calendar.parts, (half) => ({ calendars: half.calendars, events: half.events.map(eventRow) })) } } : {}),
+    calendar: calendar && currentCalendar(calendar.at, Date.now()) ? { ...calendar, parts: halves(calendar.parts, (half) => ({ calendars: half.calendars, events: half.events.map(eventRow) })) } : undefined,
   }
   try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(slim)) } catch { return }
 }

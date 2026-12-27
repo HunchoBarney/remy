@@ -26,6 +26,7 @@ export class Brain extends EventEmitter {
   readonly garbled: string[] = [];
   /** Closes each connection instead of taking its hello, as the real one does when a message wasn't taken. */
   busy = false;
+  commandsInWelcome = false;
   /** Welcomes it first, and closes at the next message. */
   picky = false;
   private readonly secrets = new Map<string, string>();
@@ -160,8 +161,9 @@ export class Brain extends EventEmitter {
       if (message.type === "hello") {
         this.hellos.push(message);
         if (this.busy) return ws.close(1013, "busy");
-        ws.send(JSON.stringify({ type: "welcome", protocol: 1, seen: Object.fromEntries(message.runs.map(({ runId }) => [runId, this.of(runId).length])) }));
-        for (const { frame } of this.waiting.values()) ws.send(frame);
+        const commands = this.commandsInWelcome ? [...this.waiting.values()].map(({ frame }) => JSON.parse(frame)) : undefined;
+        ws.send(JSON.stringify({ type: "welcome", protocol: 1, seen: Object.fromEntries(message.runs.map(({ runId }) => [runId, this.of(runId).length])), commands }));
+        if (!commands) for (const { frame } of this.waiting.values()) ws.send(frame);
       } else if (message.type === "event") {
         const { event } = message;
         this.frames++;

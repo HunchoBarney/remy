@@ -15,11 +15,17 @@ type Change = Extract<CoreInbound, { type: "core.change" }>
 
 function database() {
   const stores = new Map<string, Map<string, unknown>>([[WORK_CACHE_STORE, new Map()]])
+  const delayed = new Map<string, Promise<void>>()
+  const delay = (name: string, mode: IDBTransactionMode) => {
+    let release!: () => void
+    delayed.set(`${name}:${mode}`, new Promise(resolve => { release = resolve }))
+    return release
+  }
   let version = 1
   const db = {
     objectStoreNames: { contains: (name: string) => stores.has(name) },
     createObjectStore: (name: string) => stores.set(name, new Map()),
-    transaction(name: string) {
+    transaction(name: string, mode: IDBTransactionMode) {
       const rows = stores.get(name)!
       const tx = {
         oncomplete: () => {},
@@ -34,7 +40,11 @@ function database() {
           clear: () => rows.clear(),
         }),
       }
-      queueMicrotask(() => queueMicrotask(() => tx.oncomplete()))
+      const wait = delayed.get(`${name}:${mode}`)
+      if (wait) {
+        delayed.delete(`${name}:${mode}`)
+        void wait.then(() => tx.oncomplete())
+      } else queueMicrotask(() => queueMicrotask(() => tx.oncomplete()))
       return tx
     },
   }
@@ -49,12 +59,13 @@ function database() {
     },
   } as unknown as IDBFactory
   const pending = (key = "a") => (stores.get(OUTBOX_STORE)?.get(key) ?? []) as OutboxEntry[]
-  return { factory, pending, stores }
+  return { factory, pending, stores, delayRead: (name: string) => delay(name, "readonly"), delayWrite: (name: string) => delay(name, "readwrite") }
 }
 
 const stops: (() => void)[] = []
 afterEach(() => {
   stops.splice(0).forEach(stop => stop())
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -97,9 +108,12 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   const store = new WorkStore(source, error)
   const close = () => { stop(); client.dispose() }
   stops.push(close)
-  const connect = async (types = [CORE]) => {
+  const online = (types = [CORE]) => {
     push({ type: "connection", state: "online" })
     push({ type: "features", types })
+  }
+  const connect = async (types = [CORE]) => {
+    online(types)
     await vi.waitFor(() => expect(store.read().issues).toHaveLength(1))
   }
   const drop = () => push({ type: "connection", state: "offline" })
@@ -111,10 +125,168 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
       { kind: "project", object: { ...row, id: "p", name: "Shop", prefix: "SHOP", folders: [], repos: [] } },
     ] })
   }
-  return { cache, mac, source, store, connect, drop, change, close, accept, push, error, changes, queries, shop }
+  return { cache, mac, source, store, online, connect, drop, change, close, accept, push, error, changes, queries, shop }
 }
 
 describe("Home mutation outbox", () => {
+  async function savedEdit() {
+    const db = database(), first = open(db)
+    await first.connect()
+    first.drop()
+    await first.change("First")
+    first.close()
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    return db
+  }
+
+  it("opens after the cache deadline without losing the queued edit or restoring old rows", async () => {
+    const db = await savedEdit(), release = db.delayRead(WORK_CACHE_STORE)
+    const [{ op }] = db.pending()
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(999)
+    expect(h.queries).toEqual([])
+    expect(h.store.read().pendingCount).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.queries[0]).toBe("open")
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.changes).toMatchObject([op])
+    expect(h.store.read()).toMatchObject({ issues: [{ title: "First" }], syncing: false })
+  })
+
+  it("opens before the outbox finishes and replays its late edit once on the current connection", async () => {
+    const db = await savedEdit(), release = db.delayRead(OUTBOX_STORE)
+    const [{ op }] = db.pending()
+    db.stores.get(WORK_CACHE_STORE)!.clear()
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries[0]).toBe("open")
+    expect(h.store.read()).toMatchObject({ issues: [{ title: "Original" }], syncing: false })
+    h.drop()
+    h.online()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.queries).toContain("sync")
+    expect(h.changes).toEqual([])
+    expect(db.pending()).toHaveLength(1)
+    release()
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    expect(h.changes).toMatchObject([op])
+    expect(h.store.read()).toMatchObject({ issues: [{ title: "First" }], pendingCount: 0 })
+  })
+
+  it("syncs from cache while the outbox is reading and appends new edits behind older ones", async () => {
+    const db = await savedEdit(), release = db.delayRead(OUTBOX_STORE)
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.queries[0]).toBe("sync")
+    await h.change("Second")
+    expect(h.changes).toEqual([])
+    const ops = db.pending().map(entry => entry.op)
+    expect(ops).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    const titles: string[] = []
+    const off = h.store.subscribe(() => titles.push(h.store.read().issues[0].title))
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    off()
+    expect(titles).not.toContain("First")
+    expect(h.changes).toMatchObject(ops)
+    expect(h.store.read()).toMatchObject({ issues: [{ title: "Second" }], pendingCount: 0 })
+  })
+
+  it("keeps an unpin behind a pin still saving when the initial read returns empty", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), read = db.delayRead(OUTBOX_STORE), commit = db.delayWrite(OUTBOX_STORE)
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    h.shop()
+    const set = (pinned: boolean) => h.store.run({ type: "thread.set", thread: "thr_1", pinned })
+    const pin = set(true)
+    await vi.advanceTimersByTimeAsync(0)
+    read()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().pendingCount).toBe(0)
+    const unpin = set(false)
+    expect(h.changes).toEqual([])
+    commit()
+    expect(await Promise.all([pin, unpin])).toEqual([{}, {}])
+    await vi.advanceTimersByTimeAsync(2_000)
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    expect(h.changes).toMatchObject([
+      { command: { op: "thread.update", thread: "thr_1", set: { pinned: true } } },
+      { command: { op: "thread.update", thread: "thr_1", set: { pinned: null } } },
+    ])
+  })
+
+  it("allows live sends again after a failed append to an empty outbox", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), release = db.delayRead(OUTBOX_STORE)
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    vi.spyOn(h.cache.outbox!, "update").mockRejectedValueOnce(new Error("Write failed"))
+    expect(await h.change("Not saved")).toBeUndefined()
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    await h.change("Live")
+    expect(h.changes).toMatchObject([{ command: { set: { title: "Live" } } }])
+    expect(db.pending()).toEqual([])
+  })
+
+  it("ignores a late outbox after sign-out and a new home opening", async () => {
+    const db = await savedEdit(), release = db.delayRead(OUTBOX_STORE)
+    let key: string | null = "a"
+    const h = open(db, () => key)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    key = null
+    h.push({ type: "snapshot.clear" })
+    key = "b"
+    h.push({ type: "home.key", key })
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries).toContain("open")
+    release()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.changes).toEqual([])
+    expect(db.pending()).toEqual([])
+    expect(h.store.read()).toMatchObject({ issues: [{ title: "Original" }], pendingCount: 0 })
+  })
+
+  it("keeps online edits available when the browser denies access to IndexedDB", async () => {
+    const db = database()
+    db.factory.open = () => { throw new DOMException("Access denied", "SecurityError") }
+    const h = open(db)
+    await h.connect()
+    await h.change("Live")
+    expect(h.changes).toHaveLength(1)
+    expect(h.store.read().issues[0].title).toBe("Live")
+  })
+
+  it("does not treat an aborted read as an empty queue and retries on reconnect", async () => {
+    const db = await savedEdit(), [{ op }] = db.pending()
+    const openDb = db.factory.open
+    db.factory.open = () => { throw new DOMException("Interrupted", "AbortError") }
+    const h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().syncing).toBe(false)
+    expect(await h.change("Second")).toBeUndefined()
+    expect(h.changes).toEqual([])
+    expect(db.pending()).toHaveLength(1)
+    h.drop()
+    db.factory.open = openDb
+    h.online()
+    await vi.waitFor(() => expect(db.pending()).toEqual([]))
+    expect(h.changes).toMatchObject([op])
+  })
+
   it("saves an optimistic offline edit before resolving and reconstructs it from IndexedDB before reconnect", async () => {
     const db = database(), first = open(db)
     await first.connect()

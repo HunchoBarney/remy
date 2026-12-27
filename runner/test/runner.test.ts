@@ -87,6 +87,40 @@ test("a stop asked for while the runner is away is done when it returns", async 
   assert.equal((await brain.ended("a")).state, "stopped");
 });
 
+test("a stop repeated on reconnect waits for the worker to exit before it is confirmed", async (t) => {
+  const exiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  const { brain, start } = await setUp(t);
+  let starts = 0;
+  start({ engines: { scripted: {
+    async run({ signal, emit }) {
+      starts++;
+      signal.addEventListener("abort", () => exiting.resolve(), { once: true });
+      emit("text", { text: "Working" });
+      await release.promise;
+      return { summary: "Finished" };
+    },
+  } } });
+  const job = spec("a", [], { access: "read" });
+  await brain.command("run.start", job);
+  await brain.event("a", (event) => event.data.text === "Working");
+  let confirmed = false;
+  const stop = brain.command("run.stop", { runId: "a" }).then((result) => { confirmed = true; return result; });
+  await exiting.promise;
+  await brain.down();
+  brain.commandsInWelcome = true;
+  const duplicate = brain.command("run.start", job);
+  await brain.listen();
+  await duplicate;
+  assert.equal(confirmed, false);
+  assert.deepEqual(brain.states("a"), ["queued", "running"]);
+  release.resolve();
+  assert.deepEqual(await stop, { stopped: true, unconfirmed: [] });
+  assert.equal((await brain.ended("a")).state, "stopped");
+  assert.equal(starts, 1);
+});
+
 test("stopping a run stops its children, waiting ones too", async (t) => {
   const { brain, start } = await setUp(t);
   start({ info: { id: "r1", kind: "pc", name: "Test", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 2 } });
@@ -315,6 +349,32 @@ test("a stop that was waiting for a killed runner beats the runs it would pick u
   for (const id of ["a", "b"]) assert.equal((await brain.ended(id)).state, "stopped");
   await sleep(500);
   assert.equal(git(remote, "branch", "--list", "remy/*"), "");
+});
+
+test("a restart waits for pending stops before resuming work, even when starts are repeated", async (t) => {
+  const { brain, start } = await setUp(t);
+  const info = { id: "r1", kind: "pc" as const, name: "Test", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 1 };
+  const first = start({ info });
+  const active = spec("a", [{ crash: "session.txt" }], { access: "read" });
+  const next = spec("b", [{ text: "Started once" }], { access: "read" });
+  await brain.command("run.start", active);
+  await brain.event("a", (event) => event.data.title === "Saved a session");
+  await brain.command("run.start", next);
+  await brain.down();
+  const stop = brain.command("run.stop", { runId: "a" });
+  await first.close();
+
+  brain.commandsInWelcome = true;
+  const again = brain.command("run.start", active);
+  const repeated = brain.command("run.start", next);
+  start({ info });
+  await brain.listen();
+  assert.deepEqual(await stop, { stopped: true, unconfirmed: [] });
+  await Promise.all([again, repeated]);
+  assert.equal((await brain.ended("a")).state, "stopped");
+  assert.equal((await brain.ended("b")).state, "done");
+  assert.deepEqual(brain.states("a"), ["queued", "running", "queued", "stopped"]);
+  assert.equal(brain.of("b").filter((event) => event.data.text === "Started once").length, 1);
 });
 
 test("runs that share a workspace keep their own changes, and stopping the first leaves the second alone", async (t) => {

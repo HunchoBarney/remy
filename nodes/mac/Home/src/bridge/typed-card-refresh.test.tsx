@@ -34,7 +34,7 @@ function reopen(type: CardType, part: Part = "brain") {
   const list = (id: string) => ({ id, name: id, source: part === "mac" ? "mac" : "remy", default: true, writable: true })
   const calendar = (id: string) => ({ ...list(id), shown: true, color: "#507EEC" })
   writeSnapshot({
-    v: 2, key: "preview", suggestions: { at, items: [suggestion], used: 1 },
+    v: 3, key: "preview", suggestions: { at, items: [suggestion], used: 1 },
     tasks: { at, parts: { [part]: { lists: [list("old-list")], tasks: [] } } },
     calendar: { at, from, to, parts: { [part]: { calendars: [calendar("old-calendar")], events: [] } } },
   })
