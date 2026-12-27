@@ -305,21 +305,17 @@ async function precheckFeedReply(
     }
     if (!approval) host.feed.sure(item.id);
   }
-  const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
-    { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => host.feed.hisDrafts(item, reply, drafts)) : undefined;
-  const saved = host.feed.savedFor(item);
-  const shown = saved && host.feed.reply(item).draft;
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
-  const outdated = () => {
-    const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = host.feed.savedFor(item);
-    return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
-  };
-  const stale = outdated();
-  if (stale) {
-    failed.push({ item: item.id, error: stale });
-    return { stop: true, refused: true };
-  }
-  if (unshown) {
+  const review = async (): Promise<{ stop: true; refused: boolean } | undefined> => {
+    const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
+      { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => host.feed.hisDrafts(item, reply, drafts)) : undefined;
+    const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), saved = host.feed.savedFor(item);
+    const stale = over ? OVER_ERROR[over] : mailbox && staleReply(reply, saved, saved && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
+    if (stale) {
+      failed.push({ item: item.id, error: stale });
+      return { stop: true, refused: true };
+    }
+    if (!unshown) return;
     if (unshown.drafts && reply.shows && (saved || reply.text !== host.feed.draft(item)?.trim())) host.feed.heldForDraft(item, unshown.drafts);
     if (unshown.drafts && unsent) {
       // Nothing went this time, but the one before it still may have.
@@ -331,7 +327,11 @@ async function precheckFeedReply(
     if (reply.shows && unshown.newer.length) host.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
     failed.push({ item: item.id, error: totalReplies > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
     return { stop: true, refused: reply.shows };
-  }
+  };
+  const held = await review();
+  if (held) return held;
+  const saved = host.feed.savedFor(item);
+  const shown = saved && host.feed.reply(item).draft;
   const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
   const tried = used?.tried ? host.feed.unsent(used.tried) : undefined;
   const unsure = approvals?.find();
@@ -349,11 +349,8 @@ async function precheckFeedReply(
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
     }
-    const since = outdated();
-    if (since) {
-      failed.push({ item: item.id, error: since });
-      return { stop: true, refused: true };
-    }
+    const changed = await review();
+    if (changed) return changed;
   }
   return { stop: false, mailbox, thread, used, approvals };
 }

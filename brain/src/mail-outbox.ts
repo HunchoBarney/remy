@@ -203,7 +203,7 @@ export class MailOutbox {
       after: !attempt.confirmed && this.priorMail(mail, attempt.at) ? attempt.at + 1 : attempt.after,
       disputed: (through?: number) => attempt.disputed() || (!attempt.confirmed && (
         (through !== undefined && this.unattributed(mail.account, attempt.at, through))
-        || this.pending(mail).some(({ mail: other, tried }) => tried !== undefined && other && this.possible(mail, other))
+        || this.pending(mail).some(({ mail: other }) => other && this.possible(mail, other))
       )),
       confirm: () => {
         if (!attempt.confirmed) this.markCompeting(mail);
@@ -292,13 +292,12 @@ export class MailOutbox {
   }
 
   private pending(mail: MailCompose) {
-    return this.rows("account = ? AND key != ? AND state IN ('sending', 'unsure')", mail.account, mail.key);
+    return this.rows("account = ? AND key != ? AND tried IS NOT NULL AND state IN ('sending', 'unsure')", mail.account, mail.key);
   }
 
   private markCompeting(mail: MailCompose, matches?: (other: MailCompose) => boolean): void {
-    for (const { key, mail: other, tried } of this.pending(mail)) {
+    for (const { key, mail: other } of this.pending(mail)) {
       if (!other || !(matches ? matches(other) : this.possible(mail, other))) continue;
-      if (!mail.key && tried === undefined) continue;
       this.sql.exec("UPDATE mail_outbox SET error = ? WHERE key = ?", AMBIGUOUS, key);
     }
   }
@@ -329,8 +328,24 @@ export class MailOutbox {
     return !rows.some((row) => row.state != null || row.at >= since || at <= since);
   }
 
-  private lookup(mail: MailCompose, since: number, asked?: number) {
-    if (asked !== undefined) return this.courier.sent(homeReply(mail), since, asked);
+  private nextDispatch(mail: MailCompose, since: number) {
+    const next = this.sql.exec(`SELECT MIN(tried) AS next FROM mail_outbox WHERE account = ? AND tried >= ?
+      AND state IN ('sent', 'gone') AND (thread IS NULL OR thread = ?)`, mail.account, since, mail.thread!).toArray()[0]?.next;
+    return next == null ? undefined : Number(next);
+  }
+
+  private async lookup(mail: MailCompose, since: number, asked?: number) {
+    if (asked !== undefined) {
+      mail = homeReply(mail);
+      const next = this.nextDispatch(mail, since);
+      if (next !== undefined) {
+        const rows = this.homeRows(mail, await this.markers(mail, mail.thread!));
+        if (rows.some((one) => one.at === since && one.state == null) && rows.every((one) => one.state == null)) {
+          return this.courier.sent(mail, since, asked, async (_, at) => (at % 1000 ? at : at + 999) < next);
+        }
+      }
+      return this.courier.sent(mail, since, asked);
+    }
     return this.courier.sent(mail, since, asked, (thread, at) => this.eligible(mail, since, thread, at));
   }
 
@@ -341,14 +356,17 @@ export class MailOutbox {
     if (home) mail = homeReply(mail);
     const markers = home && thread ? await this.markers(mail, thread) : undefined;
     if (row.tried !== undefined && at && !await this.eligible(mail, row.tried, thread, at)) return false;
-    const rivals = () => this.pending(mail).filter((other) => !home || other.tried !== undefined);
-    const matches = id && rivals().length ? (await this.courier.evidence?.(mail.account, id).catch(() => undefined))?.matches : undefined;
+    const matches = id && this.pending(mail).length ? (await this.courier.evidence?.(mail.account, id).catch(() => undefined))?.matches : undefined;
     const current = this.row(mail.key);
     if (current?.state !== row.state || current.error === AMBIGUOUS) return false;
-    if (rivals().some(({ mail: other }) => other && (matches ? matches(other) : this.possible(mail, other)))) return false;
+    if (this.pending(mail).some(({ mail: other }) => other && (matches ? matches(other) : this.possible(mail, other)))) return false;
     if (home && markers) {
       const attempt = this.homeAttempt({ ...mail, key: "" }, markers, undefined, home.at);
-      if (!attempt) return this.homeRows(mail, markers).some((one) => one.at === home.at && one.state == null);
+      if (!attempt) {
+        const next = this.nextDispatch(mail, home.at);
+        if (next !== undefined && (!at || (at % 1000 ? at : at + 999) >= next)) return false;
+        return this.homeRows(mail, markers).some((one) => one.at === home.at && one.state == null);
+      }
       if (attempt.disputed(at && at % 1000 ? at : (at ?? 0) + 999) || (at ?? 0) < attempt.after) return false;
       attempt.confirm();
     }
@@ -455,7 +473,7 @@ export class MailOutbox {
     }
     const home = this.homeSent(mail, pressed, markers?.());
     if (home) {
-      const copy = await this.lookup(mail, home.at, home.asked).catch(() => undefined);
+      const copy = await this.courier.sent(homeReply(mail), home.at, home.asked).catch(() => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (copy !== "earlier") {
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
