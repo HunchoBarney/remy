@@ -85,6 +85,7 @@ export class RemyClient {
     stopReading: () => this.cancelReads("load-grid"),
     fail: (error) => this.fail("load-grid", error),
     today: () => this.session.todayRead,
+    readingToday: () => !!this.session.todayRead && this.session.pending.get(this.session.todayRead.id) === "load-calendar",
     checkToday: (quiet) => {
       const { from, to } = this.state.calendar!
       this.loadCalendar(from, to, true, false, quiet && "now")

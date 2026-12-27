@@ -114,6 +114,18 @@ export class EventEdits {
     this.add(change, event)
   }
 
+  saving(event: CalEvent) {
+    const { calendarGrid, calendar, homeGeneration } = this.client.state
+    const source = (calendarGrid ?? calendar)?.calendars.find(c => c.id === event.calendar)
+    return (part: Partial<CalEvent>) => {
+      const state = this.client.state
+      if (state.homeGeneration !== homeGeneration) return
+      const current = [state.calendarGrid, state.calendar].flatMap(days => days?.calendars ?? []).filter(c => c.id === event.calendar)
+      if (source && (!current.length || current.some(c => c.connection_key !== source.connection_key || c.source !== source.source))) return
+      this.saved(event, part)
+    }
+  }
+
   /** Shows what was saved of an event some other way, until its calendar is read again. */
   saved(event: CalEvent, part: Partial<CalEvent>) {
     const change = this.changes.find((one) => is(one, event)), before = change && now(change)
@@ -223,6 +235,7 @@ export class EventEdits {
   private land(change: Change, part: Partial<CalEvent>) {
     const at = { ...change.kept, ...part, id: change.id }, said = placing(change, at)
     this.keep(said)
+    if (!sameTimes(change.kept, at)) this.client.grid.moved(at)
     const { state } = this.client
     this.set(Object.fromEntries(PLACES.map((key) => [key, saidIn(state, key, said)])))
     change.kept = at
@@ -274,7 +287,7 @@ export class EventEdits {
   /** Whether it isn't where he left it: moved some other way, gone, or on its way out. */
   private astray(change: Change) {
     const { calendarGrid: grid, calendar } = this.client.shown, days = grid ?? calendar, row = this.found(change), at = now(change)
-    if (this.leaving(change)) return true
+    if (this.leaving(change) || days?.calendars.some(c => c.id === change.calendar && !c.writable)) return true
     return row ? !sameTimes(row, at) : Boolean(days && !grid?.loading && at.start < days.to && at.end > days.from)
   }
 
