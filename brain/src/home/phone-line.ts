@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { OWNER } from "../homes.ts";
-import { keysClient, keysFetch } from "../keys.ts";
+import { keysClient } from "../keys.ts";
 import { ModelLine, RANK, type Rank } from "../line.ts";
 import { nextStep, report as callReport } from "../phone/errand.ts";
 import { Gate } from "../phone/gate.ts";
@@ -42,8 +42,9 @@ export class PhoneLine extends DurableObject<SharedEnv> {
       response.webSocket.accept();
       return response.webSocket as unknown as PhoneSocket;
     };
+    const send = (request: Request) => home.fetch(request);
     const turns = new ModelLine();
-    const model = (rank: Rank, ms: number) => ({ client: keysClient(this.env, undefined, undefined, this.env.SERVICE_TIER, undefined, undefined, { line: turns, rank, ms }), model: this.env.SIMPLE_MODEL ?? this.env.MODEL });
+    const model = (rank: Rank, ms: number) => ({ client: keysClient(this.env, undefined, undefined, this.env.SERVICE_TIER, undefined, undefined, { line: turns, rank, ms, send }), model: this.env.SIMPLE_MODEL ?? this.env.MODEL });
     return this.made ??= new PhoneCalls({
       sql: this.ctx.storage.sql, account: setup.account, base: setup.base, secret: setup.secret, twilio: new Twilio(setup.account),
       live: async () => {
@@ -51,7 +52,7 @@ export class PhoneLine extends DurableObject<SharedEnv> {
         const late = new AbortController();
         const timer = setTimeout(() => late.abort(), 6_000);
         try {
-          return await accept(await keysFetch(this.env)(new Request(`${this.env.KEYS_URL}/v1/live/phone`, {
+          return await accept(await send(new Request(`${this.env.KEYS_URL}/v1/live/phone`, {
             headers: { authorization: `Bearer ${this.env.KEYS_TOKEN}`, upgrade: "websocket" }, signal: late.signal,
           })));
         } finally {

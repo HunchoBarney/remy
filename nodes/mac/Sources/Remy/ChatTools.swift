@@ -25,6 +25,7 @@ final class ChatTools {
         await AppIntegrations.runAppleScriptOutcome($0, arguments: $1, timeout: $2)
     }
     var mailAccess: () -> Automation.Status = { Automation.status(of: "com.apple.mail") }
+    var mailContacts = ContactsLookup.search
     var contactsRefused: () -> Bool = { [.denied, .restricted].contains(CNContactStore.authorizationStatus(for: .contacts)) }
     var reader = MessagesReadback.messages
     var recipient: (String) async -> MessagesTool.Recipient? = { await MessagesTool.recipient($0, onScreen: nil, recent: []) }
@@ -115,18 +116,19 @@ final class ChatTools {
 
     // MARK: Mail
 
-    private enum Scripted { case answered, wrote, late, unsure }
+    private enum Scripted { case idle, answered, wrote, late, unsure }
 
     private func mail(_ tool: String, _ args: [String: JSONValue], until: ContinuousClock.Instant,
                       ask: @escaping (String, Any) -> NodeResult?) async -> NodeResult {
         if tool == "mail_draft", let to = args["to"]?.string, !to.isEmpty, !to.contains("@"), contactsRefused() {
             return .failed(Self.refused("Contacts", pane: "Contacts") + " Or give me \(to)'s email address.")
         }
-        let ended = OSAllocatedUnfairLock(initialState: Scripted.answered)
+        let ended = OSAllocatedUnfairLock(initialState: Scripted.idle)
         let script = script
         let writing = [AppIntegrations.mailDraftScript, MailTool.replyScript, MailTool.sendScript]
         var scripted = integrations
         scripted.script = { source, arguments in
+            ended.withLock { if $0 == .idle { $0 = .answered } }
             let writes = writing.contains(source)
             let left = until - ContinuousClock.now
             let outcome = left > .zero ? await script(source, arguments, left) : nil
@@ -140,10 +142,10 @@ final class ChatTools {
             }
             return nil
         }
-        let result = await MailTool.run(tool, args, scripted) { ask($0, $1) }
+        let result = await MailTool.run(tool, args, scripted, contacts: mailContacts) { ask($0, $1) }
         guard !result.ok, result.consent == nil else { return result }
         let how = ended.withLock { $0 }
-        if how != .wrote {
+        if how != .wrote && how != .idle {
             switch mailAccess() {
             case .denied: return .failed(Self.refused("Mail", pane: "Automation"))
             case .notAsked: return .failed("macOS needs to ask whether Remy may control Mail, and nothing was done yet. Ask again and choose Allow.")
@@ -154,7 +156,7 @@ final class ChatTools {
         case .unsure: return .unsure("Mail didn't say whether that went through. Check Mail before trying again.")
         case .late where Task.isCancelled: return .failed(Self.stopped)
         case .late: return .failed("Mail took too long to answer, so nothing was changed. Check that Mail is open and not busy, then ask again.")
-        case .answered, .wrote: return result
+        case .idle, .answered, .wrote: return result
         }
     }
 

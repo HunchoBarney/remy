@@ -159,6 +159,7 @@ export interface RemyState {
   /** The Fire TV setup card: what the latest scan has found, and the latest pairing attempt. */
   tv: { found: Tv[]; scanning: boolean; pairing: { host: string; name?: string; brand?: TvBrand; state: TvPairState; length?: number; message?: string } | null }
   /** This home's plan this month; null for a beta tester or the owner, who have no plan. */
+  hosted: { paused: boolean; revision: number } | null
   usage: PlanUsage | null
   billing: BillingStatus | null
   /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
@@ -243,6 +244,7 @@ export const initial: RemyState = {
   settings: null,
   appOnly: false,
   tv: { found: [], scanning: false, pairing: null },
+  hosted: null,
   usage: null,
   billing: null,
   planEvent: null,
@@ -267,7 +269,7 @@ export const appRequestId = () => crypto.getRandomValues(new Uint32Array(4)).joi
 export type AppList = Extract<Inbound, { type: "apps"; apps: ConnectedApp[] }>
 export const listed = (message: Extract<Inbound, { type: "apps" }>): message is AppList => Array.isArray(message.apps)
 export const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
-export const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots|did)\.)/
+export const HOME_SCOPED = /^((request|stop|undo|device\.nickname)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots|did|hosted)\.)/
 
 export const CONNECT_MS = 5_000
 export const FIRST_CONNECT_MS = 20_000
@@ -360,6 +362,7 @@ export function isHeldForStale(
   const mac = (part: "tasks" | "calendar", id: string) =>
     Boolean(macFresh[part] && (part === "tasks" ? taskParts.mac?.tasks : calParts.mac?.events)?.some((item) => item.id === id))
   switch (message.type) {
+    case "device.nickname": return state.connection !== "online" || state.devices === null || stale.devices !== undefined || !!state.errors["load-devices"]
     case "feed.act": case "feed.send": return stale.feed !== undefined
     case "feed.draft": return Boolean(message.explicit) && stale.feed !== undefined
     case "suggestion.act": return stale.suggestions !== undefined
@@ -379,7 +382,7 @@ export function clearedHomePatch(state: RemyState): Partial<RemyState> {
     catchups: {}, errands: {}, travel: {}, link: null,
     turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
     feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
-    deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link"),
+    hosted: null, deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link" && type !== "device.nickname" && type !== "hosted.settings"),
     did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
     loaded: { ...state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
   }

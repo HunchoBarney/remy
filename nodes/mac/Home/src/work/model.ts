@@ -55,6 +55,17 @@ export interface Spent {
   reported: number
   breakdown?: { input: number; output: number; cached?: number }
 }
+export interface Attempt {
+  at: number
+  state: RunState
+  stopping?: boolean
+  lost?: boolean
+  cents?: number
+  source?: "Remy server" | "Computer"
+  helper: boolean
+  unscoped: boolean
+  report?: { input: number; output: number; cached?: number; conversation?: number; counted: boolean }
+}
 export type Effort = "low" | "medium" | "high"
 export interface Thread {
   id: string
@@ -73,6 +84,7 @@ export interface Thread {
   run?: string
   /** Left out until every one of its runs is here. */
   spent?: Spent
+  attempts?: Attempt[]
   detached?: boolean
   stopping?: boolean
   /** The work that was cut off when its computer closed, and goes on only when he says so. */
@@ -213,6 +225,7 @@ export interface Repo { repo: string; /** Its main branch, when it isn't "main".
 export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
 /** A computer that only does coding work. His own devices aren't among these. */
 export interface Computer {
+  nickname?: string
   id: string
   name: string
   /** A rented machine is `cloud`. */

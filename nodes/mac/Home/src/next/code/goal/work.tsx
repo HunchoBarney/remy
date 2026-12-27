@@ -49,7 +49,7 @@ const AgentLine = memo(function AgentLine({ order, id, thread, name, task, bot, 
             {since !== undefined && <span className="goal-time shrink-0"><Since from={since} /></span>}
           </span>
           {second && <span className="flex h-[18px] items-center gap-1.5 text-small text-foreground/60">
-            {bot && <span className="flex shrink-0 items-center gap-1"><BotFace agent={bot} size={13} />{bot.name}</span>}
+            {bot && <span title={bot.name} className="flex min-w-0 max-w-1/2 items-center gap-1"><BotFace agent={bot} size={13} /><span className="truncate">{bot.name}</span></span>}
             {bot && says && <span>·</span>}
             <Now className={look === "asks" ? "text-foreground" : undefined}>{says}</Now>
             {added !== undefined && <span className="shrink-0 tabular"><span className="text-event-green">+{added}</span> <span className="text-event-red">−{removed ?? 0}</span></span>}

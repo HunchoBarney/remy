@@ -13,7 +13,7 @@ const TO_BRAIN = new Set(["did.get",
   "core.get", "core.change", "core.watch", "core.fetch", "bots.get", "bots.change", "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
   "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send", "feed.mutes", "feed.unmute", "quick.pin", "quick.remove",
   "place.set", "suggestions.get", "suggestion.act", "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "feed.find", "calendar.find", "event.rsvp", "event.open", "event.save", "event.delete",
-  "run.review", "usage.get", "devices.link", "devices.list", "device.remove", "runners.invite", "runners.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+  "run.review", "usage.get", "devices.link", "devices.list", "device.remove", "device.nickname", "runners.invite", "runners.remove", "billing.open", "hosted.settings", "weather.get", "activity.undo", "scan.status", "scan.retry",
   "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete", "phone.call.reply", "phone.request.answer",
   "whoop.status", "whoop.connect", "whoop.disconnect", "whoop.day"])
 /** A change to the shared core that sets an agent going, which a paused Mac refuses. */

@@ -6,7 +6,7 @@ import UserNotifications
 @MainActor
 struct ReminderAlertsTests {
     private final class Harness {
-        var added: [(id: String, text: String, date: Date?)] = []
+        var added: [(id: String, text: String, date: Date?, body: String)] = []
         var removed: [String] = []
         var sent: [[String: Any]] = []
         var date = Date(timeIntervalSince1970: 4_000_000_000)
@@ -34,7 +34,7 @@ struct ReminderAlertsTests {
         alerts.now = { harness.date }
         alerts.allowed = { $0() }
         alerts.add = { id, content, trigger, added in
-            harness.added.append((id, content.title, (trigger as? UNCalendarNotificationTrigger)?.dateComponents.date))
+            harness.added.append((id, content.title, (trigger as? UNCalendarNotificationTrigger)?.dateComponents.date, content.body))
             added(true)
         }
         alerts.remove = { harness.removed += $0 }
@@ -140,6 +140,296 @@ struct ReminderAlertsTests {
         #expect(harness.sent.count == 3)
     }
 
+    @Test func doneAfterSleepKeepsItsTimeEvenIfTheReplyIsLostAndTheReminderMoves() async throws {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let task = Reminder(issue: "TODO-1", text: "Water the fern 🌿", at: harness.at + Self.hour)
+        alerts.fromBrain(frame(task))
+        await settle()
+        #expect(harness.added.map(\.text) == [task.text])
+        #expect(harness.added.first?.date == task.date)
+
+        harness.clear()
+        harness.date += 3700
+        let (awake, _) = make(saved, harness)
+        let (delivered, press) = try #require(ReminderAlerts.press(ReminderAlerts.doneAction, ReminderAlerts.content(task)))
+        awake.send = { _ in }
+        awake.answer(delivered, press)
+        awake.answer(delivered, .snooze(minutes: 10))
+        awake.send = { harness.sent.append($0) }
+        awake.fromBrain(frame(task))
+        await settle()
+        #expect(harness.added.isEmpty)
+        #expect(harness.sent.count == 1)
+        let command = try #require(harness.commands.first)
+        #expect(command["was"] as? Int == task.at)
+        let id = try #require(harness.sent.first?["id"] as? String)
+        let key = try #require(harness.sent.first?["key"] as? String)
+
+        harness.clear()
+        let (restarted, _) = make(saved, harness)
+        let next = Reminder(issue: task.issue, text: "Water both ferns", at: harness.at + Self.hour)
+        restarted.fromBrain(frame(next))
+        await settle()
+        #expect(harness.sent.count == 1)
+        #expect(harness.sent.first?["key"] as? String == key)
+        #expect(harness.commands.first?["was"] as? Int == task.at)
+        #expect(harness.ids == ["remy-reminder-" + next.id])
+        #expect(harness.added.first?.text == next.text)
+
+        harness.clear()
+        harness.date += 3700
+        #expect(restarted.fromBrain(["type": "core", "id": id, "revision": 4]))
+        await settle()
+        restarted.fromBrain(frame(next))
+        await settle()
+        #expect(harness.added.isEmpty && harness.removed.isEmpty && harness.sent.isEmpty)
+    }
+
+    @Test func aLateSnoozeCannotBringBackAReplacedReminder() async {
+        let (alerts, harness) = make(defaults())
+        let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.fromBrain(frame(task))
+        await settle()
+        harness.clear()
+        let next = Reminder(issue: task.issue, text: task.text, at: task.at + Self.hour)
+        alerts.fromBrain(frame(next))
+        alerts.answer(task, .snooze(minutes: 10))
+        await settle()
+        #expect(harness.sent.isEmpty)
+        #expect(harness.ids == ["remy-reminder-" + next.id])
+    }
+
+    @Test func doneWaitsForTheSnoozeThatMadeItsTimeAcrossARestart() async throws {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        let other = Reminder(issue: "TODO-2", text: "Feed the fish", at: harness.at)
+        alerts.fromBrain(frame(task, other))
+        await settle()
+        alerts.answer(task, .snooze(minutes: 10))
+        let first = try #require(harness.sent.first?["id"] as? String)
+        #expect(alerts.fromBrain(["type": "error", "id": first, "code": "limit"]))
+        harness.clear()
+        harness.date += 600
+        let later = Reminder(issue: task.issue, text: task.text, at: harness.at)
+        alerts.answer(later, .done)
+        alerts.answer(other, .done)
+        #expect(harness.sent.first?["id"] as? String == first)
+        #expect(harness.commands.compactMap { $0["was"] as? Int } == [task.at, other.at])
+        #expect(harness.commands.last?["issue"] as? String == other.issue)
+        let unrelated = try #require(harness.sent.last?["id"] as? String)
+        #expect(alerts.fromBrain(["type": "core", "id": unrelated]))
+        await settle()
+
+        harness.clear()
+        let (restarted, _) = make(saved, harness)
+        restarted.fromBrain(frame(task))
+        #expect(harness.sent.count == 1 && harness.sent.first?["id"] as? String == first)
+        #expect(restarted.fromBrain(["type": "core", "id": first]))
+        #expect(harness.commands.compactMap { $0["was"] as? Int } == [task.at, later.at])
+        #expect(harness.commands.last?["op"] as? String == "issue.update")
+        let done = try #require(harness.sent.last?["id"] as? String)
+        #expect(restarted.fromBrain(["type": "core", "id": first]))
+        #expect(harness.sent.count == 2)
+        restarted.fromBrain(frame(later))
+        #expect(harness.sent.count == 3 && harness.sent.last?["id"] as? String == done)
+        #expect(restarted.fromBrain(["type": "core", "id": done]))
+        restarted.fromBrain(frame())
+        await settle()
+        #expect(harness.added.isEmpty && harness.sent.count == 3)
+    }
+
+    @Test func anExpiredSnoozeReceiptRequiresAFreshChoiceOnTheBrainsReminder() async throws {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        alerts.identify("one")
+        let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.fromBrain(frame(task))
+        await settle()
+        alerts.answer(task, .snooze(minutes: 10))
+        let snooze = try #require(harness.sent.first?["id"] as? String)
+        harness.date += 600
+        let later = Reminder(issue: task.issue, text: task.text, at: harness.at)
+        alerts.send = { _ in }
+        alerts.answer(later, .done)
+        harness.clear()
+        harness.date += 8 * 86_400
+
+        let (awake, _) = make(saved, harness)
+        awake.identify("one")
+        let current = Reminder(issue: task.issue, text: "Water the new fern", at: later.at)
+        awake.fromBrain(frame(current))
+        await settle()
+        #expect(harness.sent.count == 1 && harness.sent.first?["id"] as? String == snooze)
+        #expect(harness.added.isEmpty)
+        #expect(awake.fromBrain(["type": "error", "id": snooze, "code": "conflict"]))
+        harness.clear()
+        awake.fromBrain(frame(current))
+        await settle()
+        #expect(harness.commands.isEmpty)
+        #expect(harness.added.map(\.text) == [current.text])
+        #expect(harness.added.first?.body == "Couldn’t confirm your last action. Choose again.")
+        awake.fromBrain(frame(current))
+        await settle()
+        #expect(harness.added.count == 1 && harness.sent.isEmpty)
+        awake.answer(current, .done)
+        #expect(harness.commands.count == 1)
+        #expect(harness.commands.first?["was"] as? Int == current.at)
+        #expect(harness.commands.first?["op"] as? String == "issue.update")
+    }
+
+    @Test func anInterruptedSignOutKeepsProofOfTheDeliveredOccurrence() async throws {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let due = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.identify("profile-one")
+        alerts.fromBrain(frame(due))
+        await settle()
+        let entries = try #require(saved.stringArray(forKey: ReminderAlerts.givenKey))
+        #expect(entries.count == 1 && !entries[0].contains("profile-one"))
+        let intent = SignOutIntent(defaults: saved) { _ in .unconfirmed }
+        #expect(await intent.begin() == .unconfirmed)
+        harness.clear()
+
+        let (restarted, _) = make(saved, harness)
+        let resumed = SignOutIntent(defaults: saved) { _ in .signedOut }
+        restarted.held = { resumed.pending }
+        #expect(resumed.pending)
+        #expect(await resumed.finish() == .signedOut)
+        resumed.end()
+        restarted.forget()
+        #expect(harness.removed == ["remy-reminder-" + due.id])
+        restarted.identify("profile-one")
+        restarted.fromBrain(frame(due))
+        await settle()
+        #expect(harness.added.isEmpty)
+        restarted.forget()
+        restarted.identify("profile-two")
+        restarted.fromBrain(frame(due))
+        await settle()
+        #expect(harness.added.map(\.text) == [due.text])
+    }
+
+    @Test func aReconnectResolvesAnUnknownProfileWithoutClaimingLegacyHistory() async {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let due = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        let legacy = Reminder(issue: "TODO-2", text: "Feed the fish", at: harness.at)
+        alerts.identify("one")
+        alerts.fromBrain(frame(due))
+        await settle()
+        alerts.forget()
+        harness.clear()
+        let told = saved.stringArray(forKey: ReminderAlerts.toldKey) ?? []
+        saved.set(told + [legacy.id], forKey: ReminderAlerts.toldKey)
+        let (restarted, _) = make(saved, harness)
+        var attempts = 0
+        restarted.resolveAccount = { [weak restarted] in
+            attempts += 1
+            if attempts == 2 { restarted?.identify("two") }
+        }
+        restarted.fromBrain(frame(due, legacy))
+        await settle()
+        #expect(attempts == 1 && harness.ids == ["remy-reminder-" + legacy.id])
+        restarted.retryAccount()
+        await settle()
+        #expect(attempts == 2 && harness.added.map(\.text) == [legacy.text, due.text])
+        restarted.retryAccount()
+        restarted.fromBrain(frame(due, legacy))
+        await settle()
+        #expect(attempts == 2 && harness.added.count == 2)
+        #expect(saved.stringArray(forKey: ReminderAlerts.toldKey) == told)
+    }
+
+    @Test func identityIsRetriedAtTheNextLookIfReconnectAlsoFails() async {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let due = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.identify("one")
+        alerts.fromBrain(frame(due))
+        await settle()
+        alerts.forget()
+        harness.clear()
+        let (restarted, _) = make(saved, harness)
+        var attempts = 0
+        restarted.resolveAccount = { [weak restarted] in
+            attempts += 1
+            if attempts == 3 { restarted?.identify("two") }
+        }
+        restarted.fromBrain(frame(due))
+        await settle()
+        restarted.retryAccount()
+        #expect(attempts == 2 && harness.added.isEmpty)
+        harness.wake()
+        await settle()
+        #expect(attempts == 3 && harness.added.map(\.text) == [due.text])
+    }
+
+    @Test(arguments: ["one", "two"])
+    func refreshesCannotPostponeOrMultiplyIdentityRetries(_ profile: String) async {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let due = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.identify("one")
+        alerts.fromBrain(frame(due))
+        await settle()
+        #expect(harness.added.map(\.text) == [due.text])
+        alerts.forget()
+        harness.clear()
+
+        let (restarted, _) = make(saved, harness)
+        var attempts = 0
+        restarted.resolveAccount = { [weak restarted] in
+            attempts += 1
+            if attempts == 3 { restarted?.identify(profile) }
+        }
+        restarted.fromBrain(frame(due))
+        await settle()
+        restarted.retryAccount()
+        for remaining in [1800, 900, 300] {
+            harness.date = due.date.addingTimeInterval(3600 - Double(remaining))
+            restarted.refresh()
+            await settle()
+            restarted.fromBrain(frame(due))
+            await settle()
+            #expect(harness.waits.last?.seconds == Double(remaining))
+            #expect(attempts == 2 && harness.added.isEmpty)
+        }
+        harness.wake()
+        await settle()
+        #expect(harness.date == due.date.addingTimeInterval(3600))
+        #expect(attempts == 3)
+        let expected: [String] = profile == "one" ? [] : [due.text]
+        #expect(harness.added.map(\.text) == expected)
+        restarted.refresh()
+        restarted.fromBrain(frame(due))
+        await settle()
+        harness.wake()
+        await settle()
+        #expect(attempts == 3 && harness.added.map(\.text) == expected)
+    }
+
+    @Test func aRejectedSnoozeCannotCompleteAReplacement() async throws {
+        let (alerts, harness) = make(defaults())
+        let task = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        alerts.fromBrain(frame(task))
+        await settle()
+        alerts.answer(task, .snooze(minutes: 10))
+        let first = try #require(harness.sent.first?["id"] as? String)
+        harness.date += 600
+        alerts.answer(Reminder(issue: task.issue, text: task.text, at: harness.at), .snooze(minutes: 10))
+        harness.date += 600
+        alerts.answer(Reminder(issue: task.issue, text: task.text, at: harness.at), .done)
+        #expect(harness.sent.allSatisfy { $0["id"] as? String == first })
+        harness.clear()
+        #expect(alerts.fromBrain(["type": "error", "id": first, "code": "conflict"]))
+        let next = Reminder(issue: task.issue, text: task.text, at: harness.at + Self.hour)
+        alerts.fromBrain(frame(next))
+        await settle()
+        #expect(harness.sent.isEmpty && harness.ids.last == "remy-reminder-" + next.id)
+    }
+
     @Test func notAllowedTellsNothingUntilHeAllowsIt() async {
         let (alerts, harness) = make(defaults())
         let mom = Reminder(issue: "TODO-1", text: "Call mom", at: harness.at)
@@ -191,8 +481,36 @@ struct ReminderAlertsTests {
         #expect(full.ids.filter { $0 == "remy-reminder-" + all[0].id }.count == 1)
     }
 
+    @Test func theSameOccurrenceInAnotherAccountStillRings() async {
+        let saved = defaults()
+        let (alerts, harness) = make(saved)
+        let first = Reminder(issue: "TODO-1", text: "Water the fern", at: harness.at)
+        let second = Reminder(issue: first.issue, text: "Feed the fish", at: first.at)
+        alerts.identify("one")
+        alerts.fromBrain(frame(first))
+        await settle()
+        alerts.forget()
+        harness.clear()
+
+        let (restarted, _) = make(saved, harness)
+        restarted.fromBrain(frame(second))
+        await settle()
+        #expect(harness.added.isEmpty)
+        restarted.identify("two")
+        await settle()
+        #expect(harness.added.map(\.text) == [second.text])
+        restarted.forget()
+        harness.clear()
+        restarted.identify("one")
+        restarted.fromBrain(frame(first))
+        await settle()
+        #expect(harness.added.isEmpty && harness.sent.isEmpty)
+        #expect(saved.stringArray(forKey: ReminderAlerts.toldKey)?.count == 2)
+    }
+
     @Test func oneThatWasToldIsNotToldAgainWhenDoneIsTakenBackOrHeSignsInAgain() async {
         let (alerts, harness) = make(defaults())
+        alerts.identify("same")
         let mom = Reminder(issue: "TODO-1", text: "Call mom", at: harness.at)
         alerts.fromBrain(frame(mom))
         await settle()
@@ -203,6 +521,7 @@ struct ReminderAlertsTests {
         await settle()
         #expect(harness.added.isEmpty)
         alerts.forget()
+        alerts.identify("same")
         alerts.fromBrain(frame(mom))
         await settle()
         #expect(harness.added.isEmpty)
