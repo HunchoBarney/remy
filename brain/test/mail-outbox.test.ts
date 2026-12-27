@@ -514,10 +514,10 @@ for (const delayed of [false, true]) test(`Undo cannot adopt an identical newer 
   }
 });
 
-for (const mismatch of ["words", "filename", "upload", "missing", "subject", "both"]) test(`Check Sent rejects a standalone near match: ${mismatch}`, async () => {
+for (const mismatch of ["words", "filename", "upload", "missing", "subject", "both", "trimmed", "quoted"]) test(`Check Sent rejects a standalone near match: ${mismatch}`, async () => {
   const { ask, send, mine, composio, rest, restart } = setup();
   const file = { key: "upload", name: "menu.pdf", mime: "application/pdf", size: 10 };
-  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", files: [file] };
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: mismatch === "trimmed" ? "Noon?\n" : "Noon?", files: [file] };
   const { draft } = await ask({ type: "mail.draft.save", compose });
   const opened = mine.drafts.get(draft);
   composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
@@ -525,7 +525,7 @@ for (const mismatch of ["words", "filename", "upload", "missing", "subject", "bo
   await send(reopened);
   assert.equal((await rest())[0].state, "unsure");
   mine.add({ from: mine.address, to: compose.to[0], subject: mismatch === "subject" ? "Re: Lunch" : "Lunch",
-    text: mismatch === "words" || mismatch === "both" ? "Not at noon?" : "Noon?", at: Date.now(), labels: ["SENT"],
+    text: mismatch === "words" || mismatch === "both" ? "Not at noon?" : mismatch === "quoted" ? "Noon?\n\nOn Dec 27, Priya wrote:\n> Lunch?" : "Noon?", at: Date.now(), labels: ["SENT"],
     files: mismatch === "missing" ? [] : [{ id: mismatch === "upload" ? "another" : file.key, name: mismatch === "filename" || mismatch === "both" ? "other.pdf" : file.name, mime: file.mime, size: file.size }] });
   restart();
   const checked = await ask({ type: "mail.outbox", check: reopened.key });

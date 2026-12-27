@@ -1215,6 +1215,8 @@ for (const mail of [false, true]) for (const seconds of [false, true]) for (cons
 
 for (const enabled of [false, true]) for (const mode of ["newline", "spaces", "two checks", "dismiss first", "dismiss last", "separate write"]) {
   test("Mail observations of one Home attempt: " + JSON.stringify({ enabled, mode }), async (t) => {
+    const now = Date.now();
+    if (mode === "separate write") t.mock.method(Date, "now", () => now);
     const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, enabled);
     await open();
     const text = mode === "newline" ? NEW + "\n" : mode === "spaces" ? " \t" + NEW + "\r\n " : NEW;
@@ -1328,9 +1330,10 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
   });
 }
 
-for (const mode of ["competing", "new question", "other mailbox", "missing proof"]) {
+for (const mode of ["competing", "new question", "same second", "other mailbox", "missing proof"]) {
   test("the first Mail approval still needs the right Home evidence: " + mode, async (t) => {
-    let now = Math.floor(Date.now() / 1000) * 1000 + 100;
+    const newer = mode === "new question" || mode === "same second";
+    let now = Math.floor(Date.now() / 1000) * 1000 + (mode === "same second" ? 0 : 100);
     t.mock.method(Date, "now", () => now);
     const { item, say, mine, composio, restart, replies, out, open, compose, desk, inside } = await both(t, false);
     await open();
@@ -1347,12 +1350,12 @@ for (const mode of ["competing", "new question", "other mailbox", "missing proof
         assert.equal((await say(fromHome(item, NEW, { key: "compose-2" }))).failed[0].maybe_sent, true);
       }
     }
-    now += 2000;
-    if (mode === "new question") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And now?", at: now - 1 });
+    now += mode === "same second" ? 20 : 2000;
+    if (newer) mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And now?", at: now - 1 });
     restart(true);
     if (mode !== "missing proof") hidden.mock.restore();
     composio.fault = undefined;
-    const mail = compose(NEW, { shown: mode === "new question" ? ["a1", "a2"] : ["a1"] });
+    const mail = compose(NEW, { shown: newer ? ["a1", "a2"] : ["a1"] });
     const box = desk().outbox;
     box.recheckMs = 0;
     await say({ type: "mail.send", compose: mail, hold: 0 });
@@ -1365,7 +1368,7 @@ for (const mode of ["competing", "new question", "other mailbox", "missing proof
     const checked = await say({ type: "mail.outbox", check: mail.key });
     const held = mode === "competing" || mode === "missing proof";
     assert.deepEqual([checked.items[0].state, replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length],
-      [held ? "unsure" : "sent", ["competing", "new question"].includes(mode) ? [NEW, NEW] : [NEW], mode === "new question" ? [NEW, NEW] : [NEW], 0]);
+      [held ? "unsure" : "sent", mode === "competing" || newer ? [NEW, NEW] : [NEW], newer ? [NEW, NEW] : [NEW], 0]);
   });
 }
 
