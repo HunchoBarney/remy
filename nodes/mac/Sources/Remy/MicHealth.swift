@@ -71,11 +71,25 @@ enum AudioRoute {
         var builtIn: Bool { transport == "bltn" }
     }
 
+    static var defaultInputID: AudioObjectID? {
+        guard let id: AudioObjectID = property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice),
+              id != kAudioObjectUnknown else { return nil }
+        return id
+    }
+
+    static func watchDefaultInput(_ changed: @escaping @MainActor @Sendable () -> Void) -> (() -> Void)? {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let listener: AudioObjectPropertyListenerBlock = { _, _ in MainActor.assumeIsolated { changed() } }
+        guard AudioObjectAddPropertyListenerBlock(system, &address, .main, listener) == noErr else { return nil }
+        return { _ = AudioObjectRemovePropertyListenerBlock(system, &address, .main, listener) }
+    }
+
     /// The device the chosen UID names, else the system default input.
     static func input(chosen uid: String) -> Device? {
         if !uid.isEmpty, let chosen = inputs().first(where: { $0.uid == uid }) { return chosen }
-        guard let id: AudioObjectID = property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice) else { return nil }
-        return device(id)
+        return defaultInputID.flatMap(device)
     }
 
     static func builtInInput() -> Device? { inputs().first(where: \.builtIn) }
