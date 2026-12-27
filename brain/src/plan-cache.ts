@@ -19,7 +19,7 @@ export class PlanCache {
   private apps = 0;
   private readonly refreshing = new Map<string, Promise<unknown>>();
   private providerOrder = 0;
-  private readonly observers = new Set<(name: string, order: number, page: ProviderPage["value"]) => void>();
+  private readonly observers = new Set<(prefix: string, range: string, order: number, page: ProviderPage["value"]) => void>();
   private readonly providerPages = new Map<string, ProviderPage>();
   private readonly providerTokens = new Map<string, symbol>();
   private readonly root: PlanCache;
@@ -92,12 +92,25 @@ export class PlanCache {
     return this.scope ? key.replace(/^\w+:\w+/, `$&:~${this.scope}~`) : key;
   }
 
-  observeProvider(observe: (name: string, order: number, page: ProviderPage["value"]) => void) {
+  observeProvider(observe: (prefix: string, range: string, order: number, page: ProviderPage["value"]) => void) {
     this.observers.add(observe);
     return () => this.observers.delete(observe);
   }
 
-  async read<T>(name: string, find: (observed: (rows: unknown[]) => void) => Promise<T>, ttl = PLAN_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+  providerRead(prefix: string, range: string, cached: boolean) {
+    const order = ++this.root.providerOrder, apps = this.root.apps, until = this.now() + this.keeps;
+    return (rows: unknown[]) => {
+      if (!this.observers.size || apps !== this.root.apps || this.now() >= until) return;
+      this.pruneProviderPages();
+      const previous = cached ? this.root.providerPages.get(this.own(prefix + range)) : undefined;
+      for (const observe of this.observers) {
+        if (previous) observe(prefix, range, previous.order, previous.value);
+        observe(prefix, range, order, { rows });
+      }
+    };
+  }
+
+  async read<T>(name: string, find: () => Promise<T>, ttl = PLAN_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     const key = this.own(name), provider = providerPage.test(key);
     const pending = this.root.refreshing.get(key);
     if (pending) return pending as Promise<T>;
@@ -112,17 +125,9 @@ export class PlanCache {
         if (!refresh?.(cached)) return cached;
       }
     }
-    const started = this.root.generation, apps = this.root.apps;
+    const started = this.root.generation;
     const order = provider ? ++this.root.providerOrder : 0;
-    const work = find((rows) => {
-      if (!provider || !this.observers.size || apps !== this.root.apps) return;
-      this.pruneProviderPages();
-      const previous = this.root.providerPages.get(key);
-      for (const observe of this.observers) {
-        if (previous) observe(name, previous.order, previous.value);
-        observe(name, order, { rows });
-      }
-    });
+    const work = find();
     if (refresh) this.root.refreshing.set(key, work);
     let value: T;
     try { value = await work; }

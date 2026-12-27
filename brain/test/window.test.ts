@@ -15,6 +15,7 @@ import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { candidates, Suggestions } from "../src/suggest.ts";
 import { type CalEvent, Undos } from "../src/calendar.ts";
+import { readYear } from "../src/calendar-year.ts";
 import { Transcript } from "../src/transcript.ts";
 import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
 import { GoogleEvents } from "./google-events.ts";
@@ -7024,8 +7025,12 @@ for (const late of [false, true]) test(`refreshing Today during invite lookup pr
   assert.equal(writes.length, late ? 0 : 1);
 });
 
-for (const scenario of ["Move", "Delete", "cold Delete", "cold Delete after partial"]) for (const changed of [false, true])
-test(`Google create during Outlook ${scenario} allowance: changed=${changed}`, async (t) => {
+const overlapReads = ["Move", "Delete", "cold Delete", "cold Delete after partial"].map((scenario) => ({ scenario, source: "week", after: false }));
+for (const scenario of ["Move", "Delete", "cold Delete"]) for (const source of ["year", "duplicate"]) {
+  for (const after of [false, true]) overlapReads.push({ scenario, source, after });
+}
+for (const { scenario, source, after } of overlapReads) for (const changed of [false, true])
+test(`Google create during Outlook ${scenario} allowance: changed=${changed}${source === "week" ? "" : `, ${after ? "after" : "before"} ${source}`}`, async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const move = scenario === "Move", partial = scenario.endsWith("partial");
   const refill = Promise.withResolvers<void>(), releaseCalls = Promise.withResolvers<void>();
@@ -7059,7 +7064,7 @@ test(`Google create during Outlook ${scenario} allowance: changed=${changed}`, a
   const week = (run: (tool: string) => Promise<unknown>) =>
     calendar.cache.settled(() => calendar.get(["outlook"], run, NOW, NOW + 7 * DAY, "UTC", true, undefined, undefined, true));
   t.mock.timers.tick(1000);
-  const pending = week(async (tool) => {
+  const lookup = async (tool: string) => {
     if (tool === "OUTLOOK_LIST_CALENDARS") return calendars;
     assert.equal(tool, "OUTLOOK_GET_CALENDAR_VIEW");
     if (++attempts > 1) {
@@ -7070,12 +7075,15 @@ test(`Google create during Outlook ${scenario} allowance: changed=${changed}`, a
     started.resolve();
     await reply.promise;
     return { value: [changed ? { ...row, attendees: [...attendees, guest("b")] } : row] };
-  });
+  };
+  const pending = source === "year"
+    ? calendar.cache.settled(() => readYear(calendar, { apps: ["outlook"], run: lookup }, NOW, NOW + 7 * DAY, "UTC", false))
+    : source === "duplicate" ? calendar.create(["outlook"], lookup, event, "UTC", true, undefined, true) : week(lookup);
   await started.promise;
   const press = say(move ? { type: "calendar.update", id: "press", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } }
     : { type: "calendar.delete", id: "press", event, seen: ["A@example.test", "owner@example.test"] });
   assert.equal(await Promise.race([refill.promise.then(() => true), press.then(() => false)]), true, "Expected allowance wait");
-  const key = `cal:outlook:events:work:today:${NOW}-${NOW + 7 * DAY}`;
+  const key = source === "year" ? `cal:outlook:events:work:${NOW}:${NOW + 7 * DAY}:year` : `cal:outlook:events:work:today:${NOW}-${NOW + 7 * DAY}`;
   if (partial) {
     t.mock.timers.tick(1000);
     await week(async (tool) => tool === "OUTLOOK_LIST_CALENDARS" ? calendars : { "@odata.nextLink": "more", value: [{
@@ -7085,6 +7093,14 @@ test(`Google create during Outlook ${scenario} allowance: changed=${changed}`, a
     await pending;
     assert.equal(calendar.cache.saved(key).rows[0].id, "outlook:other");
   }
+  const finish = async () => {
+    reply.resolve();
+    const result = await pending;
+    assert.equal(attempts, 1);
+    if (source === "year") assert.deepEqual(result.marks["outlook:work"], [[event.start, event.end]]);
+    else assert.ok(result.existing);
+  };
+  if (after) await finish();
   const run = async (tool: string) => {
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "work", primary: true, accessRole: "owner" }] };
     assert.equal(tool, "GOOGLECALENDAR_CREATE_EVENT");
@@ -7092,7 +7108,9 @@ test(`Google create during Outlook ${scenario} allowance: changed=${changed}`, a
   };
   await calendar.create(["googlecalendar"], run, { calendar: googleId("ca-cal", "work"), title: "Other", start: event.start }, "UTC", false,
     { key: accountKey("ca-cal"), account: { app: "googlecalendar", id: "ca-cal" }, writable: true, run });
-  if (!partial) {
+  const retried = !partial && !after && source !== "duplicate";
+  if (source === "duplicate" && !after) await finish();
+  if (retried) {
     reply.resolve();
     await Promise.race([retry.promise, pending]);
     assert.equal(attempts, 2);
@@ -7104,7 +7122,7 @@ test(`Google create during Outlook ${scenario} allowance: changed=${changed}`, a
   assert.equal(fetch.mock.callCount(), changed ? 0 : 1);
   assert.equal(sent.find((frame) => frame.id === "press")?.type, changed ? "error" : "calendar");
   releaseRetry.resolve();
-  if (!partial && !move) await assert.rejects(pending, /apps changed/);
+  if (retried && !move) await assert.rejects(pending, /apps changed/);
   else await pending;
 });
 

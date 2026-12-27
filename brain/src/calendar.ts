@@ -283,7 +283,8 @@ function calendarPage(data: any, items: unknown, limit: number, incomplete?: () 
 export const CALENDAR_APPS: Record<string, {
   name: string;
   calendars(run: Execute, incomplete?: () => void): Promise<Listed[]>;
-  events(run: Execute, calendar: string, from: number, to: number, timeZone: string, evidence?: (page: ReturnType<typeof googleCalendarPage>) => void, incomplete?: () => void, checkToday?: boolean): Promise<Omit<CalEvent, "calendar">[]>;
+  events(run: Execute, calendar: string, from: number, to: number, timeZone: string, evidence?: (page: ReturnType<typeof googleCalendarPage>) => void, incomplete?: () => void, checkToday?: boolean,
+    observation?: { cache: PlanCache; kind?: "year" | "duplicate" | "delete" }): Promise<Omit<CalEvent, "calendar">[]>;
   create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string; id?: string }>;
   update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before: CalEvent[], reread?: boolean, read?: (row: Omit<CalEvent, "calendar">) => void): Promise<{ url?: string }>;
   remove(calendar: string, id: string): AppAction;
@@ -342,11 +343,13 @@ export const CALENDAR_APPS: Record<string, {
         writable: calendar.canEdit !== false, ...(calendar.isDefaultCalendar ? { default: true } : {}),
       }));
     },
-    async events(run, calendar, from, to, timeZone, _evidence, incomplete) {
+    async events(run, calendar, from, to, timeZone, _evidence, incomplete, checkToday, observation) {
+      const range = observation?.kind ? `${observation.kind}:${from}:${to}` : checkToday ? `today:${from}-${to}` : `${from}:${to}`;
+      const observed = observation?.cache.providerRead(`${eventKey("outlook")}${calendar}:`, range, !observation.kind);
       const data = await run("OUTLOOK_GET_CALENDAR_VIEW", {
         user_id: "me", calendar_id: calendar, start_datetime: new Date(from).toISOString(), end_datetime: new Date(to).toISOString(), timezone: timeZone, top: EVENT_PAGE_SIZE,
       }) as any;
-      return calendarPage(data, data?.value ?? data?.events ?? data?.items, EVENT_PAGE_SIZE, incomplete).filter((event) => !event.isCancelled).map((event) => ({
+      const rows = calendarPage(data, data?.value ?? data?.events ?? data?.items, EVENT_PAGE_SIZE, incomplete).filter((event) => !event.isCancelled).map((event) => ({
         id: `outlook:${event.id}`, title: text(event.subject, 200) ?? "(no title)",
         start: instant(event.start?.dateTime, timeZone), end: instant(event.end?.dateTime, timeZone), ...(event.isAllDay ? { all_day: true } : {}), ...(event.seriesMasterId ? { repeats: true as const } : {}),
         ...(event.isOrganizer !== false && list(event.attendees).length ? { guests: true } : {}),
@@ -360,6 +363,8 @@ export const CALENDAR_APPS: Record<string, {
         ], true) : {}),
         ...optional({ place: text(event.location?.displayName), pin: pinOf(event.location?.coordinates), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
       }));
+      observed?.(rows);
+      return rows;
     },
     async create(run, calendar, event, timeZone) {
       await run("OUTLOOK_CALENDAR_CREATE_EVENT", {
@@ -662,7 +667,7 @@ export class Calendar {
     let page: ReturnType<typeof googleCalendarPage> | undefined;
     let cut = false, read: Omit<CalEvent, "calendar">[] = [];
     return readPage(this.cache, this.now, `${eventKey(calendar.source, google)}${id}:${from}:${to}`, async (partial) => {
-      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : inspect, () => { cut = true; partial(); }, Boolean(checkToday));
+      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : inspect, () => { cut = true; partial(); }, Boolean(checkToday), { cache: this.cache });
       if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end))) { cut = true; partial(); }
       read = events;
       return google ? events.map(({ answer, ...event }) => ({ ...event, ...(answer && calendar.default ? { answer } : {}), id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events.map(({ answer: _, ...event }) => event);
@@ -948,7 +953,7 @@ export class Calendar {
     const execute = route?.run ?? run!;
     let partial = false;
     const there = byRemy || strict ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + (claim ? 1000 : 1), timeZone,
-      undefined, claim && (() => { partial = true; }), Boolean(claim)).catch(() => {
+      undefined, claim && (() => { partial = true; }), Boolean(claim), { cache: this.cache, kind: "duplicate" }).catch(() => {
       if (strict) throw new Refusal("Remy couldn't check that calendar for a copy, so it didn't add this.");
       return [];
     }) : [];

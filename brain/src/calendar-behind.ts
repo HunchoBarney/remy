@@ -218,14 +218,13 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
   if (!check && last && !again(last) && now() - oldestOf(last) < cache.keeps) return last;
   let fresh: Timed<T> | undefined;
   let savedHere = false, behind = false;
-  const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async (observed) => {
+  const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async () => {
     let incomplete = false;
     const started_at = now();
     const rows = await read(() => { incomplete = true; });
+    current();
     const checked_at = now();
     if (days && checked_at - started_at >= cache.keeps) throw new Refusal("Calendar reads expired. Refresh and try again.");
-    if (days) observed(rows);
-    current();
     fresh = { rows, incomplete, checked_at, ...(days ? { started_at, oldest_at: started_at } : {}) };
     return days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
   }, check ? 0 : cache.keeps, () => {

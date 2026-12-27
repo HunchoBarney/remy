@@ -24,10 +24,8 @@ export function editPress(calendar: Calendar, message: { type: string; event?: R
   const expected = move ? undefined : people(seen);
   const prefix = "cal:outlook:events:" + source.slice("outlook:".length) + ":";
   const latest = new Map<string, { order: number; matches: boolean }>();
-  const unwatch = calendar.cache.observeProvider((key, order, page) => {
-    if (!key.startsWith(prefix) || !Array.isArray(page.rows)) return;
-    const range = key.slice(prefix.length);
-    if (!/^(?:today:\d+-\d+|\d+:\d+)$/.test(range) || (latest.get(range)?.order ?? 0) >= order) return;
+  const unwatch = calendar.cache.observeProvider((source, range, order, page) => {
+    if (source !== prefix || !Array.isArray(page.rows) || (latest.get(range)?.order ?? 0) >= order) return;
     const direct = page.rows.length - (page.carried_at?.length ?? 0);
     for (let i = 0; i < direct; i++) {
       const row = page.rows[i] as CalEvent;
@@ -71,7 +69,8 @@ export async function deletePressed(calendar: Calendar, ask: Ask, { event, seen 
   if (!event.id.startsWith("outlook:") || !run) return ask;
   const current = check ?? outlookPressCheck(calendar, ask, { event, seen });
   if (!current()) throw new Refusal(CHANGED);
-  const now = (await CALENDAR_APPS.outlook.events(run, event.calendar.slice("outlook:".length), event.start, Math.max(event.end, event.start + 1), timeZone)).find(({ id }) => id === event.id);
+  const now = (await CALENDAR_APPS.outlook.events(run, event.calendar.slice("outlook:".length), event.start, Math.max(event.end, event.start + 1), timeZone,
+    undefined, undefined, false, { cache: calendar.cache, kind: "delete" })).find(({ id }) => id === event.id);
   if (!current()) throw new Refusal(CHANGED);
   if (!now || now.title !== event.title || now.start !== event.start || now.end !== event.end || Boolean(now.all_day) !== Boolean(event.all_day)
     || recipients(now) !== people(seen)) {
