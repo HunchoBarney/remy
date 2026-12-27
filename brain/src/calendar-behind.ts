@@ -17,7 +17,7 @@ export function inviteCheck(cache: PlanCache, now: () => number, id: string, sho
   if (shown) {
     const at = (ms: number) => shown.all_day ? midnight(new Date(ms).toISOString().slice(0, 10)) : ms;
     const event = current.cached;
-    if (event.answer?.status !== "pending" || event.answer.series !== shown.series || event.title.replace(/\s+/g, " ") !== shown.title
+    if (event.answer?.status !== "pending" || event.answer.series !== shown.series || event.title !== shown.title
       || !!event.all_day !== !!shown.all_day || shown.due_at === undefined || event.start !== at(shown.due_at)
       || (shown.end_at !== undefined && event.end !== at(shown.end_at))) return;
   }
@@ -28,7 +28,7 @@ export function cachedCopies(cache: PlanCache, now: () => number, id: string, pr
   const atRead = now();
   const copies: CalEvent[] = [];
   let best: { cached: CalEvent; calendar: string; until: number } | undefined;
-  let conflict = false, expiredOnly = true, reread: string | undefined = "cold";
+  let conflict = false, reread: string | undefined = "cold";
   for (const [key, page] of cache.entries<Kept<CalEvent>>(prefix)) {
     const source = key.slice(prefix.length).split(":").slice(0, -2).join(":");
     if (calendar !== undefined && source !== calendar) continue;
@@ -38,14 +38,12 @@ export function cachedCopies(cache: PlanCache, now: () => number, id: string, pr
       copies.push(cached);
       if (Array.isArray(page) || page.checked_at === undefined || page.checked_at > atRead) {
         reread = undefined;
-        expiredOnly = false;
         continue;
       }
       const direct = page.carried_at && index < rows.length - page.carried_at.length;
       const at = direct ? page.checked_at : Math.min(page.checked_at, page.oldest_at ?? Infinity, page.rows_at ?? Infinity);
       const until = at + cache.keeps;
-      if (!(until <= atRead)) expiredOnly = false;
-      if (page.outdated && until > atRead) {
+      if ((page.outdated && until > atRead) || (liveDelete && until <= atRead)) {
         const key = JSON.stringify([source, cached]);
         reread = reread === "cold" || reread === key ? key : undefined;
       } else reread = undefined;
@@ -54,7 +52,7 @@ export function cachedCopies(cache: PlanCache, now: () => number, id: string, pr
       if (!best || best.until < until) best = { cached, calendar: source, until };
     }
   }
-  if (!best || conflict) return { copies: liveDelete && (expiredOnly || reread !== undefined) ? [] : copies, current: undefined, reread };
+  if (!best || conflict) return { copies: liveDelete && reread !== undefined ? [] : copies, current: undefined, reread };
   const { until, calendar: source, cached } = best;
   const snapshot = JSON.stringify(cached);
   const check = (): boolean => {

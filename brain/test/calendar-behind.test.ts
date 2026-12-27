@@ -225,6 +225,48 @@ for (const outdated of [true, false]) {
   });
 }
 
+test("expired and outdated copies of the same Outlook event allow only a live press", async () => {
+  for (const first of [MONTH, WEEK]) {
+    for (const change of ["none", "guest", "conflict"]) {
+      let now = NOW, reads = 0, deletes = 0;
+      const calendar = new Calendar(memorySql(), () => now);
+      const row = { ...event("late", NOW + 3 * DAY + 5 * HOUR), subject: "Review" };
+      const run = async (tool: string, args: Record<string, unknown>) => {
+        if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "work", name: "Work", canEdit: true }] };
+        if (tool === "OUTLOOK_DELETE_CALENDAR_EVENT") return ++deletes;
+        assert.equal(tool, "OUTLOOK_GET_CALENDAR_VIEW");
+        assert.equal(args.calendar_id, "work");
+        if (args.start_datetime === new Date(NOW).toISOString()) return { value: [{ ...event("other", NOW + HOUR), subject: "Other" }] };
+        if (args.start_datetime !== row.start.dateTime) return { value: [change === "conflict" && now === NOW ? { ...row, subject: "Earlier" } : row] };
+        reads++;
+        return { value: [change === "guest" ? { ...row, attendees: [{ emailAddress: { address: "new@example.test" } }] } : row] };
+      };
+      const get = (range: readonly [number, number], check = false) => calendar.get(["outlook"], run, ...range, "UTC", true, undefined, undefined, check);
+      await get(first);
+      now += 10 * 60_000;
+      const [{ id, calendar: key, title, start, end }] = (await get(first === MONTH ? WEEK : MONTH)).events;
+      const press = { event: { id, calendar: key, title, start, end }, seen: [] };
+      now = NOW + 59 * 60_000;
+      assert.ok((await get([NOW, NOW + 3 * DAY], true)).behind);
+      now = NOW + HOUR;
+      assert.throws(() => calendar.remove(press.event, "UTC"), /Refresh/);
+      const live = () => calendar.remove(press.event, "UTC", undefined, true);
+      if (change === "conflict") {
+        assert.throws(live, /Refresh/);
+      } else {
+        const ask = live();
+        assert.ok("action" in ask);
+        assert.equal(calendar.reviewed.get(ask.action)?.(), false);
+        const sent = deletePressed(calendar, ask, press, run, "UTC", () => false);
+        if (change === "none") await sent;
+        else await assert.rejects(sent, /changed/);
+      }
+      assert.equal(reads, Number(change !== "conflict"));
+      assert.equal(deletes, Number(change === "none"));
+    }
+  }
+});
+
 test("a meeting the left column finds reaches the week on its next read", async () => {
   const { google, week, check, titles } = open([event("standup", NOW + 2 * HOUR)]);
   await week();

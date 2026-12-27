@@ -6455,9 +6455,9 @@ test("an invite retains its source calendar when another calendar in the same ac
 });
 
 /** A home with one unanswered invite, and what Remy sent Google about it. */
-async function invited(t: { after: (done: () => void) => void }, given: { start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
+async function invited(t: { after: (done: () => void) => void }, given: { summary?: string; start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
   const now = Date.now(), at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
-  const event = { summary: "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
+  const event = { summary: given.summary ?? "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
   const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; hold?: Promise<void>; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
   const provider = homeReadProvider(async (tool, args) => {
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
@@ -6589,6 +6589,22 @@ test("an invite being accepted can't be answered from the calendar in another wi
   await accepting;
   assert.deepEqual(writes.map((args) => args.rsvp_response), ["accepted"]);
   assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
+});
+
+for (const changed of [false, true]) test(`a cold feed decline compares the whole displayed title before clipping the calendar title (changed: ${changed})`, async (t) => {
+  const summary = "A  " + "B".repeat(198);
+  const { say, sent, event, invite, writes } = await invited(t, { summary });
+  assert.equal(invite.title, "A " + "B".repeat(198));
+  if (changed) event.summary = summary.slice(0, -1) + "C";
+  await say({ type: "feed.act", id: "review", item: invite.id, action: "rsvp", answer: "no" });
+  const question = sent.findLast((frame) => frame.type === "confirm");
+  if (changed) {
+    assert.equal(question, undefined);
+    assert.match(sent.find((frame) => frame.id === "review")?.error, /Refresh/);
+  } else {
+    assert.ok(question?.prompt.includes(summary.slice(0, 200)));
+  }
+  assert.deepEqual(writes, []);
 });
 
 test("a reconnected window can see a reviewed invite only for the rest of its original hour", async (t) => {

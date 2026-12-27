@@ -766,13 +766,13 @@ export class Calendar {
 
   private async readEvents(calendar: CalendarSource & { default?: boolean }, run: Execute, from: number, to: number,
     timeZone: string, google?: GoogleCalendarRoute,
-    onFresh?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void, retry = false, checkToday: Check = false) {
+    onFresh?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void, retry = false, checkToday: Check = false, inspect?: (page: ReturnType<typeof googleCalendarPage>) => void) {
     const scope = google ? googleScope(google) : "";
     const id = google ? calendar.id.slice(scope.length) : native(calendar.id);
     let page: ReturnType<typeof googleCalendarPage> | undefined;
     let cut = false, read: Omit<CalEvent, "calendar">[] = [];
     return readPage(this.cache, this.now, `${eventKey(calendar.source, google)}${id}:${from}:${to}`, async (partial) => {
-      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : undefined, () => { cut = true; partial(); }, Boolean(checkToday));
+      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : inspect, () => { cut = true; partial(); }, Boolean(checkToday));
       if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end))) { cut = true; partial(); }
       read = events;
       return google ? events.map(({ answer, ...event }) => ({ ...event, ...(answer && calendar.default ? { answer } : {}), id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events.map(({ answer: _, ...event }) => event);
@@ -788,10 +788,10 @@ export class Calendar {
     } });
   }
 
-  async cachePrimaryInvite(google: GoogleCalendarRoute, id: string, from: number, to: number, timeZone: string): Promise<void> {
+  async cachePrimaryInvite(google: GoogleCalendarRoute, id: string, from: number, to: number, timeZone: string, inspect?: (page: ReturnType<typeof googleCalendarPage>) => void): Promise<void> {
     if (!google.writable || !id.startsWith(googleEventId(googleScope(google), ""))) return;
     const primary = (await this.calendars(["googlecalendar"], google.run, true, google)).find((calendar) => calendar.default);
-    if (primary) await this.readEvents(primary, google.run, from, to, timeZone, google);
+    if (primary) await this.readEvents(primary, google.run, from, to, timeZone, google, undefined, false, false, inspect);
   }
 
   /**
