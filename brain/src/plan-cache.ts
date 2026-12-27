@@ -52,7 +52,7 @@ export class PlanCache {
     this.root.generation++;
     this.root.apps++;
     this.root.providerPages.clear();
-    for (const key of this.root.refreshing.keys()) if (providerPage.test(key)) this.root.refreshing.delete(key);
+    for (const key of this.root.refreshing.keys()) if (key.startsWith("cal:")) this.root.refreshing.delete(key);
   }
 
   expireCalendars(now = this.now()): void {
