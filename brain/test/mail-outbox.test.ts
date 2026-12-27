@@ -302,6 +302,26 @@ for (const timing of ["before", "during"]) test(`a plain draft changed ${timing}
   }
 });
 
+for (const thread of ["a", undefined]) for (const changed of [true, false]) test(`an existing draft while Send is held: ${thread}, changed: ${changed}`, async () => {
+  const { send, ask, mine, rest, composio } = setup();
+  const to = "priya@acme.example";
+  if (thread) mine.add({ from: to, thread, subject: "Lunch", text: "When?" });
+  const compose = { key: "compose-1", account: work, to: [to], subject: "Lunch", text: "First", thread };
+  const { draft, revision } = await ask({ type: "mail.draft.save", compose });
+  const action = thread ? "GMAIL_REPLY_TO_THREAD" : "GMAIL_SEND_EMAIL";
+  const held = await send({ draft, opened: revision, text: "Local edit", thread }, 60);
+  assert.equal(held.items[0].state, "held");
+  if (changed) mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: thread, body: "New in Gmail", subject: "Lunch", recipient_email: to });
+  const [result] = await rest();
+  assert.deepEqual([result.state, result.compose?.text, composio.of(action).length, composio.of("GMAIL_DELETE_DRAFT").length, mine.get(mine.drafts.get(draft)!)?.text],
+    changed ? ["failed", "Local edit", 0, 0, "New in Gmail"] : ["sent", undefined, 1, 1, undefined]);
+  if (changed) {
+    await send({ key: "compose-2", text: "Independent", thread });
+    await rest();
+    assert.deepEqual([composio.of(action).length, mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.text), mine.get(mine.drafts.get(draft)!)?.text], [1, ["Independent"], "New in Gmail"]);
+  }
+});
+
 test("a send found in Sent, now or after a restart, leaves no draft behind", async () => {
   for (const restarts of [false, true]) {
     const { composio, mine, ask, send, restart, rest, desk } = setup();

@@ -18,12 +18,12 @@ beforeEach(() => { vi.useFakeTimers().setSystemTime(NOW) })
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 /** Mail as a page opens it: nothing but what this Mac kept. */
-function open(key = "home-a", mailboxes = ["work", "home"]) {
+function open(key = "home-a", mailboxes = ["work", "home"], stale = false) {
   const sent: Sent[] = []
   let kept = new Words(key)
   const desk = new MailDesk((message) => { sent.push(message as Sent) }, () => kept)
-  const sync = (keys: string[]) => desk.sync({ connection: "online", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
-  sync(mailboxes)
+  const sync = (keys: string[], cached = false) => desk.sync({ ...(cached && { stale: { apps: NOW - 60_000 } }), connection: "online", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
+  sync(mailboxes, stale)
   return {
     desk, sent, sync, composers: () => desk.snapshot().composers,
     outbox: async (spent: string[] | undefined, ...items: Partial<MailOut>[]) => { await vi.advanceTimersByTimeAsync(5_000); desk.receive({ type: "mail.outbox", id: sent.filter((message) => message.type === "mail.outbox").at(-1)!.id, items: items.map((item) => ({ account: "work", state: "sent", at: NOW, ...item })), spent } as MailAnswer as Inbound); await flush() },
@@ -368,6 +368,48 @@ it("does not keep a recovery comparison or take a changed envelope as approval",
   later.desk.writing.settle("k1", false)
   expect(later.composers().k1).toMatchObject({ text: "Updated", bcc: ["else@example.com"], opened: "m2" })
   expect(later.of("mail.draft.save")).toEqual([])
+})
+
+for (const outcome of ["stopped", "connected", "removed"]) it(`a cached connection cannot restart autosave before fresh Apps: ${outcome}`, async () => {
+  const first = open()
+  first.desk.composer("k1", { ...words, touched: true })
+  first.desk.dispose()
+  const next = open("home-a", outcome === "removed" ? ["home"] : ["work", "home"], true)
+  await vi.advanceTimersByTimeAsync(6_000)
+  expect(next.of("mail.draft.save")).toEqual([])
+  expect(next.composers().k1).toMatchObject({ account: "work", text: words.text })
+  const connected = gmail("work", "home")
+  if (outcome === "stopped") Object.assign(connected.accounts![0], { status: "needs_auth", stopped_at: NOW })
+  next.desk.sync({ connection: "online", features: ["mail.v1"], apps: [outcome === "removed" ? gmail("home") : connected], loaded: { apps: true } as never, settings: null as never })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.draft.save").map((one) => one.compose.account)).toEqual(outcome === "connected" ? ["work"] : [])
+  expect(next.of("mail.draft.discard")).toEqual([])
+  if (outcome === "removed") expect(next.composers().k1).toBeUndefined()
+  else expect(next.composers().k1.text).toBe(words.text)
+})
+
+for (const response of ["absent", "another mailbox", "empty", "removed"]) it(`only a complete Drafts page or confirmed removal can retire parked words: ${response}`, async () => {
+  const first = open()
+  first.desk.composer("k1", { ...words, draft: "d1", saved: "saved", touched: false })
+  first.desk.dispose()
+  const stored = () => new Map(new Words("home-a").all<Composer>("mail:")).get("k1")
+  expect(stored()?.text).toBe(words.text)
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  if (response === "removed") next.sync(["home"])
+  else {
+    const drafts = () => next.of("mail.list").filter((one) => one.view.label === "DRAFT")
+    expect(drafts()).toHaveLength(1)
+    for (const i of [0, 1]) {
+      const asked = drafts()[i]
+      if (!asked) break
+      const page = response === "absent" ? undefined : { account: response === "empty" ? "work" : "home", rows: [] }
+      next.desk.receive({ id: asked.id, type: "mail.page", left: 0, page } as unknown as Inbound)
+      await vi.advanceTimersByTimeAsync(3_500)
+    }
+  }
+  expect(next.of("mail.draft.discard")).toEqual([])
+  expect(stored()?.text).toBe(["empty", "removed"].includes(response) ? undefined : words.text)
 })
 
 it("finds a new message Gmail had saved among the drafts", async () => {
