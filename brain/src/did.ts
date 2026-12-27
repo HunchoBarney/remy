@@ -578,15 +578,17 @@ export class DidLog {
     return row && JSON.parse(String(row.by));
   }
 
-  priorReply(id: string, item: string, words: string, since?: number): "same" | "other" | undefined {
+  priorReply(id: string, item: string, words: string): "same" | "other" | undefined {
     const key = hashed(replyKey(item, words));
     const rows = this.sql.exec("SELECT key FROM did WHERE (id = ? OR key = ?) AND json_extract(data, '$.state') = 'done'", `${id}:${item}`, key).toArray();
     if (rows.some((row) => row.key === key)) return "same";
     if (rows.length) return "other";
-    if (since === undefined) return;
-    const at = homePressAt(id);
-    if (at !== undefined && at < this.now - DID_DAYS * DAY) return "other";
-    if (this.sql.exec("SELECT 1 FROM did WHERE at >= ? LIMIT 1 OFFSET ?", since, DID_ROWS - 1).toArray().length) return "other";
+  }
+
+  outsideHistory(press: number): boolean {
+    if (press < this.now - DID_DAYS * DAY) return true;
+    const oldest = this.sql.exec("SELECT at FROM did ORDER BY at DESC LIMIT 1 OFFSET ?", DID_ROWS - 1).toArray()[0];
+    return !!oldest && press < Number(oldest.at);
   }
 
   confirmReply(id: string, item: Source, words: string, url: string | undefined, gone: ReadonlySet<string>): boolean {

@@ -3913,10 +3913,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
     const connection = attached(ws);
     if (message.type === "hello") this.replyChecks.cancel(ws);
-    if (message.type === "feed.prepare" || message.type === "mail.prepare") this.replyChecks.begin(message);
     if (this.mayApprove(ws)) {
+      if (message.type === "feed.prepare" || message.type === "mail.prepare") this.replyChecks.begin(ws, message, DRAFTS_AT_ONCE);
       if (message.type === "mail.unsend") this.replyChecks.cancel(undefined, "key:" + message.key);
-      if (message.type === "mail.draft.discard" || message.type === "apps.disconnect" || message.type === "apps.remove") this.replyChecks.cancel();
+      if (message.type === "mail.draft.discard" && typeof message.draft === "string") this.replyChecks.discard(message.account, message.draft, this.feed.saved.threadsUsing(message.draft));
+      if (message.type === "apps.disconnect" || message.type === "apps.remove") this.replyChecks.disconnect(message.slug, message.type === "apps.remove" ? message.key : undefined);
     }
     if (connection.line && !["request", "confirm.answer", "stop"].includes(message.type)) return;
     if (message.type === "hello" && message.appOnly === true && !connection.appOnly) {

@@ -4,7 +4,7 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, notifyOutbox, sendChecked, unchanged, UPLOAD, WAIT } from "./mail-request"
+import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, holding, notifyOutbox, sendChecked, unchanged, UPLOAD, WAIT } from "./mail-request"
 export { MailError } from "./mail-request"
 import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailChange, MailCompose, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
@@ -119,7 +119,7 @@ export class MailDesk {
   private held = false
   private heard = false
   private sends = new Set<string>()
-  private local = new Map<string, MailOut>()
+  private local = new Map<string, LocalSend>()
   /** The last count, the same list until a count in it changes. */
   private sorted?: { revision: number; parts: Part[] }
   /** Where he had scrolled each list to, by its key. */
@@ -133,7 +133,7 @@ export class MailDesk {
   private unsent: UnsentMail
   private one = false
   private checked?: string[]
-  private preparing = new Map<string, MailOut | undefined>()
+  private preparing = new Map<string, Checking>()
   /** What he's writing, on its way to Gmail. */
   readonly writing = new MailDrafts({
     composers: () => this.state.composers,
@@ -1245,8 +1245,7 @@ export class MailDesk {
     if (this.sends.has(compose.key)) return
     this.sends.add(compose.key)
     const previous = this.stuck(compose.key), lost = previous?.state === "unsure" ? "unsure" : "failed"
-    const at = Date.now()
-    let out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at, due: at + hold, compose }
+    let out = holding(compose, hold, before || (previous?.state === "failed" && this.local.get(compose.key)?.resume))
     this.hold(out)
     const saving = this.writing.saving(compose.key)
     if (saving) saving.next = undefined
@@ -1269,13 +1268,13 @@ export class MailDesk {
       const replace = (next: MailCompose) => {
         move(next.key)
         this.sends.add(next.key)
-        out = { ...out, key: next.key, compose: next }
+        out = { ...out, key: next.key, compose: next, resume: false }
         this.hold(out, compose.key)
         compose = next
       }
       const reply = compose.thread && !compose.forward
       const accepted = reply
-        ? await sendChecked(compose, hold, before, previous, this.preparing, () => this.viewed(compose), replace,
+        ? await sendChecked(compose, hold, !!out.resume, previous, this.preparing, () => this.viewed(compose), replace,
           () => this.local.get(compose.key) === out && session === this.session && !this.takingBack.has(compose.key),
           () => !!checked && checked === this.checked, (message, type) => this.ask(message, type))
         : await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")

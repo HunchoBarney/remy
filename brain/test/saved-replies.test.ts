@@ -4365,3 +4365,26 @@ test("a first reviewed reply to a search-only Gmail question is independent of a
   assert.match((await wire(press)).error, /Check Sent/);
   assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
 });
+
+test("a full unrelated activity log cannot turn an uncertain Gmail reply into a fresh Send", async (t) => {
+  const { item, wire, composio, inside, replies, out } = await both(t, false);
+  const route = { account: work, thread: "a", to: "dana@acme.example", version: null };
+  const send = async (seq: number, retry = false) => {
+    const batch = [{ item, text: NEW, seen: ["a1"], route, ...(retry && { retry: true }) }];
+    const { permit } = await wire({ type: "feed.prepare", replies: batch });
+    assert.ok(permit);
+    return wire({ type: "feed.commit", id: oldPress(item, seq).id, replies: batch, permit });
+  };
+  composio.fault = unclear({ status: 503 });
+  assert.equal((await send(1)).failed[0].maybe_sent, true);
+  const { DID_ROWS } = await import("../src/did.ts");
+  for (let i = 0; i < DID_ROWS; i++) inside.feed.sql.exec("INSERT INTO did (id, at, agent, data) VALUES (?, ?, 'remy', '{}')", `other-${i}`, Date.now());
+  inside.record.prune();
+  composio.fault = undefined;
+  const held = await send(2);
+  assert.equal(held.failed[0].maybe_sent, true);
+  assert.match(held.failed[0].error, /Check Gmail/);
+  assert.deepEqual([replies(), out()], [[NEW], []]);
+  assert.deepEqual((await send(3, true)).sent, [item]);
+  assert.deepEqual([replies(), out()], [[NEW, NEW], [NEW]]);
+});

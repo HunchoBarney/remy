@@ -1925,7 +1925,7 @@ it("can review an unchanged restored reply again after leaving before the Undo k
   expect(t.desk.snapshot().outbox).toMatchObject([{ key: "after-undo", state: "sent" }])
 })
 
-it.each(["same", "changed", "Undo", "sent", "missing"])("a retry checks its exact body again when the list abbreviates it: %s", async (change) => {
+it.each(["same", "again", "changed", "Undo", "sent", "missing"])("a retry checks its exact body again when the list abbreviates it: %s", async (change) => {
   const t = setup(["work"], false)
   const meta = { key: "old-failure", account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: A" }
   const compose = { ...meta, text: "x".repeat(360_000), shown: ["a-1"] }
@@ -1948,15 +1948,23 @@ it.each(["same", "changed", "Undo", "sent", "missing"])("a retry checks its exac
   await flush()
   expect(t.count("mail.commit")).toBe(0)
   expect(t.count("mail.outbox.item")).toBe(2)
+  if (change === "again") {
+    t.say({ type: "mail.outbox", items: [{ ...moving, state: "sent" }, newer, old] })
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: full })
+    await flush()
+    expect(t.count("mail.commit")).toBe(0)
+    expect(t.count("mail.outbox.item")).toBe(3)
+  }
   const id = t.last("mail.outbox.item").id
   if (change === "Undo") await t.desk.unsend(old.key)
   if (change === "sent") t.say({ type: "mail.outbox", items: [moving, newer, { ...old, state: "sent", more: undefined }] })
   if (change === "missing") t.say({ type: "error", id, error: "Check this message again" })
   else t.say({ type: "mail.outbox.item", id, item: change === "changed" ? { ...full, compose: { ...compose, text: "z".repeat(360_000) } } : full })
   await flush()
-  expect(t.count("mail.commit")).toBe(change === "same" ? 1 : 0)
-  if (change === "same") expect(t.last("mail.commit").compose).toEqual(compose)
+  const unchanged = change === "same" || change === "again"
+  expect(t.count("mail.commit")).toBe(unchanged ? 1 : 0)
+  if (unchanged) expect(t.last("mail.commit").compose).toEqual(compose)
   const item = t.desk.snapshot().outbox.find((one) => one.key === old.key)
-  expect(item?.state).toBe(change === "same" ? "held" : change === "Undo" ? undefined : change === "sent" ? "sent" : "failed")
+  expect(item?.state).toBe(unchanged ? "held" : change === "Undo" ? undefined : change === "sent" ? "sent" : "failed")
   if (change === "changed" || change === "missing") expect(item?.error).toMatch(/review|check/i)
 })

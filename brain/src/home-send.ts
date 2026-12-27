@@ -172,8 +172,9 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
       const press = rows.homePressAt(message.id);
       const guarded = !!mailbox && (!reply.key || reply.shows || press !== undefined);
       const remember = (text: string, proof: Proof) => !host.wiped() && host.record.confirmReply(message.id, item, text, proof.proof?.url, gone);
-      const prior = guarded && (host.record.priorReply(message.id, item.id, reply.text, unsent ? undefined : item.at)
+      const prior = guarded && (host.record.priorReply(message.id, item.id, reply.text)
         || (!unsent && thread && desk?.outbox.sentFromHome(mailbox, thread, to, reply.text, item.at)));
+      if (guarded && !prior && !unsent && press !== undefined && host.record.outsideHistory(press)) { uncertain(); continue; }
       const earlier = unsent ?? (prior || host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
       if (earlier) {
         const recheck = prior || (guarded && press !== undefined && (earlier.text !== reply.text || (!unsent && press < earlier.at)));

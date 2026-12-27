@@ -28,12 +28,26 @@ export interface Pending { account?: string; again: boolean; wait(ms?: number): 
 const snapshot = (item: MailOut) => JSON.stringify(item, (_, value) => value && typeof value === "object" && !Array.isArray(value)
   ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value)
 
-export function unchanged(previous: MailOut | undefined, item: MailOut) {
-  return previous && (item.state === "failed" || item.state === "unsure") && snapshot(previous) === snapshot(item)
+export type LocalSend = MailOut & { resume?: boolean }
+export type Checking = { previous?: MailOut; abbreviated: boolean }
+
+export function holding(compose: MailCompose, hold: number, resume = false): LocalSend {
+  const at = Date.now()
+  return { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []],
+    subject: compose.subject, thread: compose.thread, at, due: at + hold, compose, ...(resume && { resume }) }
+}
+
+export function unchanged(check: Checking | undefined, item: MailOut) {
+  const previous = check?.previous
+  if (!check || !previous || (item.state !== "failed" && item.state !== "unsure")) return false
+  if (!item.more) return snapshot(previous) === snapshot(item)
+  if (!previous.compose || snapshot({ ...previous, compose: undefined, more: true }) !== snapshot(item)) return false
+  check.abbreviated = true
+  return true
 }
 
 export async function sendChecked(
-  compose: MailCompose, hold: number, resume: boolean, previous: MailOut | undefined, preparing: Map<string, MailOut | undefined>,
+  compose: MailCompose, hold: number, resume: boolean, previous: MailOut | undefined, preparing: Map<string, Checking>,
   viewed: () => string[] | undefined, replace: (next: MailCompose) => void,
   current: () => boolean, available: () => boolean, ask: <T extends Said["type"]>(message: Ask, type: T) => Promise<Answer<T>>,
 ) {
@@ -41,18 +55,28 @@ export async function sendChecked(
   const key = compose.key
   const request = { compose: structuredClone(compose), hold, ...(previous?.state === "unsure" && { retry: true as const }) }
   const still = JSON.stringify([compose, viewed()])
-  preparing.set(key, previous)
+  const check: Checking = { previous, abbreviated: false }
+  preparing.set(key, check)
   try {
     const ready = await ask({ type: "mail.prepare", ...request, ...(resume && { resume: true }) }, "mail.ready")
     if (!current()) return
-    if (!ready.permit || !available() || still !== JSON.stringify([compose, viewed()])) throw new MailError("Review the conversation again before sending.", "answer")
+    const review = () => new MailError("Review the conversation again before sending.", "answer")
+    const valid = () => ready.permit && available() && still === JSON.stringify([compose, viewed()])
+    if (!valid()) throw review()
+    for (let reads = 0; check.abbreviated; reads++) {
+      if (reads >= 2) throw review()
+      check.abbreviated = false
+      const full = await ask({ type: "mail.outbox.item", key }, "mail.outbox.item").catch(() => undefined)
+      if (!current()) return
+      if (!valid() || !previous || !full?.item?.compose || snapshot(full.item) !== snapshot(previous)) throw review()
+    }
     if (ready.replacement !== undefined) {
-      if (!resume || previous || typeof ready.replacement !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(ready.replacement) || ready.replacement === key) throw new MailError("Review the conversation again before sending.", "answer")
+      if (!resume || previous?.state === "unsure" || typeof ready.replacement !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(ready.replacement) || ready.replacement === key) throw review()
       request.compose = { ...request.compose, key: ready.replacement }
       replace(request.compose)
     }
     return ask({ type: "mail.commit", ...request, permit: ready.permit }, "mail.outbox")
-  } finally { preparing.delete(key) }
+  } finally { if (preparing.get(key) === check) preparing.delete(key) }
 }
 
 export function notifyOutbox(out: MailOut, desk: { takeBack(key: string): unknown; reopen(key: string): unknown }) {

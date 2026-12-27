@@ -283,6 +283,10 @@ export class SavedReplies {
     this.sql.exec("UPDATE feed_over SET live = 0 WHERE draft = ?", draft);
   }
 
+  threadsUsing(draft: string): string[] {
+    return this.sql.exec("SELECT thread FROM feed_saved WHERE draft = ?", draft).toArray().map((row) => String(row.thread));
+  }
+
   /** The conversation whose saved reply is in this draft. */
   threadOf(mailbox: string, draft: string): string | undefined {
     const row = this.sql.exec("SELECT thread FROM feed_saved WHERE mailbox = ? AND draft = ?", mailbox, draft).toArray()[0];

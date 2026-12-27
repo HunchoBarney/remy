@@ -1,6 +1,8 @@
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import type { Kept } from "./feed.ts";
+import type { CardSend } from "./home-send.ts";
+import type { MailRequest } from "./mail-contract.ts";
 
 export type Readbacks = Map<string, { item: Kept; at: number }>;
 
@@ -12,7 +14,9 @@ type Permit = {
   scopes: string[];
   expires: number;
   order: number;
-  fingerprint: Promise<string>;
+  fingerprint?: Promise<string>;
+  draft?: string;
+  slack: boolean;
   taken: boolean;
   writing?: true;
   readbacks?: Readbacks;
@@ -25,38 +29,78 @@ const fingerprint = (words: unknown) => sha256(JSON.stringify(words, (_, value) 
 
 export class ReplyChecks {
   private readonly pending = new Map<string, Permit>();
-  private readonly starting = new WeakMap<object, { expires: number; order: number }>();
+  private readonly starting = new WeakMap<object, string | null>();
   private order = 0;
-  private cancelled = 0;
 
-  begin(request: object) {
-    this.starting.set(request, { expires: Date.now() + 30_000, order: ++this.order });
+  begin(ws: WebSocket, request: CardSend | Extract<MailRequest, { type: "mail.prepare" }>, limit: number) {
+    const scopes: string[] = [];
+    let draft: string | undefined, slack = false;
+    if (request.type === "mail.prepare") {
+      const mail = request.compose;
+      if (!mail?.thread || mail.forward || !mail.key || !mail.account) return;
+      scopes.push(mail.account + ":" + mail.thread, "key:" + mail.key);
+      draft = mail.draft;
+    } else {
+      if (!Array.isArray(request.replies) || request.replies.length > limit) return;
+      for (const reply of request.replies) {
+        if (typeof reply?.item !== "string") continue;
+        if (reply.item.startsWith("slack:")) slack = true;
+        if (!reply.item.startsWith("gmail:") || !reply.route?.account || !reply.route.thread) continue;
+        scopes.push(reply.route.account + ":" + reply.route.thread);
+        if (reply.key) scopes.push("key:" + reply.key);
+      }
+    }
+    if (!scopes.length) return;
+    const now = Date.now();
+    for (const [id, other] of this.pending) {
+      if (other.expires <= now) this.pending.delete(id);
+      else if (other.scopes.some((key) => scopes.includes(key))) {
+        if (other.writing) {
+          this.starting.set(request, null);
+          return;
+        }
+        this.pending.delete(id);
+      }
+    }
+    if (this.pending.size >= 100) return;
+    const id = crypto.randomUUID();
+    this.starting.set(request, id);
+    this.pending.set(id, { ws, scopes, expires: now + 30_000, order: ++this.order, taken: false, draft, slack });
+    setTimeout(() => this.pending.delete(id), 30_000).unref?.();
   }
 
   cancel(ws?: WebSocket, scope?: string) {
-    this.cancelled = this.order;
     for (const [id, permit] of this.pending) if ((!ws || ws === permit.ws) && (!scope || permit.scopes.includes(scope))) this.pending.delete(id);
+  }
+
+  disconnect(app: string, account?: string) {
+    for (const [id, check] of this.pending) {
+      if (app === "slack" ? check.slack : app === "gmail" && (!account || check.scopes.some((s) => s.startsWith(account + ":")))) this.pending.delete(id);
+    }
+  }
+
+  discard(account: string, draft: string, threads: string[]) {
+    for (const [id, check] of this.pending) {
+      if (check.scopes.some((scope) => scope.startsWith(account + ":") && (check.draft === draft || threads.includes(scope.slice(account.length + 1))))) this.pending.delete(id);
+    }
   }
 
   session(ws: WebSocket, request: object, live: () => boolean) {
     const current = (permit: Permit) => permit.ws === ws && permit.expires > Date.now() && live();
     return {
       prepare: (scopes: string[], words: unknown, readbacks?: Readbacks) => {
-        const start = this.starting.get(request);
+        const id = this.starting.get(request);
         this.starting.delete(request);
-        if (!start || start.order <= this.cancelled || start.expires <= Date.now() || !live() || !scopes.length || scopes.length !== new Set(scopes).size) throw new Refusal(REVIEW_REPLY);
-        for (const [id, other] of this.pending) {
-          if (other.expires <= Date.now()) this.pending.delete(id);
-          else if (other.scopes.some((key) => scopes.includes(key))) {
-            if (other.order > start.order) throw new Refusal(REVIEW_REPLY);
-            if (other.writing) throw new Refusal("Your reply is already on its way.");
-            this.pending.delete(id);
-          }
+        if (id === null) throw new Refusal("Your reply is already on its way.");
+        const start = id && this.pending.get(id);
+        if (!id || !start || !current(start) || !scopes.length || scopes.length !== new Set(scopes).size) throw new Refusal(REVIEW_REPLY);
+        for (const [otherId, other] of this.pending) {
+          if (otherId === id || !other.scopes.some((key) => scopes.includes(key))) continue;
+          if (other.order > start.order) throw new Refusal(REVIEW_REPLY);
+          if (other.writing) throw new Refusal("Your reply is already on its way.");
+          this.pending.delete(otherId);
         }
-        if (this.pending.size >= 100) throw new Refusal(REVIEW_REPLY);
-        const id = crypto.randomUUID();
-        this.pending.set(id, { ws, scopes, ...start, fingerprint: fingerprint(words), taken: false, readbacks });
-        if (readbacks?.size) setTimeout(() => this.pending.delete(id), start.expires - Date.now()).unref?.();
+        this.pending.set(id, { ...start, scopes, fingerprint: fingerprint(words), readbacks });
         return id;
       },
       abandon: (id?: string) => {
@@ -65,7 +109,7 @@ export class ReplyChecks {
       },
       take: async (id: string | undefined, words: unknown) => {
         const permit = id && this.pending.get(id);
-        if (!id || !permit || permit.taken || !current(permit)) throw new Refusal(REVIEW_REPLY);
+        if (!id || !permit || !permit.fingerprint || permit.taken || !current(permit)) throw new Refusal(REVIEW_REPLY);
         permit.taken = true;
         const valid = () => this.pending.get(id) === permit && current(permit);
         const finish = () => this.pending.delete(id);
