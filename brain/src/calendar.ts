@@ -282,6 +282,20 @@ export class PlanCache {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
   }
 
+  expireCalendars(now = this.now()): void {
+    const cutoff = now - this.keeps;
+    const due = this.sql.exec("SELECT key, value FROM plan_cache WHERE at <= ? AND substr(key, 1, 4) = 'cal:' AND instr(key, ':today:') > 0", cutoff).toArray();
+    for (const row of due) {
+      const page = JSON.parse(String(row.value)) as CalendarPage<unknown> & { carried_at?: number[]; outdated?: true };
+      if (!page.carried_at || !page.checked_at || page.checked_at <= cutoff) continue;
+      const rows = page.rows.slice(0, page.rows.length - page.carried_at.length);
+      if (!rows.length) continue;
+      const fresh = { rows, checked_at: page.checked_at, incomplete: true, outdated: page.outdated };
+      this.sql.exec("UPDATE plan_cache SET at = ?, value = ? WHERE key = ?", page.checked_at, JSON.stringify(fresh), String(row.key));
+    }
+    this.sql.exec("DELETE FROM plan_cache WHERE at <= ? AND substr(key, 1, 4) = 'cal:'", cutoff);
+  }
+
   guard(): () => void {
     const started = this.generation;
     return () => {
@@ -318,8 +332,14 @@ export class PlanCache {
     try { value = await work; }
     finally { if (this.refreshing.get(key) === work) this.refreshing.delete(key); }
     if (started !== this.generation) return value;
-    this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", this.now() - FEED_CACHE_MS);
-    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
+    const now = this.now();
+    this.expireCalendars(now);
+    this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", now - FEED_CACHE_MS);
+    const calendar = key.startsWith("cal:");
+    const page = calendar ? value as CalendarRead : undefined;
+    const at = page?.oldest_at ?? page?.checked_at ?? now;
+    if (now - at >= this.keeps) return value;
+    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, at, JSON.stringify(value));
     onSaved?.();
     return value;
   }
@@ -364,7 +384,7 @@ export class PlanCache {
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
-type CalendarRead = { checked_at?: number; incomplete?: boolean; error?: unknown };
+type CalendarRead = { checked_at?: number; oldest_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true } | T[];
 
@@ -622,6 +642,7 @@ export class Calendar {
 
   constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string) {
     this.cache = new PlanCache(sql, now, scope);
+    this.cache.expireCalendars();
     this.undos = new Undos(sql, now);
     this.prep = new CalendarPrep(sql, now, this.cache);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
@@ -665,7 +686,7 @@ export class Calendar {
   /** The calendars, and the events between `from` and `to` on the shown ones. With `later` they don't wait for the Gmail searches for meetings that have none kept: those come to it. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
     primaryRead?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void,
-    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number }> {
+    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at: number }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
     const current = this.cache.guard();
@@ -731,8 +752,12 @@ export class Calendar {
     const incomplete = new Set(checks.filter(check => check.status !== "ok").map(check => CALENDAR_APPS[check.slug].name));
     for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some(c => c.source === app)) incomplete.add(CALENDAR_APPS[app].name);
     if (end < to && calendars.some(c => c.shown && c.source === REMY)) incomplete.add("Remy");
-    const age = Math.max(0, ...results.map(({ check }) => this.now() - (check.checked_at ?? this.now())));
-    return { age, ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...([...lists.values(), ...results.map(({ check }) => check)].some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
+    const pages = results.map(({ check }) => check);
+    const now = this.now();
+    const oldest = (read: CalendarRead) => read.oldest_at ?? read.checked_at ?? now;
+    const eventsAt = Math.min(now, ...pages.map((page) => page.rows_at ?? page.checked_at ?? now));
+    const oldest_at = Math.min(now, ...[...lists.values(), ...pages].map(oldest));
+    return { age: now - eventsAt, oldest_at, ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...([...lists.values(), ...pages].some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
       calendar.source === "googlecalendar" && key ? { ...calendar, connection_key: key } : calendar),
       events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
   }

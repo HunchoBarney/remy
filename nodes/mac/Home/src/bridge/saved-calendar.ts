@@ -8,9 +8,7 @@ type Saved = NonNullable<Snapshot["calendar"]>
 
 const cloud = (rows: NonNullable<Saved["parts"]["brain"]>) =>
   JSON.stringify([rows.calendars, rows.events.filter(e => e.calendar !== "remy")], (_, value) =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
-      : value)
+    value?.constructor === Object ? Object.fromEntries(Object.entries(value).sort()) : value)
 
 type Home = [
   grid: GridRead, freshAt: RemyState["stale"], waitingForMac: Set<"tasks" | "calendar">,
@@ -29,11 +27,14 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
     if (!calendar) return
     const now = Date.now()
     if (message) {
-      const checks = message.checks?.map(check => check.checked_at) ?? []
-      const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
-      const part = message.part ?? "brain"
-      const cached = part === "brain" && !message.id && before && at.brain === asOf && cloud(before) === cloud(message)
-      at[part] = Math.min((cached ? now : asOf) - Math.max(0, message.age ?? 0), ...checks)
+      const { part = "brain", checks = [], age = 0, oldest_at } = message
+      if (oldest_at !== undefined) at[part] = Math.min(now, oldest_at)
+      else {
+        const times = checks.map(check => check.checked_at)
+        const asOf = times.length ? Math.min(now, Math.max(...times)) : now
+        const cached = part === "brain" && !message.id && before && at.brain === asOf && cloud(before) === cloud(message)
+        at[part] = Math.min((cached ? now : asOf) - Math.max(0, age), ...times)
+      }
     }
     const expire = (part: Part) => {
       if (calParts[part] && state.stale.calendar !== undefined) at[part] ??= state.stale.calendar
@@ -46,7 +47,8 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
     }
     const mac = expire("mac"), brain = expire("brain")
     const oldest = Math.min(...Object.values(at))
-    if (Number.isFinite(oldest)) {
+    const remaining = oldest < Infinity
+    if (remaining) {
       timer = setTimeout(watch, oldest + CALENDAR_MAX_AGE_MS - now)
       if (freshAt.calendar !== undefined) freshAt.calendar = oldest
     } else delete freshAt.calendar
@@ -54,12 +56,9 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
 
     const stale = { ...state.stale }, macFresh = { ...state.macFresh }
     if (mac) delete macFresh.calendar
-    if (waitingForMac.delete("calendar") && !brain) {
-      delete stale.calendar
-      freshAt.calendar = at.brain
-    }
-    const remaining = calParts.mac || calParts.brain
-    if (!remaining || (brain && macFresh.calendar)) delete stale.calendar
+    const ready = waitingForMac.delete("calendar") && !brain
+    if (ready) freshAt.calendar = at.brain
+    if (ready || !remaining || (brain && macFresh.calendar)) delete stale.calendar
     publish({
       stale, macFresh,
       calendar: remaining ? { ...calendar, ...calendarRows(calParts) }
@@ -69,6 +68,17 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
 
   return {
     watch, stop,
+    localOnly(message: Extract<Inbound, { type: "calendar" }>, before?: Saved["parts"]["brain"]) {
+      if (message.part === "mac" || message.oldest_at !== undefined || (message.id && message.incomplete) ||
+          !Array.isArray(message.events) || !Array.isArray(message.calendars) ||
+          !message.checks?.some(check => check.status === "partial")) return
+      const local = message.events.filter(e => e.calendar === "remy" && e.start < message.to && e.end > message.from)
+      return {
+        ...message, oldest_at: before ? at.brain ?? 0 : local.length ? Date.now() : 0,
+        calendars: [...before?.calendars.filter(c => c.id !== "remy") ?? [], ...message.calendars.filter(c => c.id === "remy")],
+        events: [...before?.events.filter(e => e.calendar !== "remy") ?? [], ...local],
+      }
+    },
     clear() {
       stop()
       at = {}
