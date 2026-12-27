@@ -281,7 +281,7 @@ final class VoiceRequestQueue {
 
     /// Sends request `id` once the person finished (`VoiceRequest.finished`). Returns when to ask again while it waits.
     @discardableResult
-    func dispatch(_ id: String, at now: ContinuousClock.Instant, quiet: Duration? = nil,
+    func dispatch(_ id: String, at now: ContinuousClock.Instant, quiet: Duration? = nil, isCurrent: () -> Bool = { true },
                   _ send: (VoiceRequest, String, String) -> Void) -> ContinuousClock.Instant? {
         guard let index = pending.firstIndex(where: { $0.id == id }) else { return nil }
         let stopped = cancelled.contains(id)
@@ -292,6 +292,7 @@ final class VoiceRequestQueue {
         closedThrough = max(closedThrough ?? request.offsetMs, request.continued.map(\.offsetMs).max() ?? request.offsetMs)
         if cancelled.remove(id) == nil {
             for each in [request] + request.resolved.apart {
+                guard isCurrent() else { break }
                 let split = each.split
                 send(each, split.request, split.aside)
             }

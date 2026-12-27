@@ -1,7 +1,6 @@
 import { added, readChecks, withoutRemoved } from "./connections"
 import { freshParts } from "./snapshot"
 import { watchCalendar } from "./client-lifecycle"
-import { isNative } from "./native"
 import { applyInboundFrame } from "./client-apply"
 import { applyInventory, handleRemoveFailed, retireDisconnectedMail, verifyAccountRemoval } from "./client-connections"
 import { LOST_MAIL, homeChanged, listed, wholeMacPart, type ClientHost, type AppList } from "./client-state"
@@ -212,8 +211,7 @@ export function routeInboundFrame(host: ClientHost, raw: Inbound) {
   if (message.type === "calendar" && handleCalendarRouting(host, message, id, target)) return
   const refresh = Boolean(message.type === "calendar" && !id && client.state.connection === "online" &&
     (client.state.calendarGrid || client.state.calendarYear || client.state.calendar?.checkedAt || (client.state.calendar && (message.from !== client.state.calendar.from || message.to !== client.state.calendar.to))))
-  if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(client.state.settings, message.settings)) ||
-      (message.type === "home.key" && typeof window !== "undefined" && isNative() && client.words.key && client.words.key !== message.key)) host.forgetSaved()
+  if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(client.state.settings, message.settings))) host.forgetSaved()
   if (message.type === "apps") {
     if (!listed(message)) {
       const removed = message.removed
