@@ -208,14 +208,14 @@ function parts(raw: Raw): Body {
   return found;
 }
 
-const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length));
+const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length || (raw.payload.body?.data === "" && raw.messageText === "" && gmailLabels(raw).has("DRAFT"))));
 
 function message(raw: Raw, whole: boolean): MailMessage | undefined {
   const id = messageId(raw);
   if (!id) return;
   const labels = [...gmailLabels(raw)];
   const body: Body = hasParts(raw) ? parts(raw) : { files: attached(raw), inline: {} };
-  if (whole && body.html === undefined && body.text === undefined) {
+  if (whole && body.html === undefined && body.text === undefined && typeof raw.messageText === "string") {
     const said = text(raw.messageText);
     body[HTML.test(said) ? "html" : "text"] = said;
   }
@@ -373,7 +373,7 @@ export async function mailSubject(run: MailRun, id: string): Promise<string> {
 export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }, signal));
   const found = raw && message(raw, true);
-  if (!found || found.id !== id) throw new NoWords();
+  if (!found || found.id !== id || found.more) throw new NoWords();
   if (jsonBytes(found) <= FRAME_BYTES) return found;
   if (found.html !== undefined && found.text !== undefined) delete found.text;
   const key = found.html !== undefined ? "html" : "text";
@@ -424,7 +424,7 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const messages = await Promise.all(raws.map(async (raw) => {
     if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).catch((error) => {
       if (error instanceof Refusal) throw error;
-      return message(raw, true);
+      return message(raw, !gmailLabels(raw).has("DRAFT"));
     });
     return message(raw, hasParts(raw));
   }));

@@ -202,3 +202,33 @@ test("an email he closed offline is in Drafts once the connection is back", asyn
   assert.equal(rig.services.world.gmail.all.find(({ body }) => body === "Are you free at noon?").to, "ana@example.com")
   assert.deepEqual(rig.services.outbox.filter(({ subject }) => !/Dinner|Contract/.test(subject)), [], "only the two replies he sent went")
 })
+
+test("Escape keeps a recipient-only Gmail reply; only Discard removes it", async () => {
+  const subject = "Copy only"
+  const { threadId } = rig.services.deliver({ from: "Ana <ana@example.com>", subject, body: "Can you copy Sam?" })
+  rig.services.begins({ to: "ana@example.com", body: "", thread: threadId })
+  const saved = () => rig.services.world.gmail.all.find((one) => one.threadId === threadId && one.labelIds.includes("DRAFT"))
+  saved().cc = "sam@example.com"
+  const revision = saved().messageId
+  await me.reopen()
+  const { reader, box } = await inMail(subject, me, "Drafts")
+  await box.waitFor()
+  await reader.getByLabel("Cc", { exact: true }).waitFor()
+  assert.equal(await box.inputValue(), "")
+  const start = rig.mac.pageFrames.length
+  await box.press("Escape")
+  await box.waitFor({ state: "detached" })
+  await settle(1_500)
+  assert.ok(!rig.mac.pageFrames.slice(start).some(({ message }) => message.type === "mail.draft.discard"))
+  assert.deepEqual([saved().messageId, saved().cc], [revision, "sam@example.com"])
+  await reader.getByRole("button", { name: "Draft", exact: true }).click()
+  await reader.getByRole("button", { name: "Close reply" }).click()
+  await box.waitFor({ state: "detached" })
+  await settle(1_500)
+  assert.ok(!rig.mac.pageFrames.slice(start).some(({ message }) => message.type === "mail.draft.discard"))
+  assert.deepEqual([saved().messageId, saved().cc], [revision, "sam@example.com"])
+  await reader.getByRole("button", { name: "Draft", exact: true }).click()
+  await reader.getByRole("button", { name: "Discard", exact: true }).click()
+  await until("Gmail removed the reviewed reply", () => !saved())
+  assert.deepEqual(sent(subject), [])
+})

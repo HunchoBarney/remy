@@ -452,6 +452,9 @@ export class MailDesk extends MailReader {
     // A save still going when he pressed Send: Undo brings the message back on top of it.
     const sent = this.sentFrom.get(key)
     if (!was && !("kind" in change)) return void (sent && change.base !== undefined && this.sentFrom.set(key, { ...sent, base: change.base }))
+    if (was && (was.kind === "reply" || was.kind === "all") && change.text !== undefined && change.text !== was.text) {
+      change = { ...change, cleared: Boolean(change.touched && !change.text.trim() && (was.text.trim() || was.cleared)) }
+    }
     this.set({ composers: { ...this.state.composers, [key]: { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer } })
   }
 
@@ -641,7 +644,7 @@ export class MailDesk extends MailReader {
     // He hasn't picked between the two, so both wait here.
     if (composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
-      if (composer.kind === "reply" || composer.kind === "all") return this.discard(key)
+      if (composer.kind === "reply" || composer.kind === "all") return composer.cleared ? this.discard(key) : this.composer(key, null)
       this.composer(key, null)
       return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.draft && this.discardDraft(composer.account, composer.draft))
     }

@@ -213,13 +213,16 @@ export class MailDesk {
   }
 
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
-  private writer(route: Route, agent = false): MailRun {
+  private writer(route: Route, agent = false, received?: (made: NonNullable<ReturnType<typeof draftMade>>) => void): MailRun {
     return async (tool, args) => {
       const apps = await this.host.apps();
       if (!apps) throw new Refusal("Cloud apps aren't available");
       const data = await apps.execute(tool, args, undefined, { app: route.app, id: route.id });
       const made = tool === "GMAIL_CREATE_EMAIL_DRAFT" || tool === "GMAIL_UPDATE_DRAFT" ? draftMade(data) : undefined;
-      if (made) this.replies.made(made.draft, made.message, agent ? "agent" : "saved");
+      if (made) {
+        this.replies.made(made.draft, made.message, agent ? "agent" : "saved");
+        received?.(made);
+      }
       return data;
     };
   }
@@ -451,13 +454,14 @@ export class MailDesk {
       ? { ...native, text: other.copies[0] }
       : retained;
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
-    let draft: string | undefined;
+    let draft: string | undefined, receipt: ReturnType<typeof draftMade>;
     try {
-      draft = await this.saveDraft(this.writer(route, mail.key.startsWith(AGENT_DRAFT)), mail, version);
+      const write = this.writer(route, mail.key.startsWith(AGENT_DRAFT), (made) => { receipt = made; });
+      draft = await this.saveDraft(write, mail, version);
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
-      else this.replies.saved(mailbox, thread, version, draft, mail.text, beside, draft === mail.draft || draft === his?.draft);
+      else this.replies.saved(mailbox, thread, version, draft, mail.text, beside, draft === mail.draft || draft === his?.draft, receipt);
       this.host.saved?.();
     }
     if (other && other.draft !== draft && !(other.state === "native" && given.draft) && (other.state === "native" || !other.copies.some((copy) => unchanged(copy, mail.text)))) {

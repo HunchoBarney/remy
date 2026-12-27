@@ -198,8 +198,8 @@ export class SavedReplies {
   }
 
   /** Gmail answered that save with the draft it's in, or didn't take it. */
-  saved(mailbox: string, thread: string, version: number, draft?: string, text?: string, beside?: UnsentDraft, updated = false): void {
-    const id = this.messageIn(draft);
+  saved(mailbox: string, thread: string, version: number, draft?: string, text?: string, beside?: UnsentDraft, updated = false, receipt?: { draft: string; message: string }): void {
+    const id = receipt && receipt.draft === draft && receipt.message === this.messageIn(draft) ? receipt.message : undefined;
     this.sql.exec("UPDATE feed_saved SET state = ?, draft = COALESCE(?, draft), copies = COALESCE(?, copies), revisions = CASE WHEN ? IS NULL THEN revisions ELSE ? END WHERE mailbox = ? AND thread = ? AND version = ?",
       draft ? "saved" : "failed", draft ?? null, draft && text !== undefined ? JSON.stringify([text]) : null, draft ?? null, id ? JSON.stringify([{ id, draft, beside, updated }]) : null, mailbox, thread, version);
   }

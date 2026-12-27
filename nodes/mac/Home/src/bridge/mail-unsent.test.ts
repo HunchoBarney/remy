@@ -300,6 +300,42 @@ for (const result of ["ok", "error", "timeout", "clipped"]) it(`discards only th
   expect(next.of("mail.send")).toEqual([])
 })
 
+it("keeps an unread Gmail edit parked when a preview is all the thread has", async () => {
+  open().desk.composer("k1", saved)
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", inGmail({ snippet: "Please hold", more: true }))
+  expect(next.of("mail.body")).toMatchObject([{ message: "m2" }])
+  await next.say("mail.body", { type: "error", error: "Not available" })
+  expect(next.composers()).toEqual({})
+  next.desk.close("k1")
+  expect(next.of("mail.draft.discard")).toEqual([])
+  expect(next.of("mail.draft.save")).toEqual([])
+})
+
+for (const field of ["cc", "bcc"]) for (const how of ["close", "address", "discard", "clear"]) it(`keeps a restored ${field}-only reply unless he discards or clears it (${how})`, async () => {
+  open().desk.composer("k1", { ...saved, discardRevision: "m1-draft" })
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  const copy = "alex@example.com"
+  await next.say("mail.thread", inGmail({ text: "", [field]: [{ email: copy }] }))
+  expect(next.composers().k1).toMatchObject({ draft: "d1", discardRevision: "m2", text: "", [field]: [copy] })
+  if (how === "address") next.desk.composer("k1", { cc: ["sam@example.com"], touched: true })
+  if (how === "clear") {
+    next.desk.composer("k1", { text: "Type", touched: true })
+    next.desk.composer("k1", { text: "", touched: true })
+  }
+  if (how === "discard") next.desk.discard("k1")
+  else next.desk.close("k1")
+  expect(next.composers()).toEqual({})
+  if (how === "clear" || how === "discard") {
+    expect(next.of("mail.draft.discard")).toMatchObject([{ draft: "d1", opened: "m2" }])
+    await next.say("mail.draft.discard", { type: "ok" })
+  } else expect(next.of("mail.draft.discard")).toEqual([])
+  expect(next.of("mail.draft.save")).toEqual([])
+  expect(next.of("mail.send")).toEqual([])
+})
+
 it("drops a reply whose draft he sent from his phone", async () => {
   open().desk.composer("k1", saved)
   const next = open()

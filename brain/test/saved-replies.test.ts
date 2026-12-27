@@ -1147,6 +1147,62 @@ test("a refreshed Gmail reply needs its newly opened revision even without the o
   assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [false, 1]);
 });
 
+test("an ID-only update cannot borrow the previous Gmail acknowledgment", async (t) => {
+  const { say, compose, mine, composio, inside } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const result = run(tool, args);
+    return tool === "GMAIL_UPDATE_DRAFT" ? { id: args.draft_id } : result;
+  };
+  const second = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: first.draft }), base: first.version });
+  const { draft } = second;
+  const current = mine.drafts.get(draft);
+  assert.ok(current && first.opened && current !== first.opened && second.version > first.version);
+  assert.equal(draft, first.draft);
+  assert.equal(second.opened, undefined);
+  assert.equal(inside.feed.sql.exec("SELECT revisions FROM feed_saved").toArray()[0].revisions, null);
+  const discard = (opened?: string) => say({ type: "mail.draft.discard", account: work, draft, opened });
+  for (const stale of [undefined, first.opened]) assert.equal((await discard(stale)).type, "error");
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const shown = thread.messages.find((one: { draft?: string }) => one.draft === draft);
+  assert.deepEqual([shown.id, shown.text, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [current, NEW, current, 0]);
+  assert.equal((await discard(shown.id)).type, "ok");
+  assert.equal(mine.drafts.has(draft), false);
+});
+
+for (const missing of ["failed", "metadata"]) test(`a preview cannot stand in for a Gmail edit after restart (full read: ${missing})`, async (t) => {
+  const { say, compose, mine, restart, composio } = await both(t);
+  const { draft, opened } = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
+  const current = mine.drafts.get(draft);
+  assert.ok(current && current !== opened);
+  restart();
+  const run = mine.run.bind(mine);
+  const preview = { messageId: current, threadId: "a", labelIds: ["DRAFT"], messageTimestamp: new Date().toISOString(), preview: { body: "Please hold" } };
+  mine.run = (tool, args) => {
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === current) return preview;
+    const result = run(tool, args);
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return result;
+    const { messages } = result as { messages: { messageId: string }[] };
+    return { messages: messages.map((one) => one.messageId === current ? preview : one) };
+  };
+  if (missing === "failed") composio.fault = (tool, _, args) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === current ? { status: 400 } : undefined;
+  const read = async () => (await say({ type: "mail.thread", account: work, thread: "a" })).thread.messages.find((one: { draft?: string }) => one.draft === draft);
+  const partial = await read();
+  assert.deepEqual([partial.id, partial.more, partial.text, partial.html], [current, true, undefined, undefined]);
+  assert.ok(composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").some(({ args }) => args.message_id === current));
+  assert.equal((await say({ type: "mail.body", account: work, message: current })).type, "error");
+  mine.run = run;
+  composio.fault = undefined;
+  const discard = (revision?: string) => say({ type: "mail.draft.discard", account: work, draft, opened: revision });
+  for (const stale of [undefined, opened]) assert.equal((await discard(stale)).type, "error");
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [current, 0]);
+  const whole = await read();
+  assert.deepEqual([whole.id, whole.text, whole.more], [current, NEW, undefined]);
+  assert.equal((await discard(whole.id)).type, "ok");
+});
+
 test("a replacement saved in Mail cannot be discarded with the first acknowledgment or ID alone", async (t) => {
   const { say, compose, mine, composio } = await both(t);
   const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
