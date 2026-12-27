@@ -106,6 +106,57 @@ it("sends the message Mail has, by its key, and takes it out of Mail once it wen
   expect(t.composers()).toEqual([])
 })
 
+it.each(["clean", "bcc", "slow", "to", "words", "refused"])("keeps Mail edits made while Home waits for a save: %s", async (mode) => {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await vi.advanceTimersByTimeAsync(2_000)
+  const { key } = t.composers()[0]
+  const save = t.last("mail.draft.save")
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const edit = mode === "words" ? { text: "After lunch" } : mode === "to" ? { to: ["bob@example.com"] } : { bcc: ["bob@example.com"] }
+  if (mode !== "clean") t.client.mail.desk!.composer(key, { ...edit, touched: true })
+  if (mode === "slow") await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("feed.send")).toBe(0)
+  t.push({ type: "mail.draft", id: save.id, draft: "d1", version: 1, opened: "m1" } as never)
+  await flush()
+  expect(t.count("mail.draft.save")).toBe(1)
+  if (mode === "words") {
+    await sending
+    expect(t.count("feed.send")).toBe(0)
+    expect(t.composers()).toMatchObject([{ key, ...edit, draft: "d1", touched: true }])
+    expect(t.composers()[0].pressed).toBeUndefined()
+    return
+  }
+  const sent = t.last("feed.send")
+  expect(sent.replies).toEqual([{ item: ana.id, text: "Noon works", key, over: 1, seen: [] }])
+  const replied = { type: "mail.replied", account: "work", thread: "t1", draft: "d1", key } as never
+  if (mode === "slow") {
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.draft.save")).toBe(1)
+    t.push(replied)
+  }
+  if (mode === "refused") {
+    t.push({ type: "feed", id: sent.id, sent: [], failed: [{ item: ana.id, error: "No" }] } as never)
+    await sending
+    expect(t.composers()).toMatchObject([{ key, draft: "d1", base: 1, ...edit, touched: true }])
+    expect(t.composers()[0].pressed).toBeUndefined()
+    return
+  }
+  t.push({ type: "feed", id: sent.id, sent: [ana.id], items: [] } as never)
+  await sending
+  if (mode === "clean") return expect(t.composers()).toEqual([])
+  if (mode === "bcc") t.push(replied)
+  expect(t.composers()).toMatchObject([{ text: "Noon works", ...edit, base: 0, touched: true }])
+  const left = t.composers()[0]
+  expect(left.key).not.toBe(key)
+  expect([left.draft, left.pressed, left.opened, left.discardRevision, left.sourceRecipients]).toEqual(Array(5).fill(undefined))
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: { key: left.key, text: "Noon works", ...edit } })
+  expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+})
+
 it("doesn't send words that changed in Mail after he read them on the card", async () => {
   const t = open()
   await flush()

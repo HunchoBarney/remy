@@ -4,7 +4,7 @@ import { missingFile, withoutKept, type Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; pending?: { draft: string; thread: string; account: string; base?: number; opened?: string }; version?: number; opened?: string; sourceRecipients?: Composer["sourceRecipients"]; sourceFiles?: Composer["sourceFiles"]; next?: MailCompose; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; pending?: { draft: string; thread: string; account: string; base?: number; opened?: string }; version?: number; opened?: string; sourceRecipients?: Composer["sourceRecipients"]; sourceFiles?: Composer["sourceFiles"]; next?: MailCompose; pressing?: boolean; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -112,6 +112,7 @@ export class MailDrafts {
 
   private due(composer: Composer) {
     const { key, touched, drafting, other, pressed, shut } = composer
+    if (this.saves.get(key)?.pressing || (pressed && !plain(composer))) return false
     return this.desk.online(composer.account) && touched && !this.desk.checking(key) && !composer.files?.some((file) => file.error === missingFile) && !drafting && !other && pressed !== "same" && written(composer) && !((shut || composer.kind === "reply" || composer.kind === "all") && uploading(composer))
   }
 
@@ -127,6 +128,7 @@ export class MailDrafts {
   save(compose: MailCompose): Promise<string | undefined> {
     const held = this.saves.get(compose.key)
     if (held) {
+      if (held.pressing) return held.running
       const current = this.desk.composers()[compose.key]
       held.next = compose.thread && current?.thread === compose.thread && current.account === compose.account && current.draft === compose.draft && current.files?.length === 0
         ? { ...compose, files: [] } : compose
@@ -323,14 +325,18 @@ export class MailDrafts {
 
   /** Home is about to send this one: nothing of it is saved from here on. Answers with it, unless he has to pick first. */
   async press(key: string) {
+    const before = this.desk.composers()[key]
+    if (!before || before.other || !plain(before)) return
     const saving = this.saves.get(key)
     if (saving) {
+      saving.pressing = true
       saving.next = undefined
       await saving.running
     }
     const composer = this.desk.composers()[key]
     if (!composer || composer.other) return
-    this.desk.composer(key, { pressed: "same", touched: false })
+    const changed = !plain(composer) || !sameAddress(before.to[0], composer.to[0]) || composer.subject !== before.subject || composer.typing !== before.typing || composer.text !== before.text
+    this.desk.composer(key, { pressed: changed ? "changed" : "same", touched: changed })
     return composer
   }
 
@@ -364,6 +370,7 @@ export class MailDrafts {
     if (!newer && card?.text === undefined) return
     const left: Composer = {
       ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true, pressed: undefined, ...(base !== undefined && { base: 0 }),
+      opened: undefined, reviewed: undefined, discardRevision: undefined, sourceRecipients: undefined, sourceFiles: undefined, keptProof: undefined,
       ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }
     // A save under way is of the new one, so its draft is too.

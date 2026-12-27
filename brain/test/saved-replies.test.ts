@@ -2940,7 +2940,7 @@ test("sending an old copy leaves the words he has since put in its draft in Gmai
 });
 
 for (const role of ["primary", "secondary", "native"]) for (const save of [false, true]) {
-  for (const mode of ["same", "none", "before", "after", "reordered", "replaced", "renamed", "type", "size", "extra", "unread"]) {
+  for (const mode of ["same", "none", "before", "after", "reordered", "replaced", "renamed", "type", "size", "extra", "unread", "to", "bcc", "words"]) {
     test(`kept reply verifies every original file (${role}, save: ${save}, ${mode})`, async (t) => {
       const { say, compose, mine, composio, inside, settle, out } = await both(t);
       const files = (mode === "none" ? ["a"] : ["a", "b"]).map((key) => ({ key, name: key + ".pdf", mime: "application/pdf", size: 10 }));
@@ -2961,6 +2961,9 @@ for (const role of ["primary", "secondary", "native"]) for (const save of [false
       mine.run = (tool, args) => {
         const result = run(tool, args);
         if (tool === "GMAIL_UPDATE_DRAFT") {
+          if (mode === "to") target().to = "other@acme.example";
+          if (mode === "bcc") target().bcc = "pat@acme.example, other@acme.example";
+          if (mode === "words") target().text = "Changed";
           const list = target().files!;
           if (mode === "after") list.pop();
           if (mode === "reordered") list.reverse();
@@ -2989,6 +2992,13 @@ for (const role of ["primary", "secondary", "native"]) for (const save of [false
       }
       assert.deepEqual([out(), mine.drafts.has(draft), mine.drafts.get(untouched)], [sent ? [NEW] : [], !sent, before]);
       assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_SEND_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [early ? 0 : 1, Number(sent), 0]);
+      if (mode === "to" || mode === "bcc" || mode === "words") {
+        const left = target();
+        assert.deepEqual([left.to, left.bcc, left.text, left.files?.map((one) => one.name)], [
+          mode === "to" ? "other@acme.example" : "dana@acme.example", mode === "bcc" ? "pat@acme.example, other@acme.example" : "pat@acme.example",
+          mode === "words" ? "Changed" : NEW, ["a.pdf", "b.pdf"],
+        ]);
+      }
       if (valid) {
         const final = sent ? mine.messages.find((one) => one.labels.includes("SENT"))! : target();
         assert.deepEqual([final.text, final.to, final.bcc, final.files?.map(({ id, name }) => [id, name])], [NEW, "dana@acme.example", "pat@acme.example", [["a", "a.pdf"], ["b", "b.pdf"]]]);
