@@ -355,9 +355,10 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
     return hit
   }
 
-  await main.locator("[data-box]").filter({ has: composer }).getByRole("button", { name: /^(Northstar|Project|notes-api)$/ }).click()
+  const create = page.getByRole("main")
+  await create.locator("[data-box]").filter({ has: composer }).getByRole("button", { name: /^(Northstar|Project|notes-api)$/ }).click()
   await page.getByRole("option", { name: "New project" }).click()
-  const projectName = main.getByRole("textbox", { name: "Project name" })
+  const projectName = create.getByRole("textbox", { name: "Project name" })
   await projectName.and(page.locator(":focus")).waitFor()
   const oldName = await projectName.inputValue()
   await page.keyboard.press("Meta+n")
