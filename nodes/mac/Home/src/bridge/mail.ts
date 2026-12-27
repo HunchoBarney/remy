@@ -267,7 +267,7 @@ export class MailDesk extends MailReader {
   private tell(was: MailOut | undefined, out: MailOut) {
     if (was?.state === out.state) return
     const id = out.state === "held" ? holdNotice(out.key) : "mail-send-" + out.key
-    if (out.state === "held" && was) toast.dismiss("mail-send-" + out.key)
+    if (out.state === "held" && out.due !== out.at && was) toast.dismiss("mail-send-" + out.key)
     const to = out.to.length > 1 ? `${out.to[0]} +${out.to.length - 1}` : out.to[0]
     this.told.add(out.key)
     if (out.state === "held" && out.due === out.at) toast.dismiss(id)

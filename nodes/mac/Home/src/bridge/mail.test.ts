@@ -600,6 +600,23 @@ describe("sending", () => {
     expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
   })
 
+  it("updates an uncertain notice in place when there is no Undo window", async () => {
+    const t = setup(["work"])
+    const loading = t.desk.loadOutbox()
+    const item = { key: "k1", account: "work", to: ["ana@example.com"], subject: "Hi", at: NOW }
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [{ ...item, state: "sending" }] })
+    await loading
+    t.say({ type: "mail.outbox", items: [{ ...item, state: "unsure" }] })
+    const prior = vi.mocked(toast.error).mock.lastCall![1]!
+    const retry = t.desk.sendMail(compose(), 0)
+    expect(toast).not.toHaveBeenCalled()
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...item, state: "sent" }] })
+    await retry
+    expect(toast.dismiss).not.toHaveBeenCalledWith(prior.id)
+    expect(toast).toHaveBeenCalledWith("Sent", expect.objectContaining({ id: prior.id, action: undefined }))
+    expect(t.count("mail.send")).toBe(1)
+  })
+
   it.each(["undo", "clear"])("retires Undo without a success notice on %s", async (end) => {
     const t = setup(["work"])
     void t.desk.sendMail(compose())
