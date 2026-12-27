@@ -1,0 +1,109 @@
+import Foundation
+import Testing
+import WebKit
+@testable import Remy
+
+@MainActor
+struct TaskFileCopiesTests {
+    private let fm = FileManager.default
+    private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    private let defaults = UserDefaults(suiteName: "TaskFileCopiesTests-\(UUID().uuidString)")
+    private let run = "run_" + UUID().uuidString.lowercased()
+    private let id = UUID().uuidString.lowercased()
+
+    private func home(_ device: String, account: String) throws -> HomeLink {
+        let link = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: try #require(defaults))
+        link.window.forgetStoredPage = {}
+        link.localSignIn = { device + account }
+        link.window.codeHost.directory = { root.appending(path: device) }
+        link.savedHome(account: account)
+        return link
+    }
+
+    private func fixture(_ link: HomeLink) throws -> (helper: URL, picture: URL, image: URL, partial: URL) {
+        let owner = try #require(link.codeAccount())
+        let helper = try link.window.codeHost.directory().appending(path: "\(owner.uuidString)/Helper")
+        let copies = helper.appending(path: "harness/files/\(run)")
+        let picture = copies.appending(path: "fil_\(id)/test.png")
+        let image = helper.appending(path: "userdata/attachments/thread-\(id).png")
+        let partial = copies.appending(path: "fil_\(id).15.2")
+        for url in [picture, image] { try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        try Data([1]).write(to: picture)
+        try fm.linkItem(at: picture, to: image)
+        try Data([2]).write(to: partial)
+        return (helper, picture, image, partial)
+    }
+
+    @Test func onlyTheRevokedMacLosesThisOwnersCopiesAfterReconnecting() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let other = try fixture(home("two", account: "other"))
+        let first = try fixture(home("one", account: "same"))
+        let link = try home("two", account: "same")
+        let second = try fixture(link)
+        let unrelated = second.image.deletingLastPathComponent().appending(path: "else-\(id).png")
+        try Data([3]).write(to: unrelated)
+        let original = root.appending(path: "test.png")
+        try Data([4]).write(to: original)
+        let work = second.helper.appending(path: "harness/files/\(run)")
+        let alias = work.appending(path: "fil_" + UUID().uuidString.lowercased())
+        try fm.createSymbolicLink(at: alias, withDestinationURL: other.picture.deletingLastPathComponent())
+        let output = work.appending(path: "notes.txt")
+        try Data([5]).write(to: output)
+
+        for result in [Account.Status.unknown, .signedIn, .moved(nil), .invalidated] {
+            _ = await link.checkAccount(status: { _ in result }, revoked: { _ in false })
+            #expect(fm.fileExists(atPath: second.picture.path))
+        }
+        _ = await link.checkAccount(status: { _ in .invalidated }, revoked: { _ in true })
+        for copy in [second.picture, second.image, second.partial] { #expect(!fm.fileExists(atPath: copy.path)) }
+        for kept in [other.picture, other.image, other.partial, first.picture, first.image, first.partial, unrelated, original, output, alias] {
+            #expect(fm.fileExists(atPath: kept.path))
+        }
+    }
+
+    @Test func signedOutOnAnotherDeviceWhileThisMacWasClosed() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let copy = try fixture(home("two", account: "same"))
+        let launch = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: try #require(defaults))
+        launch.window.codeHost.directory = { root.appending(path: "two") }
+        launch.localSignIn = { "twosame" }
+        _ = await launch.checkAccount(status: { _ in .signedOut }, revoked: { _ in false })
+        #expect(!fm.fileExists(atPath: copy.picture.path))
+        #expect(!fm.fileExists(atPath: copy.partial.path))
+        #expect(!fm.fileExists(atPath: copy.image.path))
+    }
+
+    @Test func aLateAnswerDoesNotCleanEitherAccount() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let old = try fixture(link)
+        _ = await link.checkAccount(status: { _ in .invalidated }, revoked: { _ in
+            link.localSignIn = { "new-sign-in" }
+            link.savedHome(account: "other")
+            return true
+        })
+        #expect(fm.fileExists(atPath: old.picture.path))
+        #expect(fm.fileExists(atPath: old.image.path))
+        link.localSignIn = { "unrecognized" }
+        #expect(link.taskFileOwner() == nil)
+    }
+
+    @Test func aConfirmedSignOutWaitsForTheHelperAndKeepsCodeHistory() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let owner = try #require(link.codeAccount())
+        let host = link.window.codeHost
+        host.helperExecutable = { nil }
+        try host.attach(to: WKWebView(), account: owner)
+        link.held = { true }
+        #expect(link.codeAccount() == nil)
+        let leaving = try #require(link.taskFileOwner())
+        host.forgetTaskFiles(of: leaving)
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(await host.shutdown())
+        #expect(!fm.fileExists(atPath: copy.picture.path))
+        #expect(!fm.fileExists(atPath: copy.image.path))
+        #expect(fm.fileExists(atPath: copy.helper.path))
+    }
+}

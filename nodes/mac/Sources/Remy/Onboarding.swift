@@ -261,6 +261,11 @@ enum Account {
         return accountStatus(status, reply: reply)
     }
 
+    static func revoked(_ token: String) async -> Bool {
+        guard let (status, body) = await call("v1/account/state", method: "GET", token: token) else { return false }
+        return status == 410 && body["state"] as? String == "revoked"
+    }
+
     static func accountStatus(_ status: Int, reply: [String: Any]) -> Status {
         switch (status, reply["error"] as? String) {
         case (200, _): .signedIn

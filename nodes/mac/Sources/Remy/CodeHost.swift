@@ -8,8 +8,24 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     static let channel = "remyCode"
     private weak var page: WKWebView?
     private var sessions: (any CodeServing)? {
-        didSet { if sessions !== oldValue { tasks = [] } }
+        didSet {
+            if sessions !== oldValue { tasks = [] }
+            if sessions == nil, let owner = retiredFileOwner {
+                retiredFileOwner = nil
+                forgetTaskFiles(of: owner)
+            }
+        }
     }
+    private var retiredFileOwner: UUID?
+
+    func forgetTaskFiles(of owner: UUID) {
+        if account == owner, sessions != nil {
+            retiredFileOwner = owner
+        } else if let root = try? directory() {
+            TaskFileCopies.remove(in: root, account: owner)
+        }
+    }
+
     private(set) var account: UUID?
     private var generation: UUID?
     /// Minted on every attach: a sheet or reply that outlives its attachment is dropped.
