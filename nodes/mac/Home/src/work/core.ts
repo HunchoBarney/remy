@@ -450,7 +450,7 @@ export class CoreSource implements WorkSource {
     }
   }
 
-  run = (command: Command): Promise<Answer> => {
+  run = (command: Command, assignOnly = false): Promise<Answer> => {
     if (!this.synced && (command.type.endsWith(".rename") || command.type.endsWith(".delete") ||
       ["issue.create", "issue.comment", "thread.start", "thread.say", "plan.create", "tell"].includes(command.type))) {
       return Promise.reject(new Refused(OFFLINE, "unsent"))
@@ -458,7 +458,7 @@ export class CoreSource implements WorkSource {
     const { copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, features, outbox } = this
     const current = () => this.copy === copy && this.outbox === outbox && this.cache.currentKey() === this.cacheKey
     return new CorePress({
-      copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, current, features, durable: Boolean(outbox),
+      copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, current, features, assignOnly, durable: Boolean(outbox),
       queued: (id) => Boolean(outbox?.saving(id)),
       changed: () => this.changed(), take: (reply) => { if (current()) this.take(reply) },
       removeRunner: (runner) => this.ask({ type: "runners.remove", runner }),

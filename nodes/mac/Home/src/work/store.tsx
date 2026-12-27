@@ -12,7 +12,7 @@ export interface WorkSource {
   read(): Work
   subscribe(listener: () => void): () => void
   /** Rejects with a message a person can read. */
-  run(command: Command): Promise<Answer>
+  run(command: Command, assignOnly?: boolean): Promise<Answer>
   startsIssue?(issue: string, patch: IssuePatch): boolean
   watchEdits?(issue: string, agent: string): { saved(): boolean; sameIssue(title: string, body?: string): boolean; close(): void }
   entries(thread: string): Entry[] | undefined
@@ -233,17 +233,18 @@ export class WorkStore {
     return shown ? { ...command, was: { ...Object.fromEntries(Object.keys(command.patch).map((key) => [key, shown[key as keyof typeof shown]])), ...command.was } } : command
   }
 
+  private assignOnly(command: Command): boolean {
+    if (command.type !== "issue.update" || !command.patch.assignee || command.patch.assignee === "me") return false
+    const state = command.patch.state ?? this.read().issues.find(i => i.id === command.issue)?.state
+    return Boolean(command.was || (state && closed({ state }))) || this.source.startsIssue?.(command.issue, command.patch) === false
+  }
+
   /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. All of it is taken as he presses, so what he writes after that stays his. Rejects when some of it isn't saved. Undefined with nothing to save. */
-  private saveFirst(command: Command, generation: number | undefined): Promise<() => void> | undefined {
+  private saveFirst(command: Command, generation: number | undefined, assignOnly: boolean): Promise<() => void> | undefined {
     const target = startsOn(command), work = this.read(), words = this.words()
     if (!target.issue && !target.agent) return undefined
     const issue = work.issues.find((i) => i.id === target.issue)
-    const starts = () => {
-      if (command.type !== "issue.update") return true
-      if (command.was) return false
-      return this.source.startsIssue?.(command.issue, command.patch) ?? !closed({ state: command.patch.state ?? issue?.state ?? "done" })
-    }
-    const bot = target.agent && starts() ? target.agent : undefined
+    const bot = assignOnly ? undefined : target.agent
     const agent = work.agents.find((a) => a.id === bot)
     const fields = [
       ...(issue ? [{ of: issue.key || "It", place: "issue:" + issue.id + ":title", field: "title", value: issue.title }, { of: issue.key || "It", place: "issue:" + issue.id + ":body", field: "body", value: issue.body ?? "", partial: issue.partial }] : []),
@@ -288,7 +289,6 @@ export class WorkStore {
       return () => {
         if (command.type !== "issue.update") return
         if (generation !== this.source.generation) stop()
-        if (target.agent && !bot && starts()) stop("The issue changed. Check it and try again.")
         if (issue && replay && !replay.sameIssue(edit("title") ?? issue.title, edit("body") ?? body)) stop("The issue changed. Check it and try again.")
         if (agent && this.source.read().agents.find((a) => a.id === agent.id)?.instructions !== (edit("instructions") ?? agent.instructions)) stop("The bot’s instructions changed. Check them and try again.")
       }
@@ -300,11 +300,12 @@ export class WorkStore {
   run = (pressed: Command, fail: (message: string) => void = this.onError): Promise<Answer | undefined> => {
     this.followHome()
     const generation = this.generation
-    const pressedKey = JSON.stringify(pressed), waiting = this.starting.get(pressedKey)
+    const assignOnly = this.assignOnly(pressed)
+    const pressedKey = JSON.stringify(pressed) + (assignOnly ? ":assign" : ""), waiting = this.starting.get(pressedKey)
     if (waiting) return waiting.answer
     for (const start of [...this.starting.values()]) if (callsOff(pressed, start.command, this.read())) start.callOff()
-    const saved = this.saveFirst(pressed, generation)
-    if (!saved) return this.send(this.seen(pressed), fail)
+    const saved = this.saveFirst(pressed, generation, assignOnly)
+    if (!saved) return this.send(this.seen(pressed), fail, assignOnly)
     // It shows at once, like any other press, and goes back if his words can't be saved.
     const entry: Pending = { command: pressed, at: this.now() }
     let off = false
@@ -317,7 +318,7 @@ export class WorkStore {
     const answer = saved.then((check) => {
       if (off || generation !== this.source.generation) return unsent()
       end()
-      return this.send(this.seen(pressed), fail, check)
+      return this.send(this.seen(pressed), fail, assignOnly, check)
     }, (error: Error) => { end(); this.tell(); if (generation === this.source.generation) fail(error.message); return unsent() })
     const start = { command: pressed, answer, callOff: () => { off = true; end(); this.tell() } }
     this.starting.set(pressedKey, start)
@@ -327,7 +328,7 @@ export class WorkStore {
     return answer
   }
 
-  private send(command: Command, fail: (message: string) => void, check?: () => void): Promise<Answer | undefined> {
+  private send(command: Command, fail: (message: string) => void, assignOnly: boolean, check?: () => void): Promise<Answer | undefined> {
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
     const kept = command.type === "request.answer" && "yes" in command && command.yes ? "request:" + command.request : undefined
     // His sign-in may change before the answer; these words stay with the home they were for.
@@ -338,7 +339,7 @@ export class WorkStore {
     this.tell()
     const answered = (async () => { try {
       check?.()
-      const answer = await this.source.run(command)
+      const answer = await this.source.run(command, assignOnly)
       if (kept) home.set(kept, undefined)
       const at = this.pending.indexOf(entry)
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })

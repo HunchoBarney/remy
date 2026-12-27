@@ -958,6 +958,42 @@ it.each(["done", "canceled"])("assigns a %s issue without retrying a rejected in
   expect(h.error).not.toHaveBeenCalled()
 })
 
+it.each(["before", "after", "refused before", "refused after"])("only assigns a card shown in Done when the move settles %s the assignment", async (order) => {
+  const h = await sharedBot()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check prices" } }).made!
+  await settle()
+  const words = new Words(), place = "bot:" + h.id + ":instructions"
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const draft = { text: "Ask first.", was: h.bot().instructions }
+  sendDraft(words, place, draft, Promise.resolve(false))
+  await words.get<Draft>(place)!.sending
+  h.hold()
+  const moving = store.run({ type: "issue.update", issue, patch: { state: "done" } })
+  const [deliver] = h.take()
+  const move = h.mac.sent.at(-1)!
+  h.release()
+  expect(store.read().issues.find(i => i.id === issue)?.state).toBe("done")
+  expect(h.source.read().issues.find(i => i.id === issue)?.state).toBe("todo")
+  const first = order.endsWith("before"), refused = order.startsWith("refused")
+  let finish!: (ok: boolean) => void
+  if (first) sendDraft(words, "issue:" + issue + ":title", { text: "Check prices", was: "Check prices" }, new Promise<boolean>(resolve => { finish = resolve }))
+  const assigned = store.run({ type: "issue.update", issue, patch: { assignee: h.id } })
+  if (!first) expect(await assigned).toBeDefined()
+  if (refused) h.push({ type: "error", id: move.id, code: "refused", error: "Move refused." })
+  else deliver()
+  expect(Boolean(await moving)).toBe(!refused)
+  if (first) finish(true)
+  expect(await assigned).toBeDefined()
+  expect(h.mac.sent.flatMap(m => m.type === "core.change" ? [m.command] : [])).toEqual([
+    { op: "issue.update", issue, set: { state: "done" } },
+    { op: "issue.update", issue, set: { assignee: { agent: h.id } } },
+  ])
+  expect(h.core.store.need("issue", issue)).toMatchObject({ state: refused ? "todo" : "done", assignee: { agent: h.id } })
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Watch prices.")
+  expect(words.get(place)).toEqual(draft)
+  expect(h.error).toHaveBeenCalledTimes(Number(refused))
+})
+
 it.each(["done", "todo"])("saves the chosen bot’s instructions when starting a %s issue", async (state) => {
   const h = await sharedBot()
   const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check prices", state } }).made!

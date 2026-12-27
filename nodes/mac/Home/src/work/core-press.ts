@@ -23,6 +23,7 @@ interface PressHost {
   reminds: boolean
   features: string[]
   durable: boolean
+  assignOnly?: boolean
   current(): boolean
   queued(id: string): boolean
   subscribe(listener: () => void): () => void
@@ -400,7 +401,7 @@ export class CorePress {
     let started: string | undefined
     const left = { ...patch }
     // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
-    if (assignee && startsIssue(copy, issue, patch)) {
+    if (!this.host.assignOnly && assignee && startsIssue(copy, issue, patch)) {
       this.saved(issue.project, id, assignee)
       const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
       if (!who) throw new Refused("That bot is gone.", "not_found")
