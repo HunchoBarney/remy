@@ -468,6 +468,27 @@ it("lets him keep his words over the verified plain alternative Home actually sh
   expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
 })
 
+it("restores a visible choice when detail follows a summary of the same version", async () => {
+  const item = { ...ana, draft: undefined, saved_reply: { version: 9, thread: "t1" } }
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "From the card")
+  t.push({ type: "feed", items: [item] })
+  await flush()
+  expect(t.composers()[0].other).toEqual({ version: 9 })
+  t.client.settleReply(item, true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  const visible = { ...item, saved_reply: { ...item.saved_reply, alternative: "From Gmail" } }
+  t.push({ type: "feed", items: [visible] })
+  await flush()
+  expect(t.composers()[0].other).toEqual({ version: 9, text: "From Gmail" })
+  t.client.settleReply(visible, true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 9, compose: { text: "From the card" } })
+})
+
 it("waits for the actual Gmail words after a version-only conflict, even after another pick", async () => {
   const t = open()
   await flush()

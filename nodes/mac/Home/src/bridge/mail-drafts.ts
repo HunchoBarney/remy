@@ -332,6 +332,9 @@ export class MailDrafts {
     const composer = this.find(account, thread)
     if (!composer) return this.reread(account, thread, version)
     if (composer.other?.review !== undefined) return
+    if (composer.other?.version === version && !composer.draft && !composer.other.text && saved.alternative && forItem(composer, item)) {
+      return this.desk.composer(composer.key, { other: { version, text: saved.alternative } })
+    }
     if (composer.base === undefined || composer.base >= version || composer.pressed || composer.other?.version === version || this.saves.has(composer.key)) return
     if (key === composer.key || draft?.trim() === composer.text.trim()) return this.desk.composer(composer.key, { base: version })
     const fits = draft && forItem(composer, item)

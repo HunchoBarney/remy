@@ -22,6 +22,7 @@ const NO_ANSWER = "Gmail didn't say whether it sent";
 
 export interface ApprovedDraft { draft: string; revision: string; version?: number }
 type Pending = MailCompose & { approved?: ApprovedDraft; repeat?: boolean; disputed?: true };
+export const topic = (subject: string) => subject.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
 
 
 export interface MailCourier {
@@ -125,18 +126,26 @@ export class MailOutbox {
   private contested(mail: Pending, since: number, thread?: string) {
     if (this.row(mail.key)?.mail?.disputed) return true;
     if (!thread || mail.thread || mail.forward || mail.draft_files || mail.files?.length) return false;
-    return this.sql.exec("SELECT text FROM mail_from_home WHERE account = ? AND thread = ? AND person = ? AND at >= ?", mail.account, thread, mail.to[0].toLowerCase(), since)
+    return this.sql.exec("SELECT text FROM mail_from_home WHERE account = ? AND thread = ? AND person = ? AND (at >= ? OR unsure IS NOT NULL)", mail.account, thread, mail.to[0].toLowerCase(), since)
       .toArray().some((row) => sameReceipt(row.text, mail.text));
   }
 
-  private dispute(other: Pick<MailCompose, "account" | "to" | "text"> & Partial<MailCompose>) {
-    if (other.forward || other.draft_files || other.files?.length) return;
-    const topic = (subject: string) => subject.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+  rivals(other: Pick<MailCompose, "account" | "to" | "text"> & Partial<MailCompose>): Pending[] {
+    const matches: Pending[] = [];
+    if (other.forward || other.draft_files || other.files?.length) return matches;
     for (const { key, mail } of this.rows("account = ? AND (state IN ('sending', 'unsure') OR (state = 'held' AND tried IS NOT NULL))", other.account)) {
-      if (!mail || key === other.key || mail.disputed || mail.forward || mail.draft_files || mail.files?.length) continue;
+      if (!mail || key === other.key || mail.forward || mail.draft_files || mail.files?.length) continue;
       if (mail.thread ? mail.thread !== other.thread : other.subject && other.subject.length < 200 && topic(mail.subject) !== topic(other.subject)) continue;
       if (mail.to[0].toLowerCase() !== other.to[0].toLowerCase() || !sameReceipt(other.text, mail.text)) continue;
-      this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ?", JSON.stringify({ ...mail, disputed: true }), key);
+      if (!other.key && (mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length)) continue;
+      matches.push(mail);
+    }
+    return matches;
+  }
+
+  private dispute(other: Pick<MailCompose, "account" | "to" | "text"> & Partial<MailCompose>) {
+    for (const mail of this.rivals(other)) {
+      if (!mail.disputed) this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ?", JSON.stringify({ ...mail, disputed: true }), mail.key);
     }
   }
 

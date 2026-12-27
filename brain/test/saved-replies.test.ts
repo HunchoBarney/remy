@@ -1728,7 +1728,7 @@ for (const second of ["lost", "refused"]) test(`replaying the first Home approva
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies().length], second === "lost" ? [[], true, 2] : [[item], undefined, 2], JSON.stringify({ counts, replay: [replay.type, replay.sent, replay.failed] }));
 });
 
-for (const homeFirst of [true, false]) for (const rival of ["confirmed", "later", "pending", "empty"]) test(`Home and standalone Mail check the same Sent evidence across restart: Home first ${homeFirst}, ${rival}`, async (t) => {
+for (const homeFirst of [true, false]) for (const rival of ["confirmed", "later", "pending", "empty", "accepted"]) test(`Home and standalone Mail check the same Sent evidence across restart: Home first ${homeFirst}, ${rival}`, async (t) => {
   const first = Math.floor(Date.now() / 1000) * 1000;
   let now = first, hidden = true;
   t.mock.method(Date, "now", () => now);
@@ -1737,7 +1737,7 @@ for (const homeFirst of [true, false]) for (const rival of ["confirmed", "later"
   const run = mine.run.bind(mine);
   mine.run = (tool, args) => {
     const data = run(tool, args) as any;
-    if (!homeFirst && tool === "GMAIL_SEND_EMAIL") mine.get(data.id)!.thread = data.threadId = "a";
+    if ((!homeFirst || rival === "accepted") && tool === "GMAIL_SEND_EMAIL") mine.get(data.id)!.thread = data.threadId = "a";
     if (tool.startsWith("GMAIL_FETCH_")) {
       if (hidden && data.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
       for (const one of data.messages ?? [data]) if (one.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
@@ -1758,7 +1758,7 @@ for (const homeFirst of [true, false]) for (const rival of ["confirmed", "later"
     await box.run();
     return box.item(mail.key).state;
   };
-  const pending = rival === "pending" || rival === "empty";
+  const pending = rival === "pending" || rival === "empty" || rival === "accepted";
   const tool = homeFirst ? "GMAIL_REPLY_TO_THREAD" : "GMAIL_SEND_EMAIL";
   composio.fault = (name) => name === tool && pending ? "lost" : undefined;
   if (homeFirst) assert.deepEqual((await home()).sent, pending ? [] : [item]);
@@ -1769,6 +1769,21 @@ for (const homeFirst of [true, false]) for (const rival of ["confirmed", "later"
   if (pending) a.at = first + 1000;
   current = restart(homeFirst);
   now += 500;
+  if (rival === "accepted") {
+    mine.messages.splice(mine.messages.indexOf(a), 1);
+    composio.fault = undefined;
+    if (homeFirst) assert.equal(await send(), "sent");
+    else assert.deepEqual((await home()).sent, [item]);
+    now += 1000;
+    current = restart(!homeFirst);
+    hidden = false;
+    if (homeFirst) {
+      const result = await home();
+      assert.deepEqual([result.sent, result.failed?.[0].maybe_sent], [[], true]);
+    } else assert.equal(await send(), "unsure");
+    assert.deepEqual([composio.of("GMAIL_REPLY_TO_THREAD").length, composio.of("GMAIL_SEND_EMAIL").length], [1, 1]);
+    return;
+  }
   const other = homeFirst ? "GMAIL_SEND_EMAIL" : "GMAIL_REPLY_TO_THREAD";
   composio.fault = (name) => name !== other ? undefined : rival === "later" ? "lost" : { status: 503 };
   if (homeFirst) assert.equal(await send(), "unsure");

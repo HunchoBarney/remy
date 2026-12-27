@@ -5,14 +5,14 @@ import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
 import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
-import { type ApprovedDraft, MailOutbox } from "./mail-outbox.ts";
+import { type ApprovedDraft, MailOutbox, topic } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
 import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, readableDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, checkDraft, composeOf, deliver, fileOf, saveDraft, saveDraftCopy, sentCopy, type WrittenDraft } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
-import { AGENT_DRAFT, isOver, type SavedReply, SavedReplies, TEXT_MAX, unchanged } from "./saved-replies.ts";
+import { AGENT_DRAFT, isOver, sameReceipt, type SavedReply, SavedReplies, TEXT_MAX, unchanged } from "./saved-replies.ts";
 
 const FILES_GONE = "The draft with these files was sent or deleted. Add the files again.";
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
@@ -51,6 +51,7 @@ interface Mailboxes {
 }
 export interface MailHost {
   replies?: SavedReplies;
+  homeReply?(id: string): { title: string; from?: { handle?: string }; ref?: { thread?: string } } | undefined;
   apps(): Promise<Mailboxes | undefined>;
   storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<unknown> };
   sql: Sql;
@@ -128,7 +129,12 @@ export class MailDesk {
     this.replies = host.replies ?? new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail, written, approved) => this.deliver(mail, written, approved),
-      sent: async (mail, since, pressed, written) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed, written),
+      sent: async (mail, since, pressed, written) => {
+        const route = await this.route(mail.account);
+        const found = await sentCopy(this.reader(route), mail, since, pressed, written);
+        if (await this.overlapsHome(route, mail, found?.thread)) throw new Refusal("Gmail didn't say which message went");
+        return found;
+      },
       gone: async (mail, approved) => {
         if (mail.thread && !mail.forward) this.host.replied?.();
         this.drafts.delete(mail.key);
@@ -235,6 +241,20 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
+  private async overlapsHome(route: Route, mail: MailCompose, thread?: string) {
+    if (mail.thread || mail.forward || mail.files?.length || mail.draft_files || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length) return false;
+    const mailbox = await sha256(route.id);
+    const matches = this.host.sql.exec("SELECT item, text FROM feed_unsure WHERE item GLOB ?", `gmail:${mailbox}:*`).toArray().filter((row) => {
+      if (!sameReceipt(row.text, mail.text)) return false;
+      const source = this.host.homeReply?.(String(row.item));
+      if (source?.from?.handle && source.from.handle.toLowerCase() !== mail.to[0].toLowerCase()) return false;
+      if (thread && source?.ref?.thread) return thread === source.ref.thread;
+      return !source || source.title.length >= 200 || topic(source.title) === topic(mail.subject);
+    });
+    for (const row of matches) this.host.sql.exec("UPDATE feed_unsure SET disputed = 1 WHERE item = ?", String(row.item));
+    return matches.length > 0;
+  }
+
   private async deliver(mail: MailCompose, written: (draft: WrittenDraft) => void, approved?: ApprovedDraft): Promise<string | undefined> {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
@@ -262,7 +282,9 @@ export class MailDesk {
         throw new Refusal("You changed this draft somewhere else. Open it again to check its files, then send");
       }
     }
-    return deliver(this.writer(route), mail, timeZone, this.reader(route), written).finally(() => this.sent.delete(mail.account));
+    const sent = await deliver(this.writer(route), mail, timeZone, this.reader(route), written).finally(() => this.sent.delete(mail.account));
+    await this.overlapsHome(route, mail, sent).catch((error) => this.failed("mail.send", error));
+    return sent;
   }
 
   private later(work: Promise<unknown>): void {
