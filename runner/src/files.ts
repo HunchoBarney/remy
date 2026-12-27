@@ -52,7 +52,7 @@ export class FileStore {
   protected checkAccess?: () => void;
   protected readonly currentFiles?: {
     prepare(runId: string, id: string, path: string): void;
-    checked(path: string, info: BigIntStats, sha256: string): void;
+    checked(runId: string, path: string, info: BigIntStats, sha256: string): void;
     has(path: string, bytes?: Buffer): boolean;
   };
   protected startCopy?: (runId: string, id: string, coming: string, path: string) => {
@@ -92,7 +92,7 @@ export class FileStore {
     }
     this.checkAccess?.();
     // One that came first can be removed while a later one is still on its way.
-    const lines = files.map((file) => (existsSync(at(file)) && (!this.currentFiles || this.currentFiles.has(at(file))) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
+    const lines = files.map((file) => ((this.currentFiles ? this.currentFiles.has(at(file)) : existsSync(at(file))) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
       : missed.has(file) ? `- A file that this computer couldn't store. Tell him, so he can make room and send it again: ${JSON.stringify(nameOnDisk(file.name))}` : "- A file that he removed again."));
     this.checkAccess?.();
     return [...(text ? [text] : []), [LEAD, ...lines].join("\n")].join("\n\n");
@@ -163,7 +163,7 @@ export class FileStore {
       }
       const now = statSync(path, { bigint: true });
       if (offset !== file.size || stored.dev !== now.dev || stored.ino !== now.ino || stored.ctimeNs !== now.ctimeNs) return false;
-      this.currentFiles?.checked(path, stored, hash.digest("hex"));
+      this.currentFiles?.checked(runId, path, stored, hash.digest("hex"));
       return true;
     } finally {
       closeSync(fd);

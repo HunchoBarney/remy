@@ -1,4 +1,5 @@
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { readJournal, writeJournal } from "./journalWrite.ts";
 import { join } from "node:path";
 import type { LocalCopy } from "./localCopies.ts";
 import type { MergeOffer } from "../harness/merge.ts";
@@ -143,7 +144,10 @@ export class Journal {
   words = "";
   private readonly folder: string;
 
-  private constructor(folder: string, runId: string, saved: Saved) {
+  private committed: string | undefined;
+
+  private constructor(folder: string, runId: string, saved: Saved, creating = false) {
+    this.committed = creating ? undefined : JSON.stringify(saved);
     this.folder = folder;
     this.runId = runId;
     this.saved = saved;
@@ -152,7 +156,7 @@ export class Journal {
   static create(root: string, runId: string, spec?: FolderSpec, merge?: Merging): Journal {
     const folder = join(root, checkRunId(runId));
     mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const journal = new Journal(folder, runId, { at: Date.now(), ...(spec && { spec }), ...(merge && { merge }), state: "queued", seen: 0, said: [], attempts: 0 });
+    const journal = new Journal(folder, runId, { at: Date.now(), ...(spec && { spec }), ...(merge && { merge }), state: "queued", seen: 0, said: [], attempts: 0 }, true);
     journal.save({});
     return journal;
   }
@@ -168,7 +172,10 @@ export class Journal {
     return names
       .flatMap((name) => {
         try {
-          const journal = new Journal(join(root, name), name, JSON.parse(readFileSync(join(root, name, "run.json"), "utf8")) as Saved);
+          const folder = join(root, name);
+          const bytes = readJournal(folder);
+          if (!bytes) return [];
+          const journal = new Journal(folder, name, JSON.parse(bytes.toString()) as Saved);
           journal.read();
           return [journal];
         } catch {
@@ -195,10 +202,9 @@ export class Journal {
   }
 
   save(change: Partial<Saved>) {
-    const saved = { ...this.saved, ...change };
-    const next = join(this.folder, "run.json.next");
-    writeFileSync(next, JSON.stringify(saved), { mode: 0o600, flush: "localCopies" in change });
-    renameSync(next, join(this.folder, "run.json"));
+    const { at, spec, ...rest } = { ...this.saved, ...change };
+    const saved = { at, ...(spec && { spec: Object.assign({ runId: spec.runId }, spec) }), ...rest };
+    this.committed = writeJournal(this.folder, this.committed, saved, "localCopies" in change);
     this.saved = saved;
   }
 

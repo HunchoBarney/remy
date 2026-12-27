@@ -25,7 +25,7 @@ export class SentFiles extends FileStore {
       const run = journal(runId);
       if (!run) throw new Error("The task is no longer available.");
       const copy = download(run, id, coming, path);
-      return { ...copy, publish: () => { this.checked.set(path, copy.publish()); } };
+      return { ...copy, publish: () => { this.checked.set(path, { proof: copy.publish(), run }); } };
     };
   }
 
@@ -33,23 +33,27 @@ export class SentFiles extends FileStore {
     reconcileCopies(journal, this.root, this.shown, ids);
   }
 
-  private readonly checked = new Map<string, LocalCopy>();
+  private readonly checked = new Map<string, { proof: LocalCopy; run: Journal | undefined }>();
   protected override readonly currentFiles = {
     prepare: (runId: string, id: string, path: string) => {
       this.checked.delete(path);
       const run = this.journal(runId);
       if (run?.saved.localCopies?.[id]) this.reconcile(run, [id]);
     },
-    checked: (path: string, info: BigIntStats, sha256: string) => {
-      this.checked.set(path, identity(info, sha256));
+    checked: (runId: string, path: string, info: BigIntStats, sha256: string) => {
+      this.checked.set(path, { proof: identity(info, sha256), run: this.journal(runId) });
     },
     has: (path: string, bytes?: Buffer) => {
-      const proof = this.checked.get(path);
-      if (!proof) return false;
+      const checked = this.checked.get(path);
+      if (!checked) return false;
+      const { proof, run } = checked;
       let same = false;
       try {
         same = bytes ? createHash("sha256").update(bytes).digest("hex") === proof.sha256 : inspectCopy(path, proof) === "same";
-        return same;
+        if (same) return true;
+        const id = basename(dirname(path));
+        if (run?.saved.localCopies?.[id]) this.reconcile(run, [id]);
+        return false;
       } catch {
         return false;
       } finally {
@@ -68,7 +72,7 @@ export class SentFiles extends FileStore {
       this.checkAccess();
       mkdirSync(this.shown, { recursive: true });
       const link = join(this.shown, name + ENDS[type]);
-      const proof = this.checked.get(path);
+      const proof = this.checked.get(path)?.proof;
       if (!proof || !this.currentFiles.has(path)) return [];
       try {
         linkSync(path, link);

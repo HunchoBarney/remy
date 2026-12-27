@@ -42,6 +42,7 @@ extension TaskFileCopies {
         }
 
         let spec: Spec
+        let at: Int64?
         let said: [Message]
         var inputs: [Input] { (spec.files ?? []) + said.flatMap { $0.files ?? [] } }
     }
@@ -83,14 +84,14 @@ extension TaskFileCopies {
             }
             if copies.count != count {
                 if copies.isEmpty { saved.removeValue(forKey: "localCopies") } else { saved["localCopies"] = copies }
-                try folder.saveJournal(JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]), replacing: data)
+                try folder.saveJournal(JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]), replacing: data, run: run, at: journal.at)
             }
         }
     }
 }
 
 extension TaskFileCopies.Folder {
-    func saveJournal(_ data: Data, replacing original: Data) throws {
+    func saveJournal(_ data: Data, replacing original: Data, run: String, at: Int64?) throws {
         let next = "run.json.next"
         let flags = O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_APPEND
         var handle = openat(fd, next, flags | O_CREAT | O_EXCL, 0o600)
@@ -103,16 +104,28 @@ extension TaskFileCopies.Folder {
         var opened = stat()
         guard fstat(handle, &opened) == 0, opened.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
               opened.st_uid == geteuid(), opened.st_mode & 0o7777 == 0o600, opened.st_nlink == 1,
-              opened.st_size >= 0, opened.st_size <= data.count else { throw CocoaError(.fileWriteUnknown) }
+              opened.st_size >= 0 else { throw CocoaError(.fileWriteUnknown) }
         func sameFile() throws -> Bool {
             guard let pending = try self.file(next) else { return false }
             return pending.st_nlink == 1 && pending.st_ino == opened.st_ino && pending.st_dev == opened.st_dev
         }
         try file.seek(toOffset: 0)
-        let prefix = try file.readToEnd() ?? Data()
-        guard prefix.count == opened.st_size, data.starts(with: prefix),
-              try journalData() == original, try sameFile() else { throw CocoaError(.fileWriteUnknown) }
-        try file.write(contentsOf: data.dropFirst(prefix.count))
+        let limit = max(data.count, original.count) + 1
+        let prefix = try file.read(upToCount: limit) ?? Data()
+        guard prefix.count == min(Int(opened.st_size), limit) else { throw CocoaError(.fileReadUnknown) }
+        let continuing = prefix.count == opened.st_size && data.starts(with: prefix)
+        if !continuing {
+            guard let at else { throw CocoaError(.fileWriteUnknown) }
+            let start = Data("{\"at\":\(at),\"spec\":{\"runId\":\"\(run)\"".utf8)
+            let boundary = prefix.dropFirst(start.count).first
+            let helper = prefix.starts(with: start) && (boundary == UInt8(ascii: ",") || boundary == UInt8(ascii: "}"))
+            guard helper || start.starts(with: prefix) || (prefix.count >= start.count && prefix.count == opened.st_size && original.starts(with: prefix)) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        guard try journalData() == original, try sameFile() else { throw CocoaError(.fileWriteUnknown) }
+        if !continuing { try file.truncate(atOffset: 0) }
+        try file.write(contentsOf: data.dropFirst(continuing ? prefix.count : 0))
         try file.synchronize()
         guard try sameFile(), try journalData(next) == data, try journalData() == original,
               renameat(fd, next, fd, "run.json") == 0 else { throw CocoaError(.fileWriteUnknown) }

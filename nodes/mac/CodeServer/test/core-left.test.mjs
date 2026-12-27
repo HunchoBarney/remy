@@ -303,7 +303,7 @@ test("a returning Mac applies the stop for its prior run before delivering any m
     assert.deepEqual(fresh.sent, []);
   }));
 
-for (const kind of ["unrelated", "hardlink", "symlink", "interrupted", "missing"]) {
+for (const kind of ["unrelated", "hardlink", "symlink", "foreign", "interrupted", "missing"]) {
   test("ordinary helper startup respects a pending journal path: " + kind, async (t) => {
     const root = mkdtempSync(join(tmpdir(), "remy-startup-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -323,7 +323,8 @@ for (const kind of ["unrelated", "hardlink", "symlink", "interrupted", "missing"
     const neighbor = join(root, "neighbor");
     const original = readFileSync(record);
     writeFileSync(neighbor, "keep", { mode: 0o600 });
-    if (kind === "unrelated") writeFileSync(staged, "keep", { mode: 0o600 });
+    const pending = kind === "foreign" ? original.toString().replace(runId, runId.slice(0, -1) + "9") : "keep";
+    if (kind === "unrelated" || kind === "foreign") writeFileSync(staged, pending, { mode: 0o600 });
     if (kind === "hardlink") linkSync(neighbor, staged);
     if (kind === "symlink") symlinkSync(neighbor, staged);
     if (kind === "interrupted") writeFileSync(staged, original.subarray(0, 72), { mode: 0o600 });
@@ -334,7 +335,7 @@ for (const kind of ["unrelated", "hardlink", "symlink", "interrupted", "missing"
       assert.equal(existsSync(staged), false);
     } else {
       assert.ok(readFileSync(neighbor, "utf8") === "keep");
-      assert.ok(existsSync(staged) && readFileSync(staged, "utf8") === "keep");
+      assert.ok(existsSync(staged) && readFileSync(staged, "utf8") === pending);
       assert.ok(original.equals(readFileSync(record)) && mac.saved(runId).localCopies?.[file.id]);
     }
   });

@@ -195,7 +195,7 @@ test("an access hold still interrupts a late message", async (t) => {
   await assert.rejects(bring([a, b]), /not available/);
 });
 
-for (const kind of ["edit", "present", "replaced", "other-link", "unreadable"]) {
+for (const kind of ["edit", "present", "replaced", "missing", "other-link", "unreadable", "unreadable-folder"]) {
   test("a newly downloaded file keeps its record only while a copy could remain: " + kind, async (t) => {
     const { base, a, b, path, shown, open, journal } = returning(t);
     unlinkSync(path);
@@ -207,6 +207,11 @@ for (const kind of ["edit", "present", "replaced", "other-link", "unreadable"]) 
         linkSync(path, join(shown, "thread-" + a.id.slice(4) + ".gif"));
       }
       if (kind === "unreadable") return chmodSync(path, 0);
+      if (kind === "missing") return unlinkSync(path);
+      if (kind === "unreadable-folder") {
+        mkdirSync(shown, { recursive: true });
+        chmodSync(shown, 0);
+      }
       if (kind === "replaced" || kind === "other-link") unlinkSync(path);
       writeFileSync(path, "GIF87a");
     };
@@ -220,10 +225,22 @@ for (const kind of ["edit", "present", "replaced", "other-link", "unreadable"]) 
     } else {
       assert.ok(!text.includes(path));
     }
-    const keep = kind === "other-link" || kind === "unreadable";
+    if (kind === "unreadable-folder") chmodSync(shown, 0o700);
+    const keep = kind === "other-link" || kind === "unreadable" || kind === "unreadable-folder";
     assert.equal(Boolean(record()), keep);
     assert.equal(Boolean(journal.saved.localCopies?.[a.id]), keep);
     assert.ok(journal.saved.localCopies?.[b.id]);
-    if (kind !== "unreadable") assert.equal(readFileSync(path, "utf8"), "GIF87a");
+    if (kind !== "unreadable" && kind !== "missing") assert.equal(readFileSync(path, "utf8"), "GIF87a");
   });
 }
+
+test("a changed task record is not replaced by an older helper snapshot", (t) => {
+  const { base, journal } = returning(t);
+  const record = join(base, "runs", journal.runId, "run.json");
+  const next = record + ".next";
+  const newer = Journal.all(join(base, "runs"))[0];
+  newer.save({ seen: 8 });
+  assert.throws(() => journal.save({ seen: 1 }));
+  assert.equal(JSON.parse(readFileSync(record, "utf8")).seen, 8);
+  assert.equal(existsSync(next), false);
+});
