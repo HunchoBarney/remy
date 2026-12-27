@@ -301,8 +301,8 @@ test("old replies cannot turn an edited PC copy into a confirmation", { skip }, 
   assert.match(replies()[0]!.error, /confirm/);
   assert.deepEqual(core.orders(), [order]);
   assert.equal(readFileSync(target, "utf8"), "edits");
-  const record = join(root, "runs", original, "run.json");
-  assert.equal(JSON.parse(readFileSync(record, "utf8")).localCopies?.[file], undefined);
+  const record = join(root, "local-copies", original);
+  assert.equal(JSON.parse(readFileSync(record, "utf8"))[file], undefined);
   await core.restart();
   await core.wait("the next handshake", () => replies().length === 2);
   assert.deepEqual(core.orders(), [order]);
@@ -331,7 +331,9 @@ test("a temporary failure through thread close retains just the proof for restar
   const { id, thread } = core.all("run")[0]!;
   const dir = join(target, ".."), journal = join(target, "../../../../runs", id);
   const record = join(journal, "run.json");
-  const proof = JSON.parse(readFileSync(record, "utf8")).localCopies[file];
+  const copies = join(target, "../../../../local-copies", id);
+  const proof = JSON.parse(readFileSync(copies, "utf8"))[file];
+  assert.ok(proof);
   await disconnect();
   renameSync(dir, dir + ".away");
   writeFileSync(dir, "temporarily unavailable");
@@ -343,8 +345,7 @@ test("a temporary failure through thread close retains just the proof for restar
   assert.ok(core.orders().some(({ n }) => n === order.n));
   await disconnect();
   assert.ok(!existsSync(record));
-  assert.deepEqual(existsSync(journal) && readdirSync(journal), ["local-copies.json"]);
-  const copies = join(journal, "local-copies.json");
+  assert.equal(existsSync(journal), false);
   assert.deepEqual(JSON.parse(readFileSync(copies, "utf8")), { [file]: proof });
   rmSync(dir);
   renameSync(dir + ".away", dir);

@@ -393,7 +393,6 @@ export class Runner {
     this.dropTalks(spec);
     if (this.busy(spec)) return { closed: false, reason: "Work is still going there." };
     if (await this.unsaved(spec)) return { closed: false, reason: "Some of its work isn't pushed, so this computer kept its copy." };
-    if (this.files instanceof PcFiles) this.files.clear(basename(this.workspaces.tree(spec)));
     for (const run of this.sharing(spec)) await this.discard(run.id, true);
     return { closed: true };
   }

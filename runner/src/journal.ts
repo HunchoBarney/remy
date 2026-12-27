@@ -1,13 +1,11 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { LocalCopy } from "./pc-copy.ts";
 import { ENDED, type EventKind, type FileRef, type RunEvent, type RunSpec, type RunState } from "./protocol.ts";
 
 /** Something he said, with what he sent along. */
 export interface Words { text: string; files?: FileRef[] }
 
 interface Saved {
-  localCopies?: Record<string, LocalCopy>;
   spec: RunSpec;
   state: RunState;
   /** The last event the Brain has stored. */
@@ -84,15 +82,6 @@ export class Journal {
     appendFileSync(join(this.dir, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 });
     this.events.push(event);
     return event;
-  }
-
-  setCopy(id: string, proof: LocalCopy | undefined): void {
-    const copies = { ...this.saved.localCopies };
-    if (proof) copies[id] = proof;
-    else delete copies[id];
-    const localCopies = Object.keys(copies).length ? copies : undefined;
-    replace(join(this.dir, "run.json"), JSON.stringify({ ...this.saved, localCopies }), true);
-    this.saved.localCopies = localCopies;
   }
 
   update(change: Partial<Omit<Saved, "spec">>): void {

@@ -19,8 +19,8 @@ function fixture(t: TestContext) {
   const dir = join(files, work, id);
   mkdirSync(dir, { recursive: true });
   const run = Journal.create(runs, spec(work, []));
-  const record = join(run.dir, "run.json");
-  const saved = () => JSON.parse(readFileSync(record, "utf8"));
+  const record = join(root, "local-copies", work);
+  const saved = () => existsSync(record) ? JSON.parse(readFileSync(record, "utf8")) : undefined;
   const path = join(dir, "task.txt");
   const coming = dir + ".1.2";
   const begin = () => {
@@ -38,7 +38,7 @@ test("a restart uses only the committed record, including both names at publicat
   copy.publish();
   copy.close();
   const info = statSync(path, { bigint: true });
-  assert.deepEqual(saved().localCopies, { [id]: {
+  assert.deepEqual(saved(), { [id]: {
     device: String(info.dev), inode: String(info.ino), birth: String(info.birthtimeNs),
     sha256: createHash("sha256").update("first").digest("hex"),
   } });
@@ -46,7 +46,7 @@ test("a restart uses only the committed record, including both names at publicat
   writeFileSync(record + ".next", "{");
   restart().forget([id]);
   assert.ok(!existsSync(path) && !existsSync(coming));
-  assert.equal(saved().localCopies, undefined);
+  assert.equal(saved(), undefined);
 });
 
 test("a same-byte replacement and a legacy download are not adopted", (t) => {
@@ -59,7 +59,7 @@ test("a same-byte replacement and a legacy download are not adopted", (t) => {
   const outside = join(path, "../../../../original");
   renameSync(path + ".outside", outside);
   assert.throws(() => restart().forget([id]), /confirm/);
-  assert.equal(saved().localCopies, undefined);
+  assert.equal(saved(), undefined);
   assert.throws(() => restart().forget([id]), /confirm/);
   assert.equal(readFileSync(path, "utf8"), "first");
   assert.equal(readFileSync(outside, "utf8"), "first");
@@ -71,23 +71,25 @@ test("a copy interrupted before publication stays unconfirmed without its record
   renameSync(coming, path);
   copy.close();
   assert.throws(() => restart().forget([id]), /confirm/);
-  assert.equal(saved().localCopies, undefined);
+  assert.equal(saved(), undefined);
   assert.equal(readFileSync(path, "utf8"), "first");
 });
 
-test("local retirement clears only the new field and reports an interrupted record", (t) => {
-  const { root, saved, path, record, begin } = fixture(t);
-  const before = saved();
+test("local retirement clears only fingerprints and reports an interrupted record", (t) => {
+  const { root, run, saved, path, record, begin } = fixture(t);
+  const journal = join(run.dir, "run.json");
+  const before = readFileSync(journal, "utf8");
   const copy = begin();
   copy.publish();
   copy.close();
   writeFileSync(record + ".next", "{");
   assert.equal(retireProofs(root), false);
-  assert.ok(saved().localCopies);
+  assert.ok(saved());
   assert.equal(readFileSync(record + ".next", "utf8"), "{");
   rmSync(record + ".next");
   assert.equal(retireProofs(root), true);
-  assert.deepEqual(saved(), before);
+  assert.equal(saved(), undefined);
+  assert.equal(readFileSync(journal, "utf8"), before);
   assert.equal(readFileSync(path, "utf8"), "first");
   writeFileSync(record, JSON.stringify({ localCopies: {}, future: true }));
   assert.equal(retireProofs(root), false);
@@ -113,7 +115,7 @@ test("a download interrupted between its record and publication can start again"
   assert.ok(message.includes("task.txt"));
   assert.equal(readFileSync(path, "utf8"), "first");
   assert.ok(!existsSync(coming));
-  assert.ok(saved().localCopies[id]);
+  assert.ok(saved()[id]);
   assert.throws(() => store.forget([id]), /confirm/);
   assert.equal(readFileSync(stale, "utf8"), "unproven");
   assert.equal(existsSync(path), false);
@@ -125,7 +127,7 @@ test("unreliable local identity cannot confirm a removal or erase its record", (
   copy.publish();
   copy.close();
   const unsure = saved();
-  unsure.localCopies[id].birth = "0";
+  unsure[id].birth = "0";
   writeFileSync(record, JSON.stringify(unsure));
   assert.throws(() => restart().forget([id]), /confirm/);
   assert.equal(readFileSync(path, "utf8"), "first");
@@ -169,4 +171,23 @@ test("a stop before the task owns the download leaves no published file", (t) =>
     stop.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test("the run loader sees no task after close and retirement drops only the remaining proof", (t) => {
+  const { root, run, path, record, begin, restart } = fixture(t);
+  const journal = join(run.dir, "run.json");
+  const before = readFileSync(journal, "utf8");
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  assert.equal(readFileSync(journal, "utf8"), before);
+  run.delete();
+  assert.deepEqual(Journal.open(join(root, "runs")), []);
+  const dir = join(path, "..");
+  renameSync(dir, dir + ".away");
+  writeFileSync(dir, "busy");
+  assert.ok(existsSync(record));
+  restart().clear();
+  assert.equal(existsSync(record), false);
+  assert.equal(readFileSync(dir + ".away/task.txt", "utf8"), "first");
 });

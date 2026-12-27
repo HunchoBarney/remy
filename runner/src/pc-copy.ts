@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readSync, unlinkSync, writeFileSync, type BigIntStats } from "node:fs";
+import { dirname } from "node:path";
+import { Proofs } from "./retire-proofs.ts";
 import type { Journal } from "./journal.ts";
 import type { Identity } from "./proc.ts";
 
@@ -47,6 +49,8 @@ export function inspect(path: string, proof: LocalCopy): "missing" | "different"
 }
 
 export function download(run: Journal, id: string, coming: string, path: string, as?: Identity) {
+  const proofs = new Proofs(dirname(dirname(run.dir)));
+  const work = run.saved.spec.workspace ?? run.id;
   const fd = openSync(coming, "wx", 0o600);
   const original = fstatSync(fd, { bigint: true });
   const hash = createHash("sha256");
@@ -58,12 +62,12 @@ export function download(run: Journal, id: string, coming: string, path: string,
       hash.update(bytes);
     },
     publish() {
+      if (as) fchownSync(fd, as.uid, as.gid);
       fsyncSync(fd);
       const saved = proof();
-      if (inspect(coming, saved) !== "same" || run.saved.localCopies?.[id]) throw unconfirmed();
-      run.setCopy(id, saved);
+      if (inspect(coming, saved) !== "same") throw unconfirmed();
+      proofs.set(work, id, saved);
       linkSync(coming, path);
-      if (as) fchownSync(fd, as.uid, as.gid);
       return saved;
     },
     close() {

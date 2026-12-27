@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { git } from "./harness.ts";
@@ -178,4 +179,43 @@ test("an agent can't reach what isn't its own", { skip, timeout: 240_000 }, asyn
   for (const secret of ["sign-in-secret", "sk-standin", "ghs_standin", ...secrets]) assert.ok(!box.model.sent.includes(secret), secret);
   assert.equal(await box.inside("ls /tmp/stolen /tmp/mcp /tmp/hook 2>/dev/null; true"), "");
   assert.equal(git(box.repo, "log", "-1", "--format=%s", "main"), "Seed");
+});
+
+test("the PC task can read a published copy after restart, but another task cannot", { skip }, () => {
+  execFileSync("docker", [
+    "run", "--rm", "--network", "none", "--cap-drop", "ALL",
+    "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "SETUID", "--cap-add", "SETGID",
+    process.env.REMY_IMAGE!, "node", "--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { spawnSync } from "node:child_process";
+      import { randomUUID } from "node:crypto";
+      import { existsSync, mkdirSync, statSync } from "node:fs";
+      import { Journal } from "./src/journal.ts";
+      import { PcFiles } from "./src/pc-files.ts";
+
+      const root = "/data/runner", runs = root + "/runs", files = root + "/files";
+      mkdirSync(root, { mode: 0o711 });
+      const work = "run_" + randomUUID(), id = "fil_" + randomUUID();
+      const path = files + "/" + work + "/" + id + "/task.txt";
+      const run = Journal.create(runs, { runId: work });
+      const as = { uid: 21345, gid: 21999 };
+      const store = new PcFiles(files, ({ read }) => {
+        store.got({ type: "file", read, data: Buffer.from("first").toString("base64") });
+      }, new Map([[work, run]]));
+      await store.bring({
+        work, runId: work, as, text: "Read", files: [{ id, name: "task.txt", size: 5, type: "text/plain" }],
+        signal: new AbortController().signal,
+      });
+      const again = new PcFiles(files, () => assert.fail(), new Map(Journal.open(runs).map((run) => [run.id, run])));
+      const info = statSync(path);
+      assert.equal(info.mode & 0o777, 0o600);
+      assert.equal(info.uid, as.uid);
+      assert.equal(info.gid, as.gid);
+      const read = (uid) => spawnSync("cat", [path], { uid, gid: as.gid, encoding: "utf8" });
+      assert.equal(read(as.uid).stdout, "first");
+      assert.match(read(as.uid + 1).stderr, /Permission denied/);
+      again.forget([id]);
+      assert.equal(existsSync(path), false);
+    `,
+  ], { timeout: 30_000 });
 });

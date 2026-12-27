@@ -1,56 +1,81 @@
-import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { replace } from "./journal.ts";
+import type { LocalCopy } from "./pc-copy.ts";
+
+const workID = /^run_[0-9a-f-]{36}$/;
+const fileID = /^fil_[0-9a-f-]{36}$/;
+const invalid = () => new Error("This computer couldn't verify its local task file records.");
+
+function regular(path: string) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info && (!info.isFile() || info.nlink !== 1)) throw invalid();
+  return info;
+}
+
+export class Proofs {
+  private readonly dir: string;
+
+  constructor(root: string) { this.dir = join(root, "local-copies"); }
+
+  private available() {
+    const info = lstatSync(this.dir, { throwIfNoEntry: false });
+    if (info && !info.isDirectory()) throw invalid();
+    return !!info;
+  }
+
+  works(): string[] {
+    return this.available() ? readdirSync(this.dir).filter((name) => workID.test(name)) : [];
+  }
+
+  private path(work: string) {
+    if (!workID.test(work)) throw invalid();
+    return join(this.dir, work);
+  }
+
+  read(work: string): Record<string, LocalCopy> {
+    const file = this.path(work);
+    if (!this.available() || !regular(file)) return {};
+    const copies = JSON.parse(readFileSync(file, "utf8"));
+    if (!copies || typeof copies !== "object" || Array.isArray(copies) || Object.entries(copies).some(([id, value]) => {
+      const copy = value as LocalCopy;
+      return !fileID.test(id) || !copy || Object.keys(copy).sort().join(",") !== "birth,device,inode,sha256" ||
+        ![copy.device, copy.inode, copy.birth].every((n) => typeof n === "string" && /^[1-9]\d*$/.test(n)) ||
+        typeof copy.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(copy.sha256);
+    })) throw invalid();
+    return copies;
+  }
+
+  set(work: string, id: string, proof?: LocalCopy) {
+    const file = this.path(work);
+    const copies = this.read(work);
+    if (!fileID.test(id) || (proof && copies[id])) throw invalid();
+    if (proof) copies[id] = proof;
+    else delete copies[id];
+    if (!this.available()) mkdirSync(this.dir, { mode: 0o700 });
+    regular(file + ".next");
+    replace(file, JSON.stringify(copies), true);
+    if (!Object.keys(copies).length) unlinkSync(file);
+  }
+
+  retire(): boolean {
+    let complete = true;
+    try {
+      if (!this.available()) return true;
+      for (const work of readdirSync(this.dir)) {
+        try {
+          const file = this.path(work);
+          if (regular(file + ".next")) throw invalid();
+          this.read(work);
+          unlinkSync(file);
+        } catch { complete = false; }
+      }
+    } catch { return false; }
+    return complete;
+  }
+}
 
 export function retireProofs(root: string): boolean {
-  const runs = join(root, "runs");
-  let complete = true;
-  try {
-    for (const folder of [root, runs]) {
-      const info = lstatSync(folder, { throwIfNoEntry: false });
-      if (!info) return true;
-      if (!info.isDirectory()) return false;
-    }
-    for (const name of readdirSync(runs)) {
-      const directory = join(runs, name);
-      try {
-        if (!/^run_[0-9a-f-]{36}$/.test(name) || !lstatSync(directory).isDirectory()) {
-          complete = false;
-          continue;
-        }
-        const file = join(directory, "run.json");
-        const info = lstatSync(file, { bigint: true });
-        if (!info.isFile() || info.nlink !== 1n || lstatSync(file + ".next", { throwIfNoEntry: false })) {
-          complete = false;
-          continue;
-        }
-        const saved = JSON.parse(readFileSync(file, "utf8"));
-        if (saved.spec?.runId !== name || !saved.state || !Number.isSafeInteger(saved.attempts)) {
-          complete = false;
-          continue;
-        }
-        if (!Object.hasOwn(saved, "localCopies")) continue;
-        const copies = saved.localCopies;
-        if (!copies || typeof copies !== "object" || Array.isArray(copies) || Object.entries(copies).some(([id, copy]) =>
-          !/^fil_[0-9a-f-]{36}$/.test(id) || !copy || typeof copy !== "object" || Object.keys(copy).sort().join(",") !== "birth,device,inode,sha256")) {
-          complete = false;
-          continue;
-        }
-        delete saved.localCopies;
-        const next = file + ".next";
-        const fd = openSync(next, "wx", 0o600);
-        try {
-          const written = fstatSync(fd, { bigint: true });
-          writeFileSync(fd, JSON.stringify(saved));
-          fsyncSync(fd);
-          const now = lstatSync(file, { bigint: true }), temp = lstatSync(next, { bigint: true });
-          if (now.dev !== info.dev || now.ino !== info.ino || now.ctimeNs !== info.ctimeNs || written.dev !== temp.dev || written.ino !== temp.ino) {
-            complete = false;
-            continue;
-          }
-        } finally { closeSync(fd); }
-        renameSync(next, file);
-      } catch { complete = false; }
-    }
-  } catch { return false; }
-  return complete;
+  if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory() === false) return false;
+  return new Proofs(root).retire();
 }
