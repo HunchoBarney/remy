@@ -52,7 +52,7 @@ export class Core {
   /** Runs Remy and the bots here. Without it, their runs wait. */
   readonly agents?: Agents;
   private settling = false;
-  private readonly waiting = { changes: new Map<string, CoreChange>(), events: [] as CoreEvent[] };
+  private readonly waiting = { changes: new Map<string, CoreChange>(), events: [] as CoreEvent[], removals: false };
   private timer?: ReturnType<typeof setTimeout>;
   private flushed = 0;
   /** The message each run on a device is writing. Never stored: after a restart the device tells it again. */
@@ -178,7 +178,7 @@ export class Core {
     const { store } = this;
     switch (message.type) {
       case "core.get": return { revision: store.revision, ...this.read(message.query) };
-      case "core.watch": return { revision: store.revision, heads: Object.fromEntries(message.logs.map((log) => [log, store.head(log)])) };
+      case "core.watch": return { revision: store.revision, heads: Object.fromEntries(message.logs.map((log) => [log, store.head(log)])), removals: this.work.files.removals(message.logs) };
       case "core.change": {
         const { command } = message;
         // It says itself how far it got, so it can come again without a record of each part.
@@ -299,8 +299,9 @@ export class Core {
     return [...this.writing.values()].filter(({ log }) => logs.includes(log)).map((live) => ({ ...live, from: 0 }));
   }
 
-  private push({ changes, events }: Changed): void {
-    if (!changes.length && !events.length) return;
+  private push({ changes, events, forgotten }: Changed): void {
+    if (!changes.length && !events.length && !forgotten) return;
+    this.waiting.removals ||= forgotten || changes.some((c) => "gone" in c && (c.kind === "file" || c.kind === "runner"));
     for (const change of changes) this.waiting.changes.set(`${change.kind}:${"gone" in change ? change.gone : change.object.id}`, change);
     this.waiting.events.push(...events);
     if (this.timer) return;
@@ -315,11 +316,14 @@ export class Core {
     this.flushed = Date.now();
     const changes = [...this.waiting.changes.values()];
     const events = this.waiting.events;
+    const refresh = this.waiting.removals;
+    this.waiting.removals = false;
     this.waiting.changes.clear();
     this.waiting.events = [];
     for (const window of this.windows()) {
       const shown = events.filter((event) => window.logs.includes(event.log));
-      if (changes.length || shown.length) window.send({ type: "core.changed", revision: this.store.revision, changes, events: shown });
+      const removals = refresh && window.logs.length ? this.work.files.removals(window.logs) : undefined;
+      if (changes.length || shown.length || removals) window.send({ type: "core.changed", revision: this.store.revision, changes, events: shown, ...(removals && { removals }) });
     }
   }
 }

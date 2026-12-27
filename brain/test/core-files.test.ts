@@ -150,6 +150,38 @@ test("removing one file leaves its thread, and nothing of the file here or on th
   assert.match((await press(part(file, "Salary.pdf", secret))).error, /was removed/, "a late part doesn't bring it back");
 });
 
+test("a watched message shows only pending removal, across a disconnect and an unanswered or refused order", async (t) => {
+  const { it, mac, device, put, read, send, forgotten } = await home(t);
+  const file = await put("Guide.pdf", pdf()), other = await put("Unread.pdf", pdf());
+  const { made } = await it.change({ op: "thread.create", text: "Review", files: [file, other], runner: device });
+  await it.until(() => mac.started.length, "the start");
+  await read(mac.started[0].run, file);
+  const pending = async () => (await send({ type: "core.watch", logs: [made] })).removals;
+  await it.change({ op: "file.delete", file: other });
+  assert.deepEqual(await pending(), { [made]: [] });
+  it.core.runners.gone(device);
+  await it.change({ op: "file.delete", file });
+  assert.deepEqual(forgotten(), []);
+  assert.deepEqual(await pending(), { [made]: [1] });
+  assert.deepEqual((await send({ type: "core.watch", logs: [] })).removals, {});
+  mac.mute = true;
+  mac.hello();
+  await it.until(() => forgotten().length, "the removal");
+  const command = mac.told.find((order) => order.op === "forget")!.command;
+  const accept = (error?: string) => it.core.runners.handle(device, "mac", { type: "runner.accept", command, error });
+  assert.deepEqual(await pending(), { [made]: [1] });
+  accept("Unconfirmed");
+  assert.deepEqual(await pending(), { [made]: [1] });
+  mac.mute = false;
+  await it.change({ op: "thread.create", text: "Keep working", runner: device });
+  await it.until(() => mac.started.length === 2, "other work");
+  mac.hello();
+  await it.until(() => !it.core.store.ordersFor(file).length, "the same command to be accepted");
+  accept();
+  assert.deepEqual(await pending(), { [made]: [] });
+  assert.deepEqual(forgotten(), [file]);
+});
+
 test("a removed file's name is no request, and names nothing any more", async (t) => {
   let go = () => {};
   const { it, mac, device, put, everything } = await home(t, (ask) => (last(ask.input).includes("Wait") ? new Promise((done) => { go = () => done(say("Done.")); }) : say("Done.")));

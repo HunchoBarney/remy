@@ -556,9 +556,10 @@ export type CoreOutbound =
       next?: number;
       /** Each watched log's last `seq`. */
       heads?: Record<string, number>;
+      removals?: Record<string, number[]>;
       /** Runs a Stop asked for that their runner hasn't confirmed. */
       unconfirmed?: string[] }
-  | { type: "core.changed"; revision: number; changes: CoreChange[]; events: CoreEvent[] }
+  | { type: "core.changed"; revision: number; changes: CoreChange[]; events: CoreEvent[]; removals?: Record<string, number[]> }
   /** What a run is doing this moment, never stored. `step` is one short line, for every window; `text` adds words to the message being written, for windows watching `log`, and its `message` event then replaces them. `from` is where in that message they begin: whatever a window had from there on goes. */
   | { type: "core.live"; log: string; run: string; step?: string; text?: string; from?: number }
   /**

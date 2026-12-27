@@ -139,7 +139,7 @@ export type Printed = { step: string } & ({ text: string } | { error: string; go
 type Base = { id: string; at: number }
 export type Entry = Base & (
   /** `run` is the work these words started. `unsent` when that was stopped before anyone read them. */
-  | { kind: "you"; text: string; run?: string; unsent?: true; files?: FileInfo[]; /** How many of its files he removed. */ removed?: number }
+  | { kind: "you"; text: string; run?: string; unsent?: true; files?: FileInfo[]; /** How many of its files he removed. */ removed?: number; removing?: true }
   | { kind: "say"; agent: string; text: string }
   | { kind: "steps"; agent: string; label: string; items: Step[] }
   | { kind: "team"; text: string; threads: string[] }

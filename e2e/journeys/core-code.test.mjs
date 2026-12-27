@@ -566,3 +566,65 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
     assert.ok(await reachable(button("Send")))
   } finally { runner.write = write; await who.close() }
 })
+
+test("a task shows an unconfirmed file removal after reopening until the computer replies", async () => {
+  const who = await person(rig, { width: 1263, height: 686, dark: true })
+  const { write, hear, take, codex } = runner
+  const file = "fil_" + randomUUID(), read = randomUUID(), title = "Review the sample guide"
+  let received, order
+  runner.write = (message) => write(message.type === "runner.hello" ? { ...message, files: true, parallel: 16 } : message)
+  runner.hear = (message) => {
+    if (message.type === "runner.file" && message.read === read) received = message.data
+    else hear.call(runner, message)
+  }
+  runner.take = (command) => {
+    if (command.op === "forget" && command.files.includes(file)) order = command
+    else take.call(runner, command)
+  }
+  try {
+    runner.hello()
+    const mac = await until("no file-capable computer", async () => (await get({ op: "open" })).changes.find(({ kind, object }) => kind === "runner" && object.kind === "mac" && object.files && object.parallel === 16)?.object)
+    const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.name === "Northstar").object.id
+    const data = Buffer.from("Sample")
+    await change({ op: "file.put", file, name: "Guide.txt", type: "text/plain", size: data.length, at: 0, data: data.toString("base64") })
+    const { made } = await change({ op: "thread.create", title, text: title, files: [file], runner: mac.id, project })
+    const start = await until("task not started", () => runner.started.find((one) => one.thread === made))
+    runner.write({ type: "runner.read", read, file, run: start.run, offset: 0 })
+    await until("task did not read the attachment", () => received)
+    const starts = runner.started.length, messages = runner.told.length
+    runner.codex = "limited"
+    runner.hello()
+    await until("the Mac did not report its limit", async () => (await get({ op: "open" })).changes.some(({ kind, object }) => kind === "runner" && object.id === mac.id && object.codex === "limited"))
+    const open = async () => {
+      await who.go("Create")
+      await who.page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: /Review the sample guide/ }).first().click()
+    }
+    const press = (name) => who.page.getByRole("button", { name, exact: true }).click()
+    const notice = () => who.page.getByText(/You removed a file from Remy\. A computer hasn’t confirmed removal/)
+    await open()
+    await press("Open Guide.txt")
+    await who.page.getByRole("dialog").getByText("Sample", { exact: true }).waitFor()
+    await press("Remove file")
+    await who.page.setViewportSize({ width: 320, height: 686 })
+    await press("Remove")
+    await until("no removal order", () => order)
+    runner.write({ type: "runner.accept", command: order.command, error: "Unconfirmed" })
+    await notice().waitFor()
+    await who.reopen()
+    await open()
+    await notice().waitFor()
+    for (const width of [1263, 320]) {
+      await who.page.setViewportSize({ width, height: 686 })
+      assert.equal(await notice().count(), 1)
+      assert.ok(await notice().evaluate((el) => {
+        const box = el.getBoundingClientRect()
+        return box.left >= 0 && box.right <= innerWidth && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+      }))
+    }
+    runner.write({ type: "runner.accept", command: order.command })
+    await who.page.getByText("You removed a file from Remy", { exact: true }).waitFor()
+    assert.equal(await notice().count(), 0)
+    assert.equal(runner.started.length, starts)
+    assert.equal(runner.told.length, messages)
+  } finally { Object.assign(runner, { write, hear, take, codex }); runner.hello(); await who.close() }
+})

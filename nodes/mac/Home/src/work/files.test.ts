@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest"
 import { UnsentFiles } from "@/bridge/unsent-files"
 import { Carrier } from "./carry"
+import { Copy } from "./copy"
+import { entries } from "./from-core"
 import { isText, pictureIn, tooBig } from "@/bridge/adding"
 import { fromBase64, sized, toBase64, type FileInfo } from "./files"
 import { unfit, unfitGoal } from "./unfit"
@@ -78,4 +80,26 @@ it("forgets a queued file read and ignores its late data", async () => {
 it("brings every byte back from the letters it was sent as", () => {
   const all = Uint8Array.from({ length: 100_000 }, (_, i) => (i * 31) % 256)
   expect(fromBase64(toBase64(all))).toEqual(all)
+})
+
+it("keeps removal status on its own message, never in the saved copy, and ignores late updates", () => {
+  const copy = new Copy(), log = "thr_review"
+  copy.expect(log)
+  const pending = { [log]: [1] }
+  copy.removals(2, pending)
+  copy.begin(log, { more: false, events: [1, 2].map((seq) => ({ log, seq, at: seq, body: { type: "message", from: "me", files: ["fil_" + seq], text: "" } })) })
+  const lines = () => entries(copy.logs.get(log)!.events, "remy", copy, [])
+  expect(lines()[0]).toMatchObject({ removed: 1, removing: true })
+  expect(lines()[1]).not.toHaveProperty("removing")
+  const fresh = new Copy()
+  fresh.hydrate(copy.exportSnapshot())
+  expect(fresh.removing(log, 1)).toBeFalsy()
+  copy.removals(2, { [log]: [] })
+  copy.removals(2, pending)
+  expect(lines()[0]).not.toHaveProperty("removing")
+  copy.removals(3, pending)
+  copy.removals(2, { [log]: [] })
+  expect(lines()[0]).toHaveProperty("removing", true)
+  copy.leave(log)
+  expect(copy.removing(log, 1)).toBeFalsy()
 })

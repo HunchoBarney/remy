@@ -130,7 +130,7 @@ export interface Filter {
   ready?: boolean; remind?: true; pinned?: true; archived?: boolean; about?: string; text?: string; cursor?: string; limit?: number;
 }
 /** `ordered`: a device has a new command to hear. */
-export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean }
+export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean; forgotten?: boolean }
 type New<K extends CoreKind> = Omit<CoreObjects[K], "revision" | "created_at" | "updated_at">;
 
 interface IndexedRow {
@@ -164,7 +164,7 @@ function columns(kind: CoreKind, object: IndexedRow): (string | number | null)[]
 export class CoreStore {
   revision: number;
   private added = 0;
-  private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[]; ordered: boolean };
+  private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[]; ordered: boolean; forgotten: boolean };
 
   constructor(readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
     transaction(() => {
@@ -193,11 +193,11 @@ export class CoreStore {
   /** Runs `work` as one change. If it throws, nothing it wrote is kept. */
   change<T>(work: () => T): Changed & { value: T } {
     if (this.batch) throw new Error("A core change can't start inside another.");
-    const batch = this.batch = { revision: this.revision + 1, now: this.clock(), touched: new Map<string, CoreChange>(), events: [] as CoreEvent[], ordered: false };
+    const batch = this.batch = { revision: this.revision + 1, now: this.clock(), touched: new Map<string, CoreChange>(), events: [] as CoreEvent[], ordered: false, forgotten: false };
     try {
       const value = this.transaction(work);
       if (batch.touched.size) this.revision = batch.revision;
-      return { value, revision: this.revision, changes: [...batch.touched.values()], events: batch.events, ordered: batch.ordered };
+      return { value, revision: this.revision, changes: [...batch.touched.values()], events: batch.events, ordered: batch.ordered, forgotten: batch.forgotten };
     } finally {
       this.batch = undefined;
     }
@@ -484,9 +484,11 @@ export class CoreStore {
 
   /** Drops `runner`'s command and returns it, or undefined when it was already dropped. */
   accepted(runner: string, command: string, keepForget = false): StoredOrder | undefined {
-    void this.open;
+    const batch = this.open;
     const [row] = this.sql.exec("DELETE FROM core_commands WHERE id = ? AND runner = ? AND (? = 0 OR op != 'forget') RETURNING data", command, runner, Number(keepForget)).toArray();
-    return row && JSON.parse(String(row.data));
+    const taken: StoredOrder | undefined = row && JSON.parse(String(row.data));
+    if (taken?.op === "forget") batch.forgotten = true;
+    return taken;
   }
 
   dropOrders(run: string): void {
