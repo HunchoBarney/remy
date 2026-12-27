@@ -1111,7 +1111,7 @@ export class Calendar {
     const { current, copies } = cachedCopies(this.cache, this.now, gone.id, eventKey(app, route), calendar, liveDelete && app === "outlook");
     if ((route || copies.length) && !current) throw new Refusal("Refresh the calendar first.");
     const before = current?.cached;
-    if (before && (before.title !== gone.title || before.start !== gone.start || before.end !== gone.end || !!before.all_day !== !!gone.all_day)) throw new Refusal("Refresh the calendar first.");
+    if (before && (before.title !== (event as CalEvent).title || before.start !== gone.start || before.end !== gone.end || !!before.all_day !== !!gone.all_day)) throw new Refusal("Refresh the calendar first.");
     const guests = before?.guests;
     if (!guests && copies.some((copy) => copy.guests)) throw new Refusal("Refresh the calendar first.");
     const eventId = route ? gone.id.slice(scope.length).replace(/^(?:p:|c:[^:]+:)/, "") : native(gone.id);

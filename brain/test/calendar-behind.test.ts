@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Calendar, Undos } from "../src/calendar.ts";
 import type { Check } from "../src/calendar-behind.ts";
+import { deletePressed } from "../src/calendar-delete.ts";
+import { SOURCES } from "../src/feed.ts";
 import { memorySql } from "./sqlite.ts";
 
 const PACIFIC = "America/Los_Angeles";
@@ -168,6 +170,60 @@ test("a fresh Outlook copy cannot overrule another copy with guests", async () =
   await assert.rejects(calendar.update(["outlook"], run, shown, "UTC"), /has guests/);
   assert.throws(() => calendar.remove(shown, "UTC"), /Refresh/);
 });
+
+test("a cold primary invite keeps the space at the title cutoff", async () => {
+  const { calendar, row, route, id } = invitation();
+  row.summary = "A".repeat(199) + " B";
+  const feed = await SOURCES.googlecalendar.read(route.run, NOW, async (_, find) => find(), "UTC");
+  assert.ok(Array.isArray(feed));
+  const shown = { ...feed[0], id };
+  assert.equal(shown.title, row.summary.slice(0, 200));
+  assert.equal(calendar.inviteCheck(id, shown), undefined);
+  await calendar.cachePrimaryInvite(route, id, NOW, NOW + 2 * DAY, "UTC");
+  assert.ok(calendar.inviteCheck(id, shown)?.());
+  assert.equal(calendar.inviteCheck(id, { ...shown, title: shown.title!.trimEnd() }), undefined);
+});
+
+for (const outdated of [true, false]) {
+  test(outdated ? "a change on Today leaves an unrelated Outlook press eligible for a live check" : "an Outlook press keeps the space at the title cutoff", async () => {
+    for (const change of ["none", "guest", "title", "moved", "gone"]) {
+      let now = NOW, reads = 0;
+      const calendar = new Calendar(memorySql(), () => now), deletes: unknown[] = [];
+      const row = { ...event("late", NOW + 3 * DAY + 5 * HOUR), subject: outdated ? "Review" : "A".repeat(199) + " B" };
+      const run = async (tool: string, args: Record<string, unknown>) => {
+        if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "work", name: "Work", canEdit: true }] };
+        if (tool === "OUTLOOK_DELETE_CALENDAR_EVENT") return deletes.push(args);
+        assert.equal(tool, "OUTLOOK_GET_CALENDAR_VIEW");
+        assert.equal(args.calendar_id, "work");
+        if (args.start_datetime === new Date(WEEK[0]).toISOString()) return { value: [row] };
+        if (args.start_datetime === new Date(NOW).toISOString()) return { value: [{ ...event("other", NOW + HOUR), subject: "Other" }] };
+        assert.equal(args.start_datetime, row.start.dateTime);
+        assert.equal(args.end_datetime, row.end.dateTime);
+        reads++;
+        return { value: change === "gone" ? [] : [{
+          ...row, ...(change === "title" && { subject: outdated ? "Changed" : "A".repeat(199) }),
+          ...(change === "guest" && { attendees: [{ emailAddress: { address: "new@example.test" } }] }),
+          ...(change === "moved" && { start: event("late", NOW + 3 * DAY + 6 * HOUR).start }),
+        }] };
+      };
+      const [{ id, calendar: key, title, start, end, all_day }] = (await calendar.get(["outlook"], run, ...WEEK, "UTC", true)).events;
+      const press = { event: { id, calendar: key, title, start, end, all_day }, seen: [] };
+      assert.equal(title, row.subject.slice(0, 200));
+      if (outdated) {
+        now += 60_000;
+        assert.ok((await calendar.get(["outlook"], run, NOW, NOW + 3 * DAY, "UTC", true, undefined, undefined, true)).behind);
+        assert.throws(() => calendar.remove(press.event, "UTC"), /Refresh/);
+      }
+      const ask = calendar.remove(press.event, "UTC", undefined, true);
+      assert.ok("action" in ask);
+      const sent = deletePressed(calendar, ask, press, run, "UTC", () => false);
+      if (change === "none") await sent;
+      else await assert.rejects(sent, /changed/);
+      assert.equal(reads, 1);
+      assert.deepEqual(deletes, change === "none" ? [{ user_id: "me", event_id: "late" }] : []);
+    }
+  });
+}
 
 test("a meeting the left column finds reaches the week on its next read", async () => {
   const { google, week, check, titles } = open([event("standup", NOW + 2 * HOUR)]);

@@ -17,7 +17,7 @@ export function inviteCheck(cache: PlanCache, now: () => number, id: string, sho
   if (shown) {
     const at = (ms: number) => shown.all_day ? midnight(new Date(ms).toISOString().slice(0, 10)) : ms;
     const event = current.cached;
-    if (event.answer?.status !== "pending" || event.answer.series !== shown.series || event.title.replace(/\s+/g, " ").trim() !== shown.title
+    if (event.answer?.status !== "pending" || event.answer.series !== shown.series || event.title.replace(/\s+/g, " ") !== shown.title
       || !!event.all_day !== !!shown.all_day || shown.due_at === undefined || event.start !== at(shown.due_at)
       || (shown.end_at !== undefined && event.end !== at(shown.end_at))) return;
   }
@@ -54,7 +54,7 @@ export function cachedCopies(cache: PlanCache, now: () => number, id: string, pr
       if (!best || best.until < until) best = { cached, calendar: source, until };
     }
   }
-  if (!best || conflict) return { copies: liveDelete && expiredOnly ? [] : copies, current: undefined, reread };
+  if (!best || conflict) return { copies: liveDelete && (expiredOnly || reread !== undefined) ? [] : copies, current: undefined, reread };
   const { until, calendar: source, cached } = best;
   const snapshot = JSON.stringify(cached);
   const check = (): boolean => {

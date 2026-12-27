@@ -6617,6 +6617,56 @@ test("a reconnected window can see a reviewed invite only for the rest of its or
   assert.deepEqual(writes, []);
 });
 
+test("an invite reply at its original expiry is not accepted as a yes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { say, sent, invite, writes } = await invited(t);
+  await say({ type: "calendar.get", id: "week", from: NOW, to: NOW + 7 * DAY });
+  t.mock.timers.tick(HOUR - 1000);
+  await say({ type: "feed.act", id: "review", item: invite.id, action: "rsvp", answer: "no" });
+  const question = sent.findLast((frame) => frame.type === "confirm");
+  assert.equal(question?.expires_at, NOW + HOUR);
+  t.mock.timers.tick(1000);
+  await say({ type: "confirm.answer", id: question.id, yes: true, source: "tap" });
+  assert.deepEqual(sent.filter((frame) => frame.type === "confirm.cleared" && frame.id === question.id).map((frame) => frame.outcome), ["expired"]);
+  assert.deepEqual(writes, []);
+});
+
+test("a connected window can review another invite when the first expires", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const at = (hours: number) => ({ dateTime: new Date(NOW + hours * HOUR).toISOString() });
+  const writes: unknown[] = [];
+  const provider = homeReadProvider(async (tool, args) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_PATCH_EVENT") { writes.push(args.event_id); return done({}); }
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return done({ items: ["First", "Second"].map((id, n) => ({
+      id, summary: id, start: at(3 + 2 * n), end: at(4 + 2 * n), organizer: { email: "host@example.test" },
+      attendees: [{ email: "guest@example.test", self: true, responseStatus: "needsAction" }],
+    })) });
+  });
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "calendar.get", id: "week", from: NOW, to: NOW + 7 * DAY });
+  t.mock.timers.tick(HOUR - 1000);
+  await say({ type: "feed.get", id: "feed", kinds: ["invite"] });
+  const review = (id: string) => say({ type: "feed.act", id, item: googleEvent("ca-cal", id), action: "rsvp", answer: "no" });
+  await review("First");
+  const first = sent.findLast((frame) => frame.type === "confirm");
+  assert.equal(first?.expires_at, NOW + HOUR);
+  t.mock.timers.tick(2000);
+  await review("Second");
+  const second = sent.findLast((frame) => frame.type === "confirm");
+  assert.match(second.prompt, /Second/);
+  await say({ type: "confirm.answer", id: first.id, yes: true, source: "tap" });
+  assert.ok(sent.some((frame) => frame.id === first.id && frame.error === "confirmation_changed"));
+  assert.deepEqual(writes, []);
+  await say({ type: "confirm.answer", id: second.id, yes: true, source: "tap" });
+  assert.deepEqual(writes, ["Second"]);
+});
+
 test("a legacy Outlook cancellation with no guest evidence needs a fresh review", async () => {
   const { say, sent } = home();
   const event = { id: "outlook:meeting", calendar: "outlook:work", title: "Review", start: NOW, end: NOW + HOUR };
