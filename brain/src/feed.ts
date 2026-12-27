@@ -9,7 +9,7 @@ import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { draftChoices, messageAt, type Raw, type ReplyCheck, sentReply, threadId, type UnsentDraft } from "./mail-read.ts";
+import { draftChoices, messageAt, type Raw, type Recheck, sentReply, threadId, type UnsentDraft } from "./mail-read.ts";
 import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -480,7 +480,7 @@ export const SOURCES: Record<string, {
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
   reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
-  sent?(run: Execute, item: Kept, text: string, since: number, receipt?: ReplyCheck): Promise<Proof | undefined>;
+  sent?(run: Execute, item: Kept, text: string, since: number, receipt?: Recheck): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
   detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** The unsent drafts in the conversation. */ drafts?: UnsentDraft[] }>;
 }> = {

@@ -7,7 +7,7 @@ import { TEXT_MAX, sameWords, unchanged } from "./saved-replies.ts";
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
 export type MailRun = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 export type Raw = Record<string, any>;
-export type ReplyCheck = { page?: Raw; replay?: boolean };
+export type Recheck = { page?: Raw; replay?: boolean };
 
 /** The Mac's socket refuses a message over 1 MiB, so an answer stays well under it. */
 export const FRAME_BYTES = 700_000;
@@ -250,7 +250,7 @@ export class DisputedSent extends Error {}
 
 export async function sentReply(
   run: MailRun, mail: { to: string[]; thread: string; message?: string; text: string }, since: number, after: number,
-  same: (copy: string, text: string) => boolean, stamp: (message: Raw) => number, receipt?: ReplyCheck,
+  same: (copy: string, text: string) => boolean, stamp: (message: Raw) => number, receipt?: Recheck,
 ) {
   const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: mail.thread }) as Raw | undefined;
   if (!Array.isArray(data?.messages) || data.nextPageToken || data.next_page_token) throw new Error("Gmail didn't list the whole thread.");
