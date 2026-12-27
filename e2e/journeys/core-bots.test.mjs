@@ -41,7 +41,10 @@ test("a new bot can be given the accounts he already connected, and reads his ma
   assert.equal((await change(rig, { op: "agent.create", agent })).code, "refused")
   assert.equal(runner.started.length, 0)
   assert.equal(rig.model.requests.some((request) => JSON.stringify(request).includes(agent.instructions)), false)
-  await page.keyboard.press("Escape")
+  await page.getByRole("textbox", { name: "What should it do?" }).fill("")
+  const card = page.getByRole("dialog")
+  await card.getByRole("button", { name: "Close", exact: true }).click()
+  await card.waitFor({ state: "detached" })
 
   const fixture = await startRig({ core: true, connected: ["gmail"], brainVars: { RIG_SCRIPTED_WORK: "on" } })
   try {

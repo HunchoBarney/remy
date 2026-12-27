@@ -56,6 +56,7 @@ test("a bot that waits for his OK needs him, and isn't counted as working", asyn
   await row.getByLabel("Needs you").waitFor({ state: "detached" })
   const approved = await until("approval didn't start the Mac", () => runner.started.find(({ text }) => text === "What is due today?"))
   report(approved.run, state("done"))
+  await change({ op: "agent.update", agent, set: { paused: true } })
 })
 
 test("an issue he hands over in Code comes back to Home ready for him, and opens from there", async () => {
