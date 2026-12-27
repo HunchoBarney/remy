@@ -162,6 +162,7 @@ export interface Issue extends Row {
   /** The start of its body, which only `read` returns in full; `body_at` moves when the body changes. */
   excerpt: string;
   body_at: number;
+  body_revision?: number;
   state: IssueState;
   priority: IssuePriority;
   labels: string[];
@@ -443,7 +444,7 @@ type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
   /** With `text`, its first message, which starts a run. Refused when `repo` is given and isn't the first of its project's, so work can't start in one he wasn't shown. `files` here and below are ones `file.put` has all of; with some, `text` may be empty. */
-  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; files?: string[]; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
+  | { op: "thread.create"; expect_issue?: { title: string; body_revision: number | null; assignee: Assignee | null; instructions: string }; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; files?: string[]; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   /** `helpers`: the threads its agents started go with it. Refused while anything in what it deletes is still going. */
   | { op: "thread.delete"; thread: string; helpers?: true }

@@ -10,9 +10,9 @@ import { Copy } from "./copy"
 import { CONTACTS, CORE, neededBy, REMINDERS, RUNNERS } from "./features"
 import { WorkLocalCache } from "./local-cache"
 import * as from from "./from-core"
-import type { About as Open, Answer, Command, Entry, FileInfo, Invite, SavedContact, Work, Workspace } from "./model"
+import type { About as Open, Answer, Command, Entry, FileInfo, Invite, IssuePatch, SavedContact, Work, Workspace } from "./model"
 import { emptyWork } from "./model"
-import { CorePress } from "./core-press"
+import { bodyRead, CorePress, startsIssue } from "./core-press"
 import { canQueue, Outbox, transient, type Mutation } from "./outbox"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
@@ -52,6 +52,9 @@ const MAX_PATCH = 2_000_000
 const uuid = () => crypto.randomUUID()
 const discussion = (issue?: Issue) => issue?.source ? issue.discussion ?? issue.revision : issue && 0
 
+type BodyVersion = Pick<Issue, "body_at" | "body_revision" | "excerpt">
+const sameBody = (a: BodyVersion, b: BodyVersion) => a.body_revision === b.body_revision && a.body_at === b.body_at && a.excerpt === b.excerpt
+
 /**
  * The shared core over the app's bridge: one copy that opens once, catches up after a drop, and sends each press with a
  * key so a lost connection never does it twice. What the core doesn't keep yet, the app's client still supplies.
@@ -62,7 +65,7 @@ export class CoreSource implements WorkSource {
   /** Runs this Mac stopped, with the version of each that the servers had sent by then. Only for this window. */
   private ended = new from.Stops()
   /** Descriptions that were read in full, with the version each one is. */
-  private bodies = new Map<string, { at: number; text: string }>()
+  private bodies = new Map<string, ReturnType<typeof bodyRead>>()
   private waiting = new Map<string, Waiting>()
   private replies = new LateReplies()
   /** The latest edit to each project's repositories, until it ends. */
@@ -263,7 +266,7 @@ export class CoreSource implements WorkSource {
   /** All of it when it was read, and while a newer one is on its way to the screen. */
   private body(issue: Issue) {
     const read = this.bodies.get(issue.id)
-    return read && (read.at === issue.body_at || this.shown.has(issue.id)) ? read.text : undefined
+    return read && (sameBody(read, issue) || this.shown.has(issue.id)) ? read.text : undefined
   }
 
   find = (text: string) => this.list({ op: "list", kind: "thread", text: text.slice(0, 200), limit: 50 }).then(() => void this.count())
@@ -444,7 +447,26 @@ export class CoreSource implements WorkSource {
     }
   }
 
-  run = (command: Command): Promise<Answer> => {
+  startsIssue = (id: string, patch: IssuePatch) => startsIssue(this.copy, this.copy.get("issue", id), patch)
+
+  watchEdits = (issue: string, agent: string) => {
+    const replay = this.outbox?.watchEdits(issue, agent)
+    const before = this.copy.get("issue", issue)
+    const full = before && this.body(before)
+    return {
+      saved: () => replay?.saved() ?? true,
+      close: () => replay?.close(),
+      sameIssue: (title: string, body = replay?.body ?? full) => {
+        const current = this.copy.get("issue", issue)
+        if (!before || !current || current.title !== title || JSON.stringify(current.assignee) !== JSON.stringify(before.assignee)) return false
+        if (body === undefined) return sameBody(current, before)
+        const read = this.bodies.get(issue)
+        return !!read && sameBody(read, current) && read.text === body
+      },
+    }
+  }
+
+  run = (command: Command, assignOnly = false): Promise<Answer> => {
     if (!this.synced && (command.type.endsWith(".rename") || command.type.endsWith(".delete") ||
       ["issue.create", "issue.comment", "thread.start", "thread.say", "plan.create", "tell"].includes(command.type))) {
       return Promise.reject(new Refused(OFFLINE, "unsent"))
@@ -452,7 +474,7 @@ export class CoreSource implements WorkSource {
     const { copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, features, outbox } = this
     const current = () => this.copy === copy && this.outbox === outbox && this.cache.currentKey() === this.cacheKey
     return new CorePress({
-      copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, current, features, durable: Boolean(outbox),
+      copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, current, features, assignOnly, durable: Boolean(outbox),
       queued: (id) => Boolean(outbox?.saving(id)),
       changed: () => this.changed(), take: (reply) => { if (current()) this.take(reply) },
       removeRunner: (runner) => this.ask({ type: "runners.remove", runner }),
@@ -750,7 +772,7 @@ export class CoreSource implements WorkSource {
     this.issueStarts.delete(log)
     this.stale.delete(log)
     this.kept.delete(log)
-    this.bodies.set(log, { at: issue.body_at, text: reply.body ?? "" })
+    this.bodies.set(log, bodyRead(issue, reply.body ?? ""))
     copy.begin(log, { events: pages.reverse().flat(), more })
     this.changed()
     this.persist(reply.changes)
@@ -826,9 +848,9 @@ export class CoreSource implements WorkSource {
     this.apply(changes, false, undefined, continued)
     for (const change of changes) if (change.kind === "file" && "gone" in change) this.carrier.forget(change.gone)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {
-      const { id, body_at } = change.object as Issue
-      const read = this.bodies.get(id)
-      if (read && read.at < body_at && this.shown.has(id)) void this.load(id)
+      const issue = change.object as Issue
+      const read = this.bodies.get(issue.id)
+      if (read && !sameBody(read, issue) && this.shown.has(issue.id)) void this.load(issue.id)
     }
     const behind = this.copy.append(events)
     for (const log of behind) (this.keep(log), this.behind.add(log))
@@ -940,6 +962,14 @@ export class CoreSource implements WorkSource {
     }, async op => {
       const reply = await this.ask(op, ANSWER_MS, true)
       if (!outbox.active) return
+      const { command } = op
+      if (command.op === "issue.update" && typeof command.set.body === "string") {
+        const made = reply.changes?.find(c => c.kind === "issue" && "object" in c && c.object.id === command.issue)
+        if (made && "object" in made) {
+          const issue = made.object as Issue, current = this.copy.get("issue", command.issue)
+          if (!current || issue.revision >= current.revision || sameBody(issue, current)) this.bodies.set(command.issue, bodyRead(issue, command.set.body))
+        }
+      }
       this.take(reply)
       await this.cache.flush()
     }, this.reload, this.retryOutbox)

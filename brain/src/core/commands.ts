@@ -149,6 +149,9 @@ export const changeSchema = (op: string) => changes.options.find((option) => opt
 const command = z.union([
   changes,
   create.extend(beside),
+  create.extend({ issue: id, agent: id, text: words, expect_issue: z.strictObject({
+    title: z.string().max(300), body_revision: z.number().int().positive().nullable(), assignee: issue.shape.assignee.unwrap().nullable(), instructions: z.string().max(8000),
+  }) }),
   send.extend(beside),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words, post: z.strictObject({ discussion: z.number().int().nonnegative(), id: z.uuid() }) }),
   z.strictObject({ op: z.literal("file.put"), file: fileId, name: line(200).regex(/^[^/\\]+$/), type: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), size: z.number().int().min(1).max(MAX_FILE * 100), at: z.number().int().nonnegative(), data: z.base64().min(1).max(700_000) }),
@@ -211,6 +214,14 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.create": {
       const busy = command.issue && command.text !== undefined ? work.worker(command.issue) : undefined;
       if (busy) throw new CoreError("conflict", `Someone is already working on ${command.issue}.`, { kind: "thread", object: work.store.need("thread", busy.thread) });
+      const seen = command.expect_issue;
+      if (seen) {
+        const current = work.store.need("issue", command.issue!);
+        if (current.title !== seen.title || (current.body_revision ?? null) !== seen.body_revision || JSON.stringify(current.assignee ?? null) !== JSON.stringify(seen.assignee))
+          throw new CoreError("refused", "The issue changed. Check it and try again.");
+        if (work.agent(command.agent!).instructions !== seen.instructions)
+          throw new CoreError("refused", "The bot’s instructions changed. Check them and try again.");
+      }
       if (command.repo) work.expectRepo(command.repo, command.project ?? (command.issue && work.store.need("issue", command.issue).project));
       const { id: made, title } = work.createThread({ ...command, text: command.text || work.files.name(command.files) });
       if (command.text !== undefined) {

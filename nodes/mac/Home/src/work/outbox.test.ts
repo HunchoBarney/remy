@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import { Words } from "@/bridge/words"
+import { sendDraft } from "@/lib/draft"
 import { lineAt } from "@/lib/line"
 import { clearSnapshot, homeKey } from "@/bridge/snapshot"
 import type { Inbound, Outbound } from "@/bridge/types"
 import type { CoreInbound, Issue } from "../../../../../brain/src/core-contract"
+import { firstLine } from "../../../../../brain/src/core/line"
 import { CORE, CoreSource } from "./core"
 import { CONTACTS, DELETE, PLAN, REMINDERS, TELL } from "./features"
 import { createIndexedDbStorage, WORK_CACHE_STORE, WorkLocalCache } from "./local-cache"
@@ -82,9 +84,15 @@ function open(db: ReturnType<typeof database> | null, keyOf: () => string | null
     id: "REM-1", revision: 1, title: "Original", state: "todo", priority: "none", ready: true,
     created_at: 1, updated_at: 1, body_at: 1, excerpt: "", labels: [], blocked_by: [], links: [],
   }
+  const revise = (patch: Partial<Issue>) => {
+    issue = { ...issue, ...patch, revision: issue.revision + 1 }
+    push({ type: "core.changed", revision: issue.revision, events: [], changes: [{ kind: "issue", object: issue }] })
+  }
   const accept = (message: Change) => {
     if (message.command.op === "issue.update") {
-      issue = { ...issue, ...message.command.set, revision: issue.revision + 1 } as Issue
+      const { body, ...set } = message.command.set
+      issue = { ...issue, ...set, revision: issue.revision + 1 } as Issue
+      if (typeof body === "string") issue = { ...issue, body_at: issue.revision, body_revision: issue.revision, excerpt: firstLine(body, 200) }
     }
     push({ type: "core", id: message.id, revision: issue.revision, changes: [{ kind: "issue", object: issue }] })
   }
@@ -133,7 +141,7 @@ function open(db: ReturnType<typeof database> | null, keyOf: () => string | null
       { kind: "project", object: { ...row, id: "p", name: "Shop", prefix: "SHOP", folders: [], repos: [] } },
     ] })
   }
-  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners, openOwners }
+  return { cache, mac, source, store, words, online, connect, drop, change, close, accept, revise, push, error, changes, queries, shop, owners, openOwners }
 }
 
 describe("Work connection", () => {
@@ -683,6 +691,90 @@ describe("Home mutation outbox", () => {
     await vi.waitFor(() => expect(db.pending()).toEqual([]))
     expect(h.changes.map(c => c.key)).toEqual([key, key, key, expect.any(String)])
     expect(h.store.read().issues[0].title).toBe("After")
+  })
+
+  it.each([
+    ["instructions", "refused"], ["instructions", "refused on replay"], ["instructions", "accepted"], ["instructions", "accepted on replay"],
+    ["issue", "refused"], ["issue", "refused on replay"], ["issue", "accepted"], ["issue", "accepted on replay"],
+    ["issue", "replaced title on replay"], ["issue", "priority on replay"], ["issue", "replaced assignee on replay"],
+    ["issue", "replaced body same clock on replay"], ["issue", "replaced body same preview on replay"], ["issue", "priority after body on replay"],
+    ["issue", "accepted body"], ["issue", "accepted body on replay"], ["issue", "replaced body on replay"],
+    ["instructions", "replaced instructions on replay"],
+    ["other", "refused on replay"],
+  ])("starts once with both edits or not at all: %s %s", async (first, outcome) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    const bot = { id: "bot", name: "Scout", kind: "bot", instructions: "Original", avatar: 1, tools: [], connections: [], revision: 2, created_at: 1, updated_at: 2 }
+    h.push({ type: "core.changed", revision: 2, events: [], changes: [{ kind: "agent", object: bot }] })
+    h.mac.send = () => {}
+    const saving = h.store.run({ type: "agent.update", agent: bot.id, patch: { instructions: "Ask first" } })
+    sendDraft(h.words, "bot:bot:instructions", { text: "Ask first", was: bot.instructions }, saving.then(Boolean))
+    const body = outcome.includes("body") ? "x".repeat(199) + "…\nOnly this task" : undefined
+    const editing = h.store.run({ type: "issue.update", issue: "REM-1", patch: { title: "Edited", ...(body && { body }) }, was: { title: "Original", ...(body && { body: "" }) } })
+    sendDraft(h.words, "issue:REM-1:title", { text: "Edited", was: "Original" }, editing.then(Boolean))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.changes.map(m => m.command.op)).toEqual(["agent.update", "issue.update"])
+    const [instructions, issue] = h.changes
+    const start: Command = { type: "issue.update", issue: "REM-1", patch: { assignee: bot.id, state: "doing" } }
+    const sent = h.store.run(start)
+    expect(h.store.run({ ...start })).toBe(sent)
+    const accept = (change: Change) => {
+      if (change.command.op === "issue.update") h.accept(change)
+      else h.push({ type: "core", id: change.id, revision: 3, changes: [{ kind: "agent", object: { ...bot, revision: 3, instructions: "Ask first" } }] })
+    }
+    const refused = outcome.startsWith("refused"), replay = outcome.endsWith("on replay")
+    if (first === "other") void h.store.run({ type: "thread.set", thread: "thr_1", pinned: true })
+    const edit = first === "other" ? h.changes[2] : first === "issue" ? issue : instructions
+    let attempt = edit
+    if (replay) {
+      h.push({ type: "error", id: edit.id, error: "offline" })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(db.pending()).toMatchObject([{ id: edit.key }])
+      await vi.advanceTimersByTimeAsync(2_000)
+      attempt = h.changes.at(-1)!
+      expect(attempt.key).toBe(edit.key)
+      expect(attempt.id).not.toBe(edit.id)
+    }
+    if (refused) h.push({ type: "error", id: attempt.id, code: "refused", error: "No" })
+    else accept(attempt)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(db.pending()).toEqual([])
+    expect(h.changes).toHaveLength((first === "other" ? 3 : 2) + Number(replay))
+    if (outcome.startsWith("replaced title")) h.revise({ title: "Different task" })
+    if (outcome.startsWith("priority")) h.revise({ priority: "high" })
+    if (outcome.startsWith("replaced assignee")) h.revise({ assignee: "me" })
+    if (outcome.startsWith("replaced body")) {
+      const excerpt = outcome.includes("same clock") ? "Different task" : firstLine(body!, 200)
+      if (outcome.includes("same preview")) h.revise({ body_at: 2, body_revision: 3, excerpt })
+      else if (outcome.includes("same clock")) h.revise({ body_at: 2, excerpt })
+      else h.revise({ body_at: 3 })
+      expect(h.store.read().issues[0]).toMatchObject({ body: excerpt, partial: true })
+    }
+    if (outcome.startsWith("replaced instructions")) h.push({ type: "core.changed", revision: 4, events: [], changes: [{ kind: "agent", object: { ...bot, revision: 4, instructions: "Do something else" } }] })
+    h.mac.send = h.accept
+    if (first !== "issue") accept(issue)
+    if (first !== "instructions") accept(instructions)
+    const result = await sent
+    const starts = h.changes.filter(m => m.command.op === "thread.create")
+    if (outcome.startsWith("replaced")) {
+      expect(result).toBeUndefined()
+      expect(starts).toEqual([])
+      expect(h.error).toHaveBeenCalledWith(expect.stringMatching(/^Nothing started/))
+    } else if (refused && first !== "other") {
+      expect(result).toBeUndefined()
+      expect(starts).toEqual([])
+      expect(h.changes.filter(m => m.command.op === "issue.update")).toEqual(first === "issue" && replay ? [issue, attempt] : [issue])
+      expect(h.store.read().issues[0]).toMatchObject({ title: first === "issue" ? "Original" : "Edited", state: "todo" })
+      expect(h.error).toHaveBeenCalledWith(expect.stringMatching(/^Nothing started/))
+    } else {
+      expect(result).toBeDefined()
+      expect(starts).toMatchObject([{ command: { agent: bot.id, issue: "REM-1" } }])
+      expect(h.store.read().issues[0].title).toBe("Edited")
+      expect(h.store.read().agents.find(a => a.id === bot.id)?.instructions).toBe("Ask first")
+      expect(h.error).not.toHaveBeenCalled()
+    }
   })
 
   it("reconciles a permanent rejection without applying the rejected edit to server revisions", async () => {

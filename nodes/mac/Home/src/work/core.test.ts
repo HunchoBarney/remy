@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { Words } from "@/bridge/words"
+import { sendDraft, type Draft } from "@/lib/draft"
 import { lineAt } from "@/lib/line"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
@@ -939,6 +940,191 @@ it("gives a bot an issue's words as the issue, never as his", async () => {
   h.source.open(id)
   await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([{ kind: "you", text: "Work on this issue." }]))
   expect(h.runOf(id)).toMatchObject({ issue, title: "Review next month's expenses" })
+})
+
+it.each(["done", "canceled"])("assigns a %s issue without retrying a rejected instructions draft", async (state) => {
+  const h = await sharedBot()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check prices", state } }).made!
+  await settle()
+  const words = new Words(), place = "bot:" + h.id + ":instructions"
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const draft = { text: "Ask first.", was: h.bot().instructions }
+  sendDraft(words, place, draft, Promise.resolve(false))
+  await words.get<Draft>(place)!.sending
+  expect(await store.run({ type: "issue.update", issue, patch: { assignee: h.id } })).toBeDefined()
+  expect(h.mac.sent.flatMap(m => m.type === "core.change" ? [m.command] : [])).toEqual([{ op: "issue.update", issue, set: { assignee: { agent: h.id } } }])
+  expect(h.core.store.need("issue", issue)).toMatchObject({ state, assignee: { agent: h.id } })
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Watch prices.")
+  expect(words.get(place)).toEqual(draft)
+  expect(h.error).not.toHaveBeenCalled()
+})
+
+it.each(["before", "after", "refused before", "refused after"])("only assigns a card shown in Done when the move settles %s the assignment", async (order) => {
+  const h = await sharedBot()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check prices" } }).made!
+  await settle()
+  const words = new Words(), place = "bot:" + h.id + ":instructions"
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const draft = { text: "Ask first.", was: h.bot().instructions }
+  sendDraft(words, place, draft, Promise.resolve(false))
+  await words.get<Draft>(place)!.sending
+  h.hold()
+  const moving = store.run({ type: "issue.update", issue, patch: { state: "done" } })
+  const [deliver] = h.take()
+  const move = h.mac.sent.at(-1)!
+  h.release()
+  expect(store.read().issues.find(i => i.id === issue)?.state).toBe("done")
+  expect(h.source.read().issues.find(i => i.id === issue)?.state).toBe("todo")
+  const first = order.endsWith("before"), refused = order.startsWith("refused")
+  let finish!: (ok: boolean) => void
+  if (first) sendDraft(words, "issue:" + issue + ":title", { text: "Check prices", was: "Check prices" }, new Promise<boolean>(resolve => { finish = resolve }))
+  const assigned = store.run({ type: "issue.update", issue, patch: { assignee: h.id } })
+  if (!first) expect(await assigned).toBeDefined()
+  if (refused) h.push({ type: "error", id: move.id, code: "refused", error: "Move refused." })
+  else deliver()
+  expect(Boolean(await moving)).toBe(!refused)
+  if (first) finish(true)
+  expect(await assigned).toBeDefined()
+  expect(h.mac.sent.flatMap(m => m.type === "core.change" ? [m.command] : [])).toEqual([
+    { op: "issue.update", issue, set: { state: "done" } },
+    { op: "issue.update", issue, set: { assignee: { agent: h.id } } },
+  ])
+  expect(h.core.store.need("issue", issue)).toMatchObject({ state: refused ? "todo" : "done", assignee: { agent: h.id } })
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Watch prices.")
+  expect(words.get(place)).toEqual(draft)
+  expect(h.error).toHaveBeenCalledTimes(Number(refused))
+})
+
+it.each(["after dispatch", "during a title save"])("refuses Start when the blocker’s move to Done is confirmed %s", async (order) => {
+  const h = await sharedBot()
+  const project = h.elsewhere({ op: "project.create", project: { name: "Prices", prefix: "PRC", repos: [] } }).made!
+  const blocker = h.elsewhere({ op: "issue.create", issue: { project, title: "Pick a route" } }).made!
+  const issue = h.elsewhere({ op: "issue.create", issue: { project, title: "Check prices", blocked_by: [blocker] } }).made!
+  await settle()
+  const words = new Words(), place = "bot:" + h.id + ":instructions"
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const draft = { text: "Ask first.", was: h.bot().instructions }
+  sendDraft(words, place, draft, Promise.resolve(false))
+  await words.get<Draft>(place)!.sending
+  h.hold()
+  const moving = store.run({ type: "issue.update", issue: blocker, patch: { state: "done" } })
+  const [confirm] = h.take()
+  expect(store.read().issues.find(i => i.id === blocker)?.state).toBe("done")
+  expect(h.source.read().issues.find(i => i.id === blocker)?.state).toBe("todo")
+  const delayed = order === "during a title save"
+  if (delayed) words.set("issue:" + issue + ":title", { text: "Check fares", was: "Check prices" })
+  else h.release()
+  const press = { type: "issue.update", issue, patch: { assignee: h.id, state: "doing" } } as const
+  const sent = store.run(press)
+  if (delayed) {
+    await settle()
+    expect(h.mac.sent.at(-1)).toMatchObject({ type: "core.get", query: { op: "read", kind: "issue", id: issue } })
+  } else expect(await sent).toBeUndefined()
+  confirm()
+  expect(await moving).toBeDefined()
+  if (delayed) h.release()
+  expect(await sent).toBeUndefined()
+  expect(store.failure(press)).toBe("unsent")
+  expect(h.error).toHaveBeenCalledWith("This issue wasn’t ready to start. Check its status and try again.")
+  expect(h.core.store.need("issue", issue)).toMatchObject({ state: "todo", title: delayed ? "Check fares" : "Check prices" })
+  expect(h.core.store.need("issue", issue).assignee).toBeUndefined()
+  expect(h.core.store.all("run", { issue })).toHaveLength(0)
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Watch prices.")
+  expect(words.get(place)).toEqual(draft)
+  const changes = () => h.mac.sent.flatMap(m => m.type === "core.change" ? [m.command.op] : [])
+  expect(changes()).toEqual(delayed ? ["issue.update", "issue.update"] : ["issue.update"])
+  expect((await store.run({ ...press }))?.id).toBeTruthy()
+  expect(changes().slice(-2)).toEqual(["agent.update", "thread.create"])
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Ask first.")
+  expect(h.core.store.all("run", { issue })).toHaveLength(1)
+})
+
+it.each(["done", "todo"])("saves the chosen bot’s instructions when starting a %s issue", async (state) => {
+  const h = await sharedBot()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check prices", state } }).made!
+  await settle()
+  const words = new Words(), place = "bot:" + h.id + ":instructions"
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  words.set(place, { text: "Ask first.", was: h.bot().instructions })
+  const patch = { assignee: h.id, ...(state === "done" && { state: "doing" as const }) }
+  const sent = await store.run({ type: "issue.update", issue, patch })
+  expect(sent?.id).toBeTruthy()
+  expect(h.mac.sent.flatMap(m => m.type === "core.change" ? [m.command.op] : [])).toEqual(["agent.update", "thread.create", ...(state === "done" ? ["issue.update"] : [])])
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Ask first.")
+  expect(h.core.store.all("run", { issue })).toHaveLength(1)
+  expect(words.get(place)).toBeUndefined()
+  expect(h.error).not.toHaveBeenCalled()
+})
+
+it.each(["Start", "Give it to"])("saves a restored draft equal to just the preview before %s", async (press) => {
+  const h = await sharedBot()
+  const preview = "x".repeat(199) + "…", body = preview + "\nAlso do this."
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check prices", body } }).made!
+  await settle()
+  const words = new Words()
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  expect(store.read().issues.find(i => i.id === issue)).toMatchObject({ body: preview, partial: true })
+  words.set("issue:" + issue + ":body", { text: preview, was: body })
+  h.hold()
+  const saving = store.run({ type: "agent.update", agent: h.id, patch: { instructions: "Ask first." } })
+  const patch = press === "Start" ? { assignee: h.id, state: "doing" as const } : { assignee: h.id }
+  const sent = store.run({ type: "issue.update", issue, patch })
+  await settle()
+  expect(h.core.store.all("run", { issue })).toHaveLength(0)
+  h.release()
+  expect(await saving).toBeDefined()
+  expect((await sent)?.id).toBeTruthy()
+  expect(h.mac.sent.flatMap(m => m.type === "core.change" ? [m.command.op] : [])).toEqual(["agent.update", "issue.update", "thread.create"])
+  expect(h.core.store.body(issue)).toBe(preview)
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Ask first.")
+  expect(h.core.store.all("run", { issue })).toHaveLength(1)
+  expect(h.error).not.toHaveBeenCalled()
+})
+
+it.each(["title", "description", "assignee", "instructions", "priority", "lost answer"])("checks the issue and bot only on first arrival after a drop: %s", async (change) => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  const h = await sharedBot()
+  const prefix = "x".repeat(200)
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check prices", body: prefix + " first" } }).made!
+  await settle()
+  const before = h.core.store.need("issue", issue)
+  const accepted = change === "lost answer"
+  if (accepted) h.mac.deaf = true
+  else h.hold()
+  const sent = h.store.run({ type: "issue.update", issue, patch: { assignee: h.id, ...(change !== "assignee" && { state: "doing" as const }) } })
+  await settle()
+  if (!accepted) {
+    h.take()
+    h.release()
+  }
+  h.drop()
+  expect(h.core.store.all("run", { issue })).toHaveLength(Number(accepted))
+  if (change === "instructions") h.elsewhere({ op: "agent.update", agent: h.id, set: { instructions: "Do something else." } })
+  else {
+    const set = change === "priority" ? { priority: "high" } : change === "assignee" ? { assignee: "me" } : change === "description" ? { body: prefix + " second" } : { title: "Other task" }
+    h.elsewhere({ op: "issue.update", issue, set })
+  }
+  if (change === "description") {
+    const after = h.core.store.need("issue", issue)
+    expect(after).toMatchObject({ excerpt: before.excerpt, body_at: before.body_at })
+    expect(after.body_revision).toBeGreaterThan(before.body_revision!)
+  }
+  await h.connect()
+  const result = await sent
+  const starts = h.mac.sent.filter(m => m.type === "core.change" && m.command.op === "thread.create")
+  expect(starts).toHaveLength(2)
+  expect(starts[1]).toEqual(starts[0])
+  if (accepted || change === "priority") {
+    expect(h.core.store.all("run", { issue })).toHaveLength(1)
+    expect(result?.id).toBe(h.core.store.all("run", { issue })[0].thread)
+    expect(h.error).not.toHaveBeenCalled()
+  } else {
+    expect(result).toBeUndefined()
+    expect(h.error).toHaveBeenCalledWith(expect.stringContaining("changed"))
+    expect(h.core.store.all("thread")).toEqual([])
+    expect(h.core.store.all("run", { issue })).toEqual([])
+    expect(h.core.store.need("issue", issue).assignee).toBe(change === "assignee" ? "me" : undefined)
+  }
 })
 
 it("starts an issue once, however often and wherever Start is pressed", async () => {

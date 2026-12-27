@@ -780,7 +780,7 @@ export class Work {
     const state = draft.state ?? "todo";
     const others: Issue["others"] = imported || from === "agent" ? (body ? ["title", "body"] : ["title"]) : undefined;
     const issue = store.add("issue", {
-      state, priority: "none", labels: [], links: [], ...draft, id: key, blocked_by, others, excerpt: firstLine(body, 200), body_at: store.now, ready: false,
+      state, priority: "none", labels: [], links: [], ...draft, id: key, blocked_by, others, excerpt: firstLine(body, 200), body_at: store.now, body_revision: store.revision + 1, ready: false,
       ...(imported ? { source: imported.source } : {}), ...(isOpen({ state } as Issue) ? {} : { closed_at: store.now }),
     });
     store.setBody(key, body);
@@ -812,7 +812,7 @@ export class Work {
     if (body !== undefined && (body ?? "") !== store.body(name)) {
       wrote("body", store.body(name), body ?? "");
       store.setBody(name, body ?? "");
-      Object.assign(changed, { excerpt: firstLine(body ?? "", 200), body_at: store.now });
+      Object.assign(changed, { excerpt: firstLine(body ?? "", 200), body_at: store.now, body_revision: store.revision + 1 });
       store.append(name, { type: "changed", what: "Description" });
     }
     if (others.size !== (issue.others?.length ?? 0) || issue.others?.some((part) => !others.has(part))) changed.others = others.size ? [...others] : undefined;
