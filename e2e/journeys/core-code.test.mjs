@@ -408,15 +408,24 @@ test("Devices shows why work waits or fails and keeps keyboard focus as tasks fi
 
     const fits = async (label, width) => {
       await label.waitFor()
-      assert.ok(await label.evaluate((el, width) => {
-        const bounds = el.getBoundingClientRect()
+      const measure = () => label.evaluate((el) => {
+        const { left, right } = el.getBoundingClientRect()
+        const { left: paneLeft, right: paneRight } = el.closest('[data-shell="devices"]').getBoundingClientRect()
         const text = document.createRange()
         text.selectNodeContents(el)
-        const lines = [...text.getClientRects()]
-        return innerWidth === width && bounds.left >= 0 && bounds.right <= width + 1 &&
-          el.scrollWidth <= el.clientWidth + 1 && (width !== 392 || lines.length > 1) &&
-          lines.every((line) => line.left >= bounds.left - 1 && line.right <= bounds.right + 1)
-      }, width), "name or title did not fit at " + width + "px: " + await label.textContent())
+        const lines = [...text.getClientRects()].map(({ left, right }) => [left, right])
+        return { left, right, paneLeft, paneRight, viewport: innerWidth, client: el.clientWidth, scroll: el.scrollWidth, lines }
+      })
+      const settled = (m) => m.viewport === width && m.left >= m.paneLeft - 1 && m.right <= Math.min(m.paneRight, width) + 1 &&
+        m.scroll <= m.client + 1 && (width !== 392 || m.lines.length > 1) &&
+        m.lines.every(([left, right]) => left >= m.left - 1 && right <= m.right + 1)
+      const end = Date.now() + 2_000
+      let m = await measure()
+      while (!settled(m) && Date.now() < end) {
+        await label.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+        m = await measure()
+      }
+      assert.ok(settled(m), "name or title did not fit at " + width + "px: " + await label.textContent() + " " + JSON.stringify(m))
     }
     await fits(heading, 1263)
     await fits(folderLabel, 1263)
@@ -433,10 +442,11 @@ test("Devices shows why work waits or fails and keeps keyboard focus as tasks fi
     await fits(folderLabel, 392)
     await fits(active(second).getByText(second, { exact: true }), 392)
     await fits(recent(first).getByText(first, { exact: true }), 392)
+    await recent(first).getByText(reason, { exact: true }).waitFor()
     await active(second).focus()
     await focused(active(second)).waitFor()
     pc.report(two.run, { type: "state", state: "done" })
-    await recent(second).waitFor()
+    await recent(second).getByText("Done", { exact: true }).waitFor()
     await focused(recent(second)).waitFor()
 
     await device.focus()
