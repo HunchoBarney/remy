@@ -38,8 +38,12 @@ interface GridHome {
 }
 
 const occurrence = (e: CalEvent) => JSON.stringify([e.calendar, e.id, e.start, e.end])
-type Move = { at: number; account?: string; preview?: true; answer?: "confirmed" | "missing"; checkedAt?: number }
+type Move = { calendar: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; answer?: "confirmed" | "missing"; checkedAt?: number }
 type Reply = Pick<Read, "from" | "to" | "events" | "calendars" | "checks" | "age" | "incomplete">
+
+const sourceCheck = (source: CalendarSource, checks: Read["checks"]) =>
+  checks?.find(c => c.slug === source.source && c.key === source.connection_key) ??
+  checks?.find(c => c.slug === source.source && !c.key)
 
 const same = <T>(was: T, now: T) => JSON.stringify(was) === JSON.stringify(now) ? was : now
 
@@ -51,8 +55,7 @@ function readAt({ age, checks }: Read, known = 0) {
 
 /** A read cut short, with what was on screen of the calendars it didn't get through. */
 function together({ calendars, events, checks }: Read, shown?: Days): Days {
-  const whole = new Set(["remy", ...(checks ?? []).filter(check => check.status === "ok").map(check => check.slug)])
-  const cut = shown?.calendars.filter(c => !whole.has(c.source) &&
+  const cut = shown?.calendars.filter(c => c.source !== "remy" && sourceCheck(c, checks)?.status !== "ok" &&
     !calendars.some(current => current.id === c.id && current.connection_key !== c.connection_key)) ?? []
   if (!cut.length) return { calendars, events }
   const key = (e: CalEvent) => e.calendar + "\n" + e.id, ids = new Set(cut.map(c => c.id)), here = new Set(events.map(key)), listed = new Set(calendars.map(c => c.id))
@@ -151,14 +154,15 @@ export class GridRead {
     if (!source?.writable) return
     const sameEvent = (e: CalEvent) => e.calendar === calendar && e.id === id
     let row = this.seen.events.find(sameEvent)
-    if (!row && this.borrowed.has(part)) {
+    const borrowed = this.borrowed.has(part) && (!row || !this.seen.spans.length)
+    if (!row && borrowed) {
       row = days?.events.find(sameEvent)
       if (row) {
         this.seen.events.push(row)
         if (!this.seen.calendars.some(c => c.id === calendar)) this.seen.calendars = [...this.seen.calendars, source]
       }
     }
-    if (row) this.moves.set(occurrence(row), { at: clock(), account: source.connection_key })
+    if (row) this.moves.set(occurrence(row), { calendar, start: row.start, end: row.end, at: clock(), account: source.connection_key, borrowed })
   }
 
   private move(event: CalEvent, calendars: CalendarSource[]) {
@@ -175,25 +179,34 @@ export class GridRead {
   private pruneMoves() {
     if (!this.moves.size) return
     const kept = new Set(this.seen.events.map(occurrence))
-    for (const key of this.moves.keys()) if (!kept.has(key)) this.moves.delete(key)
+    for (const [key, move] of this.moves) {
+      if (!kept.has(key) && (!move.answer || clock() - move.at > FRESH_FOR)) this.moves.delete(key)
+    }
   }
 
-  private reconcile({ from, to, calendars, events, checks, age }: Reply) {
-    if (!this.moves.size) return
-    for (const event of this.seen.events) {
-      if (event.start >= to || event.end <= from) continue
-      const key = occurrence(event), move = this.moves.get(key)
-      if (!move) continue
-      const source = calendars.find(c => c.id === event.calendar && c.connection_key === move.account)
-      if (!source) continue
-      const check = checks?.find(c => c.slug === source.source && c.key === source.connection_key) ??
-        checks?.find(c => c.slug === source.source && !c.key)
-      if (check && check.status !== "ok") continue
+  private reconcile({ from, to, calendars, events, checks, age, incomplete }: Reply) {
+    if (!this.moves.size) return events
+    const incoming = new Set(events.map(occurrence))
+    const rejected = new Set<string>(), retired = new Set<string>()
+    for (const [key, move] of this.moves) {
+      const source = calendars.find(c => c.id === move.calendar && c.connection_key === move.account)
+      if (!source || move.start >= to || move.end <= from) continue
+      const check = sourceCheck(source, checks)
       const checkedAt = check?.checked_at ?? (age === undefined ? undefined : clock() - age)
-      if (move.checkedAt !== undefined && (checkedAt === undefined || checkedAt < move.checkedAt)) continue
+      const uncertain = check ? check.status !== "ok" : source.source !== "remy" && (incomplete?.length || checks?.some(c => c.slug === source.source))
+      const older = move.checkedAt !== undefined && (checkedAt === undefined || checkedAt < move.checkedAt)
+      if (uncertain || older) {
+        if (move.answer) rejected.add(key)
+        else move.preview = true
+        continue
+      }
+      if (move.borrowed) retired.add(key)
+      move.borrowed = false
       move.checkedAt = checkedAt
-      move.answer = events.some(e => occurrence(e) === key) ? "confirmed" : "missing"
+      move.answer = incoming.has(key) ? "confirmed" : "missing"
     }
+    if (retired.size) this.seen.events = this.seen.events.filter(e => !retired.has(occurrence(e)))
+    return rejected.size ? events.filter(e => !rejected.has(occurrence(e))) : events
   }
 
   private stop() {
@@ -236,8 +249,8 @@ export class GridRead {
     if (message.part !== "mac" && this.asksApp && message.incomplete?.length) this.dropBorrowed("brain")
     const part = message.part ?? "brain"
     const to = Math.min(grid.to, grid.from + MOST_DAYS)
-    if (!message.incomplete?.length) this.reconcile({ ...message, to })
-    this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together(message, this.parts.brain) : { calendars: message.calendars, events: message.events }
+    const events = this.reconcile({ ...message, to })
+    this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together({ ...message, events }, this.parts.brain) : { calendars: message.calendars, events }
     this.arrived.add(part)
     this.borrowed.delete(part)
     if (part === "brain") this.readAt = this.asksApp ? clock() : readAt(message, this.seen.spans.find(span => span.from === grid.from && span.changes === this.changes)?.at)
@@ -263,8 +276,8 @@ export class GridRead {
 
   /** Home's days came, so they replace those borrowed from it, and nothing he can change here is older than what Home shows. Other days he had seen stay. */
   lend(part: Part, days: Reply) {
-    const { from, to, calendars, events } = days
-    if (!days.incomplete?.length) this.reconcile(days)
+    const { from, to, calendars } = days
+    const events = this.reconcile(days)
     const grid = this.home.state().calendarGrid
     if (!grid || !this.borrowed.has(part) || grid.to <= from || grid.from >= to) return
     const borrowed = events.filter(e => e.start < to && e.end > from && e.start < grid.to && e.end > grid.from && this.move(e, calendars)?.answer !== "missing")
@@ -326,8 +339,12 @@ export class GridRead {
     if (!days || !this.borrowed.has(part)) return
     const calendars = this.seen.calendars.filter(c => days.calendars.some(d => d.id === c.id && d.connection_key === c.connection_key))
     const shown = new Set(days.events.map(occurrence))
-    const events = this.seen.events.filter(e => shown.has(occurrence(e)) && calendars.some(c => c.id === e.calendar))
-    this.parts[part] = { calendars, events }
+    const events = this.seen.events.filter(e => {
+      if (!shown.has(occurrence(e)) || !calendars.some(c => c.id === e.calendar)) return false
+      const move = this.move(e, calendars)
+      return !move?.borrowed || move.preview
+    })
+    this.parts[part] = { calendars: calendars.filter(c => events.some(e => e.calendar === c.id)), events }
   }
 
   expireBorrowed(part: Part) {

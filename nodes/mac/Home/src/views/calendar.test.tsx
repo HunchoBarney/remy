@@ -722,6 +722,74 @@ describe("an event he moves or stretches", () => {
     expect(provider.props.events.map(e => e.title)).toEqual(["Review"])
   })
 
+  it.each(["month", "home"])("rejects an older grid confirmation after a newer %s absence", absent => {
+    const view = open()
+    const { client, reads, push } = view
+    act(() => client.browseCalendar(at(0), at(336)))
+    push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    const moved = { ...review, start: at(32), end: at(33) }
+    act(() => { client.edits.saved(review, moved); client.refreshCalendar() })
+    const [today, month] = reads().slice(-2)
+    const check = { slug: work.source, status: "ok" as const, checked_at: Date.now() }
+    const older = { ...check, checked_at: check.checked_at - 1000 }
+    push({ ...(absent === "month" ? month : today), type: "calendar", part: "brain", calendars: [work], events: [], checks: [check] })
+    act(() => client.browseCalendar(at(0), at(168)))
+    const week = reads().at(-1)!
+    if (absent === "month") push({ ...today, type: "calendar", calendars: [work], events: [moved], checks: [older] })
+    push({ ...week, type: "calendar", part: "brain", calendars: [work], events: [moved], checks: [older] })
+    expect(provider.props.events).toEqual([])
+    push({ type: "error", id: week.id, error: "Not available" })
+    expect(provider.props.events).toEqual([])
+    act(() => provider.props.onEventUpdate({ ...moved, id: JSON.stringify([work.id, moved.id]), start: new Date(at(34)), end: new Date(at(35)) }))
+    expect(updates(view)).toEqual([])
+  })
+
+  it.each([false, true])("never restores the original writable row when Home is dropped (partial: %s)", partial => {
+    const view = open()
+    const { client, reads, push } = view
+    act(() => client.browseCalendar(at(0), at(168)))
+    push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    const moved = { ...review, start: at(32), end: at(33) }
+    act(() => { client.edits.saved(review, moved); client.refreshCalendar() })
+    const [today, week] = reads().slice(-2)
+    push({ ...today, type: "calendar", calendars: [{ ...work, writable: false }], events: [{ ...moved, notes: "Updated" }], age: 3_599_000 })
+    push({ type: "error", id: week.id, error: "Not available" })
+    expect(provider.props.events).toMatchObject([{ description: "Updated" }])
+    const [row] = provider.props.events
+    if (partial) {
+      act(() => client.browseCalendar(at(0), at(336), false, true))
+      push({ ...reads().at(-1)!, type: "calendar", calendars: [], events: [], incomplete: ["Google Calendar"] })
+    } else act(() => { vi.advanceTimersByTime(1000) })
+    expect(provider.props.events).toEqual([])
+    act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(34)), end: new Date(at(35)) }))
+    expect(updates(view)).toEqual([])
+  })
+
+  it.each(["home", "grid"])("allows a Google move confirmed by %s while Outlook is partial", source => {
+    const view = open()
+    const { client, reads, push } = view
+    act(() => client.browseCalendar(at(0), at(168)))
+    push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    const hour = source === "home" ? 32 : 180
+    const moved = { ...review, start: at(hour), end: at(hour + 1) }
+    act(() => { client.edits.saved(review, moved); client.refreshCalendar() })
+    const today = reads().at(-2)!
+    act(() => client.browseCalendar(at(0), at(336), false, true))
+    const details = () => provider.details as unknown as { refreshing: (id: string) => boolean }
+    expect(details().refreshing(provider.props.events[0].id)).toBe(true)
+    const read = source === "home" ? today : reads().at(-1)!
+    push({ ...read, type: "calendar", calendars: [{ ...work }], events: [{ ...moved, notes: "Updated" }], incomplete: ["Outlook"],
+      checks: [{ slug: work.source, status: "ok", checked_at: Date.now() }, { slug: "outlook", status: "partial", checked_at: Date.now() }] })
+    expect(provider.props.events).toMatchObject([{ description: "Updated" }])
+    const [row] = provider.props.events
+    expect(details().refreshing(row.id)).toBe(false)
+    const remove = vi.spyOn(client.deletes, "remove").mockResolvedValue(undefined)
+    act(() => provider.details.requestDelete(row.id))
+    expect(remove).toHaveBeenCalledTimes(1)
+    act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(34)), end: new Date(at(35)) }))
+    expect(updates(view).map(m => m.event.id)).toEqual([review.id])
+  })
+
   it("goes back to both of its old times on ⌘Z, with everything else it had", async () => {
     const view = grid()
     await move(view, at(16), at(18))
