@@ -140,7 +140,9 @@ export class MailDrafts {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
-        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, old ? undefined : this.desk.composers()[entry.key]?.base)
+        const current = this.desk.composers()[entry.key]
+        const opened = next.thread && draft && current?.draft === draft && current.base === undefined ? current.discardRevision : next.opened
+        const answer = await this.desk.save({ ...next, opened, draft: old ? undefined : draft }, old ? undefined : current?.base)
         const { key } = entry
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]

@@ -1576,6 +1576,40 @@ test("a reply he begins while the last one is on its way is saved beside it, and
   assert.deepEqual([out(), draftsOf(mine)], [[NEW], ["And one more thing"]]);
 });
 
+test("a second reply needs its own reviewed revision on every save, even with identical words", async (t) => {
+  const { say, compose, mine, composio, row } = await both(t);
+  const mail = { thread_id: "a", recipient_email: "lawyer@law.example", body: "To the lawyer" };
+  mine.run("GMAIL_CREATE_EMAIL_DRAFT", mail);
+  const [draft, first] = [...mine.drafts][0];
+  const primary = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  const read = async () => (await say({ type: "mail.thread", account: work, thread: "a" })).thread.messages.find((one: { draft?: string }) => one.draft === draft);
+  const save = (opened?: string, text = "Again") => say({ type: "mail.draft.save", compose: compose(text, { key: "compose-2", to: [mail.recipient_email], draft, opened }) });
+  assert.equal((await read()).id, first);
+  mine.run("GMAIL_UPDATE_DRAFT", { ...mail, draft_id: draft });
+  const second = mine.drafts.get(draft);
+  assert.ok(second && second !== first);
+  for (const stale of [first, undefined, primary.opened]) assert.equal((await save(stale)).type, "error");
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_CREATE_EMAIL_DRAFT").length], [second, 0, 1]);
+  assert.equal((await read()).id, second);
+  mine.whole = false;
+  assert.equal((await save(second)).type, "error");
+  mine.whole = true;
+  assert.equal(composio.of("GMAIL_UPDATE_DRAFT").length, 0);
+  const saved = await save(second);
+  assert.ok(saved.opened && saved.opened !== second);
+  assert.deepEqual([saved.draft, saved.opened, saved.version], [draft, mine.drafts.get(draft), undefined]);
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const result = run(tool, args);
+    return tool === "GMAIL_UPDATE_DRAFT" ? { id: args.draft_id } : result;
+  };
+  const next = await save(saved.opened, "Once more");
+  assert.deepEqual([next.draft, next.opened], [draft, undefined]);
+  assert.equal((await save(saved.opened)).type, "error");
+  assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, draftsOf(mine).sort()], [2, [NEW, "Once more"].sort()]);
+  assert.deepEqual([mine.drafts.get(primary.draft), (await row()).draft, (await row()).saved_reply.version], [primary.opened, NEW, primary.version]);
+});
+
 test("of several drafts in a conversation Mail hears which one Home shows, and saving another leaves that one be", async (t) => {
   const { say, compose, mine, row } = await both(t);
   mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "lawyer@law.example", body: "To the lawyer" });
@@ -1583,7 +1617,8 @@ test("of several drafts in a conversation Mail hears which one Home shows, and s
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
   const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
   assert.deepEqual([thread.saved, thread.saved_draft], [version, draft]);
-  assert.equal((await say({ type: "mail.draft.save", compose: compose("To the lawyer again", { key: "compose-2", to: ["lawyer@law.example"], draft: lawyer }) })).draft, lawyer);
+  const opened = thread.messages.find((one: { draft?: string }) => one.draft === lawyer).id;
+  assert.equal((await say({ type: "mail.draft.save", compose: compose("To the lawyer again", { key: "compose-2", to: ["lawyer@law.example"], draft: lawyer, opened }) })).draft, lawyer);
   assert.deepEqual([(await row()).draft, (await row()).saved_reply.version, draftsOf(mine).sort()], [NEW, version, [NEW, "To the lawyer again"].sort()]);
   assert.ok((await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-3", draft }), base: version - 1 })).changed);
 });

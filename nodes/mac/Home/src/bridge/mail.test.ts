@@ -576,6 +576,36 @@ describe("writing", () => {
   }
   const out = (key: string, state: MailOut["state"], change: Partial<MailOut> = {}): MailOut => ({ key, account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, ...change })
 
+  it("uses only the latest receipt to autosave another reply without changing what he opened for Send", async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const other = { ...conversation.messages[0], id: "m1", draft: "d2", to: [{ name: "", email: "ana@example.com" }], text: "Another" }
+    t.desk.resume({ ...conversation, saved: 7, saved_draft: "d1", messages: [...conversation.messages, { ...other, id: "m0", draft: "d1" }, other] }, other)
+    const { key } = t.writer()!
+    const edit = async (text: string) => {
+      t.desk.composer(key, { text, touched: true })
+      await vi.advanceTimersByTimeAsync(1_500)
+    }
+    await edit("First")
+    const first = t.last("mail.draft.save")
+    expect(first.base).toBeUndefined()
+    expect(first.compose).toMatchObject({ draft: "d2", text: "First", opened: "m1" })
+    await edit("Queued")
+    expect(t.count("mail.draft.save")).toBe(1)
+    t.say({ type: "mail.draft", id: first.id, draft: "d2", opened: "m2" })
+    await flush()
+    const next = t.last("mail.draft.save")
+    expect(next.compose).toMatchObject({ draft: "d2", text: "Queued", opened: "m2" })
+    expect(composeOf(t.writer()!).opened).toBe("m1")
+    t.say({ type: "mail.draft", id: next.id, draft: "d2" })
+    await flush()
+    await edit("After a missing receipt")
+    expect(t.count("mail.draft.save")).toBe(3)
+    expect(t.last("mail.draft.save").compose.opened).toBeUndefined()
+  })
+
   for (const pending of [false, true]) it(`discards only the reply revision acknowledged for this composer (pending: ${pending})`, async () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine" })

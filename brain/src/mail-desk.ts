@@ -306,9 +306,9 @@ export class MailDesk {
     return !editingDraft(raw, unsentDraft(raw).text, mail);
   }
 
-  private saveDraft(run: MailRun, mail: MailCompose, version?: number): Promise<string> {
+  private saveDraft(run: MailRun, mail: MailCompose, version?: number, key = mail.key): Promise<string> {
     const files = Boolean(mail.files?.length || mail.draft_files);
-    const kept = this.drafts.get(mail.key);
+    const kept = this.drafts.get(key);
     // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
     const earlier = kept?.files && !files && !mail.draft ? undefined : kept?.id;
     const saving = (async () => {
@@ -320,7 +320,7 @@ export class MailDesk {
         return saveDraft(run, { ...mail, draft: undefined });
       });
     })();
-    this.drafts.set(mail.key, { id: saving, files, version });
+    this.drafts.set(key, { id: saving, files, version });
     if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!);
     return saving;
   }
@@ -427,7 +427,24 @@ export class MailDesk {
     if (over) throw new Refusal(OVER_ERROR[over]);
     const his = this.replies.find(mailbox, thread);
     // Another of the drafts he has in this conversation, not the one kept here.
-    if (base === undefined && given.draft && his?.draft && his.draft !== given.draft && his.composer !== given.key && !this.replies.ended(given.draft)) return { draft: await this.saveDraft(this.writer(route), given) };
+    if (base === undefined && given.draft && given.draft !== his?.draft && !this.replies.ended(given.draft)) {
+      const { draft, opened } = given;
+      const check = new Refusal(given.draft_files ? "Open this draft again and check its files before saving." : "Check your draft in Gmail, then open the conversation again before saving.");
+      if (!opened || (his && (!his.draft || his.composer === given.key))) throw check;
+      const run = this.reader(route);
+      let receipt: ReturnType<typeof draftMade>;
+      const write = this.writer(route, false, (made) => { receipt = made; });
+      const saved = await this.saveDraft(async (tool, args) => {
+        if (tool !== "GMAIL_UPDATE_DRAFT" || args.draft_id !== draft) throw check;
+        const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw check; });
+        const raw = messages.find((one) => messageId(one) === opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
+        if (!raw || ids.get(opened) !== draft || !editingDraft(raw, unsentDraft(raw).text, given)
+          || this.free(given) !== draft || this.replies.find(mailbox, thread)?.version !== his?.version) throw check;
+        return write(tool, args);
+      }, given, undefined, `draft:${given.account}:${draft}`);
+      if (saved !== draft) throw check;
+      return { draft, ...(receipt?.draft === draft && receipt.message === this.replies.messageIn(draft) && { opened: receipt.message }) };
+    }
     const before = base === undefined ? undefined : his;
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
