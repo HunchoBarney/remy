@@ -602,6 +602,22 @@ for (const changed of ["before", "after"]) test("moving From preserves an extern
   assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [changed === "after" ? 1 : 0, 0]);
 });
 
+test("a full read can supply the draft body as messageText without MIME parts", async (t) => {
+  const { ask, mine, composio } = setup();
+  const draft = mine.add({ from: mine.address, labels: ["DRAFT"], text: "Slide 7 is fixed." });
+  mine.drafts.set("d1", draft.id);
+  const run = mine.run.bind(mine);
+  mine.whole = false;
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return run(tool, args);
+    return { messageId: draft.id, threadId: draft.thread, labelIds: draft.labels, sender: mine.address, messageText: draft.text };
+  });
+  const { thread } = await ask({ type: "mail.thread", thread: draft.thread, account: work });
+  assert.deepEqual([thread.messages[0].text, thread.messages[0].more], [draft.text, undefined]);
+  const result = await ask({ type: "mail.draft.discard", account: work, draft: { id: "d1", opened: draft.id } });
+  assert.deepEqual([result.type, composio.of("GMAIL_DELETE_DRAFT").length], ["ok", 1]);
+});
+
 for (const failure of ["offline", "metadata"]) test("an unread draft stays incomplete and cannot be discarded: " + failure, async (t) => {
   const { ask, mine, composio } = setup();
   const draft = mine.add({ from: mine.address, labels: ["DRAFT"], text: "Not empty" });

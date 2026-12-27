@@ -371,7 +371,7 @@ export async function mailSubject(run: MailRun, id: string): Promise<string> {
 export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }, signal));
   const found = raw && message(raw, true);
-  if (!raw || !found || found.id !== id || (found.draft !== undefined && !hasParts(raw) && typeof raw.payload?.body?.data !== "string")) throw new NoWords();
+  if (!raw || !found || found.id !== id || (found.draft !== undefined && typeof raw.messageText !== "string" && !hasParts(raw) && typeof raw.payload?.body?.data !== "string")) throw new NoWords();
   if (jsonBytes(found) <= FRAME_BYTES) return found;
   if (found.html !== undefined && found.text !== undefined) delete found.text;
   const key = found.html !== undefined ? "html" : "text";
