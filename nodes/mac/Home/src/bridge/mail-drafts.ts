@@ -1,10 +1,10 @@
-import { written, composeOf, newKey, replySubject, sameAddress, savedDraft, uploading } from "@/lib/mail-compose"
+import { written, ccEdit, composeOf, newKey, replySubject, sameAddress, savedDraft, uploading } from "@/lib/mail-compose"
 import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
 import { missingFile, withoutKept, type Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; opened?: string; next?: MailCompose; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; opened?: string; sourceCc?: Composer["sourceCc"]; next?: MailCompose; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -147,8 +147,9 @@ export class MailDrafts {
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.files.length ? draft : undefined
         const current = this.desk.composers()[entry.key]
-        const opened = next.thread && draft && current?.draft === draft && current.base === undefined && "opened" in entry ? entry.opened : next.opened
-        const answer = await this.desk.save({ ...next, opened, draft: old ? undefined : draft }, old ? undefined : current?.base)
+        const queued = next.thread && draft && current?.draft === draft && "opened" in entry
+        const source = queued ? { opened: current?.base === undefined ? entry.opened : undefined, opened_cc: undefined, ...ccEdit(entry.sourceCc, next.cc) } : {}
+        const answer = await this.desk.save({ ...next, ...source, ...(old && { opened: undefined, opened_cc: undefined }), draft: old ? undefined : draft }, old ? undefined : current?.base)
         if (this.saves.get(entry.key) !== entry) return
         const { key } = entry
         if (answer.changed) {
@@ -158,6 +159,7 @@ export class MailDrafts {
           return
         }
         entry.opened = answer.opened
+        entry.sourceCc = answer.opened ? { id: answer.opened, cc: next.cc ?? [] } : undefined
         draft = answer.draft || (old ? undefined : draft)
         if (old && old !== draft) this.desk.discard(next.account, old)
         if (next.account !== entry.account) {
@@ -166,7 +168,7 @@ export class MailDrafts {
         } else {
           if (draft) this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [] })
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...(!entry.next && { opened: answer.version === undefined ? answer.opened : undefined }) }) })
+          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...(!entry.next && { opened: answer.version === undefined ? answer.opened : undefined, sourceCc: entry.sourceCc }) }) })
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return
@@ -274,7 +276,7 @@ export class MailDrafts {
     const next = composer.other.fresh ? key : newKey()
     if (next !== key) this.desk.composer(key, null)
     this.desk.composer(next, {
-      ...composer, ...withoutKept(composer), key: next, other: undefined, draft: undefined, opened: undefined, reviewed: undefined,
+      ...composer, ...withoutKept(composer), key: next, other: undefined, draft: undefined, opened: undefined, reviewed: undefined, sourceCc: undefined,
       discardRevision: undefined, base: undefined, saved: undefined, touched: false,
     })
   }

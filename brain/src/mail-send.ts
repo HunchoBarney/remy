@@ -55,6 +55,12 @@ export function composeOf(value: unknown, draft = false): MailCompose {
   const cc = emails(from.cc, "Cc").filter((one) => !to.includes(one));
   const bcc = emails(from.bcc, "Bcc").filter((one) => !to.includes(one) && !cc.includes(one));
   const files = uploads(from.files);
+  let opened_cc: MailCompose["opened_cc"];
+  if (from.opened_cc !== undefined) {
+    if (!from.thread || from.forward || !from.draft || !gmailId(from.opened)) throw new Refusal("Open this draft again and check who it goes to");
+    opened_cc = typeof from.opened_cc === "string" && /^[a-f0-9]{64}$/.test(from.opened_cc) ? from.opened_cc : emails(from.opened_cc, "Cc");
+    if (Array.isArray(opened_cc) && opened_cc.length > RECIPIENTS_MAX) throw new Refusal("Check the Cc addresses");
+  }
   if (from.draft_files && (from.draft_files !== true || !from.draft || files.length || from.forward)) throw new Refusal("Those files can't be sent together");
   const subject = from.subject.replace(/[\p{Cc}]+/gu, " ").trim().slice(0, 900);
   if (!draft) {
@@ -64,7 +70,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
-    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...((draft || from.draft_files || (from.thread && !from.forward)) && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
+    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...((draft || from.draft_files || (from.thread && !from.forward)) && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(opened_cc !== undefined ? { opened_cc } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
 const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};

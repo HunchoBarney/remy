@@ -1190,6 +1190,32 @@ describe("writing", () => {
     expect(t.last("mail.send").compose.draft).toBeUndefined()
   })
 
+  for (const cc of [[], ["sam@example.com"]]) it(`changes a visible Cc separately from the one reviewed (${cc.length} original)`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const draft = { ...conversation.messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], cc: cc.map((email) => ({ name: "", email })), text: "Original" }
+    t.desk.resume({ ...conversation, saved: 7, messages: [...conversation.messages, draft] }, draft)
+    const { key } = t.writer()!
+    t.desk.composer(key, { cc: ["lee@example.com"], touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const save = t.last("mail.draft.save")
+    expect(save.compose).toMatchObject({ opened: "m1", opened_cc: cc, cc: ["lee@example.com"] })
+    t.desk.composer(key, { cc: [], touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    t.say({ type: "mail.draft", id: save.id, draft: "d1", version: 8, opened: "m2" })
+    await flush()
+    const queued = t.last("mail.draft.save")
+    expect(queued).toMatchObject({ base: 8, compose: { opened: "m2", opened_cc: ["lee@example.com"] } })
+    expect(queued.compose.cc).toBeUndefined()
+    t.say({ type: "mail.draft", id: queued.id, draft: "d1", version: 9, opened: "m3" })
+    await flush()
+    t.desk.composer(key, { cc: ["bo@example.com"], touched: true })
+    t.desk.submit(key)
+    expect(t.last("mail.send").compose).toMatchObject({ opened: "m3", opened_cc: [], cc: ["bo@example.com"], base: 9 })
+  })
+
   it("uses only the latest receipt to autosave another reply without changing what he opened for Send", async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

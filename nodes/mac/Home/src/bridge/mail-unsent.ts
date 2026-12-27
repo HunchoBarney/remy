@@ -37,6 +37,7 @@ export interface Composer {
   opened?: string
   discardRevision?: string
   reviewed?: string | null
+  sourceCc?: { id: string; cc: string[] | string }
   cleared?: boolean
   files?: ComposerFile[]
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
@@ -74,7 +75,7 @@ export function withoutKept({ kept, files }: Composer) {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ reviewed, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ reviewed, sourceCc: _source, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {
@@ -202,7 +203,7 @@ export class UnsentMail {
     if (there || this.desk.saving(key) || composers[key]?.draft !== draft) return
     const current = composers[key]
     const missing = current.kind === "reply" || current.kind === "all"
-      ? { ...withoutKept(current), other: { version: 0 }, base: undefined, opened: undefined, reviewed: undefined, discardRevision: undefined, shut: undefined }
+      ? { ...withoutKept(current), other: { version: 0 }, base: undefined, opened: undefined, reviewed: undefined, sourceCc: undefined, discardRevision: undefined, shut: undefined }
       : {}
     this.desk.show({ ...composers, [key]: { ...current, draft: undefined, saved: undefined, ...missing } })
     toast("Gmail no longer has this draft", { id: "mail-draft-" + key, description: `“${subject}” may have been sent from somewhere else`, duration: 12_000 })
@@ -232,7 +233,7 @@ export class UnsentMail {
     const changed = reply && whole.id !== (composer.discardRevision ?? composer.opened)
     const revision = whole.id === message.id ? shownRevision(whole) : undefined
     return {
-      ...(reply && { opened: undefined, reviewed: whole.html ? null : revision ?? null, discardRevision: revision, base: undefined }),
+      ...(reply && { opened: undefined, reviewed: whole.html ? null : revision ?? null, sourceCc: revision && !whole.html ? { id: revision, cc: whole.cc.map((one) => one.email) } : undefined, discardRevision: revision, base: undefined }),
       text: !changed && plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),
       bcc: whole.bcc?.map((one) => one.email) ?? (changed ? [] : composer.bcc), ...(!composer.thread && { subject }),
       ...(((reply && files.length) || files.length !== (composer.files ?? composer.kept ?? []).length) && { files: undefined, kept: files.length ? files : undefined }),

@@ -1579,6 +1579,44 @@ for (const secondary of [false, true]) for (const scenario of ["save again", "re
   });
 }
 
+for (const initial of [[], ["sam@acme.example"]]) for (const action of ["send", "edit", "held", "wrong source", "hidden copy"]) {
+  test(`native reply: ${action} with ${initial.length} original Cc`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, out, mailed } = await both(t);
+    const args = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD, cc: initial,
+      ...(action === "hidden copy" && { bcc: ["bo@acme.example"] }) };
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const cc = ["lee@acme.example"];
+    const source = action === "wrong source" ? ["else@acme.example"] : initial;
+    let mail = compose(NEW, { draft, opened: message.id, opened_cc: source, base: thread.saved, cc });
+    if (action !== "send" && action !== "held") {
+      const saved = await say({ type: "mail.draft.save", compose: mail, base: thread.saved });
+      if (action === "edit") {
+        assert.equal(saved.draft, draft);
+        assert.equal(mine.get(saved.opened)?.cc, cc[0]);
+        const removed = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened: saved.opened, opened_cc: cc }), base: saved.version });
+        assert.equal(removed.draft, draft);
+        assert.ok(!mine.get(removed.opened)?.cc);
+        mail = compose(NEW, { draft, opened: removed.opened, opened_cc: [], base: removed.version, cc });
+      } else assert.ok(saved.error);
+    }
+    await say({ type: "mail.send", compose: mail, hold: 30_000 });
+    const held = inside.mailDesk.desk.outbox.item(mail.key);
+    assert.match(held.compose.opened_cc, /^[a-f0-9]{64}$/);
+    const revision = action === "held" ? mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft }).message.id : message.id;
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+    await inside.mailDesk.desk.outbox.run();
+    await settle();
+    if (action === "send" || action === "edit") {
+      await mailed();
+      assert.deepEqual([out(), mine.messages.find((one) => one.labels.includes("SENT"))?.cc], [[NEW], cc[0]]);
+    } else {
+      assert.equal(inside.mailDesk.desk.outbox.item(mail.key).state, "failed");
+      assert.deepEqual([out(), mine.drafts.get(draft), ...mutations(composio)], [[], revision, 0, 0, 0, 0]);
+    }
+  });
+}
+
 test("Mail can edit a verified native draft without losing copied recipients or a kept file", async (t) => {
   for (const file of [false, true]) {
     const { say, compose, mine } = await both(t);

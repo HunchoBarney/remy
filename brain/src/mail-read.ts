@@ -1,6 +1,7 @@
 import { Refusal } from "./calendar-store.ts";
 import { gmailLabels, type GmailRow, isGmailRow } from "./gmail-metadata.ts";
 import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailCompose, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
+import { sha256 } from "./homes.ts";
 import { gmailMailKind } from "./mail-kind.ts";
 
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
@@ -270,13 +271,22 @@ export function onlyTo(raw: Raw, email: string): boolean {
     && shown(raw, "to").every((one) => one.toLowerCase() === email) && !shown(raw, "cc").length && !shown(raw, "bcc").length;
 }
 
-export function editingDraft(raw: Raw, copy: string, mail: MailCompose, uploaded = false): boolean {
+export function ccProof(mail: MailCompose, cc: string[]) {
+  return sha256(JSON.stringify([mail.account, mail.thread, mail.draft, mail.opened, cc.map((one) => one.toLowerCase())]));
+}
+
+export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, uploaded = false): Promise<boolean> {
   const body = message(raw, false);
   if (!body || body.text !== copy || body.html || body.clipped || body.inline || (carries(raw) && !mail.draft_files && !uploaded)) return false;
-  return (["to", "cc", "bcc"] as const).every((key) => {
-    const kept = body[key] ?? [], next = mail[key] ?? [];
-    return kept.length === next.length && kept.every(({ email }, i) => email.toLowerCase() === next[i].toLowerCase());
-  });
+  for (const key of ["to", "cc", "bcc"] as const) {
+    const kept = (body[key] ?? []).map(({ email }) => email.toLowerCase());
+    if (shown(raw, key).some((email) => !kept.includes(email.toLowerCase()))) return false;
+    const source = key === "cc" && mail.opened_cc !== undefined ? mail.opened_cc : mail[key] ?? [];
+    if (typeof source === "string") {
+      if (await ccProof(mail, kept) !== source) return false;
+    } else if (kept.length !== source.length || kept.some((email, i) => email !== source[i].toLowerCase())) return false;
+  }
+  return true;
 }
 
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });
