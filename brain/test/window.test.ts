@@ -20,6 +20,7 @@ import { Transcript } from "../src/transcript.ts";
 import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
 import { GoogleEvents } from "./google-events.ts";
 import { memorySql } from "./sqlite.ts";
+import { onPress } from "./review-reply.ts";
 
 /** A model input sent inside untrusted(), without its tags. */
 const unwrapped = (input: string) => input.replace(/^<untrusted_data[^>]*>\n/, "").replace(/\n<\/untrusted_data>$/, "");
@@ -396,8 +397,12 @@ function home(env: Record<string, unknown> = {}) {
     };
     sockets.push(ws);
     const say = async (message: Record<string, unknown>) => {
-      await instance.webSocketMessage(ws as never, JSON.stringify(message));
-      while (work.length) await work.shift();
+      await onPress(instance, message, async (frame) => {
+        const start = sent.length;
+        await instance.webSocketMessage(ws as never, JSON.stringify(frame));
+        while (work.length) await work.shift();
+        return sent.slice(start).find((one) => one.id === frame.id);
+      });
     };
     return { ws, sent, say };
   };

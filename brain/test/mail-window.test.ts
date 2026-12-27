@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { connectionKey } from "../src/apps.ts";
 import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
+import { onPress } from "./review-reply.ts";
 
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
@@ -43,8 +44,11 @@ function brain(t: TestContext, env: Record<string, unknown> = { MAIL_VIEW: "on" 
   sockets.push(ws);
   const say = async (message: Record<string, unknown>) => {
     const from = sent.length;
-    await instance.webSocketMessage(ws as never, JSON.stringify(message));
-    while (work.length) await work.shift();
+    await onPress(instance, message, async (frame) => {
+      await instance.webSocketMessage(ws as never, JSON.stringify(frame));
+      while (work.length) await work.shift();
+      return sent.slice(from).filter((one) => one.id === frame.id).at(-1);
+    });
     return sent.slice(from);
   };
   return { composio, mine, say, stored, ws, sql, sent, alarms, settle: async () => { while (work.length) await work.shift(); }, sleep: (changed?: Record<string, unknown>) => { instance = wake(changed); }, inside: () => instance as any };

@@ -494,7 +494,7 @@ export class RemyClient {
       Boolean(macFresh[part] && (part === "tasks" ? this.taskParts.mac?.tasks : this.calParts.mac?.events)?.some((item) => item.id === id))
     const held = (() => {
       switch (message.type) {
-        case "feed.act": case "feed.send": return stale.feed !== undefined
+        case "feed.act": case "feed.send": case "feed.prepare": case "feed.commit": return stale.feed !== undefined
         case "feed.draft": return Boolean(message.explicit) && stale.feed !== undefined
         case "suggestion.act": return stale.suggestions !== undefined
         case "tasks.update": return stale.tasks !== undefined && !mac("tasks", message.task.id)
@@ -1197,7 +1197,7 @@ export class RemyClient {
           return resolve(undefined)
         }
         if (response?.type === "error") this.reviewRequests.delete(id)
-        const timedOutSend = !response && message.type === "feed.send"
+        const timedOutSend = !response && (message.type === "feed.send" || message.type === "feed.commit")
         if (response) this.feedWrites.delete(id)
         if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
@@ -1259,18 +1259,16 @@ export class RemyClient {
       this.fail(target, "A reply is already being sent.")
       return
     }
-    const { homeGeneration: generation, feed, mail, foundMail, newerMail } = this.state
+    const shown = this.state, generation = shown.homeGeneration
     const done = () => replies.forEach(({ item }) => this.sending.delete(item))
     for (const reply of replies) this.sending.add(reply.item)
     const pressing = this.replies.press(replies)
     const pressed = pressing instanceof Promise ? await pressing : pressing
     if (generation !== this.state.homeGeneration) return
     if (!pressed) return done(), this.replies.follow(), this.fail(target, "Your reply changed in Mail. Check it, then send.")
-    const shown = pressed.map((reply) => {
-      const item = [feed, mail ?? [], foundMail].flat().find(({ id }) => id === reply.item)
-      return item?.app === "gmail" ? { ...reply, seen: newerMail[reply.item]?.seen ?? [] } : reply
-    })
-    const result = await this.write({ type: "feed.send", replies: shown }, target, "feed", 60_000 * replies.length + 15_000)
+    const result = pressed.some(({ item }) => item.startsWith("gmail:") || shown.feed.some((one) => one.id === item && one.app === "gmail"))
+      ? await import("./checked-reply").then(({ answer }) => answer(this, shown, pressed, target, (error) => { this.fail(target, error); return undefined })).catch(() => { this.fail(target, "Check Gmail before trying again."); return undefined })
+      : await this.write({ type: "feed.send", replies: pressed }, target, "feed", 60_000 * replies.length + 15_000)
     if (generation !== this.state.homeGeneration) return
     done()
     const sent = new Set(result?.sent ?? [])
@@ -1375,7 +1373,7 @@ export class RemyClient {
       }
     }
     if ((target || this.writes.has(id)) &&
-        (message.type === "feed.act" || message.type === "feed.send" || message.type === "feed.draft" || message.type === "feed.unmute")) {
+        (message.type === "feed.act" || message.type === "feed.send" || message.type === "feed.commit" || message.type === "feed.draft" || message.type === "feed.unmute")) {
       this.feedWrites.add(id)
       if (message.type === "feed.act") this.feedActs.set(id, message.item)
     }

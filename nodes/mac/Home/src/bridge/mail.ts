@@ -1,4 +1,5 @@
 import { toast } from "sonner"
+import { REPLY_CHECK } from "../../../../../brain/src/mail-contract"
 import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
@@ -91,6 +92,7 @@ const THREADS = 60
 const SECOND = 1_000
 const WAIT: Record<Asking["type"], number> = {
   "mail.accounts": 45 * SECOND, "mail.list": 45 * SECOND, "mail.thread": 45 * SECOND, "mail.body": 45 * SECOND, "mail.file": 60 * SECOND,
+  "mail.prepare": 15 * SECOND, "mail.commit": 20 * SECOND,
   "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND, "mail.outbox.item": 15 * SECOND,
   "mail.draft.save": 30 * SECOND, "mail.draft.discard": 30 * SECOND, "mail.upload": 30 * SECOND, "mail.help": 90 * SECOND,
   "mail.attach": 60 * SECOND, "mail.save": 600 * SECOND,
@@ -98,7 +100,7 @@ const WAIT: Record<Asking["type"], number> = {
 /** Once a file is on its way the Mac says how it ends, after 15 minutes at most. */
 const UPLOAD = 16 * 60 * SECOND
 /** What does no harm asked twice, so it's given up as soon as the connection drops. */
-const AGAIN = new Set<Asking["type"]>(["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox", "mail.draft.save", "mail.draft.discard"])
+const AGAIN = new Set<Asking["type"]>(["mail.prepare", "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox", "mail.draft.save", "mail.draft.discard"])
 
 const listKey = (view: MailView, account?: string) => JSON.stringify([view.label ?? "", view.query ?? "", account ?? ""])
 const idle: OpenThread = { loading: false }
@@ -151,6 +153,8 @@ export class MailDesk {
   private stopFallback?: () => void
   private unsent: UnsentMail
   private one = false
+  private checked = false
+  private preparing = new Set<string>()
   /** What he's writing, on its way to Gmail. */
   readonly writing = new MailDrafts({
     composers: () => this.state.composers,
@@ -237,6 +241,7 @@ export class MailDesk {
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
     this.one = home.features.includes(ONE_DRAFT)
+    this.checked = home.features.includes(REPLY_CHECK)
     if (home.loaded.apps && home.stale?.apps === undefined) this.follow(home.apps)
     else this.writing.inventory(undefined, this.connected)
     if (online !== this.state.online || on !== this.state.on) {
@@ -1279,11 +1284,26 @@ export class MailDesk {
         if (this.takingBack.has(compose.key)) return
         if (!current || this.writing.stopped(compose.account)) return this.hold({ ...out, state: lost, due: undefined, error: "Check the draft before sending" })
       }
-      const { items, spent } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
+      const reply = compose.thread && !compose.forward
+      let commit: Ask = { type: "mail.send", compose, hold }
+      if (reply) {
+        if (!this.checked) throw new MailError("Reconnect or update Remy to send Gmail replies. Check Sent before trying again.", "answer")
+        const key = compose.key
+        const request = { compose: structuredClone(compose), hold, ...(lost === "unsure" && { retry: true as const }) }
+        const still = JSON.stringify([compose, this.viewed(compose)])
+        this.preparing.add(key)
+        try {
+          const ready = await this.ask({ type: "mail.prepare", ...request }, "mail.ready")
+          if (this.local.get(key) !== out || session !== this.session || this.takingBack.has(key)) return
+          if (!ready.permit || !this.checked || still !== JSON.stringify([compose, this.viewed(compose)])) throw new MailError("Review the conversation again before sending.", "answer")
+          commit = { type: "mail.commit", ...request, permit: ready.permit }
+        } finally { this.preparing.delete(key) }
+      }
+      const { items, spent } = await this.ask(commit, "mail.outbox")
       this.heard = true
       this.takeOutbox(items)
       if (!this.local.has(compose.key)) return
-      if (before && spent && !spent.includes(compose.key)) {
+      if (!reply && before && spent && !spent.includes(compose.key)) {
         // He took it back before the window closed, which used up its key.
         const key = newKey(), from = this.sentFrom.get(compose.key)
         if (from) this.sentFrom.set(key, { ...from, key })
@@ -1293,7 +1313,7 @@ export class MailDesk {
         this.takeOutbox(items)
         return await this.sendMail({ ...compose, key }, hold)
       }
-      if (!(spent?.includes(compose.key) ?? before)) return this.hold({ ...out, state: lost, due: undefined, error: "It wasn't sent" })
+      if (!(spent?.includes(compose.key) ?? (!reply && before))) return this.hold({ ...out, state: lost, due: undefined, error: "It wasn't sent" })
       this.takeOutbox(items, [compose.key])
       toast("Already sent", { id: "mail-send-" + compose.key, description: compose.to[0], duration: 2_500, action: undefined })
     } catch (error) {
@@ -1330,9 +1350,9 @@ export class MailDesk {
     const out = this.state.outbox.find((one) => one.key === key)
     if (!out) return
     const saving = this.writing.saving(key)
-    if (saving && this.local.get(key) === out && out.state === "held") {
+    if ((saving || this.preparing.has(key)) && this.local.get(key) === out && out.state === "held") {
       this.takingBack.add(key)
-      await saving.running
+      await saving?.running
       this.takingBack.delete(key)
       if (!this.local.delete(key)) return
       this.set({ outbox: this.state.outbox.filter((one) => one.key !== key) })

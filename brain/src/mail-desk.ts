@@ -1,6 +1,7 @@
 import type OpenAI from "openai";
 import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from "./apps.ts";
 import { Refusal } from "./calendar.ts";
+import { type ReplySession, REVIEW_REPLY, UPDATE_REPLY } from "./reply-checks.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
 import { type MailAnswer, type MailCompose, type MailFile, type MailMessage, type MailOut, type MailRequest, type MailView, CHECK_REPLACEMENT, OVER_ERROR } from "./mail-contract.ts";
@@ -693,11 +694,11 @@ export class MailDesk {
     return reason;
   }
 
-  async handle(message: MailRequest, send: Answer, mind?: MailMind): Promise<void> {
+  async handle(message: MailRequest, send: Answer, mind?: MailMind, session?: ReplySession): Promise<void> {
     try {
       if (isMailRead(message)) await this.read(message, send);
       else if (message.type === "mail.help") send({ type: "mail.help", id: message.id, ...await this.help(message, mind) });
-      else await this.write(message, send);
+      else await this.write(message, send, session);
     } catch (error) {
       send({ type: "error", id: message.id, error: await this.failed(message.type, error) });
     }
@@ -792,7 +793,7 @@ export class MailDesk {
     return style;
   }
 
-  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void): Promise<void> {
+  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void, session?: ReplySession): Promise<void> {
     const { id } = message;
     const outbox = (keys?: unknown, writing?: unknown) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
       ...(Array.isArray(writing) ? { over: writing.slice(0, WRITING_MAX).filter((one) => typeof one === "string" && this.replies.ended(one)) } : {}) });
@@ -817,11 +818,26 @@ export class MailDesk {
         }));
         return send({ type: "mail.changed", id, done, failed });
       }
+      case "mail.prepare":
+      case "mail.commit":
       case "mail.send": {
         const mail = composeOf(message.compose);
+        const reply = mail.thread && !mail.forward;
+        if (message.type === "mail.send" && session && reply) throw new Refusal(UPDATE_REPLY);
+        if (message.type !== "mail.send" && (!reply || !session || !(mail.seen ?? mail.shown)?.length)) throw new Refusal(REVIEW_REPLY);
         if (mail.draft_files && message.compose.draft_evidence !== undefined) mail.draft_evidence = await draftEvidence(mail, message.compose.draft_evidence);
         let approved = this.approval(mail);
         const mailbox = await sha256((await this.route(mail.account)).id);
+        const revision = () => {
+          const row = mail.thread ? this.replies.find(mailbox, mail.thread) : undefined;
+          return [this.revision, row?.version, row?.tracked, row?.draft, row?.state, row?.tried, this.replies.messageIn(mail.draft)];
+        };
+        const checked = JSON.stringify(revision());
+        const words = ["mail", message.compose, message.hold, message.type !== "mail.send" && message.retry === true, checked];
+        if (message.type === "mail.prepare") {
+          const permit = session!.prepare([mail.account + ":" + mail.thread, "key:" + mail.key], words);
+          return send({ type: "mail.ready", id, permit });
+        }
         const over = this.replies.overAs(mailbox, mail);
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
         if (approved && mail.thread) {
@@ -836,7 +852,16 @@ export class MailDesk {
         }
         const repeated = over === "sent" && !!mail.draft && this.replies.ended(mail.draft) && this.replies.ended(mail.key) &&
           (!mail.opened || this.replies.messageIn(mail.draft) === mail.opened);
-        this.outbox.hold(mail, message.hold, approved, repeated);
+        if (message.type === "mail.commit") {
+          const check = await session!.take(message.permit, words);
+          try {
+            if (!check.valid() || checked !== JSON.stringify(revision())) throw new Refusal(REVIEW_REPLY);
+            const waiting = this.outbox.replying(mail.account, mail.thread!, Date.now());
+            if (waiting === "held" || waiting === "sending" || waiting === "home") throw new Refusal("A reply is already on its way. Check Sent first.");
+            if (waiting === "unsure" && message.retry !== true) throw new Refusal("It may already have sent. Check Sent before trying again.");
+            this.outbox.hold(mail, message.hold, approved, repeated);
+          } finally { check.finish(); }
+        } else this.outbox.hold(mail, message.hold, approved, repeated);
         return outbox([mail.key]);
       }
       case "mail.unsend":

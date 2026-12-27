@@ -5,6 +5,7 @@ import { connectionKey } from "../src/apps.ts";
 import { CHECK_REPLACEMENT } from "../src/mail-contract.ts";
 import { FakeComposio, FakeMailbox, type Fault } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
+import { onPress } from "./review-reply.ts";
 
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
@@ -56,7 +57,8 @@ async function both(t: TestContext, mail = true, incoming = Date.now() - HOUR) {
   const settle = async () => { while (pending.length) await pending.shift(); };
   let asked = 0;
   /** What answers a request, once everything it started is done. */
-  const say = async (message: Record<string, unknown>) => {
+  const say = (message: Record<string, unknown>) => onPress(instance, { id: String(++asked), ...message }, wire);
+  const wire = async (message: Record<string, unknown>) => {
     const id = message.id ?? String(++asked);
     const start = sent.length;
     await instance.webSocketMessage(ws as never, JSON.stringify({ id, ...message }));
@@ -69,7 +71,7 @@ async function both(t: TestContext, mail = true, incoming = Date.now() - HOUR) {
   inside.feed.keepDraft(inside.feed.item(item, true) ?? inside.feed.listed(item), OLD);
   const compose = (text: string, more: Record<string, unknown> = {}) => ({ key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text, thread: "a", ...more });
   return {
-    composio, mine, inside, item, sent, row, say, settle, compose, stored,
+    composio, mine, inside, item, sent, row, say, wire, ws, settle, compose, stored,
     restart: (enabled?: boolean, core?: "owner" | "off") => {
       const env = enabled === undefined ? inside.env : { ...inside.env, MAIL_VIEW: enabled ? "on" : "off" };
       instance = core ? new Home({ ...inside.ctx, id: { equals: (id: string) => id === "owner" } }, { ...env, CORE: core, HOME: { idFromName: String } }) : new Home(inside.ctx, env);
@@ -3901,7 +3903,7 @@ for (const shape of ["old", "current", "composer"]) test(`Home first and repeate
   const key = crypto.randomUUID();
   const history = async (delivered: boolean) => {
     now = start;
-    const { inside, item, open, row, say, restart, mine, replies, out, stored, said } = await both(t, false);
+    const { inside, item, open, row, say, wire, restart, mine, replies, out, stored, said } = await both(t, false);
     const sql = inside.feed.sql;
     const run = mine.run.bind(mine);
     const pages: unknown[] = [];
@@ -3925,10 +3927,18 @@ for (const shape of ["old", "current", "composer"]) test(`Home first and repeate
     assert.equal((await open()).id, item);
     now += 1000;
     const frame = { ...oldPress(item, 1), replies: [{ item, text: NEW, ...(shape !== "old" && { seen: [] }), ...(shape === "composer" && { key }) }] };
+    const bound = frame.replies.map((one) => ({ ...one, route: { account: work, thread: "a", to: "dana@acme.example", version: null } }));
+    const prepare = () => wire({ type: "feed.prepare", replies: bound });
+    const commit = (permit: string) => ({ ...frame, type: "feed.commit", replies: bound, permit });
+    assert.match((await wire(frame)).error, /Update Remy/);
+    assert.deepEqual([replies(), out()], [[], []]);
+    const approval = await prepare();
+    assert.ok(approval.permit);
+    assert.deepEqual([replies(), out()], [[], []]);
     if (delivered) {
       const writes = t.mock.method(inside.record, "record");
       sql.exec("CREATE TEMP TRIGGER unavailable BEFORE INSERT ON did WHEN NEW.app = 'gmail' BEGIN SELECT RAISE(FAIL, 'activity unavailable'); END");
-      const first = await say(frame);
+      const first = await wire(commit(approval.permit));
       sql.exec("DROP TRIGGER unavailable");
       assert.ok(writes.mock.calls.some((call: any) => String(call.error).includes("activity unavailable")));
       assert.deepEqual([first.type, first.sent, first.failed, replies(), out()], ["feed", [item], undefined, [NEW], [NEW]]);
@@ -3943,11 +3953,14 @@ for (const shape of ["old", "current", "composer"]) test(`Home first and repeate
     const db = Object.fromEntries(tables.map((name: string) => [name, sql.exec('SELECT * FROM "' + name + '"').toArray()]));
     assert.deepEqual([db.did, db.feed_unsure, db.feed_saved, db.feed_hidden.map((one: any) => one.until)], [[], [], [], [Number.MAX_SAFE_INTEGER]]);
     const kv = structuredClone(stored);
-    const before = pages.length;
-    const answer = await say(frame);
-    const visible = pages[before] as any;
+    assert.match((await wire(frame)).error, /Update Remy/);
+    const stale = await wire(commit(approval.permit));
+    assert.match(stale.error, /Check Sent/);
+    assert.deepEqual([replies().length, out().length], [Number(delivered), Number(delivered)]);
+    const visible = mine.run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: "a" }) as any;
+    const answer = delivered ? stale : await wire(commit((await prepare()).permit));
     assert.deepEqual([visible.nextPageToken, visible.next_page_token, visible.messages.map((one: any) => one.messageId)], [undefined, undefined, ["a1"]]);
-    const result = { writes: replies().length, copies: out().length, confirmed: answer.sent?.includes(item), warning: !!answer.failed?.[0]?.maybe_sent };
+    const result = { writes: replies().length, copies: out().length, confirmed: !!answer.sent?.includes(item), warning: /Check Sent/.test(answer.error) };
     return { db, kv, frame, visible, result };
   };
   const fresh = await history(false), repeated = await history(true);
