@@ -576,6 +576,9 @@ describe("sending", () => {
     vi.advanceTimersByTime(held.due! - NOW)
     t.say({ type: "mail.outbox", items: [{ ...held, state: "sending" }] })
     expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    const { onClick } = undo.action as unknown as { onClick: () => void }
+    onClick()
+    expect(t.count("mail.unsend")).toBe(0)
     expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
     vi.advanceTimersByTime(100)
     for (let i = 0; i < 2; i++) t.say({ type: "mail.outbox", items: [{ ...held, state: "sent" }] })
@@ -600,7 +603,47 @@ describe("sending", () => {
     expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
   })
 
-  it("updates an uncertain notice in place when there is no Undo window", async () => {
+  it("shows the new refusal even while the last failure and its Undo are leaving", async () => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    t.say({ type: "error", id: t.last("mail.send").id, error: "First refusal" })
+    await sending
+    const prior = vi.mocked(toast.error).mock.lastCall![1]!
+    t.desk.sendAgain("k1")
+    const undo = vi.mocked(toast).mock.lastCall![1]!
+    expect(toast.dismiss).toHaveBeenCalledWith(prior.id)
+    vi.advanceTimersByTime(100)
+    t.say({ type: "error", id: t.last("mail.send").id, error: "New refusal" })
+    await flush()
+    expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    expect(toast.error).toHaveBeenCalledTimes(2)
+    expect(toast.error).toHaveBeenLastCalledWith("Not sent", expect.objectContaining({ description: "New refusal", action: expect.objectContaining({ label: "Open" }) }))
+    expect([prior.id, undo.id]).not.toContain(vi.mocked(toast.error).mock.lastCall![1]!.id)
+    expect(t.last("mail.send").compose.key).toBe("k1")
+    expect(t.count("mail.send")).toBe(2)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending", "Sending"])
+  })
+
+  it("only lets the current Undo act once when retrying with the same key", async () => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    const first = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    t.say({ type: "error", id: t.last("mail.send").id, error: "Not accepted" })
+    await sending
+    t.desk.sendAgain("k1")
+    const current = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    first.onClick()
+    expect(t.count("mail.unsend")).toBe(0)
+    current.onClick()
+    current.onClick()
+    expect(t.count("mail.unsend")).toBe(1)
+    expect(t.last("mail.unsend").key).toBe("k1")
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await flush()
+    expect(t.desk.snapshot().outbox).toEqual([])
+  })
+
+  it("shows a fresh result when the prior notice expires during a retry without Undo", async () => {
     const t = setup(["work"])
     const loading = t.desk.loadOutbox()
     const item = { key: "k1", account: "work", to: ["ana@example.com"], subject: "Hi", at: NOW }
@@ -608,12 +651,16 @@ describe("sending", () => {
     await loading
     t.say({ type: "mail.outbox", items: [{ ...item, state: "unsure" }] })
     const prior = vi.mocked(toast.error).mock.lastCall![1]!
+    vi.advanceTimersByTime(11_950)
     const retry = t.desk.sendMail(compose(), 0)
+    vi.advanceTimersByTime(100)
     expect(toast).not.toHaveBeenCalled()
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...item, state: "sent" }] })
     await retry
-    expect(toast.dismiss).not.toHaveBeenCalledWith(prior.id)
-    expect(toast).toHaveBeenCalledWith("Sent", expect.objectContaining({ id: prior.id, action: undefined }))
+    expect(toast.dismiss).toHaveBeenCalledWith(prior.id)
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(toast).toHaveBeenCalledWith("Sent", expect.objectContaining({ id: expect.any(String), action: undefined }))
+    expect(vi.mocked(toast).mock.lastCall![1]!.id).not.toBe(prior.id)
     expect(t.count("mail.send")).toBe(1)
   })
 
