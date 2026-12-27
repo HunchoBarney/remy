@@ -57,6 +57,7 @@ export interface Composer {
   note?: string
   /** He pressed Send on it and the window closed before anyone said it arrived, so its key may be spent: `same` while his words are still the ones he sent. */
   pressed?: "same" | "changed"
+  pressedTo?: string
   saved?: "saving" | "saved" | "failed"
   /** The version of the conversation's reply these words build on, 0 when there was none. */
   base?: number
@@ -82,7 +83,7 @@ export function withoutKept({ kept, files }: Composer) {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ reviewed, sourceRecipients: _source, sourceFiles: _files, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {

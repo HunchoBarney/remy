@@ -781,6 +781,7 @@ export class MailDesk extends MailReader {
     if (!this.writable(was.account)) return this.composer(key, { shut: true })
     const composer = withTyped(was)
     if (composer !== was) this.composer(key, composer)
+    if (this.writing.deferred(composer)) return this.composer(key, { shut: true })
     // He hasn't picked between the two, so both wait here.
     if (composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
@@ -856,7 +857,7 @@ export class MailDesk extends MailReader {
     if (!was || was.other || this.unsent.checking(at) || !this.writable(was.account) || was.files?.some((file) => !file.key)) return
     if (was.reviewed === null) return this.composer(at, { other: { version: 0 } })
     const key = was.pressed === "changed" ? newKey() : at
-    const composer = { ...was, key, pressed: undefined }
+    const composer = { ...was, key, pressed: undefined, pressedTo: undefined }
     this.sentFrom.set(key, composer)
     this.composer(at, null)
     this.untoast()

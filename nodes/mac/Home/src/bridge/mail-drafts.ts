@@ -110,10 +110,15 @@ export class MailDrafts {
     }
   }
 
+  deferred(composer: Composer) {
+    if (this.saves.get(composer.key)?.pressing) return true
+    return !!composer.pressed && (composer.pressed === "same" || !composer.pressedTo || !plain(composer) || !sameAddress(composer.pressedTo, composer.to[0]))
+  }
+
   private due(composer: Composer) {
-    const { key, touched, drafting, other, pressed, shut } = composer
-    if (this.saves.get(key)?.pressing || (pressed && !plain(composer))) return false
-    return this.desk.online(composer.account) && touched && !this.desk.checking(key) && !composer.files?.some((file) => file.error === missingFile) && !drafting && !other && pressed !== "same" && written(composer) && !((shut || composer.kind === "reply" || composer.kind === "all") && uploading(composer))
+    const { key, touched, drafting, other, shut } = composer
+    if (this.deferred(composer)) return false
+    return this.desk.online(composer.account) && touched && !this.desk.checking(key) && !composer.files?.some((file) => file.error === missingFile) && !drafting && !other && written(composer) && !((shut || composer.kind === "reply" || composer.kind === "all") && uploading(composer))
   }
 
   /** The connection is back: what Gmail didn't get is saved now. */
@@ -127,9 +132,9 @@ export class MailDrafts {
   /** Saves a message to Gmail. One save at a time for each, and only the latest words wait their turn. */
   save(compose: MailCompose): Promise<string | undefined> {
     const held = this.saves.get(compose.key)
+    const current = this.desk.composers()[compose.key]
+    if (current && this.deferred(current)) return held?.running ?? Promise.resolve(undefined)
     if (held) {
-      if (held.pressing) return held.running
-      const current = this.desk.composers()[compose.key]
       held.next = compose.thread && current?.thread === compose.thread && current.account === compose.account && current.draft === compose.draft && current.files?.length === 0
         ? { ...compose, files: [] } : compose
       return held.running
@@ -171,6 +176,11 @@ export class MailDrafts {
         const answer = await this.desk.save(request, base)
         if (this.saves.get(entry.key) !== entry) return
         const { key } = entry
+        if (key !== request.key && (!answer.draft || answer.draft === request.draft)) {
+          this.saves.delete(key)
+          this.desk.composer(key, { saved: undefined, touched: true })
+          return
+        }
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
           this.saves.delete(key)
@@ -211,7 +221,7 @@ export class MailDrafts {
     const { key } = entry
     this.saves.delete(key)
     const now = this.desk.composers()[key]
-    if (now?.shut && !now.touched && !now.other) this.desk.closed(now)
+    if (now?.shut && !entry.pressing && !now.pressed && !now.touched && !now.other) this.desk.closed(now)
     else this.follow()
     return draft
   }
@@ -219,7 +229,7 @@ export class MailDrafts {
   private missed(key: string, account: string, text: string, { kind, message }: Error & { kind?: string }) {
     const composer = this.desk.composers()[key]
     // He sent it, or another in its place, somewhere this window hadn't heard of.
-    if (Object.values(OVER_ERROR).includes(message)) return composer && this.end(composer, composer.touched === true || composer.text !== text)
+    if (Object.values(OVER_ERROR).includes(message)) return composer && this.end(composer, composer.pressed === "changed" || composer.touched === true || composer.text !== text)
     const was = this.failed.get(key)
     const { times, refused } = was?.text === text ? was : { times: 0, refused: 0 }
     this.failed.set(key, { account, times: times + 1, text, refused: refused + Number(kind === "answer") })
@@ -336,14 +346,14 @@ export class MailDrafts {
     const composer = this.desk.composers()[key]
     if (!composer || composer.other) return
     const changed = !plain(composer) || !sameAddress(before.to[0], composer.to[0]) || composer.subject !== before.subject || composer.typing !== before.typing || composer.text !== before.text
-    this.desk.composer(key, { pressed: changed ? "changed" : "same", touched: changed })
+    this.desk.composer(key, { pressed: changed ? "changed" : "same", pressedTo: before.to[0], touched: changed })
     return composer
   }
 
   /** It didn't go from Home, so he can go on with it. */
   release(key: string) {
     if (!this.desk.composers()[key]?.pressed) return
-    this.desk.composer(key, { pressed: undefined })
+    this.desk.composer(key, { pressed: undefined, pressedTo: undefined })
     this.desk.composer(key, { touched: true })
   }
 
@@ -369,7 +379,7 @@ export class MailDrafts {
     this.desk.composer(key, null)
     if (!newer && card?.text === undefined) return
     const left: Composer = {
-      ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true, pressed: undefined, ...(base !== undefined && { base: 0 }),
+      ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true, pressed: undefined, pressedTo: undefined, ...(base !== undefined && { base: 0 }),
       opened: undefined, reviewed: undefined, discardRevision: undefined, sourceRecipients: undefined, sourceFiles: undefined, keptProof: undefined,
       ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }
@@ -377,7 +387,7 @@ export class MailDrafts {
     const saving = this.saves.get(key)
     if (saving) {
       this.saves.delete(key)
-      this.saves.set(left.key, Object.assign(saving, { key: left.key, next: saving.next && composeOf(left) }))
+      if (!saving.pressing) this.saves.set(left.key, Object.assign(saving, { key: left.key, next: saving.next && composeOf(left) }))
     }
     this.desk.composer(left.key, left)
   }
