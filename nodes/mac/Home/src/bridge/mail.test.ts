@@ -935,6 +935,41 @@ describe("files", () => {
     expect(t.writer()).toBeUndefined()
   })
 
+  it("removing the last upload replaces only the revision displayed before another window saved", async () => {
+    const a = setup(["work"]), b = setup(["work"])
+    await vi.advanceTimersByTimeAsync(500)
+    for (const t of [a, b]) {
+      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "work", address: "me@example.com", labels: [] }] })
+      t.page(t.last("mail.list").id, "work", [], 0)
+    }
+    await flush()
+    const key = a.desk.write({ to: "ana@example.com", subject: "Lunch", text: "Noon?" })!
+    a.desk.attach(key, [file("menu.pdf")])
+    await flush()
+    a.say({ type: "mail.attached", id: a.sent.find((message) => (message.type as string) === "mail.attach")!.id, key: "upload" })
+    await vi.advanceTimersByTimeAsync(1_500)
+    a.say({ type: "mail.draft", id: a.last("mail.draft.save").id, draft: "d1", opened: "m1" })
+    await flush()
+    const draft = { ...thread("a").messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Noon?", labels: ["DRAFT"], files: [{ id: "f", name: "menu.pdf", mime: "application/pdf", size: 10 }] }
+    b.desk.resume({ ...thread("a"), subject: "Lunch", messages: [draft] }, draft)
+    const other = Object.values(b.desk.snapshot().composers)[0]
+    b.desk.composer(other.key, { touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(b.last("mail.draft.save").compose).toMatchObject({ draft: "d1", opened: "m1", draft_files: true })
+    b.say({ type: "mail.draft", id: b.last("mail.draft.save").id, draft: "d1", opened: "m2" })
+    await flush()
+    a.desk.unattach(key, a.desk.snapshot().composers[key].files![0].id)
+    await vi.advanceTimersByTimeAsync(1_500)
+    const replacement = a.last("mail.draft.save")
+    expect(replacement.compose.draft).toBeUndefined()
+    a.say({ type: "mail.draft", id: replacement.id, draft: "d2", opened: "m3" })
+    await flush()
+    expect(a.count("mail.draft.discard")).toBe(0)
+    expect(replacement).toMatchObject({ replaces: { draft: "d1", opened: "m1" } })
+    expect(a.desk.snapshot().composers[key]).toMatchObject({ draft: "d2", opened: "m3" })
+    expect(b.desk.snapshot().composers[other.key]).toMatchObject({ draft: "d1", opened: "m2" })
+  })
+
   it("leaves no file behind in Gmail's draft once he has removed them all", async () => {
     const t = await reply()
     t.desk.attach(t.key, [file("Wrong.pdf")])

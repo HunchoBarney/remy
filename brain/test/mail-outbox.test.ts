@@ -497,6 +497,49 @@ test("a standalone approval without a displayed revision cannot retire the lates
   assert.deepEqual([(await rest())[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["sent", opened, 0]);
 });
 
+for (const clear of [false, true]) test(`a confirmed standalone delivery cannot settle another approval${clear ? " after clearing and restarting" : ""}`, async () => {
+  const { ask, send, mine, composio, rest, restart } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  await send({ ...compose, draft, opened });
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  await send({ ...compose, key: "compose-B" });
+  assert.equal((await rest()).find((item) => item.key === "compose-B")?.state, "sent");
+  assert.equal(mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
+  if (clear) {
+    await ask({ type: "mail.outbox.clear", key: "compose-B" });
+    restart();
+  }
+  const checked = await ask({ type: "mail.outbox", check: compose.key });
+  assert.deepEqual([checked.items.find((item: MailOut) => item.key === compose.key).state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", opened, 0]);
+  await send({ ...compose, draft, opened });
+  assert.equal((await rest()).find((item) => item.key === compose.key)?.state, "unsure");
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
+});
+
+test("last-file autosave can retire only the exact draft the first window edited", async () => {
+  for (const changed of [false, true]) {
+    const { ask, mine, composio } = setup();
+    const first = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+    const files = [{ key: "upload", name: "menu.pdf", mime: "application/pdf", size: 10 }];
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: { ...first, files } });
+    assert.ok(opened);
+    if (changed) {
+      const second = { ...first, key: "compose-B", draft, opened, draft_files: true };
+      const newer = await ask({ type: "mail.draft.save", compose: second });
+      assert.equal(newer.draft, draft);
+      assert.ok(newer.opened && newer.opened !== opened);
+    }
+    const current = mine.drafts.get(draft);
+    const result = await ask({ type: "mail.draft.save", compose: first, replaces: { draft, opened } });
+    assert.ok(result.draft && result.draft !== draft);
+    assert.equal(mine.get(mine.drafts.get(result.draft)!)?.files?.length ?? 0, 0);
+    assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [changed ? current : undefined, changed ? 0 : 1]);
+  }
+});
+
 test("Check Sent looks up only an uncertain key, never delivering it or a refused message", async () => {
   const { composio, mine, ask, send, rest } = setup();
   const check = (key: string) => ask({ type: "mail.outbox", check: key });
