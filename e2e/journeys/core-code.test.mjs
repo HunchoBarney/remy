@@ -590,6 +590,31 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
       })
     }
     const wide = await noticeBounds(first)
+    const pickDevices = async (stack) => {
+      const list = page.getByRole("navigation", { name: "Your devices" })
+      assert.ok(await page.getByRole("button", { name: "Add a device", exact: true }).isEnabled(), "exercise the online device list")
+      const measure = (row) => row.evaluate((el) => {
+        const box = el.getBoundingClientRect(), list = el.closest("nav")
+        const clip = list.getBoundingClientRect()
+        const visible = Math.max(0, Math.min(box.bottom, clip.top + list.clientHeight) - Math.max(box.top, clip.top))
+        const notices = document.querySelectorAll("[data-sonner-toast][data-mounted=true][data-visible=true]:not([data-removed=true])").length
+        return { width: innerWidth, listHeight: list.clientHeight, rowHeight: box.height, visible, notices }
+      })
+      const before = await measure(device)
+      t.diagnostic("Device list before selection: " + JSON.stringify(before))
+      assert.equal(before.notices, stack)
+      assert.ok(before.listHeight >= before.rowHeight, "Your devices must have room for a complete device row while notices are up.")
+      const other = list.getByRole("button").filter({ has: page.getByText("This Mac", { exact: true }) })
+      for (const row of [other, device]) {
+        await row.click()
+        await row.and(page.locator('[aria-current="true"]')).waitFor()
+        const picked = await measure(row)
+        t.diagnostic("Selected device row: " + JSON.stringify(picked))
+        assert.equal(picked.notices, stack)
+        assert.ok(picked.visible >= picked.rowHeight - 1, "the selected device row must be visible, not just in the DOM")
+      }
+    }
+    await pickDevices(1)
 
     const last = await started(three)
     await working(third).waitFor()
@@ -616,6 +641,7 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     assert.deepEqual([[wide.width, wide.height], [narrow.width, narrow.height]], [[1263, 686], [392, 686]])
     assert.ok(wide.devicesBottom <= wide.noticeTop && narrow.devicesBottom <= narrow.noticeTop,
       "Completion notices must leave both Devices panes above the stack.")
+    await pickDevices(3)
     await recent(third).click()
     await conversation().getByText("Archive checked.", { exact: true }).waitFor()
   } finally {
