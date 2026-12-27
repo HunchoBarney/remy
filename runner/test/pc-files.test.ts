@@ -191,3 +191,40 @@ test("the run loader sees no task after close and retirement drops only the rema
   assert.equal(existsSync(record), false);
   assert.equal(readFileSync(dir + ".away/task.txt", "utf8"), "first");
 });
+
+for (const recover of [false, true]) {
+  test(`a flushed fingerprint update before rename survives a cut through ${recover ? "recovery" : "uninstall"}`, (t) => {
+    const { root, run, work, id, record, saved, path, begin, restart } = fixture(t);
+    const other = "fil_" + randomUUID();
+    const dir = join(root, "files", work, other);
+    mkdirSync(dir);
+    const second = join(dir, "second.txt");
+    const copy = begin(), another = download(run, other, dir + ".1.2", second);
+    another.append(Buffer.from("other"));
+    for (const item of [copy, another]) {
+      item.publish();
+      item.close();
+    }
+    const both = saved();
+    const stop = t.mock.method(fs, "renameSync", () => { throw new Error("stopped"); });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => restart().forget([id]), /confirm/);
+    } finally {
+      stop.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(existsSync(path), false);
+    assert.deepEqual(saved(), both);
+    assert.deepEqual(JSON.parse(readFileSync(record + ".next", "utf8")), { [other]: both[other] });
+    if (recover) {
+      restart().forget([id]);
+      assert.deepEqual(saved(), { [other]: both[other] });
+      assert.equal(existsSync(record + ".next"), false);
+    }
+    assert.equal(retireProofs(root), true);
+    assert.equal(existsSync(record), false);
+    assert.equal(existsSync(record + ".next"), false);
+    assert.equal(readFileSync(second, "utf8"), "other");
+  });
+}

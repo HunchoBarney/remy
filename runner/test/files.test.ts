@@ -354,3 +354,44 @@ test("a temporary failure through thread close retains just the proof for restar
   assert.ok(!existsSync(target) && !existsSync(copies));
   assert.ok(!existsSync(record));
 });
+
+for (const lost of [false, true]) {
+  test(`a repeated PC hello waits for a new connection to retry (${lost ? "lost" : "received"} failure)`, { skip }, async (t) => {
+    const { core, file, target, remove } = await sentPair(t);
+    const forget = FileStore.prototype.forget;
+    const attempts: number[] = [];
+    t.mock.method(FileStore.prototype, "forget", function (this: FileStore, ids: readonly string[]) {
+      assert.deepEqual(ids, [file]);
+      attempts.push(core.connections);
+      if (attempts.length <= 2) throw new Error("Temporarily busy");
+      forget.call(this, ids);
+    });
+    core.loseFailure = lost;
+    const key = remove();
+    const replies = () => core.heard.filter((m) => m.type === "runner.accept" && m.command === key);
+    const hellos = () => core.heard.filter((m) => m.type === "runner.hello").length;
+    await core.wait("the first failure", () => lost ? !core.loseFailure : replies().length === 1);
+    const pending = core.orders();
+    assert.equal(pending.length, 1);
+    for (const connection of [1, 2]) {
+      for (let repeat = 0; repeat < 2; repeat++) {
+        const before = hellos();
+        core.reopenHome();
+        await core.wait("another hello on the same socket", () => hellos() > before);
+      }
+      const thread = core.thread(core.all("project")[0]!.id, "once without files");
+      assert.equal((await core.ended(core.runs(thread)[0]!.id)).state, "done");
+      assert.equal(core.connections, connection);
+      assert.deepEqual(attempts, connection === 1 ? [1] : [1, 2]);
+      assert.equal(replies().length, connection - Number(lost));
+      assert.equal(readFileSync(target, "utf8"), "first");
+      assert.deepEqual(core.orders(), pending);
+      await core.restart();
+      await core.wait("the next socket's reply", () => replies().length > connection - Number(lost));
+    }
+    assert.deepEqual(attempts, [1, 2, 3]);
+    assert.equal(replies().at(-1)?.error, undefined);
+    assert.equal(existsSync(target), false);
+    assert.deepEqual(core.orders(), []);
+  });
+}

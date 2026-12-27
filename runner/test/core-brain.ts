@@ -43,10 +43,15 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
     server = createServer();
     new WebSocketServer({ server }).on("connection", (ws) => {
       socket = ws;
+      brainEnd.connections++;
       ws.on("message", (raw) => {
         if (raw.toString() === "ping") return ws.send("pong");
         if (brainEnd.deaf) return;
         const message = JSON.parse(raw.toString());
+        if (brainEnd.loseFailure && message.type === "runner.accept" && message.error) {
+          brainEnd.loseFailure = false;
+          return;
+        }
         heard.push(message);
         it.runners.handle(RUNNER, kind, message);
       });
@@ -72,6 +77,9 @@ export async function coreBrain(from = core, kind: "pc" | "mac" = "pc") {
   const brainEnd = {
     /** Hears nothing a runner says, and doesn't know it. */
     deaf: false,
+    connections: 0,
+    loseFailure: false,
+    reopenHome() { it = open(); },
     url: `ws://127.0.0.1:${port}`, heard, change, wait, listen: () => listen(port),
     online: () => wait("online", () => it.store.get("runner", RUNNER)?.online),
     standInPC(id: string, folders: { folder: string; name: string; repo: string }[]): Json[] {
