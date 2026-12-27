@@ -6,6 +6,7 @@ import { ProtocolError } from "../protocol.ts";
 import { Diffs } from "./diffs.ts";
 import type { Begun, Host, Standing } from "./host.ts";
 import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
+import { StaleJournal } from "./journalWrite.ts";
 import { readAll, readOne } from "./printed.ts";
 import { Run, messageOf, type Found } from "./run.ts";
 import { RunLink } from "./runLink.ts";
@@ -64,6 +65,11 @@ export class CoreRuns {
       },
     });
     for (const journal of Journal.all(this.root)) {
+      try {
+        this.files.reconcile(journal);
+      } catch {
+        this.host.log("core: Some task files could not be checked.");
+      }
       const run = this.add(journal);
       const { left, leftTurns, leftFrom } = journal.saved;
       if (left?.length && leftFrom && leftTurns) {
@@ -120,7 +126,13 @@ export class CoreRuns {
       run.brought.stop();
       if (run.journal.ended || !run.journal.saved.started) continue;
       const at = this.look(run);
-      if ((at?.active && at.sent) || at?.agents) run.journal.save({ cut: true });
+      if ((at?.active && at.sent) || at?.agents) {
+        try {
+          run.journal.save({ cut: true });
+        } catch (error) {
+          if (!(error instanceof StaleJournal)) throw error;
+        }
+      }
     }
   }
 
@@ -179,8 +191,12 @@ export class CoreRuns {
       case "run.close":
         return this.clear(command.params.runId);
       case "files.forget": {
-        this.files.forget(command.params.files);
         for (const run of this.runs.values()) run.brought.removed();
+        try {
+          this.files.forget(command.params.files);
+        } catch {
+          throw new RunnerError("refused", "This computer couldn't confirm the task files were removed.");
+        }
         return { forgotten: true };
       }
       default:

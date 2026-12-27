@@ -2,49 +2,38 @@ import { useEffect, useEffectEvent, useState, type ReactNode } from "react"
 import { Check, Copy, RotateCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ago } from "@/lib/format"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
 import type { Computers } from "@/views/devices"
 import { Group, Row } from "@/views/settings"
-import { live, type Computer } from "@/work/model"
+import { live, type CodingDevice, type Computer } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
-import { stateWords, useMinute } from "./bits"
 
-const engineNames: Record<string, string> = { codex: "Codex", claude: "Claude" }
+export function codingStatus(device: CodingDevice | undefined, current: boolean) {
+  if (!current || !device) return "Can't check"
+  if (device.online) return "Online"
+  return device.kind !== "mac" && device.seen_at === undefined && !device.engines.length ? "Setting up" : "Offline"
+}
 
 /** The computers that do coding work, for the Devices list, where the brain offers them. `work` is what one is doing. */
-export function useComputers(work: (id: string) => ReactNode): Computers | undefined {
+export function useComputers(work: (id: string, part: boolean) => ReactNode): Computers | undefined {
   const { computers, threads, offline, adds } = useWork()
-  const now = useMinute()
   const run = useRun()
   if (!adds) return undefined
   const ready = adds === "now" && !offline
   return {
     ready,
     list: computers.map((c) => {
-      const mine = threads.filter((t) => t.runner_id === c.id && live(t.state)), busy = mine.length
-      const working = mine.filter((t) => t.state === "running").length, waits = mine.some((t) => t.state === "needs_you") ? "needs_you" : "queued"
-      const status = offline ? "Can't check" : !c.engines.length ? "Setting up" : !c.online ? "Offline" + (c.seen_at ? " · " + ago(c.seen_at, now) : "") : working ? working + " working" : busy ? stateWords[waits] : "Ready to code"
-      const online = !offline && c.online
+      const busy = threads.filter((t) => t.runner_id === c.id && live(t.state)).length
+      const status = codingStatus(c, ready)
+      const online = ready && c.online
       return {
         id: c.id, name: c.name, nickname: c.nickname, pc: c.kind === "pc", status, online,
-        detail: (part) => <>{(part || c.engines.length > 0) && <Does computer={c} state={part && !online ? status : undefined} />}{work(c.id)}</>,
+        detail: (part) => work(c.id, part),
         ...(ready && { leave: (name, paired) => <Leave computer={c} name={name} paired={paired} busy={busy} />, remove: () => run({ type: "computer.remove", computer: c.id }).then(Boolean) }),
       }
     }),
     add: (show) => <AddPc show={show} />,
   }
-}
-
-/** `state` says why it isn't coding now, where the page is about more than that. */
-function Does({ computer, state }: { computer: Computer; state?: string }) {
-  return (
-    <Group title="What it does">
-      <Row label={computer.engines.length ? "Coding with " + computer.engines.map((e) => engineNames[e] ?? e).join(" and ") : "Coding"} hint={state}>
-        {computer.engines.length > 0 && <span className="shrink-0 text-small text-muted-foreground tabular">{computer.parallel === 1 ? "1 task at a time" : "Up to " + computer.parallel + " tasks at once"}</span>}
-      </Row>
-    </Group>
-  )
 }
 
 /** Takes the computer away, or on a `device` that has Remy too, only its coding. */

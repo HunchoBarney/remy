@@ -270,3 +270,158 @@ test("an older reply of the same words doesn't answer the newer email when the s
   const [after] = (await say({ type: "feed.get", id: "3", mail: true })).filter((answer) => answer.type === "feed" && answer.id === "3");
   assert.deepEqual(after.mail.map((row: any) => [row.id.split(":").at(-1), row.answered, row.dealt]), [["a3", undefined, undefined]]);
 });
+
+test("label management uses one verified mailbox and keeps messages, even with matching label and thread IDs", async (t) => {
+  const { composio, mine, say } = brain(t);
+  const other = composio.connect("ca_home", new FakeMailbox("kay@home.example"));
+  for (const box of [mine, other]) box.add({ id: "a", from: "team@example.org", labels: ["INBOX", "Label_1"] });
+  other.labels.push({ id: "Label_101", name: "Travel", type: "user" });
+  const saved = structuredClone([other.messages, other.labels]);
+  const [{ accounts }] = await say({ type: "mail.accounts", id: "0" });
+  const address = accounts.find((box: { key: string }) => box.key === work).labelsFor;
+  assert.equal(address, mine.address);
+  const act = async (edit: object) => (await say({ type: "mail.label", id: "1", account: work, address, edit }))[0];
+  const { label, done } = await act({ kind: "create", name: "Travel", threads: ["a"] });
+  assert.deepEqual(done, ["a"]);
+  assert.deepEqual(mine.get("a")?.labels, ["INBOX", "Label_1", label]);
+  assert.equal((await act({ kind: "rename", label, before: "Travel", name: "旅行" })).type, "mail.labelled");
+  assert.equal((await act({ kind: "remove", label, before: "旅行", threads: ["a"] })).type, "mail.labelled");
+  assert.ok(mine.labels.some((item) => item.id === label && item.name === "旅行"));
+  assert.deepEqual(mine.get("a")?.labels, ["INBOX", "Label_1"]);
+  assert.equal((await act({ kind: "apply", label, before: "旅行", threads: ["a"] })).type, "mail.labelled");
+  assert.equal((await act({ kind: "delete", label, before: "旅行" })).type, "mail.labelled");
+  assert.ok(!mine.labels.some((item) => item.id === label));
+  assert.deepEqual(mine.get("a")?.labels, ["INBOX", "Label_1"]);
+  assert.deepEqual([other.messages, other.labels], saved);
+  assert.deepEqual(composio.of("GMAIL_DELETE_LABEL").map(({ account, args }) => [account, args]), [["ca_work", { label_id: label }]]);
+});
+
+for (const first of ["chip", "picker"] as const) test(`only one request path changes the same Gmail label at a time (${first} first)`, async (t) => {
+  const { mine, composio, say } = brain(t);
+  const label = "Label_1";
+  const other = "Label_2";
+  mine.labels.push({ id: other, name: "Plans", type: "user" });
+  mine.add({ id: "a", from: "team@example.org", labels: ["INBOX", label] });
+  const chip = (id: string, target = label, on = false) => say({ type: "mail.change", id, account: work, change: { label: target, on }, threads: ["a"] });
+  const picker = (id: string) => say({ type: "mail.label", id, account: work, address: mine.address, edit: { kind: "remove", label, before: "Work/Clients", threads: ["a"] } });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let held = false;
+  composio.delay = (tool) => {
+    if (tool !== "GMAIL_MODIFY_THREAD_LABELS" || held) return;
+    held = true;
+    entered.resolve();
+    return release.promise;
+  };
+  const pending = first === "chip" ? chip("first") : picker("first");
+  await entered.promise;
+  try {
+    const reports = await (first === "chip" ? picker("contested") : chip("contested"));
+    assert.deepEqual(reports.find((item) => item.id === "contested"), { type: "error", id: "contested", error: "Wait for the other label change to finish." });
+    assert.equal((await chip("unrelated", other, true)).find((item) => item.id === "unrelated").type, "mail.changed");
+    assert.equal(composio.of("GMAIL_MODIFY_THREAD_LABELS").length, 2);
+    if (first === "chip") composio.fault = (tool) => tool === "GMAIL_MODIFY_THREAD_LABELS" ? { status: 503 } : undefined;
+  } finally {
+    release.resolve();
+  }
+  const result = (await pending).find((item) => item.id === "first");
+  assert.deepEqual(result.done, first === "chip" ? [] : ["a"]);
+  assert.deepEqual(mine.get("a")?.labels, first === "chip" ? ["INBOX", label, other] : ["INBOX", other]);
+  assert.equal(composio.of("GMAIL_MODIFY_THREAD_LABELS").length, 2);
+  composio.fault = undefined;
+  const after = await (first === "chip" ? picker("after") : chip("after", label, true));
+  assert.deepEqual(after.find((item) => item.id === "after").done, ["a"]);
+  assert.equal(mine.get("a")?.labels.includes(label), first === "picker");
+  assert.equal(composio.of("GMAIL_MODIFY_THREAD_LABELS").length, 3);
+});
+
+test("label actions require a device key, current mailbox, exact user label and unused name", async (t) => {
+  const { mine, composio, say, sleep } = brain(t, { MAIL_VIEW: "on", DEVICE_KEYS: "required" });
+  const act = async (edit: object, address = mine.address) => (await say({ type: "mail.label", account: work, address, id: "1", edit }))[0];
+  const drop = { kind: "delete", label: "Label_1", before: "Work/Clients" };
+  assert.equal((await act(drop)).error, "device_key_required");
+  assert.equal(composio.calls.length, 0);
+  sleep({ DEVICE_KEYS: "off" });
+  mine.labels.push({ id: "Label_2", name: "Old", type: "system" });
+  for (const edit of [{ ...drop, before: "Changed" }, { ...drop, label: "Label_2", before: "Old" }, { ...drop, label: "INBOX", before: "INBOX" },
+    { kind: "create", name: "work/CLIENTS", threads: ["a"] }, { kind: "create", name: "  ", threads: ["a"] }, { ...drop, kind: "rename", name: "Inbox" }]) {
+    assert.equal((await act(edit)).type, "error");
+  }
+  assert.equal((await act(drop, "other@example.org")).type, "error");
+  composio.fault = (tool) => tool === "GMAIL_LIST_LABELS" ? { status: 403 } : undefined;
+  assert.equal((await act(drop)).type, "error");
+  assert.equal(composio.calls.filter(({ tool }) => /CREATE|DELETE|PATCH|MODIFY/.test(tool)).length, 0);
+});
+
+test("a lost deletion is not retried; only a complete Gmail list can confirm absence", async (t) => {
+  const { mine, composio, say } = brain(t);
+  const other = composio.connect("ca_home", new FakeMailbox("kay@home.example"));
+  const label = "Label_1";
+  mine.add({ id: "a", from: "team@example.org", labels: ["INBOX", label] });
+  composio.fault = (tool) => tool === "GMAIL_DELETE_LABEL" ? "lost" : undefined;
+  const [answer] = await say({ type: "mail.label", account: work, address: mine.address, id: "1", edit: { kind: "delete", label, before: "Work/Clients" } });
+  assert.equal(answer.type, "error");
+  assert.deepEqual(mine.get("a")?.labels, ["INBOX"]);
+  const read = async (ids = [label]) => (await say({ type: "mail.accounts", id: "2", checks: ids.map((label) => ({ account: work, label })) }))[0].accounts;
+  const accounts = await read();
+  assert.deepEqual(accounts.map((box: { absentLabels?: string[] }) => box.absentLabels).filter(Boolean), [[label]]);
+  const batch = await read([label, "Label_2", "INBOX"]);
+  assert.deepEqual(batch.find((box: { key: string }) => box.key === work).absentLabels, [label, "Label_2"]);
+  assert.equal(batch.find((box: { key: string }) => box.key !== work).absentLabels, undefined);
+  assert.equal(accounts.find((box: { key: string }) => box.key === work).labelsFor, mine.address);
+  assert.ok(other.labels.some((item) => item.id === label));
+  const original = mine.run.bind(mine);
+  for (const raw of [{ labels: [...mine.labels, { id: label, name: "Hidden", type: "user", labelListVisibility: "labelHide" }] },
+    { labels: [...mine.labels, null] }, { labels: [] }, { labels: mine.labels, nextPageToken: "more" }]) {
+    mine.run = (tool, args) => tool === "GMAIL_LIST_LABELS" ? raw : original(tool, args);
+    const box = (await read()).find((item: { key: string }) => item.key === work);
+    assert.equal(box.absentLabels, undefined);
+  }
+  assert.equal(composio.of("GMAIL_DELETE_LABEL").length, 1);
+});
+
+test("a partial application reports only confirmed conversations; a lost creation is never repeated", async (t) => {
+  const { mine, say, composio } = brain(t);
+  for (const id of ["a", "b"]) mine.add({ id, from: "team@example.org" });
+  const create = async (name: string) => (await say({ type: "mail.label", account: work, address: mine.address, id: "1", edit: { kind: "create", name, threads: ["a", "b"] } }))[0];
+  composio.fault = (tool, _, args) => tool === "GMAIL_MODIFY_THREAD_LABELS" && args.thread_id === "b" ? { status: 403 } : undefined;
+  const answer = await create("Expenses");
+  assert.deepEqual(answer.done, ["a"]);
+  assert.ok(mine.get("a")?.labels.includes(answer.label));
+  assert.deepEqual(mine.get("b")?.labels, ["INBOX"]);
+  composio.fault = (tool) => tool === "GMAIL_CREATE_LABEL" ? "lost" : undefined;
+  assert.equal((await create("Receipts")).type, "error");
+  assert.equal(composio.of("GMAIL_CREATE_LABEL").length, 2);
+  assert.equal(composio.of("GMAIL_MODIFY_THREAD_LABELS").length, 2);
+});
+
+test("an interrupted mailbox review cannot reach a label write", async (t) => {
+  const { mine, composio, say, ws } = brain(t);
+  composio.delay = async (tool) => { if (tool === "GMAIL_LIST_LABELS") ws.readyState = 3; };
+  await say({ type: "mail.label", account: work, address: mine.address, id: "1", edit: { kind: "delete", label: "Label_1", before: "Work/Clients" } });
+  assert.equal(composio.of("GMAIL_LIST_LABELS").length, 1);
+  assert.equal(composio.of("GMAIL_DELETE_LABEL").length, 0);
+});
+
+test("a missing label receipt needs every raw row to confirm the requested conversation", async (t) => {
+  const { mine, say, composio } = brain(t);
+  const original = mine.run.bind(mine);
+  const one = { messageId: "m", threadId: "a", labelIds: ["INBOX"] };
+  let data: unknown;
+  mine.run = (tool, args) => {
+    if (tool === "GMAIL_MODIFY_THREAD_LABELS") return args.thread_id === "a" ? {} : { id: args.thread_id };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return data;
+    return original(tool, args);
+  };
+  const remove = async () => (await say({ type: "mail.label", account: work, address: mine.address, id: "1",
+    edit: { kind: "remove", label: "Label_1", before: "Work/Clients", threads: ["first", "a", "last"] } }))[0];
+  for (const messages of [[{ ...one, threadId: "b" }], [one, { threadId: "a", labelIds: [] }], [one, null],
+    [one, { ...one, messageId: "n", labelIds: undefined }], [one, { ...one, messageId: "n", labelIds: ["Label_1"] }], []]) {
+    data = { messages };
+    const start = composio.of("GMAIL_MODIFY_THREAD_LABELS").length;
+    assert.deepEqual((await remove()).done, ["first"]);
+    assert.deepEqual(composio.of("GMAIL_MODIFY_THREAD_LABELS").slice(start).map(({ args }) => args.thread_id), ["first", "a"]);
+  }
+  data = { messages: [one, { ...one, messageId: "n", labelIds: [] }] };
+  assert.deepEqual((await remove()).done, ["first", "a", "last"]);
+});

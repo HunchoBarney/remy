@@ -95,6 +95,7 @@ export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: {
 /** A task as its buttons send it: the brain reads its words as data from his list, never as his request. */
 export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day">
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
+export type CalendarPermission = { id: string; source: "googlecalendar"; connection_key: string; writable: boolean; list_at: number }
 export interface CalendarSource { connection_key?: string; id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean; manual?: boolean }
 /** Where an event's own calendar puts its place. */
 export interface Pin { lat: number; lon: number }
@@ -145,7 +146,7 @@ export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events" 
 export interface OfferAlertSettings { notify: boolean; speak: boolean; quiet_nights: boolean; permission: "on" | "off" | "ask"; focus_readable: boolean }
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
 /** The epoch names the Home this Mac is signed in to now; a card write carries the one its yes was given in. */
-export interface Settings { /** macOS already lets Remy read Contacts, so Home may read them without asking. */ contacts?: boolean; epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean; /** The app-only window: this Mac waits for “Hey Remy” right now. */ listening?: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** The app-only window: he turned notifications off for Remy in System Settings, so nothing reaches him outside it. */ notifications_off?: true; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
+export interface Settings { /** macOS already lets Remy read Contacts, so Home may read them without asking. */ contacts?: boolean; contacts_access?: "ready" | "off" | "denied" | "restricted" | "unavailable"; epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean; /** The app-only window: this Mac waits for “Hey Remy” right now. */ listening?: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** The app-only window: he turned notifications off for Remy in System Settings, so nothing reaches him outside it. */ notifications_off?: true; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -190,7 +191,7 @@ export type BrainIn =
   | { type: "confirm.cleared"; id: string; outcome: "yes" | "no" | "expired" }
   | ({ type: "run" } & Run)
   | { type: "reply.partial"; id: string; text: string }
-  | { type: "error"; checks?: SourceCheck[]; id: string; error: string }
+  | { type: "error"; checks?: SourceCheck[]; id: string; error: string; calendar_permissions?: CalendarPermission[] }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[]; removed?: { slug: string; key: string }; removals?: { slug: string; key: string }[]; signin?: SignIn }
   | { type: "apps"; id?: string; apps?: undefined; removed: { slug: string; mailKey?: string } }
@@ -244,7 +245,7 @@ export type NodeIn =
   | { type: "activity"; home?: string; item: ActivityItem }
   | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[]; taught?: TaughtSender[] }
   | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[]; made?: CardMade }
-  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; oldest_at?: number; /** How long ago the oldest of these days was read from its app, in ms. */ age?: number; /** For a year: when its events are, by calendar. One that couldn't be read is left out. */ marks?: Record<string, Mark[]>; /** For a year: the calendars with only some of their marks, and the apps with only some of their calendars. */ cut?: { calendars: string[]; lists: string[] }; /** The other days asked for were read again too. */ also_read?: true; deleted?: true }
+  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; oldest_at?: number; calendar_evidence?: Record<string, { list_at?: number; events_from?: number; events_at?: number }>; /** How long ago the oldest of these days was read from its app, in ms. */ age?: number; /** For a year: when its events are, by calendar. One that couldn't be read is left out. */ marks?: Record<string, Mark[]>; /** For a year: the calendars with only some of their marks, and the apps with only some of their calendars. */ cut?: { calendars: string[]; lists: string[] }; /** The other days asked for were read again too. */ also_read?: true; deleted?: true }
   /** The past email found for today's meetings, by event, when finding it would have held up the events themselves. */
   | { type: "calendar.prep"; prep: Record<string, Related[]> }
   | { type: "quick"; items: QuickAction[] }

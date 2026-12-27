@@ -4,13 +4,13 @@ import { type ActivityItem, type App, type AppAction, ComposioApps, receipt, rep
 import type { BotFollowups, Followup } from "../bot-followups.ts";
 import type { Bot } from "../bot-contract.ts";
 import type { Bots, BotUsage } from "../bots.ts";
-import { builtUndo, REMY_BULK_UNDO } from "../bulk.ts";
+import { builtUndo, isBulk, REMY_BULK_UNDO } from "../bulk.ts";
 import {
   type Ask, type Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, nextDay, Refusal, REMY_DELETE_EVENT,
   REMY_DELETE_GOOGLE_EVENT, startOfDay, type Undos,
 } from "../calendar.ts";
 import { type Catchup, catchup } from "../catchup.ts";
-import { archiveResult, isCleanup } from "../cleanup.ts";
+import { archiveResult, isCleanup, REMY_UNSUBSCRIBE } from "../cleanup.ts";
 import type { Core } from "../core/core.ts";
 import { copied } from "../core/old-bots.ts";
 import * as rows from "../did.ts";
@@ -164,10 +164,20 @@ async function executeApprovedAction(
   const approved = host.pendingRun;
   host.approvedCards.add(message.id);
   host.clearConfirm(true);
-  if (approved?.asked && node) host.openChats.put({ run: approved.id, node, ...approved.asked, changed: true, state: "working", at: Date.now(), card: message.id });
   const remoteAllowed = () => !cloud || remoteYesHome(host.homeEnv.REMOTE_YES_HOMES, cloud.step.home);
-  const canDispatch = cloud || receiptRun
+  const allowed = cloud || receiptRun
     ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || host.receiptDispatch(receiptRun)) : localWrite?.live;
+  if (approved?.asked && node) {
+    const viaApps = !action.tool.startsWith("REMY_") || isBulk(action) || action.tool === REMY_UNSUBSCRIBE;
+    const changed = approved.asked.changed || !viaApps || !allowed;
+    host.openChats.put({ run: approved.id, node, ...approved.asked, changed, state: "working", at: Date.now(), card: message.id });
+  }
+  const review = host.calendar.reviews.get(action);
+  const canDispatch = (allowed || review) && ((read = false) => {
+    if (allowed?.() === false || (review && !review.current())) return false;
+    if (!read && approved?.asked) host.openChats.changing(approved.id);
+    return true;
+  });
   if (cloud && stop) {
     host.remoteWrites.set(cloud, stop);
     host.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
@@ -284,7 +294,8 @@ async function handleConfirmAnswer(host: WindowCoreHost, ctx: WindowContext, mes
   if (ws.readyState >= 2) return;
   const pending = host.pendingConfirm;
   const cloud = pending?.cloud;
-  if (!pending || pending.id !== message.id || host.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS || (cloud && cloud.requester !== ws)) {
+  if (!pending || pending.id !== message.id || host.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
+    || (host.pendingAction && Date.now() >= (host.calendar.reviews.get(host.pendingAction)?.until ?? Infinity)) || (cloud && cloud.requester !== ws)) {
     return expired();
   }
   if (message.yes !== true) {

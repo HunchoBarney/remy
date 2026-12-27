@@ -506,6 +506,188 @@ describe("search", () => {
     off()
   })
 
+  it.each(["needs_auth", "removed"])("keeps the first healthy contact page when work goes silent after %s", async (stop) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadMail("lunch", t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    expect(first.accounts).toBeUndefined()
+    t.page(first.id, "home", [row("healthy", 1)], 1)
+    await flush()
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    if (stop === "removed") t.desk.removed("gmail", "work")
+    else t.sync({ apps: [stopped] })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().mail.lunch
+    expect(read).toMatchObject({ state: "ready", rows: [{ account: "home", id: "healthy" }] })
+    t.sync({ apps: [gmail("home")] })
+    t.sync({ apps: [gmail("work", "home")] })
+    await flush()
+    const recipients = t.desk.recipientRows
+    expect(recipients.map(row => row.id)).toEqual(["healthy"])
+    const requests = t.count("mail.list")
+    t.page(first.id, "work", [row("late", 0)], 0, "old")
+    await flush()
+    expect(directory.snapshot().mail.lunch).toBe(read)
+    expect(t.desk.recipientRows).toBe(recipients)
+    expect(t.count("mail.list")).toBe(requests)
+  })
+
+  it.each(["silent", "cached", "unknown", "extra", "replacement"])("keeps a partial first contact page at the deadline: %s", async (kind) => {
+    const t = setup()
+    if (kind === "cached") t.desk.sync({ connection: "online", features: ["mail.v1"], apps: [gmail("work", "home")], loaded: { apps: true } as never, stale: { apps: NOW }, settings: null as never })
+    if (kind === "unknown") t.sync({ apps: [{ ...gmail(), accounts: undefined }] })
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadMail("lunch", t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    expect(first.accounts).toBeUndefined()
+    t.page(first.id, "home", [row("healthy", 1)], kind === "extra" ? 2 : 1, "older")
+    if (kind !== "silent") {
+      const stopped = kind === "replacement" ? gmail("work", "home", "new") : gmail("work", "home")
+      stopped.accounts![0].status = "needs_auth"
+      t.sync({ apps: [stopped] })
+    }
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().mail.lunch
+    expect(read).toMatchObject({ state: "failed", rows: [{ id: "healthy" }] })
+    const requests = t.count("mail.list")
+    t.page(first.id, "work", [row("late", 0)], 0, "old")
+    await flush()
+    expect(directory.snapshot().mail.lunch).toBe(read)
+    expect(t.desk.recipientRows.map(row => row.id)).toEqual(["healthy"])
+    expect(t.count("mail.list")).toBe(requests)
+  })
+
+  it.each(["success", "error", "timeout"])("waits for delayed inventory after a same-count mailbox replacement: %s", async (answer) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadMail("lunch", t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    expect(first.accounts).toBeUndefined()
+    t.sync({ apps: [gmail("home")] })
+    t.page(first.id, "home", [row("healthy", 1)], 1)
+    await flush()
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    t.sync({ apps: [gmail("home", "new")] })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    if (answer === "success") t.page(first.id, "new", [row("recent", 0)], 0)
+    if (answer === "error") t.say({ type: "mail.page", id: first.id, page: { account: "new", rows: [], error: "Refused" }, left: 0 })
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().mail.lunch
+    expect(read.state).toBe(answer === "success" ? "ready" : "failed")
+    expect(read.rows.map(row => row.id)).toEqual(answer === "success" ? ["recent", "healthy"] : ["healthy"])
+    const requests = t.count("mail.list")
+    t.page(first.id, "new", [row("late", 0)], 0, "older")
+    await flush()
+    expect(directory.snapshot().mail.lunch).toBe(read)
+    expect(t.desk.recipientRows.map(row => row.id)).toEqual(read.rows.map(row => row.id))
+    expect(t.count("mail.list")).toBe(requests)
+  })
+
+  it("does not treat a request error as a stopped first-page mailbox", async () => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    new ContactSources(directory).loadMail("lunch", t.desk.find.bind(t.desk))
+    await flush()
+    const { id } = t.last("mail.list")
+    t.page(id, "home", [row("healthy", 1)], 1)
+    t.desk.removed("gmail", "work")
+    t.say({ type: "error", id, error: "Busy" })
+    await flush()
+    expect(directory.snapshot().mail.lunch).toMatchObject({ state: "failed", rows: [{ id: "healthy" }] })
+  })
+
+  it.each([
+    ["silent", "needs more"], ["terminal", "needs more"],
+    ["silent", "no cursor"], ["terminal", "no cursor"],
+    ["silent", "limit met"], ["terminal", "limit met"],
+  ])("settles Sent at its original deadline with work %s and home %s", async (work, home) => {
+    const t = setup()
+    const searches = () => t.sent.filter(message => message.type === "mail.list" && message.view.query === "in:sent")
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadSent(t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    const rows = Array.from({ length: home === "limit met" ? 50 : 1 }, (_, i) => row("healthy-" + i, i))
+    t.page(first.id, "home", rows, 1, home === "no cursor" ? undefined : "older")
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().sent?.state).toBe("loading")
+    if (work === "terminal") t.page(first.id, "work", [row("stale", 0)], 0, "stale")
+    await flush()
+    const continued = work === "terminal" && home === "needs more"
+    if (continued) expect(t.last("mail.list")).toMatchObject({ accounts: ["home"], cursors: { home: "older" } })
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().sent!
+    expect(read.state).toBe(home === "needs more" ? "failed" : "ready")
+    expect(read.rows.map(row => row.id)).toEqual(rows.map(row => row.id))
+    expect(searches().length).toBe(continued ? 2 : 1)
+    t.page(searches().at(-1)!.id, "home", [row("late", 0)], 0, "more")
+    await flush()
+    expect(directory.snapshot().sent).toBe(read)
+    expect(t.desk.recipientRows).toHaveLength(rows.length)
+    expect(searches().length).toBe(continued ? 2 : 1)
+  })
+
+  it.each(["slow", "refused", "request error", "silent"])("settles Sent without renewing carried rows when work is %s", async (answer) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    const old = row("old", 3)
+    directory.set({ sent: { state: "ready", rows: [old], at: NOW - HOUR } })
+    sources.readAt.set(old, NOW - HOUR)
+    sources.loadSent(t.desk.find.bind(t.desk))
+    await flush()
+    const { id } = t.last("mail.list")
+    t.page(id, "home", [row("healthy", 1)], 1)
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().sent?.state).toBe("loading")
+    if (answer === "slow") t.page(id, "work", [row("new", 2)], 0)
+    if (answer === "refused") t.say({ type: "mail.page", id, page: { account: "work", rows: [], error: "Refused" }, left: 0 })
+    if (answer === "request error") t.say({ type: "error", id, error: "Busy" })
+    await vi.advanceTimersByTimeAsync(2)
+    const sent = directory.snapshot().sent!
+    expect(sent.state).toBe(answer === "slow" ? "ready" : "failed")
+    expect(sent.rows.map(row => row.id)).toEqual(["healthy", answer === "slow" ? "new" : "old"])
+    expect(sources.readAt.get(sent.rows[0])).toBe(sent.at)
+    expect(sources.readAt.get(sent.rows[1])).toBe(answer === "slow" ? sent.at : NOW - HOUR)
+  })
+
+  it("continues only the healthy first page when work stops before home's answer", async () => {
+    const t = setup()
+    const found = t.desk.find("lunch")
+    const first = t.last("mail.list")
+    t.sync({ apps: [gmail("home")] })
+    t.page(first.id, "home", [row("healthy", 1)], 1, "older")
+    await flush()
+    expect(t.last("mail.list")).toBe(first)
+    t.sync({ apps: [gmail("work", "home")] })
+    t.say({ type: "mail.page", id: first.id, page: { account: "work", rows: [row("stale", 0)], error: "Refused", next: "old" }, left: 0 })
+    await flush()
+    const continued = t.last("mail.list")
+    expect(continued).toMatchObject({ accounts: ["home"], cursors: { home: "older" } })
+    t.sync({ apps: [gmail("work", "home")] })
+    t.page(first.id, "work", [row("late", 0)], 0, "old")
+    t.page(continued.id, "home", [row("another", 2)], 0)
+    await expect(found).resolves.toMatchObject({ rows: [{ id: "healthy" }, { id: "another" }], errors: [] })
+  })
+
   it.each(["silence", "error"])("keeps healthy contact mail when the only continued mailbox stops before %s", async (answer) => {
     const t = setup()
     const directory = new ContactDirectory(vi.fn())
@@ -2132,7 +2314,516 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
     const from = homeLink.indexOf(name + ": Set<String> = [")
     return new Set([...homeLink.slice(from, homeLink.indexOf("]", from)).matchAll(/"([a-z.]+)"/g)].map((match) => match[1]))
   }
-  expect(sent).toHaveLength(15)
+  expect(sent).toHaveLength(16)
+  expect(sent).toContain("mail.label")
   expect(sent.filter((type) => !set("toBrain").has(type))).toEqual([])
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
+})
+
+describe("chip and picker label writes", () => {
+  const labelled = async (owner?: string | null) => {
+    const t = setup(["work"])
+    const account = "work", address = "work@example.com", label = "Label_1", other = "Label_2"
+    const labels = [{ id: label, name: "Trips", kind: "user" as const }, { id: other, name: "Plans", kind: "user" as const }]
+    const countRead = () => {
+      const request = t.desk.accounts(true)
+      const { id } = t.last("mail.accounts")
+      return async (labelsFor: string | null = address, unread = 7) => {
+        t.say({ type: "mail.accounts", id, accounts: [{ key: account, labelsFor, labels: labels.map((item) => ({ ...item, unread })) }] })
+        await request
+      }
+    }
+    const read = (labelsFor?: string | null, unread?: number) => countRead()(labelsFor, unread)
+    await read(owner)
+    await t.open([row("a", 1, { labels: ["INBOX", label] })])
+    const has = (target = label) => t.desk.row("work:a")?.labels.includes(target)
+    const chip = (target = label, on = false) => t.desk.change([t.desk.row("work:a")!], { label: target, on }, { undo: false })
+    const picker = (kind: "apply" | "remove", target = label) => t.desk.editLabel(account, address, {
+      kind, label: target, before: labels.find((entry) => entry.id === target)!.name, threads: ["a"],
+    })
+    const place = { account, id: "a" }
+    const openThread = async () => {
+      const pending = t.desk.thread(account, place.id)
+      const cached = thread(place.id, account)
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...cached, labels: [...cached.labels, label] } })
+      await pending
+    }
+    const inThread = () => t.desk.threadOf(place).thread?.labels.includes(label)
+    return { ...t, read, countRead, has, chip, picker, label, other, openThread, inThread }
+  }
+
+  it.each([true, false])("does not send Apply while the same chip removal is pending (confirmed: %s)", async (confirmed) => {
+    const t = await labelled()
+    const remove = t.chip()
+    await flush()
+    const old = t.last("mail.change").id
+    expect(t.has()).toBe(false)
+    await expect(t.picker("apply")).rejects.toThrow("Wait for the other label change")
+    expect(t.count("mail.label")).toBe(0)
+    const unrelated = t.picker("apply", t.other)
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label: t.other, done: ["a"] })
+    await expect(unrelated).resolves.toBe(1)
+    t.say({ type: "mail.changed", id: old, done: confirmed ? ["a"] : [], failed: confirmed ? [] : [{ thread: "a", error: "Denied" }] })
+    await remove
+    expect(t.has()).toBe(!confirmed)
+    expect(t.has(t.other)).toBe(true)
+    const apply = t.picker("apply")
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label: t.label, done: ["a"] })
+    await expect(apply).resolves.toBe(1)
+    expect(t.has()).toBe(true)
+    expect(t.desk.snapshot().list.rows[0].labels).toContain(t.label)
+    expect(t.count("mail.change")).toBe(1)
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  it.each([true, false])("does not project a chip while the same picker write is pending (confirmed: %s)", async (confirmed) => {
+    const t = await labelled()
+    const remove = t.picker("remove")
+    const id = t.last("mail.label").id
+    await expect(t.chip()).resolves.toEqual({ done: [], failed: ["work:a"] })
+    expect(t.has()).toBe(true)
+    expect(t.count("mail.change")).toBe(0)
+    const unrelated = t.chip(t.other, true)
+    await flush()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] })
+    await unrelated
+    if (confirmed) {
+      t.say({ type: "mail.labelled", id, label: t.label, done: ["a"] })
+      await expect(remove).resolves.toBe(1)
+    } else {
+      t.say({ type: "error", id, error: "Denied" })
+      await expect(remove).rejects.toThrow("Denied")
+    }
+    expect(t.has()).toBe(!confirmed)
+    expect(t.has(t.other)).toBe(true)
+    expect(t.count("mail.change")).toBe(1)
+    expect(t.count("mail.label")).toBe(1)
+  })
+
+  it.each([false, true])("drops a chip and its unread adjustment on a newly verified profile (known before: %s)", async (known) => {
+    const t = await labelled(known ? undefined : null)
+    await t.openThread()
+    const remove = t.chip()
+    await flush()
+    const id = t.last("mail.change").id
+    expect(t.has()).toBe(false)
+    expect(t.desk.unread(t.label, "work")).toBe(known ? 6 : 7)
+    await t.read("replacement@example.com")
+    expect(t.has()).toBe(true)
+    expect(t.desk.snapshot().list.rows[0].labels).toContain(t.label)
+    expect(t.inThread()).toBe(true)
+    expect(t.desk.unread(t.label, "work")).toBe(7)
+    expect(toast.error).toHaveBeenCalledWith("Couldn’t verify the label change. Check Labels before trying again.", { id: "mail-undo" })
+    await expect(t.picker("apply")).rejects.toThrow("Reopen Labels")
+    if (known) await t.read()
+    expect(t.desk.unread(t.label, "work")).toBe(7)
+    t.say({ type: "mail.changed", id, done: ["a"], failed: [] })
+    await expect(remove).resolves.toEqual({ done: [], failed: ["work:a"] })
+    expect(t.has()).toBe(true)
+    expect(t.inThread()).toBe(true)
+    expect(t.desk.unread(t.label, "work")).toBe(7)
+    expect(t.count("mail.label")).toBe(0)
+    expect(t.count("mail.change")).toBe(1)
+  })
+
+  it.each([false, true])("does not keep a settled chip adjustment after a profile changes (known before: %s)", async (known) => {
+    const t = await labelled(known ? undefined : null)
+    const remove = t.chip()
+    await flush()
+    const count = t.countRead()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] })
+    await expect(remove).resolves.toEqual({ done: ["work:a"], failed: [] })
+    expect(t.desk.unread(t.label, "work")).toBe(known ? 6 : 7)
+    await count("replacement@example.com")
+    expect(t.desk.unread(t.label, "work")).toBe(7)
+    await t.read(undefined, 9)
+    expect(t.desk.unread(t.label, "work")).toBe(9)
+    expect(t.count("mail.change")).toBe(1)
+  })
+
+  it.each([false, true])("only corrects a stale account count from the same verified profile (verified: %s)", async (verified) => {
+    const t = await labelled()
+    const remove = t.chip()
+    await flush()
+    const stale = t.countRead()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] })
+    await expect(remove).resolves.toEqual({ done: ["work:a"], failed: [] })
+    await stale(verified ? undefined : null)
+    expect(t.desk.unread(t.label, "work")).toBe(verified ? 6 : 7)
+    await t.read(undefined, 6)
+    expect(t.desk.unread(t.label, "work")).toBe(6)
+    expect(t.count("mail.change")).toBe(1)
+  })
+
+  it("recovers a legitimate chip write when the same verified profile returns", async () => {
+    const t = await labelled()
+    await t.openThread()
+    const remove = t.chip()
+    await flush()
+    const id = t.last("mail.change").id
+    await t.read(null)
+    expect(t.desk.unread(t.label, "work")).toBe(7)
+    await t.read()
+    expect(t.has()).toBe(false)
+    expect(t.desk.unread(t.label, "work")).toBe(6)
+    t.say({ type: "mail.changed", id, done: ["a"], failed: [] })
+    await expect(remove).resolves.toEqual({ done: ["work:a"], failed: [] })
+    expect(t.has()).toBe(false)
+    expect(t.inThread()).toBe(false)
+    await t.read(undefined, 6)
+    expect(t.desk.unread(t.label, "work")).toBe(6)
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(t.count("mail.change")).toBe(1)
+  })
+})
+
+describe("label receipts during a profile outage", () => {
+  const overlap = async (tagged: boolean | ((id: string) => boolean)) => {
+    const t = setup(["work"])
+    const account = "work"
+    const address = "work@example.com"
+    const label = "Label_1"
+    const read = (labelsFor: string | null, name = "Travel", created = false) => {
+      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: account, labelsFor, labels: [
+        { id: label, name, kind: "user" }, ...(created ? [{ id: "Label_2", name: "Plans", kind: "user" as const }] : []),
+      ] }] })
+    }
+    const initial = t.desk.accounts(true)
+    read(address, "Trips")
+    await initial
+    const initialRows = typeof tagged === "function" ? ["a", "b", "c"] : ["a", "b"]
+    await t.open(initialRows.map((id) => row(id, 1, { labels: (typeof tagged === "function" ? tagged(id) : tagged) ? ["INBOX", label] : ["INBOX"] })))
+    const rename = t.desk.editLabel(account, address, { kind: "rename", label, before: "Trips", name: "Travel" })
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: [] })
+    await rename
+    return { ...t, account, address, label, read }
+  }
+
+  it.each(["create", "apply", "remove", "rename"] as const)("keeps the %s outcome but waits for its mailbox to update rows", async (kind) => {
+    const t = await overlap(kind === "remove")
+    const { label, account, address } = t
+    const threads = ["a", "b"]
+    const target = kind === "create" ? "Label_2" : label
+    const result = t.desk.editLabel(account, address, kind === "create" ? { kind, name: "Plans", threads }
+      : kind === "rename" ? { kind, label, before: "Travel", name: "Plans" } : { kind, label, before: "Travel", threads })
+    const older = t.last("mail.accounts")
+    t.read(null)
+    await flush()
+    expect(t.desk.snapshot().accounts?.[0].labelsFor).toBeNull()
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label: target, done: kind === "rename" ? [] : ["a"] })
+    await expect(result).resolves.toBe(kind === "rename" ? 0 : 1)
+    expect(t.last("mail.accounts").id).not.toBe(older.id)
+    const tagged = (id: string) => t.desk.row(account + ":" + id)?.labels.includes(target)
+    expect(tagged("a")).toBe(kind === "remove")
+    t.read(null)
+    await flush()
+    expect(tagged("a")).toBe(kind === "remove")
+    const healthy = t.desk.accounts(true)
+    t.read(address, kind === "rename" ? "Plans" : "Travel", kind === "create")
+    await healthy
+    expect(t.desk.labelName(account, target)).toBe(kind === "rename" || kind === "create" ? "Plans" : "Travel")
+    expect(tagged("a")).toBe(kind === "apply" || kind === "create")
+    expect(tagged("b")).toBe(kind === "remove")
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  it.each([
+    { kind: "apply", confirmed: true }, { kind: "remove", confirmed: true },
+    { kind: "apply", confirmed: false }, { kind: "remove", confirmed: false },
+  ] as const)("defers the older partial $kind without undoing a newer change (confirmed: $confirmed)", async ({ kind, confirmed }) => {
+    const on = kind === "apply"
+    const t = await overlap((id) => id === "a" ? on : !on)
+    const { label, account, address } = t
+    const original = t.desk.editLabel(account, address, { kind, label, before: "Travel", threads: ["a", "b", "c"] })
+    t.read(null)
+    await flush()
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: ["a", "b"] })
+    await expect(original).resolves.toBe(2)
+    const change = async (id: string, target: string, keep: boolean, ok = true) => {
+      const result = t.desk.change([t.desk.row(account + ":" + id)!], { label: target, on: keep }, { undo: false })
+      await flush()
+      t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ok ? [id] : [], failed: ok ? [] : [{ thread: id, error: "Busy" }] })
+      await result
+    }
+    await change("a", label, !on, confirmed)
+    await change("b", "Label_other", true)
+    t.read(address)
+    await flush()
+    const tagged = (id: string, target = label) => t.desk.row(account + ":" + id)?.labels.includes(target)
+    expect(tagged("a")).toBe(confirmed ? !on : on)
+    expect(tagged("b")).toBe(on)
+    expect(tagged("b", "Label_other")).toBe(true)
+    expect(tagged("c")).toBe(!on)
+    expect(t.count("mail.label")).toBe(2)
+    expect(t.count("mail.change")).toBe(2)
+  })
+
+  it.each(["before receipt", "after receipt", "lost receipt"])("does not project a partial create across a changed profile or missing receipt (%s)", async (when) => {
+    const t = await overlap(false)
+    const created = t.desk.editLabel(t.account, t.address, { kind: "create", name: "Plans", threads: ["a", "b"] })
+    const id = t.last("mail.label").id
+    t.read(when === "before receipt" ? "other@example.com" : null)
+    await flush()
+    if (when === "lost receipt") {
+      t.say({ type: "error", id, error: "Unconfirmed" })
+      await expect(created).rejects.toThrow("Unconfirmed")
+    } else {
+      t.say({ type: "mail.labelled", id, label: "Label_2", done: ["a"] })
+      if (when === "before receipt") await expect(created).rejects.toThrow("Mailbox changed")
+      else await expect(created).resolves.toBe(1)
+    }
+    if (when !== "before receipt") {
+      t.read(when === "after receipt" ? "other@example.com" : t.address, "Travel", true)
+      await flush()
+    }
+    const restored = t.desk.accounts(true)
+    t.read(t.address, "Travel", true)
+    await restored
+    expect(t.desk.row("work:a")?.labels).toEqual(["INBOX"])
+    expect(t.count("mail.label")).toBe(2)
+  })
+})
+
+describe("label deletion", () => {
+  it.each([
+    { search: false, order: "read first" }, { search: true, order: "read first" },
+    { search: false, order: "receipt first" }, { search: true, order: "receipt first" },
+    { search: true, order: "both lost" }, { search: false, order: "reverse writes" },
+    { search: true, order: "incomplete" }, { search: false, order: "different profile" },
+  ])("keeps each delete's receipt and verification separate (%o)", async ({ search, order }) => {
+    const t = setup(["work"])
+    const account = "work"
+    const address = "work@example.com"
+    const [a, b] = ["Label_A", "Label_B"]
+    const labels = [a, b].map((id) => ({ id, name: id, kind: "user" as const }))
+    const load = t.desk.accounts(true)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: account, labelsFor: address, labels }] })
+    await load
+    t.desk.open({ label: a }, account)
+    if (search) t.desk.search("trip", true)
+    const start = (label: string) => {
+      const result = t.desk.editLabel(account, address, { kind: "delete", label, before: label })
+      const { id } = t.last("mail.label")
+      return {
+        lost: async () => {
+          t.say({ type: "error", id, error: "Gmail didn’t confirm the change." })
+          await expect(result).rejects.toThrow()
+        },
+        confirm: async () => {
+          t.say({ type: "mail.labelled", id, label, done: [] })
+          await expect(result).resolves.toBe(0)
+        },
+      }
+    }
+    const first = start(a)
+    const reverse = order === "reverse writes"
+    const second = reverse ? start(b) : undefined
+    if (second) await second.confirm()
+    await first.lost()
+    const read = t.last("mail.accounts")
+    expect(read.checks).toEqual([{ account, label: a }])
+    const other = second ?? start(b)
+    const proof = async () => {
+      t.say({ type: "mail.accounts", id: read.id, accounts: [{ key: account, labelsFor: address, labels: second ? [] : [labels[1]], absentLabels: [a] }] })
+      await flush()
+    }
+    if (order === "read first" || second) await proof()
+    if (!second) {
+      if (order === "both lost") await other.lost()
+      else await other.confirm()
+      const latest = t.last("mail.accounts")
+      const unresolved = order === "read first" ? [] : order === "both lost" ? [a, b] : [a]
+      expect(latest.checks).toEqual(unresolved.length ? unresolved.map((label) => ({ account, label })) : undefined)
+      if (order !== "read first") await proof()
+      t.say({ type: "mail.accounts", id: latest.id, accounts: [{ key: account, labels: [],
+        labelsFor: order === "different profile" ? "new@example.com" : address,
+        absentLabels: order === "incomplete" ? undefined : unresolved }] })
+      await flush()
+    }
+    if (search) {
+      expect(t.desk.snapshot().list.view).toEqual({ query: "trip" })
+      t.desk.search("")
+    }
+    const stay = order === "incomplete" || order === "different profile"
+    expect(t.desk.snapshot().list.view).toEqual({ label: stay ? a : "INBOX" })
+    expect(t.desk.snapshot().list.account).toBe(stay ? account : undefined)
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  const overlap = async (search: boolean) => {
+    const t = setup()
+    const label = "Label_1"
+    const account = "work"
+    const address = "work@example.com"
+    const labels = [{ id: label, name: "Trips", kind: "user" as const }]
+    const read = (labelsFor: string | null, absent = false) => {
+      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [
+        { key: account, labelsFor, labels: absent ? [] : labels, ...(absent && { absentLabels: [label] }) },
+      ] })
+    }
+    const answer = () => t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: [] })
+    const initial = t.desk.accounts(true)
+    read(address)
+    await initial
+    t.desk.open({ label }, account)
+    const rename = t.desk.editLabel(account, address, { kind: "rename", label, before: "Trips", name: "Travel" })
+    answer()
+    await rename
+    expect(t.desk.labelName(account, label)).toBe("Travel")
+    if (search) t.desk.search("travel", true)
+    const deleted = t.desk.editLabel(account, address, { kind: "delete", label, before: "Travel" })
+    expect(t.last("mail.accounts").checks).toBeUndefined()
+    read(null)
+    await flush()
+    expect(t.desk.snapshot().accounts?.[0].labelsFor).toBeNull()
+    return { ...t, label, account, address, answer, deleted, read }
+  }
+
+  it.each([
+    { search: false, receipt: true }, { search: true, receipt: true },
+    { search: false, receipt: false }, { search: true, receipt: false },
+  ])("recovers after a rename refresh loses the profile during Delete (%o)", async ({ search, receipt }) => {
+    const t = await overlap(search)
+    if (receipt) {
+      t.answer()
+      await expect(t.deleted).resolves.toBe(0)
+    } else {
+      const failed = expect(t.deleted).rejects.toThrow("Gmail didn't answer")
+      await vi.advanceTimersByTimeAsync(50_000)
+      await failed
+    }
+    expect(t.last("mail.accounts").checks).toEqual([{ account: t.account, label: t.label }])
+    t.read(null, true)
+    await flush()
+    expect(t.desk.snapshot().list.view).toEqual(search ? { query: "travel" } : { label: t.label })
+    const healthy = t.desk.accounts(true)
+    expect(t.last("mail.accounts").checks).toEqual([{ account: t.account, label: t.label }])
+    t.read(t.address, true)
+    await healthy
+    if (search) {
+      expect(t.desk.snapshot().list.view).toEqual({ query: "travel" })
+      t.desk.search("")
+    }
+    expect(t.desk.snapshot().list.view).toEqual({ label: "INBOX" })
+    expect(t.desk.snapshot().list.account).toBeUndefined()
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  it("does not reconcile an old delete after a mailbox stops and reconnects", async () => {
+    const t = await overlap(true)
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    t.sync({ apps: [gmail("work", "home")] })
+    t.read(t.address)
+    await flush()
+    const failed = expect(t.deleted).rejects.toThrow()
+    t.answer()
+    await failed
+    t.desk.open({ label: t.label }, t.account)
+    const healthy = t.desk.accounts(true)
+    expect(t.last("mail.accounts").checks).toBeUndefined()
+    t.read(t.address, true)
+    await healthy
+    expect(t.desk.snapshot().list.view).toEqual({ label: t.label })
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  it.each(["profile", "owner", "account"])("drops in-flight recovery across a change of %s", async (change) => {
+    const t = await overlap(false)
+    const failed = expect(t.deleted).rejects.toThrow()
+    if (change === "profile") {
+      const replacement = t.desk.accounts(true)
+      t.read("replacement@example.com", true)
+      await replacement
+      const original = t.desk.accounts(true)
+      t.read(t.address)
+      await original
+      t.answer()
+    } else if (change === "owner") {
+      t.desk.clear()
+      t.sync({ settings: { account_key: "replacement" } as never })
+    } else {
+      t.sync({ apps: [gmail("home")] })
+      t.sync({ apps: [gmail("work", "home")] })
+    }
+    await failed
+    t.desk.open({ label: t.label }, t.account)
+    const healthy = t.desk.accounts(true)
+    expect(t.last("mail.accounts").checks).toBeUndefined()
+    t.read(t.address, true)
+    await healthy
+    expect(t.desk.snapshot().list.view).toEqual({ label: t.label })
+    expect(t.count("mail.label")).toBe(2)
+  })
+
+  it.each([
+    { search: false, folder: "work", evidence: "absent", back: "INBOX" },
+    { search: true, folder: "work", evidence: "absent", back: "INBOX" },
+    { search: true, folder: "home", evidence: "absent", back: "Label_1" },
+    { search: false, folder: "work", evidence: "unknown", back: "Label_1" },
+    { search: true, folder: "work", evidence: "changed", back: "Label_1" },
+    { search: false, folder: "work", evidence: "error", back: "Label_1" },
+  ])("checks a lost delete without repeating it (%o)", async ({ search, folder, evidence, back }) => {
+    const t = setup()
+    const label = "Label_1"
+    const labelsFor = "work@example.com"
+    const labels = [{ id: label, name: "Trips", kind: "user" as const }]
+    const home = { key: "home", labelsFor: "home@example.com", labels }
+    const pending = t.desk.accounts(true)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "work", labelsFor, labels }, home] })
+    await pending
+    t.desk.open({ label }, folder)
+    if (search) t.desk.search("trip", true)
+    const deleted = t.desk.editLabel("work", labelsFor, { kind: "delete", label, before: "Trips" })
+    const failed = expect(deleted).rejects.toThrow("Gmail didn't answer")
+    await vi.advanceTimersByTimeAsync(50_000)
+    await failed
+    const request = t.last("mail.accounts")
+    expect(request.checks).toEqual([{ account: "work", label }])
+    t.say({ type: "mail.accounts", id: request.id, accounts: [
+      { key: "work", labels: [], labelsFor: evidence === "changed" ? "new@example.com" : labelsFor,
+        absentLabels: evidence === "unknown" ? undefined : [label], error: evidence === "error" ? "Unavailable" : undefined },
+      evidence === "unknown" ? { ...home, labels: [], absentLabels: [label] } : home,
+    ] })
+    await flush()
+    if (search) {
+      expect(t.desk.snapshot().list.view).toEqual({ query: "trip" })
+      t.desk.search("")
+    }
+    expect(t.desk.snapshot().list.view).toEqual({ label: back })
+    expect(t.desk.snapshot().list.account).toBe(back === "INBOX" ? undefined : folder)
+    expect(t.count("mail.label")).toBe(1)
+  })
+
+  it.each([
+    { search: false, folder: "work", selected: undefined, back: undefined },
+    { search: true, folder: "work", selected: undefined, back: undefined },
+    { search: true, folder: "work", selected: "work", back: "work" },
+    { search: true, folder: "home", selected: undefined, back: "home" },
+    { search: false, folder: "home", selected: undefined, back: "home" },
+  ])("returns to the selected Inbox only for the deleted folder (%o)", async ({ search, folder, selected, back }) => {
+    const t = setup()
+    const pending = t.desk.accounts(true)
+    const label = "Label_1"
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: ["work", "home"].map((key) => ({
+      key, labelsFor: key + "@example.com", labels: [{ id: label, name: "Trips", kind: "user" as const }],
+    })) })
+    await pending
+    if (selected) t.desk.pick(selected)
+    t.desk.open({ label }, folder)
+    if (search) t.desk.search("trip", true)
+    const deleted = t.desk.editLabel("work", "work@example.com", { kind: "delete", label, before: "Trips" })
+    t.say({ type: "mail.labelled", id: t.last("mail.label").id, label, done: [] })
+    await deleted
+    if (search) {
+      expect(t.desk.snapshot().list.view).toEqual({ query: "trip" })
+      t.desk.search("")
+    }
+    expect(t.desk.snapshot().mailbox).toBe(selected)
+    expect(t.desk.snapshot().list.account).toBe(back)
+    expect(t.desk.snapshot().list.view).toEqual({ label: folder === "work" ? "INBOX" : label })
+    expect(t.desk.labelName("home", label)).toBe("Trips")
+    expect(t.desk.labelName("work", label)).toBeUndefined()
+  })
 })

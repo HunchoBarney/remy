@@ -827,6 +827,19 @@ export function draftMade(data: unknown): { draft: string; message: string } | u
 
 const HIDDEN_LABELS = /^(?:UNREAD|CHAT|[A-Z]+_(?:STAR|CIRCLE|SQUARE|CHECK|BANG|INFO|GUILLEMET|QUESTION))$/;
 
+export const userLabelId = (id: unknown): id is string => typeof id === "string" && /^Label_[\w-]{1,194}$/.test(id);
+
+export function labelIndex(raw: unknown) {
+  if (!isGmailRow(raw) || !Array.isArray(raw.labels) || !raw.labels.length || [raw.nextPageToken, raw.next_page_token].some((token) => token != null && token !== "")) return;
+  const found = new Map<string, { name: string; user: boolean }>();
+  for (const item of raw.labels) {
+    if (!isGmailRow(item) || typeof item.id !== "string" || !item.id || found.has(item.id) || typeof item.name !== "string" || !item.name) return;
+    found.set(item.id, { name: item.name, user: String(item.type).toLowerCase() === "user" && userLabelId(item.id) });
+  }
+  if (!found.has("INBOX")) return;
+  return found;
+}
+
 function mailLabels(data: unknown): MailLabel[] {
   const labels = (data as Raw | null)?.labels;
   if (!Array.isArray(labels)) throw new Error("Gmail did not return its labels");
@@ -838,19 +851,24 @@ function mailLabels(data: unknown): MailLabel[] {
 }
 
 /** One mailbox: its labels with what's unread, and who he is there. Only the labels have to answer. */
-export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal): Promise<MailAccount> {
-  const [labels, me] = await Promise.all([
-    run("GMAIL_LIST_LABELS", { include_details: true }, signal).then(mailLabels).catch(async (error) => {
+export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal, checks: string[] = []): Promise<MailAccount> {
+  const read = (raw: unknown) => {
+    const index = checks.length ? labelIndex(raw) : undefined;
+    const absentLabels = index && checks.filter((id) => userLabelId(id) && !index.has(id));
+    return { labels: mailLabels(raw), ...(absentLabels?.length ? { absentLabels } : {}) };
+  };
+  const [result, me] = await Promise.all([
+    run("GMAIL_LIST_LABELS", { include_details: true }, signal).then(read).catch(async (error) => {
       if (signal?.aborted) throw error;
-      return mailLabels(await run("GMAIL_LIST_LABELS", {}, signal));
+      return read(await run("GMAIL_LIST_LABELS", {}, signal));
     }),
-    mailSender(run, signal),
+    mailSender(run, signal, false, true),
   ]);
-  return { key, labels, ...me };
+  return { key, ...result, ...me };
 }
 
 /** Who mail sent from this mailbox comes from. */
-export async function mailSender(run: MailRun, signal?: AbortSignal, draft = false): Promise<Pick<MailAccount, "address" | "name" | "signature"> & { primary?: string }> {
+export async function mailSender(run: MailRun, signal?: AbortSignal, draft = false, labels = false): Promise<Pick<MailAccount, "address" | "name" | "signature" | "labelsFor"> & { primary?: string }> {
   const failed = (error: unknown) => { if (draft) throw error; return undefined; };
   const [sendAs, profile] = await Promise.all([
     run("GMAIL_LIST_SEND_AS", {}, signal).catch(failed) as Promise<Raw | undefined>,
@@ -862,7 +880,7 @@ export async function mailSender(run: MailRun, signal?: AbortSignal, draft = fal
   const address = addresses(me?.sendAsEmail)[0]?.email ?? addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
   const name = headerText(me?.displayName);
   const signature = htmlText(text(me?.signature)).slice(0, 2000);
-  return { ...(draft && EMAIL.test(primary) ? { primary } : {}), ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
+  return { ...(draft && EMAIL.test(primary) ? { primary } : {}), ...(labels ? { labelsFor: addresses(primary)[0]?.email ?? null } : {}), ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
 }
 
 /** The https link in Composio's answer for a file, wherever its version of the tool puts it. */

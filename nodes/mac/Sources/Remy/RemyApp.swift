@@ -132,7 +132,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { UserDefaults.standard.bool(forKey: Self.signedOutKey) }
         set { UserDefaults.standard.set(newValue, forKey: Self.signedOutKey) }
     }
-    let signOutIntent = SignOutIntent()
+    private(set) lazy var signOutIntent = SignOutIntent { [weak self] in
+        await Account.signOut(retrying: $0, home: self?.home)
+    }
     static let signingOutMessage = "Finishing sign-out. Remy will ask you to sign in once it reaches its home."
     /// Signed out or signing out: the microphone, the brain link and new work on this Mac stay closed.
     var held: Bool { signInProblem != nil || signOutIntent.pending }
@@ -446,6 +448,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func restoreAccount() {
+        home.window.codeHost.resumeTaskCleanup()
         Task { [weak self] in
             guard let self else { return }
             if self.signOutIntent.pending {
@@ -458,7 +461,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setUp() async {
-        var account = await Account.status()
+        await home.checkAccount(deny: { status in
+            await self.setUpAccount(status)
+            return self.signInProblem == status
+        })
+    }
+
+    private func setUpAccount(_ status: Account.Status) async {
+        var account = status
         guard signInProblem == nil, !signOutIntent.pending else { return }
         if account == .signedIn { signedOutHere = false } else if signedOutHere { account = .signedOut }
         if account.needsReplacement {
@@ -563,9 +573,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .retry: return
             case .none: break
             }
-            let status = await Account.status()
-            guard !held, status.signInMessage != nil else { return }
-            requireSignIn(status)
+            await home.checkAccount(deny: { status in
+                guard !self.held, status.signInMessage != nil else { return false }
+                self.requireSignIn(status)
+                return true
+            })
         }
     }
 

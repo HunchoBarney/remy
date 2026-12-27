@@ -57,6 +57,7 @@ test("a line with a range and a place, and one with several days, are added as w
     await me.page.getByRole("button", { name: "New event" }).click()
     await add.getByLabel("Event title and time").fill(words)
     await add.getByText(shown).waitFor()
+    await add.getByRole("button", { name: "Add event", exact: true }).and(me.page.locator(":enabled")).waitFor()
     await add.getByLabel("Event title and time").press("Enter")
     await add.waitFor({ state: "detached" })
   }

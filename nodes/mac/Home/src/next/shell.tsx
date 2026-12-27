@@ -61,7 +61,7 @@ const Create = retryableLazy<{ route: Route }>(() => import("./code/goal/page").
 const Pulls = retryableLazy<{ route: Route }>(() => import("./code/pulls").then((m) => ({ default: m.Pulls })))
 const CalendarView = retryableLazy<ComponentProps<typeof import("@/views/calendar").CalendarView>>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const People = retryableLazy<{ route: Route; container?: HTMLElement | null }>(() => import("./person").then((m) => ({ default: m.People })))
-const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes" | "memory"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
+const NotesView = retryableLazy<ComponentProps<typeof import("@/views/notes").NotesView>>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
 const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
 
@@ -108,9 +108,8 @@ function CalendarArea({ route, container }: { route: Route; container: HTMLEleme
 
 function NotesArea({ route }: { route: Route }) {
   const place = useAreaPlace(route, "notes")
-  // Asked for again, it opens again, even from the same place.
   const target = useMemo(() => { const { page, id } = place; return page === "find" ? { id: "", query: id, tab: "notes" as const } : id ? { id, ...(page === "note" && { tab: "notes" as const }) } : page === "memory" ? { id: "", tab: "memory" as const } : undefined }, [place])
-  return <NotesView target={target} openCode={() => route.go({ area: "code", page: "local" })} />
+  return <NotesView entry={place} showingNote={route.showingNote} target={target} openCode={() => route.go({ area: "code", page: "local" })} />
 }
 
 /** The name of what is open, for the bar. Conversations carry their own title. */
@@ -140,7 +139,13 @@ function onceEach(make: (area: Area) => ReactNode) {
 /** ⌘N is the New button of the area he is in, and a chat where there is none. */
 function makeNew(route: Route, work: Work, client: RemyClient, mail: boolean) {
   const { area } = route.read(), { features, connection } = client.state
-  if (area === "code") return route.go({ area })
+  if (area === "code") {
+    const before = route.visit()
+    route.go({ area })
+    const visit = route.visit(), box = ownBox(work, route.read())
+    if (box) focusAsk(box, () => before !== visit && route.visit() === visit)
+    return
+  }
   if (area === "bots") return route.go(newBot(work, route))
   if (area === "mail" && mail) return openCompose()
   if (area === "calendar") return askNew("event")

@@ -4,7 +4,8 @@ import { APP_VOICE_CAPABILITY, type SpokenLine, spokenLines } from "../app-voice
 import { type AppAction, ComposioError, unknownOutcome } from "../apps.ts";
 import { billingAccounts, billingSite } from "../billing.ts";
 import type { Bots } from "../bots.ts";
-import { Refusal } from "../calendar.ts";
+import { type Calendar, Refusal } from "../calendar.ts";
+import { CalendarReadFailure } from "../calendar-behind.ts";
 import type { CoreInbound } from "../core-contract.ts";
 import { type Core, CORE, CORE_ALERTS, CORE_CONTACTS, CORE_DELETE, CORE_REMINDERS } from "../core/core.ts";
 import { CORE_FILES } from "../core/files.ts";
@@ -51,6 +52,7 @@ import type {
 } from "./types.ts";
 
 interface IngressHost {
+  readonly calendar: Calendar;
   readonly homeCtx: DurableObjectState;
   readonly homeEnv: Env;
   calls: Map<string, CallEntry>;
@@ -308,7 +310,9 @@ async function handleHello(home: IngressHost, ws: WebSocket, message: HelloMessa
   }
   const waiting = home.pendingConfirm;
   if (waiting?.sent && (!home.pendingRun || !isReceiptRun(home.pendingRun.id) || (home.receiptSocket(ws) && home.receiptOpen(home.pendingRun.id))) && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && home.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) {
-    ws.send(JSON.stringify(waiting.sent));
+    const review = home.pendingAction && home.calendar.reviews.get(home.pendingAction);
+    if (review && !review.current()) home.clearConfirm();
+    else ws.send(JSON.stringify(waiting.sent));
   }
   if (place) ctx.waitUntil(home.forecast(ws, true));
 }
@@ -554,6 +558,7 @@ async function dispatchWindowMessage(
   home.pressed.set(message, pressed);
   const handled = home.window(ws, message, ingress, inventoryRequest).catch((error) => {
     const checks = error instanceof ReadFailure ? error.checks : undefined;
+    const permissions = message.type === "calendar.get" && error instanceof CalendarReadFailure ? error.permissions : undefined;
     if (error instanceof ReadFailure) error = error.cause;
     if (!pressed.ended && (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message))) {
       home.did(rows.notWritten(
@@ -568,7 +573,7 @@ async function dispatchWindowMessage(
     const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" || message.type === "apps.remove" ? error.summary : error.logged)
       : error instanceof Error ? error.name : "error";
     console.error(JSON.stringify({ event: "window_failed", type: message.type, error: detail, ...(typeof status === "number" ? { status } : {}) }));
-    ws.send(JSON.stringify({ type: "error", id: message.id, error: windowFailure(message.type, error), code: failureCode(error), ...(checks?.length ? { checks } : {}) }));
+    ws.send(JSON.stringify({ type: "error", id: message.id, error: windowFailure(message.type, error), code: failureCode(error), ...(checks?.length ? { checks } : {}), ...(permissions?.length ? { calendar_permissions: permissions } : {}) }));
   });
   if (ingress.withdrawal) return handled;
   ingress.started = true;
@@ -727,6 +732,7 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "mail.thread":
     case "mail.body":
     case "mail.file":
+    case "mail.label":
     case "mail.change":
     case "mail.review":
     case "mail.review.cancel":

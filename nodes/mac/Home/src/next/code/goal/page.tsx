@@ -87,6 +87,11 @@ const Repos = ({ project }: { project: Project }) => (
   </Popover>
 )
 
+const focusNewGoal = ({ ownerDocument }: HTMLTextAreaElement) => {
+  const at = ownerDocument.activeElement
+  return !at || !at.closest('[role="navigation"][aria-label="Create"]') || at.getAttribute("aria-current") === "page"
+}
+
 /** Nothing open: say what he wants, or go to what is in progress. */
 function Start({ goals, route }: { goals: Goal[]; route: Route }) {
   const work = useWork()
@@ -116,7 +121,7 @@ function Start({ goals, route }: { goals: Goal[]; route: Route }) {
     <div className="overflow-y-auto">
       <div className="mx-auto w-full max-w-[680px] px-6 pt-[14vh] pb-8">
         {adding || (!project && !work.loading) ? <NewProject cancel={project && (() => setAdding(false))} />
-          : <Ask place="code" project={project?.id} team autoFocus placeholder="What should we build?"
+          : <Ask place="code" project={project?.id} team autoFocus={focusNewGoal} placeholder="What should we build?"
               onPlanned={(id) => route.go({ area: "code", page: "goal", id })} onStarted={route.open} onAddDevice={() => route.go(addDevice)}
               onProject={projectChoice.set} onNewProject={() => setAdding(true)} extra={(at) => at && <Repos project={at} />} />}
         {on.length > 0 && <Group title="In progress" className="mt-8">{on.map((g) => {

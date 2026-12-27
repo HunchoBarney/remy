@@ -82,10 +82,10 @@ export function watchCalendar(host: ClientHost) {
     client.grid.expireBorrowed(part)
   }
   const oldest = Math.min(session.calendarAt.mac ?? Infinity, session.calendarAt.brain ?? Infinity)
-  if (Number.isFinite(oldest)) {
-    session.calendarTimer = setTimeout(() => watchCalendar(host), oldest + CALENDAR_MAX_AGE_MS - now)
-    if (session.freshAt.calendar !== undefined) session.freshAt.calendar = oldest
-  } else delete session.freshAt.calendar
+  const next = Math.min(oldest, client.grid.watchMoves(session.calendarAt, now, CALENDAR_MAX_AGE_MS))
+  if (Number.isFinite(next)) session.calendarTimer = setTimeout(() => watchCalendar(host), next + CALENDAR_MAX_AGE_MS - now)
+  if (!Number.isFinite(oldest)) delete session.freshAt.calendar
+  else if (session.freshAt.calendar !== undefined) session.freshAt.calendar = oldest
   if (!expired.length) return
 
   const stale = { ...client.state.stale }, macFresh = { ...client.state.macFresh }

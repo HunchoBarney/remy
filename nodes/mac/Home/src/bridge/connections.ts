@@ -46,16 +46,19 @@ export function retainedApps(apps: ConnectedApp[], keys: Set<string>) {
   })
 }
 
+export function silentAccounts(state: RemyState, channel: Check["channel"], checks: Pick<Check, "slug" | "key">[] = state.checks.filter(c => c.channel === channel)) {
+  const scoped = channel === "calendar" ? ["googlecalendar"] : state.features.includes("mail.outlook.v1") ? ["gmail", "outlook"] : ["gmail"]
+  return scoped.flatMap(slug => {
+    const app = state.apps.find(a => a.slug === slug)
+    const keys = app?.accounts ? active(app) : []
+    return keys.filter(key => !checks.some(c => c.slug === slug && (c.key === key || (!c.key && keys.length === 1)))).map(key => ({ slug, key }))
+  })
+}
+
 export function readChecks(state: RemyState, channel: Check["channel"], checks: SourceCheck[], partial: string[] = [], reading: string[] = []) {
   const updates: Omit<Check, "channel">[] = checks.filter(c => !reading.includes(c.slug))
-  const scoped = channel === "calendar" ? ["googlecalendar"] : state.features.includes("mail.outlook.v1") ? ["gmail", "outlook"] : ["gmail"]
-  for (const slug of scoped) {
-    if (partial.includes(slug) || reading.includes(slug)) continue
-    for (const account of state.apps.find(a => a.slug === slug)?.accounts ?? []) {
-      if (account.status === "connected" && !account.removal && !checks.some(c => c.slug === slug && (!c.key || c.key === account.key))) {
-        updates.push({ slug, key: account.key, checked_at: Date.now(), status: "unchecked" })
-      }
-    }
+  for (const { slug, key } of silentAccounts(state, channel, checks)) {
+    if (!partial.includes(slug) && !reading.includes(slug)) updates.push({ slug, key, checked_at: Date.now(), status: "unchecked" })
   }
   for (const slug of partial) {
     if (!checks.some(c => c.slug === slug && c.status !== "ok")) updates.push({ slug, status: "partial", checked_at: Date.now() })
@@ -137,6 +140,7 @@ export function withoutRemoved(message: Inbound, keys: Set<string>, noGmail = fa
       const events = message.events?.filter(e => !gone.has(e.calendar))
       return { ...message, calendars: message.calendars?.filter(keep), events: noGmail ? events?.map(e => withoutPrep(e, "gmail")) : events, checks: message.checks?.filter(c => !c.key || !keys.has(c.key)) }
     }
+    case "error": return message.calendar_permissions ? { ...message, calendar_permissions: message.calendar_permissions.filter(keep) } : message
     case "calendar.prep": return noGmail ? undefined : message
     case "tasks": {
       const gone = new Set(message.lists?.filter(l => !keep(l)).map(l => l.id))

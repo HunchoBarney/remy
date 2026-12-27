@@ -8,6 +8,7 @@ import { reviewConversation } from "./gmail-conversation.ts";
 import { cancelReply, prepareReply, type ReplyPermit, REVIEW_REPLY, type Session, takeReply, UPDATE_REPLY } from "./gmail-review.ts";
 import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
+import { editLabel } from "./mail-labels.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
 import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageAt, messageId, messageThrough, onlyEarlierSent, onlyTo, sameDraft, sameReplyDraft, sentEvidence, sentRows, sentWords, type Sorter, threadMessages, uniqueSent, unseen } from "./mail-read.ts";
@@ -35,6 +36,7 @@ const HELPS = ["summary", "reply", "event", "task"];
 /** Conversations one change covers, and how many Gmail is asked about at once. */
 const CHANGES_MAX = 100;
 const CHANGES_AT_ONCE = 5;
+const LABEL_BUSY = "Wait for the other label change to finish.";
 /** Messages he's writing that one answer covers. */
 const WRITING_MAX = 200;
 /** How long the list of connected mailboxes is trusted; a connect, a removal or a refusal drops it at once. */
@@ -50,6 +52,8 @@ export const mailLooks = (message: { type: string; check?: unknown }) => isMailR
 const isMailRead = (message: { type: string }): message is MailRead => (MAIL_READS as readonly string[]).includes(message.type);
 
 interface Mailboxes {
+  activeAccount?(route: AccountRoute, signal: AbortSignal, verifyOwner: boolean): Promise<boolean>;
+  gmailLabelFields?(tool: string, signal: AbortSignal): Promise<string[]>;
   activeAccounts(signal?: AbortSignal): Promise<AccountRoute[]>;
   execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: AccountRoute): Promise<unknown>;
   upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }>;
@@ -116,6 +120,8 @@ function viewOf(view: unknown): MailView {
 export class MailDesk {
   private routes?: Promise<Route[]>;
   private revision = 0;
+  private readonly labelling = new Map<string, string | undefined>();
+  private readonly changingLabels = new Set<{ account: string; label: string }>();
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
   private readonly drafts = new Map<string, { saved: Promise<{ draft: string; opened?: string }>; files: boolean; account: string }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
@@ -250,7 +256,7 @@ export class MailDesk {
   }
 
   /** A mailbox's reads, tried once more when Gmail was only busy; nothing it says is used once the mailbox is gone. */
-  private reader(route: Route): MailRun {
+  private reader(route: Route, writing?: () => boolean): MailRun {
     const revision = this.revision;
     return async (tool, args, signal) => {
       const apps = await this.host.apps();
@@ -258,11 +264,12 @@ export class MailDesk {
       const deadline = AbortSignal.timeout(this.host.readMs ?? READ_MS);
       const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
       const read = () => apps.execute(tool, args, abort, { app: route.app, id: route.id });
-      const data = await read().catch(async (error) => {
+      if (writing && (!writing() || revision !== this.revision)) throw new Refusal("That mailbox changed. Reopen Labels.");
+      const data = await (writing ? read() : read().catch(async (error) => {
         if (!again(error)) throw error;
         await waits(RETRY_MS);
         return read();
-      });
+      }));
       if (revision !== this.revision) await this.route(route.key);
       return data;
     };
@@ -597,11 +604,35 @@ export class MailDesk {
     return reason;
   }
 
-  async handle(message: MailRequest, send: Answer, mind?: MailMind): Promise<void> {
+  private async label(message: Extract<MailRequest, { type: "mail.label" }>, live: () => boolean) {
+    const { account, address, edit } = message;
+    const label = edit && typeof edit === "object" && "label" in edit ? edit.label : undefined;
+    if (this.labelling.has(account) || [...this.changingLabels].some((op) => op.account === account && op.label === label)) {
+      throw new Refusal(LABEL_BUSY);
+    }
+    this.labelling.set(account, label);
+    const revision = this.revision;
+    const signal = AbortSignal.timeout(40_000);
+    try {
+      const route = await this.route(account);
+      const apps = await this.host.apps();
+      if (!apps || !await apps.activeAccount?.(route, signal, true)) throw new Refusal("That mailbox isn't connected");
+      const run: MailRun = (tool, args) => {
+        if (!live() || signal.aborted || revision !== this.revision) throw new Refusal("Reopen Labels to check the mailbox.");
+        return apps.execute(tool, args, signal, { app: route.app, id: route.id });
+      };
+      return await editLabel(run, address, edit, (tool) => apps.gmailLabelFields?.(tool, signal) ?? Promise.resolve([]));
+    } finally {
+      this.labelling.delete(account);
+    }
+  }
+
+  async handle(message: MailRequest, send: Answer, mind?: MailMind, live = () => true): Promise<void> {
     try {
       if (isMailRead(message)) await this.read(message, send);
       else if (message.type === "mail.help") send({ type: "mail.help", id: message.id, ...await this.help(message, mind) });
-      else await this.write(message, send);
+      else if (message.type === "mail.label") send({ type: "mail.labelled", id: message.id, ...await this.label(message, live) });
+      else await this.write(message, send, live);
     } catch (error) {
       send({ type: "error", id: message.id, error: await this.failed(message.type, error) });
     }
@@ -611,7 +642,9 @@ export class MailDesk {
     const { id } = message;
     switch (message.type) {
       case "mail.accounts": {
-        const accounts = await Promise.all((await this.accounts()).map((route) => this.from(route, (run) => mailAccount(run, route.key))
+        const checks = Array.isArray(message.checks) ? message.checks : [];
+        const accounts = await Promise.all((await this.accounts()).map((route) => this.from(route, (run) => mailAccount(run, route.key, undefined,
+          checks.filter((item) => item?.account === route.key).map((item) => item.label)))
           .catch(async (error) => ({ key: route.key, labels: [], error: await this.failed(message.type, error) }))));
         return send({ type: "mail.accounts", id, accounts });
       }
@@ -696,7 +729,7 @@ export class MailDesk {
     return style;
   }
 
-  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void): Promise<void> {
+  private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" | "mail.label" }>, send: (answer: MailAnswer) => void, live: () => boolean): Promise<void> {
     const { id } = message;
     const session = this.sessions.get(message);
     const outbox = (keys?: unknown, writing?: unknown, checked?: string) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(checked && { checked }), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
@@ -706,21 +739,30 @@ export class MailDesk {
         const change = changeOf(message.change);
         const threads = [...new Set(Array.isArray(message.threads) ? message.threads : [])];
         if (!threads.length || threads.length > CHANGES_MAX || !threads.every(gmailId)) throw new Refusal(threads.length > CHANGES_MAX ? `Change up to ${CHANGES_MAX} at a time` : "Those conversations are gone");
-        const run = this.reader(await this.route(message.account));
-        const done: string[] = [];
-        const failed: { thread: string; error: string }[] = [];
-        const left = [...threads];
-        await Promise.all(Array.from({ length: CHANGES_AT_ONCE }, async () => {
-          for (let thread = left.shift(); thread; thread = left.shift()) {
-            try {
-              await changeThread(run, thread, change);
-              done.push(thread);
-            } catch (error) {
-              failed.push({ thread, error: await this.failed(message.type, error) });
+        const { account } = message;
+        const tag = typeof change === "object" ? { account, label: change.label } : undefined;
+        if (tag && this.labelling.get(account) === tag.label) throw new Refusal(LABEL_BUSY);
+        const revision = this.revision;
+        if (tag) this.changingLabels.add(tag);
+        try {
+          const run = this.reader(await this.route(account), tag ? () => live() && revision === this.revision : undefined);
+          const done: string[] = [];
+          const failed: { thread: string; error: string }[] = [];
+          const left = [...threads];
+          await Promise.all(Array.from({ length: CHANGES_AT_ONCE }, async () => {
+            for (let thread = left.shift(); thread; thread = left.shift()) {
+              try {
+                await changeThread(run, thread, change);
+                done.push(thread);
+              } catch (error) {
+                failed.push({ thread, error: await this.failed(message.type, error) });
+              }
             }
-          }
-        }));
-        return send({ type: "mail.changed", id, done, failed });
+          }));
+          return send({ type: "mail.changed", id, done, failed });
+        } finally {
+          if (tag) this.changingLabels.delete(tag);
+        }
       }
       case "mail.review.cancel":
         if (session) cancelReply(session, message.ticket);

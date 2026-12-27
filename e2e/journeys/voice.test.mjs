@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { after, before, describe, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
+
+before(setClock)
 
 /** Receipts are off in today's wrangler.toml. voice-receipts.test.mjs runs the same journeys with them on. */
 const receipts = process.env.REMY_RIG_RECEIPTS === "on"
