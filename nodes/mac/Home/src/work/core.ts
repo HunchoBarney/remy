@@ -12,7 +12,7 @@ import { WorkLocalCache } from "./local-cache"
 import * as from from "./from-core"
 import type { About as Open, Answer, Command, Entry, FileInfo, Invite, SavedContact, Work, Workspace } from "./model"
 import { emptyWork } from "./model"
-import { CorePress } from "./core-press"
+import { bodyRead, CorePress } from "./core-press"
 import { canQueue, Outbox, transient, type Mutation } from "./outbox"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
@@ -51,6 +51,9 @@ const inviteErrors: Record<string, string> = {
 const MAX_PATCH = 2_000_000
 const uuid = () => crypto.randomUUID()
 
+type BodyVersion = Pick<Issue, "body_at" | "body_revision" | "excerpt">
+const sameBody = (a: BodyVersion, b: BodyVersion) => a.body_revision === b.body_revision && a.body_at === b.body_at && a.excerpt === b.excerpt
+
 /**
  * The shared core over the app's bridge: one copy that opens once, catches up after a drop, and sends each press with a
  * key so a lost connection never does it twice. What the core doesn't keep yet, the app's client still supplies.
@@ -61,7 +64,7 @@ export class CoreSource implements WorkSource {
   /** Runs this Mac stopped, with the version of each that the servers had sent by then. Only for this window. */
   private ended = new from.Stops()
   /** Descriptions that were read in full, with the version each one is. */
-  private bodies = new Map<string, { at: number; text: string }>()
+  private bodies = new Map<string, ReturnType<typeof bodyRead>>()
   private waiting = new Map<string, Waiting>()
   private replies = new LateReplies()
   /** The latest edit to each project's repositories, until it ends. */
@@ -249,7 +252,7 @@ export class CoreSource implements WorkSource {
   /** All of it when it was read, and while a newer one is on its way to the screen. */
   private body(issue: Issue) {
     const read = this.bodies.get(issue.id)
-    return read && (read.at === issue.body_at || this.shown.has(issue.id)) ? read.text : undefined
+    return read && (sameBody(read, issue) || this.shown.has(issue.id)) ? read.text : undefined
   }
 
   find = (text: string) => this.list({ op: "list", kind: "thread", text: text.slice(0, 200), limit: 50 }).then(() => void this.count())
@@ -437,10 +440,10 @@ export class CoreSource implements WorkSource {
       close: () => replay?.close(),
       sameIssue: (title: string, body = replay?.body ?? full) => {
         const current = this.copy.get("issue", issue)
-        if (!current || current.title !== title) return false
-        if (body === undefined) return current.body_at === before?.body_at
+        if (!before || !current || current.title !== title || JSON.stringify(current.assignee) !== JSON.stringify(before.assignee)) return false
+        if (body === undefined) return sameBody(current, before)
         const read = this.bodies.get(issue)
-        return read?.at === current.body_at && read.text === body
+        return !!read && sameBody(read, current) && read.text === body
       },
     }
   }
@@ -712,7 +715,7 @@ export class CoreSource implements WorkSource {
       copy.apply(reply.changes)
       this.stale.delete(log)
       const read = reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === log ? [c.object as Issue] : [])).at(0)
-      if (read && reply.body !== undefined) this.bodies.set(log, { at: read.body_at, text: reply.body })
+      if (read && reply.body !== undefined) this.bodies.set(log, bodyRead(read, reply.body))
       if (this.shown.has(log)) {
         if (!this.copy.logs.has(log)) {
           for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
@@ -723,7 +726,7 @@ export class CoreSource implements WorkSource {
       this.persist(reply.changes)
       void this.count()
       if (read && this.shown.has(log)) {
-        if (this.copy.get("issue", log)!.body_at > read.body_at) void this.load(log)
+        if (!sameBody(this.copy.get("issue", log)!, read)) void this.load(log)
         const copy = this.copy
         const first = copy.logs.get(log)?.events[0]?.seq
         let before = reply.events?.[0]?.seq
@@ -764,9 +767,9 @@ export class CoreSource implements WorkSource {
     this.copy.apply(changes)
     for (const change of changes) if (change.kind === "file" && "gone" in change) this.carrier.forget(change.gone)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {
-      const { id, body_at } = change.object as Issue
-      const read = this.bodies.get(id)
-      if (read && read.at < body_at && this.shown.has(id)) void this.load(id)
+      const issue = change.object as Issue
+      const read = this.bodies.get(issue.id)
+      if (read && !sameBody(read, issue) && this.shown.has(issue.id)) void this.load(issue.id)
     }
     const behind = this.copy.append(events)
     for (const log of behind) (this.keep(log), this.behind.add(log))
@@ -872,8 +875,8 @@ export class CoreSource implements WorkSource {
       if (command.op === "issue.update" && typeof command.set.body === "string") {
         const made = reply.changes?.find(c => c.kind === "issue" && "object" in c && c.object.id === command.issue)
         if (made && "object" in made) {
-          const at = (made.object as Issue).body_at
-          if (at >= (this.copy.get("issue", command.issue)?.body_at ?? 0)) this.bodies.set(command.issue, { at, text: command.set.body })
+          const issue = made.object as Issue, current = this.copy.get("issue", command.issue)
+          if (!current || issue.revision >= current.revision || sameBody(issue, current)) this.bodies.set(command.issue, bodyRead(issue, command.set.body))
         }
       }
       this.take(reply)

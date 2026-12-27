@@ -242,7 +242,7 @@ export class WorkStore {
       ...(agent ? [{ of: "What " + agent.name + " does", place: "bot:" + agent.id + ":instructions", field: "instructions", value: agent.instructions }] : []),
     ]
     const drafts = fields.flatMap((at) => { const draft = words.get<Draft>(at.place); return draft ? [{ ...at, draft, text: draft.text.trim() }] : [] })
-    const unsaved = drafts.filter(({ draft, text, value, field }) => !draft.sending && text !== value && text !== draft.was.trim() && (text || field === "body"))
+    const unsaved = drafts.filter(({ draft, text, value, field, partial }) => !draft.sending && (partial || text !== value) && text !== draft.was.trim() && (text || field === "body"))
     const going = drafts.map(({ draft }) => draft.sending).filter((save) => save !== undefined)
     for (const { command: c, done } of this.pending) {
       if (!done) continue

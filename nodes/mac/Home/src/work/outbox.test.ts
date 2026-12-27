@@ -6,6 +6,7 @@ import { lineAt } from "@/lib/line"
 import { clearSnapshot, homeKey } from "@/bridge/snapshot"
 import type { Inbound, Outbound } from "@/bridge/types"
 import type { CoreInbound, Issue } from "../../../../../brain/src/core-contract"
+import { firstLine } from "../../../../../brain/src/core/line"
 import { CORE, CoreSource } from "./core"
 import { CONTACTS, DELETE, PLAN, REMINDERS, TELL } from "./features"
 import { createIndexedDbStorage, WORK_CACHE_STORE, WorkLocalCache } from "./local-cache"
@@ -91,7 +92,7 @@ function open(db: ReturnType<typeof database> | null, keyOf: () => string | null
     if (message.command.op === "issue.update") {
       const { body, ...set } = message.command.set
       issue = { ...issue, ...set, revision: issue.revision + 1 } as Issue
-      if (typeof body === "string") issue = { ...issue, body_at: issue.revision, excerpt: body.split("\n")[0] }
+      if (typeof body === "string") issue = { ...issue, body_at: issue.revision, body_revision: issue.revision, excerpt: firstLine(body, 200) }
     }
     push({ type: "core", id: message.id, revision: issue.revision, changes: [{ kind: "issue", object: issue }] })
   }
@@ -666,7 +667,8 @@ describe("Home mutation outbox", () => {
   it.each([
     ["instructions", "refused"], ["instructions", "refused on replay"], ["instructions", "accepted"], ["instructions", "accepted on replay"],
     ["issue", "refused"], ["issue", "refused on replay"], ["issue", "accepted"], ["issue", "accepted on replay"],
-    ["issue", "replaced title on replay"], ["issue", "priority on replay"],
+    ["issue", "replaced title on replay"], ["issue", "priority on replay"], ["issue", "replaced assignee on replay"],
+    ["issue", "replaced body same clock on replay"], ["issue", "replaced body same preview on replay"], ["issue", "priority after body on replay"],
     ["issue", "accepted body"], ["issue", "accepted body on replay"], ["issue", "replaced body on replay"],
     ["instructions", "replaced instructions on replay"],
     ["other", "refused on replay"],
@@ -680,7 +682,7 @@ describe("Home mutation outbox", () => {
     h.mac.send = () => {}
     const saving = h.store.run({ type: "agent.update", agent: bot.id, patch: { instructions: "Ask first" } })
     sendDraft(h.words, "bot:bot:instructions", { text: "Ask first", was: bot.instructions }, saving.then(Boolean))
-    const body = outcome.includes("body") ? "First line\nOnly this task" : undefined
+    const body = outcome.includes("body") ? "x".repeat(199) + "…\nOnly this task" : undefined
     const editing = h.store.run({ type: "issue.update", issue: "REM-1", patch: { title: "Edited", ...(body && { body }) }, was: { title: "Original", ...(body && { body: "" }) } })
     sendDraft(h.words, "issue:REM-1:title", { text: "Edited", was: "Original" }, editing.then(Boolean))
     await vi.advanceTimersByTimeAsync(0)
@@ -713,9 +715,13 @@ describe("Home mutation outbox", () => {
     expect(h.changes).toHaveLength((first === "other" ? 3 : 2) + Number(replay))
     if (outcome.startsWith("replaced title")) h.revise({ title: "Different task" })
     if (outcome.startsWith("priority")) h.revise({ priority: "high" })
+    if (outcome.startsWith("replaced assignee")) h.revise({ assignee: "me" })
     if (outcome.startsWith("replaced body")) {
-      h.revise({ body_at: 3 })
-      expect(h.store.read().issues[0]).toMatchObject({ body: "First line", partial: true })
+      const excerpt = outcome.includes("same clock") ? "Different task" : firstLine(body!, 200)
+      if (outcome.includes("same preview")) h.revise({ body_at: 2, body_revision: 3, excerpt })
+      else if (outcome.includes("same clock")) h.revise({ body_at: 2, excerpt })
+      else h.revise({ body_at: 3 })
+      expect(h.store.read().issues[0]).toMatchObject({ body: excerpt, partial: true })
     }
     if (outcome.startsWith("replaced instructions")) h.push({ type: "core.changed", revision: 4, events: [], changes: [{ kind: "agent", object: { ...bot, revision: 4, instructions: "Do something else" } }] })
     h.mac.send = h.accept

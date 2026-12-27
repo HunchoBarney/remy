@@ -11,12 +11,14 @@ import { Refused, UNSURE } from "./refused"
 import { transient } from "./outbox"
 
 type Reply = Extract<CoreOutbound, { type: "core" }>
+export const bodyRead = ({ body_at, body_revision, excerpt }: Issue, text: string) => ({ body_at, body_revision, excerpt, text })
+
 interface PressHost {
   copy: Copy
   client: Pick<RemyClient, "state" | "undo" | "undoDid" | "completeTask">
   carrier: Carrier
   saving: Map<string, Promise<unknown>>
-  bodies: Map<string, { at: number; text: string }>
+  bodies: Map<string, ReturnType<typeof bodyRead>>
   ended: from.Stops
   reminds: boolean
   features: string[]
@@ -391,13 +393,15 @@ export class CorePress {
     if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing") && open && !busy && !blocked) {
       this.saved(issue.project, id, assignee)
       const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
-      const project = at && from.project(at), agent = who && from.agent(who, copy)
+      if (!who) throw new Refused("That bot is gone.", "not_found")
+      const project = at && from.project(at), agent = from.agent(who, copy)
       const coding = from.codes(project, agent)
       const coder = coding ? from.coderFor(from.coders(copy.all("runner")), project, agent) : undefined
       const why = coding && from.refusal(coder, project)
       if (why) throw new Refused(why)
       // The issue's own words can be someone else's, so they reach the bot as the issue and never as what he said.
-      started = (await this.host.change({ op: "thread.create", agent: assignee, issue: id, runner: coder?.id, repo: coder && project?.repo, text: "Work on this issue." }).catch((error) => {
+      const expect_issue = { title: issue.title, body_revision: issue.body_revision ?? null, assignee: issue.assignee ?? null, instructions: who.instructions }
+      started = (await this.host.change({ op: "thread.create", agent: assignee, issue: id, expect_issue, runner: coder?.id, repo: coder && project?.repo, text: "Work on this issue." }).catch((error) => {
         const there = copy.all("thread").find((t) => t.issue === id && t.active && t.agent === assignee)
         if (error instanceof Refused && error.code === "conflict" && there) return { made: there.id }
         throw error
@@ -427,14 +431,14 @@ export class CorePress {
     const current = read ? read.body ?? "" : this.host.bodies.get(id)?.text
     if (moved(issue.title, was.title, title) || (current !== undefined && moved(current, was.body, body))) {
       if (read) this.host.take({ changes: read.changes })
-      if (read) this.host.bodies.set(id, { at: issue.body_at, text: read.body ?? "" })
+      if (read) this.host.bodies.set(id, bodyRead(issue, read.body ?? ""))
       this.host.changed()
       throw new Refused("That was changed somewhere else, so nothing was written over.", "conflict")
     }
     try {
       const made = found(await this.host.change({ op: "issue.update", issue: id, expect: issue.revision, set: { title, body } }))
       if (!this.host.current()) throw new Refused("That was for another home.")
-      if (made && body !== undefined) this.host.bodies.set(id, { at: made.body_at, text: body })
+      if (made && body !== undefined) this.host.bodies.set(id, bodyRead(made, body))
       this.host.changed()
       return {}
     } catch (error) {
