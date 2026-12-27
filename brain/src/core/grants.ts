@@ -26,6 +26,9 @@ export function covers(agent: Agent, other: Agent): boolean {
 }
 export const usesApps = (agent: Agent) => (["mail", "calendar", "tasks", "apps"] as const).some((group) => may(agent, group)) && (agent.connections === "all" || agent.connections.length > 0);
 
+export const draftRedirect = (tool: string) => /^GMAIL_(?:CREATE|UPDATE|EDIT|SAVE|PATCH|MODIFY)_(?:EMAIL_)?DRAFT(?:_|$)/i.test(tool.trim())
+  ? "Use the Gmail tool's draft action instead, so he can check the mailbox and recipients. If it's unavailable, give him the words instead." : undefined;
+
 /**
  * The home's connected apps as one agent may use them: only the apps, accounts and kinds of change he gave it. Every
  * call is checked when it runs, so taking an account away works at once, even for something he already said yes to.
@@ -40,7 +43,7 @@ export class GrantedApps implements Apps {
     if (this.readOnly && !appRead(tool, args)) return "This work is read only, so it can't change anything.";
     if (!may(agent, groupOf(app, tool)) || (agent.connections !== "all" && !agent.connections.some((grant) => grant.app === app))) return `${agent.name} isn't allowed to use that app. He can change that in its settings.`;
     if (agent.connections !== "all" && !appRead(tool, args) && !agent.connections.some((grant) => grant.app === app && grant.access === "write")) return `${agent.name} may only read there. He can change that in its settings.`;
-    return undefined;
+    return draftRedirect(tool);
   }
 
   /** The account to use: the one named, or the first this agent has. Undefined is the app's usual one. Throws when it may not run `tool` at all. */

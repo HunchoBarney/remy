@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { afterEach, expect, it, vi } from "vitest"
-import { Notebook } from "@/bridge/notes"
+import { afterEach, expect, it, onTestFinished, vi } from "vitest"
+import { EditorView } from "@codemirror/view"
+import { Notebook, type Note, type NotesRequest, type NotesReply } from "@/bridge/notes"
+import { viewRoom } from "@/lib/room"
 import { RemyClient } from "@/bridge/client"
 import { FRAME_KEY } from "@/bridge/snapshot"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -596,6 +598,343 @@ it("keeps the bar and areas for the next opening with nothing that counts, names
     await pass(1100)
     expect(saved()).toBeNull()
   } finally { app.remove(); delete window.remyHomeKey; delete window.webkit }
+})
+
+async function noteShell(native: boolean, reset?: "restore" | "discard") {
+  const { el, client, route, pass, button } = await open({ native })
+  const body = Array.from({ length: 80 }, (_, i) => `Stop ${i}: plan the walk`).join("\n")
+  const a = { id: "a", version: reset ? 2 : 1, title: "Walking tour", body, links: [], createdAt: 1, editedAt: 1, pinned: false, trashed: false }
+  const b = { ...a, id: "b", title: "Funicular", body: "Last ride at six", pinned: true }
+  const saves: Note[] = []
+  let release!: () => void
+  const pending = new Promise<void>(done => { release = done })
+  let fail = reset === "discard"
+  const postMessage = async ({ request }: { request: NotesRequest }): Promise<NotesReply> => {
+    if (request.op === "list") return { notes: [a, b] }
+    if (request.op === "history") return { notes: [{ ...a, version: 1, body: "Earlier walk" }] }
+    if (request.op !== "save") throw new Error(request.op)
+    if (fail) { fail = false; return { error: "unavailable" } }
+    saves.push(request.note)
+    await pending
+    return { note: { ...request.note, version: request.note.version + 1 } }
+  }
+  const selection = (e: Event) => e.stopImmediatePropagation()
+  window.addEventListener("selectionchange", selection, true)
+  window.webkit = { messageHandlers: { remy: { postMessage() {} }, remyNotes: { postMessage } } }
+  const view = () => EditorView.findFromDOM(el.querySelector<HTMLElement>(".cm-content")!)!
+  const title = () => el.querySelector<HTMLInputElement>('[aria-label="Note title"]')!
+  const memory = () => [...el.querySelectorAll<HTMLElement>("[role=tab]")].find(t => t.textContent.startsWith("Memory"))!
+  const search = () => el.querySelector<HTMLInputElement>('[aria-label="Search notes"]')!
+  const status = () => el.querySelector("article [role=status]")?.textContent
+  const key = async (key: string, ctrl = false) => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: key !== "Enter" && !ctrl, ctrlKey: ctrl, bubbles: true, cancelable: true }))
+  })
+  onTestFinished(() => {
+    release()
+    window.removeEventListener("selectionchange", selection, true)
+    delete window.webkit
+    delete window.remyFlushNotes
+  })
+  await act(async () => {
+    (client as unknown as { set: (state: object) => void }).set({ settings: { notes_session: "test", hotkey: "", apps: [] } })
+    route.go({ area: "notes" })
+  })
+  await act(async () => { await vi.dynamicImportSettled() })
+  await pass(500)
+  const chooseA = () => act(async () => button(/^Walking tour/).click())
+  await chooseA()
+  const finish = async () => {
+    await act(async () => {
+      release()
+      expect(await window.remyFlushNotes?.()).toBe(true)
+    })
+    expect(status()).toBe("Saved")
+  }
+  const fill = (input: HTMLInputElement, value: string) => act(async () => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const pick = async (note: Note, opened?: () => void) => {
+    await key("k")
+    await pass(300)
+    const input = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+    expect(document.activeElement).toBe(input)
+    opened?.()
+    await fill(input, note.title)
+    await pass(400)
+    await key("Enter")
+    expect(title().value).toBe(note.title)
+    if (note === b) expect(view().state.doc.toString()).toBe(b.body)
+  }
+  return { a, b, body, saves, finish, route, pass, button, view, title, status, key, chooseA, pick, fill, search, memory }
+}
+
+it.each([false, true])("returns from search to a scrolled note before its Mac save finishes (native: %s)", async native => {
+  const { a, b, body, saves, finish, route, view, title, status, key, chooseA, pick } = await noteShell(native)
+  const at = body.indexOf("plan the walk", body.indexOf("Stop 33:"))
+  const first = body.slice(0, at) + "é" + body.slice(at)
+  act(() => {
+    view().focus()
+    view().dispatch({ changes: { from: at, insert: "é" }, selection: { anchor: at + 1 } })
+    title().parentElement!.scrollTop = 640
+  })
+  const pickB = () => pick(b, () => expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }]))
+  await pickB()
+  if (native) {
+    act(() => {
+      title().focus()
+      title().setSelectionRange(1, 5)
+    })
+    await key("1")
+    expect(route.read().area).toBe("home")
+    await key("7")
+    expect(title().value).toBe(b.title)
+    expect(document.activeElement).toBe(title())
+    await chooseA()
+    act(() => {
+      view().focus()
+      view().dispatch({ selection: { anchor: 80 } })
+      title().parentElement!.scrollTop = 120
+    })
+    await key("[")
+    expect(route.read().area).toBe("home")
+    await key("[")
+    expect(title().value).toBe(b.title)
+    expect(document.activeElement).toBe(title())
+    expect([title().selectionStart, title().selectionEnd]).toEqual([1, 5])
+    await key("]")
+    expect(route.read().area).toBe("home")
+    await key("]")
+    expect(title().value).toBe(a.title)
+    expect(document.activeElement).toBe(view().contentDOM)
+    expect(view().state.selection.main.head).toBe(80)
+    expect(title().parentElement!.scrollTop).toBe(120)
+    await key("[")
+    await key("[")
+  }
+  await key("[")
+  expect(title().value).toBe(a.title)
+  expect(view().state.doc.toString()).toBe(first)
+  expect(status()).toBe("Saving…")
+  expect(title().parentElement!.scrollTop).toBe(640)
+  expect(document.activeElement).toBe(view().contentDOM)
+  expect(view().state.selection.main.head).toBe(at + 1)
+  act(() => view().dispatch(view().state.replaceSelection("!")))
+  const second = first.slice(0, at + 1) + "!" + first.slice(at + 1)
+  await key("]", !native)
+  expect(title().value).toBe(b.title)
+  if (native) {
+    await chooseA()
+    act(() => {
+      view().focus()
+      view().dispatch({ selection: { anchor: at + 2 } })
+      view().dispatch(view().state.replaceSelection("?"))
+    })
+    expect(route.read().id).toBe(b.id)
+    expect(status()).toBe("Saving…")
+    await pickB()
+  }
+  const latest = native ? second.slice(0, at + 2) + "?" + second.slice(at + 2) : second
+  await key("[")
+  expect(view().state.doc.toString()).toBe(latest)
+  expect(document.activeElement).toBe(view().contentDOM)
+  expect(view().state.selection.main.head).toBe(at + (native ? 3 : 2))
+  await finish()
+  expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }, { id: a.id, body: latest, version: 2 }])
+  const caret = view().state.selection.main.head
+  act(() => view().dispatch(view().state.replaceSelection(".")))
+  await act(async () => route.go({ area: "home" }))
+  await key("[")
+  expect(view().state.doc.toString()).toBe(latest.slice(0, caret) + "." + latest.slice(caret))
+  expect(document.activeElement).toBe(view().contentDOM)
+})
+
+it.each([false, true])("keeps focus and Forward when re-picking the open note (targeted: %s)", async targeted => {
+  const { a, b, key, pick, view, route, title, fill, search } = await noteShell(true)
+  if (targeted) { await key("1"); await pick(a) }
+  await pick(b)
+  await key("[")
+  const entry = route.read()
+  expect(entry.id).toBe(targeted ? a.id : undefined)
+  act(() => {
+    view().focus()
+    view().dispatch({ selection: { anchor: 73 } })
+  })
+  await pick(a)
+  expect(route.read()).toBe(entry)
+  expect(document.activeElement).toBe(view().contentDOM)
+  expect(view().state.selection.main.head).toBe(73)
+  await key("]")
+  expect(title().value).toBe(b.title)
+  await fill(search(), "Funicular")
+  await pick(b)
+  expect(search().value).toBe("")
+  await key("[")
+  expect(search().value).toBe("Funicular")
+})
+
+it.each([610, 609])("re-picks the pinned fallback according to the live Notes width (%i)", async width => {
+  const { a, b, key, pick, view, route, title, button } = await noteShell(true)
+  const shell = title().closest<HTMLElement>('[data-shell="notes"]')!
+  const resize = (value: number) => {
+    Object.defineProperty(shell, "clientWidth", { value, configurable: true })
+    viewRoom(shell)?.()
+  }
+  const listOnlyOnNarrow = () => title().closest("article")!.parentElement!.classList.contains("group-not-data-[room~=610]/view:hidden")
+  resize(610)
+  await pick(b)
+  await pick(a)
+  await key("[")
+  const entry = route.read()
+  expect(entry.id).toBe(b.id)
+  await act(async () => button("Trash").click())
+  await act(async () => button("All notes").click())
+  expect(title().value).toBe(b.title)
+  expect(listOnlyOnNarrow()).toBe(true)
+  resize(width)
+  if (width === 610) {
+    act(() => {
+      view().focus()
+      view().dispatch({ selection: { anchor: 7 } })
+    })
+    await pick(b)
+    expect(route.read()).toBe(entry)
+    expect(document.activeElement).toBe(view().contentDOM)
+    expect(view().state.selection.main.head).toBe(7)
+    await key("]")
+    expect(title().value).toBe(a.title)
+  } else {
+    await pick(b)
+    expect(route.read()).not.toBe(entry)
+    expect(listOnlyOnNarrow()).toBe(false)
+    await key("[")
+    expect(route.read()).toBe(entry)
+    expect(listOnlyOnNarrow()).toBe(true)
+  }
+})
+
+it("keeps the local Memory tab on Back even when the entry opened a note", async () => {
+  const { b, key, pick, route, title, memory } = await noteShell(true)
+  await pick(b)
+  await act(async () => { memory().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })) })
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  await key("1")
+  await key("7")
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  await key("[")
+  expect(route.read().area).toBe("home")
+  await key("[")
+  expect(route.read().id).toBe(b.id)
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  expect(title()).toBeNull()
+  await pick(b)
+})
+
+it.each(["Walking", "missing"])("restores the local Search notes filter after another visit (%s)", async later => {
+  const { a, chooseA, key, route, title, fill, search } = await noteShell(true)
+  await fill(search(), "Walking")
+  await chooseA()
+  expect(route.read().id).toBeUndefined()
+  await key("1")
+  await key("7")
+  expect(search().value).toBe("Walking")
+  if (later !== "Walking") await fill(search(), later)
+  await key("[")
+  expect(route.read().area).toBe("home")
+  await key("[")
+  expect(title().value).toBe(a.title)
+  expect(search().value).toBe("Walking")
+  await key("]")
+  await key("]")
+  expect(search().value).toBe(later)
+  if (later === "missing") expect(title()).toBeNull()
+})
+
+it("returns to Memory after resuming it and opening a note from search", async () => {
+  const { b, route, pass, button, key, pick, title, memory } = await noteShell(true)
+  const settle = async () => { await act(async () => { await vi.dynamicImportSettled() }); await pass(500) }
+  await act(async () => route.go({ area: "settings" }))
+  await settle()
+  await act(async () => button("Privacy").click())
+  await settle()
+  await act(async () => button("Open Memory").click())
+  await settle()
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  await key("1")
+  expect(route.read().area).toBe("home")
+  await key("7")
+  expect(route.read().area).toBe("notes")
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  await pick(b)
+  await key("[")
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  expect(title()).toBeNull()
+})
+
+it.each(["restore", "discard"] as const)("resumes the replacement editor after %s while the Mac is saving", async reset => {
+  const { a, b, button, pass, view, key, status, pick, saves, finish } = await noteShell(true, reset)
+  const original = view()
+  if (reset === "restore") {
+    act(() => button("Note options").focus())
+    await key("Enter")
+    await pass(300)
+    const history = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find(item => item.textContent === "Version history")
+    await act(async () => history!.click())
+    await pass(300)
+    await act(async () => button("Restore version 1", document).click())
+  } else {
+    act(() => original.dispatch(original.state.replaceSelection("wrong")))
+    await pass(500)
+    expect(status()).toBe("Not saved")
+    await act(async () => button("Discard edits").click())
+    await pass(300)
+    await act(async () => button("Discard", document).click())
+  }
+  await pass(300)
+  const body = reset === "restore" ? "Earlier walk" : a.body
+  expect(view()).not.toBe(original)
+  expect(view().state.doc.toString()).toBe(body)
+  act(() => {
+    view().focus()
+    view().dispatch({ changes: { from: 4, insert: "!" }, selection: { anchor: 5 } })
+  })
+  await pick(b)
+  await key("[")
+  const latest = body.slice(0, 4) + "!" + body.slice(4)
+  expect(view().state.doc.toString()).toBe(latest)
+  expect(document.activeElement).toBe(view().contentDOM)
+  expect(view().state.selection.main.head).toBe(5)
+  expect(status()).toBe("Saving…")
+  await finish()
+  expect(saves.at(-1)).toMatchObject({ id: a.id, body: latest, version: reset === "restore" ? 3 : 2 })
+})
+
+it("clamps the old caret on Back when a later visit shortened the note", async () => {
+  const { a, b, body, view, pick, key, status, saves, finish } = await noteShell(true)
+  act(() => {
+    view().focus()
+    view().dispatch({ changes: { from: body.length, insert: "!" }, selection: { anchor: body.length + 1 } })
+  })
+  await pick(b)
+  await pick(a)
+  expect(view().state.doc.toString()).toBe(body + "!")
+  const shorter = body.slice(0, -4)
+  act(() => {
+    view().focus()
+    view().dispatch({ changes: { from: shorter.length, to: body.length + 1 }, selection: { anchor: 2 } })
+  })
+  await key("[")
+  expect(view().state.doc.toString()).toBe(b.body)
+  expect(document.activeElement).not.toBe(view().contentDOM)
+  await key("[")
+  expect(view().state.doc.toString()).toBe(shorter)
+  expect(view().state.selection.main.head).toBe(shorter.length)
+  expect(document.activeElement).toBe(view().contentDOM)
+  expect(status()).toBe("Saving…")
+  await finish()
+  expect(saves).toMatchObject([{ id: a.id, body: body + "!", version: 1 }, { id: a.id, body: shorter, version: 2 }])
 })
 
 it("opens what Remy remembers from Settings, not his notes, each time he asks", async () => {

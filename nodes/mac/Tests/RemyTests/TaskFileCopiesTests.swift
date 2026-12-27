@@ -1,0 +1,488 @@
+import CryptoKit
+import Darwin
+import Foundation
+import Testing
+import WebKit
+@testable import Remy
+
+@MainActor
+struct TaskFileCopiesTests {
+    private let fm = FileManager.default
+    private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    private let defaults = UserDefaults(suiteName: "TaskFileCopiesTests-\(UUID().uuidString)")
+    private let run = "run_" + UUID().uuidString.lowercased()
+    private let id = UUID().uuidString.lowercased()
+
+    private func home(_ device: String, account: String) throws -> HomeLink {
+        let link = HomeLink(brain: BrainLink(), defaults: try #require(defaults))
+        link.window.forgetStoredPage = {}
+        link.localSignIn = { device + account }
+        link.window.codeHost.directory = { root.appending(path: device) }
+        link.savedHome(account: account)
+        return link
+    }
+
+    private func fingerprint(_ url: URL) throws -> [String: String] {
+        var info = stat()
+        let status = lstat(url.path, &info)
+        try #require(status == 0)
+        let created = info.st_birthtimespec
+        let digest = SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
+        return ["volume": String(UInt32(bitPattern: info.st_dev)), "inode": String(info.st_ino),
+                "createdNs": String(Int64(created.tv_sec) * 1_000_000_000 + Int64(created.tv_nsec)), "sha256": digest]
+    }
+
+    private func fixture(_ link: HomeLink) throws -> (helper: URL, picture: URL, image: URL, partial: URL) {
+        let owner = try #require(link.codeAccount())
+        let helper = try link.window.codeHost.directory().appending(path: "\(owner.uuidString)/Helper")
+        let copies = helper.appending(path: "harness/files/\(run)")
+        let picture = copies.appending(path: "fil_\(id)/test.png")
+        let image = helper.appending(path: "userdata/attachments/thread-\(id).png")
+        let partialID = "fil_" + UUID().uuidString.lowercased()
+        let partial = copies.appending(path: "\(partialID).15.2")
+        for url in [picture, image] { try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        try Data([1]).write(to: picture)
+        try fm.linkItem(at: picture, to: image)
+        try Data([2]).write(to: partial)
+        let journal = helper.appending(path: "harness/runs/\(run)/run.json")
+        try fm.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let file: [String: Any] = ["id": "fil_\(id)", "name": "test.png", "size": 1, "type": "image/png"]
+        let pending: [String: Any] = ["id": partialID, "name": "part.txt", "size": 1, "type": "text/plain"]
+        let saved: [String: Any] = ["spec": ["runId": run, "files": [file, pending]], "said": [],
+                                    "localCopies": ["fil_\(id)": try fingerprint(picture), partialID: try fingerprint(partial)]]
+        try JSONSerialization.data(withJSONObject: saved).write(to: journal)
+        return (helper, picture, image, partial)
+    }
+
+    @Test func copiesNeedAMatchingJournalEntryAndSize() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        try Data([4, 5]).write(to: copy.picture)
+        let work = copy.picture.deletingLastPathComponent().deletingLastPathComponent()
+        let unknown = "fil_" + UUID().uuidString.lowercased()
+        let output = work.appending(path: "\(unknown)/test.png")
+        let partial = work.appending(path: "\(unknown).15.2")
+        try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for url in [output, partial] { try Data([6]).write(to: url) }
+        let owner = try #require(link.codeAccount())
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        for url in [copy.picture, copy.image, output, partial] { #expect(fm.fileExists(atPath: url.path)) }
+        #expect(!fm.fileExists(atPath: copy.partial.path))
+    }
+
+    @Test func attachmentNamesFollowTheHelperByteLimit() {
+        let long = String(repeating: "é", count: 110)
+        for (name, expected) in [(" .  ", "file"), ("a\u{2028}/b", "a__b"), ("e\u{301}", "é"),
+                                 (long + ".txt", String(repeating: "é", count: 98) + ".txt")] {
+            #expect(TaskFileCopies.Input(id: id, name: name, size: 1).diskName == expected)
+        }
+    }
+
+    @Test func taskInputsAndOutputsCanShareAFolder() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let notes = copy.picture.deletingLastPathComponent().appending(path: "notes.txt")
+        try Data([4]).write(to: notes)
+        let later = "run_" + UUID().uuidString.lowercased()
+        let laterID = "fil_" + UUID().uuidString.lowercased()
+        let laterCopy = copy.helper.appending(path: "harness/files/\(run)/\(laterID)/report_.txt")
+        try fm.createDirectory(at: laterCopy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([5]).write(to: laterCopy)
+        let laterImage = copy.image.deletingLastPathComponent().appending(path: "more-\(laterID.dropFirst(4)).png")
+        try fm.linkItem(at: laterCopy, to: laterImage)
+        let journal = copy.helper.appending(path: "harness/runs/\(later)/run.json")
+        try fm.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let file: [String: Any] = ["id": laterID, "name": " report?.txt ", "size": 1, "type": "text/plain"]
+        let saved: [String: Any] = ["spec": ["runId": later, "workspace": run], "said": [["files": [file]]],
+                                    "localCopies": [laterID: try fingerprint(laterCopy)]]
+        try JSONSerialization.data(withJSONObject: saved).write(to: journal)
+        try Data([0xff]).write(to: journal.deletingLastPathComponent().appending(path: "events.jsonl"))
+
+        let owner = try #require(link.codeAccount())
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        #expect(try Data(contentsOf: notes) == Data([4]))
+        for url in [copy.picture, copy.image, copy.partial, laterCopy, laterImage, copy.helper.appending(path: "harness/files/.cleanup-pending")] {
+            #expect(!fm.fileExists(atPath: url.path))
+        }
+        #expect(fm.fileExists(atPath: journal.path))
+    }
+
+    @Test func retryWithAMovedInputAndANeighbor() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let notes = copy.picture.deletingLastPathComponent().appending(path: "notes.txt")
+        try Data([4]).write(to: notes)
+        let marker = copy.helper.appending(path: "harness/files/.cleanup-pending")
+        let shown = copy.image.deletingLastPathComponent()
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: shown.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shown.path) }
+        let owner = try #require(link.codeAccount())
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        try #require(fm.fileExists(atPath: marker.path))
+        try #require(fm.fileExists(atPath: notes.path))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shown.path)
+        let moved = root.appending(path: "moved.png")
+        try fm.moveItem(at: copy.picture, to: moved)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.resumeTaskCleanup()
+        #expect(fm.fileExists(atPath: notes.path))
+        #expect(try Data(contentsOf: moved) == Data([1]))
+        #expect(!fm.fileExists(atPath: marker.path))
+        #expect(!fm.fileExists(atPath: copy.partial.path))
+    }
+
+    @Test func onlyTheRevokedMacLosesThisOwnersCopiesAfterReconnecting() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let other = try fixture(home("two", account: "other"))
+        let first = try fixture(home("one", account: "same"))
+        let link = try home("two", account: "same")
+        let second = try fixture(link)
+        let unrelated = second.image.deletingLastPathComponent().appending(path: "else-\(id).png")
+        try Data([3]).write(to: unrelated)
+        let original = root.appending(path: "test.png")
+        try Data([4]).write(to: original)
+        let work = second.helper.appending(path: "harness/files/\(run)")
+        let alias = work.appending(path: "fil_" + UUID().uuidString.lowercased())
+        try fm.createSymbolicLink(at: alias, withDestinationURL: other.picture.deletingLastPathComponent())
+        let output = work.appending(path: "notes.txt")
+        try Data([5]).write(to: output)
+
+        for result in [Account.Status.unknown, .signedIn, .moved(nil), .invalidated] {
+            _ = await link.checkAccount(status: { _ in result }, revoked: { _ in false })
+            #expect(fm.fileExists(atPath: second.picture.path))
+        }
+        _ = await link.checkAccount(status: { _ in .invalidated }, revoked: { _ in true })
+        for copy in [second.picture, second.image, second.partial] { #expect(!fm.fileExists(atPath: copy.path)) }
+        for kept in [other.picture, other.image, other.partial, first.picture, first.image, first.partial, unrelated, original, output, alias] {
+            #expect(fm.fileExists(atPath: kept.path))
+        }
+    }
+
+    @Test nonisolated func aRegisteredDeviceNeedsPositiveConfirmationAfterItsProof() async {
+        let required = (401, ["error": "device_proof_required"] as [String: Any])
+        for state in ["revoked", "moved", "unavailable"] {
+            let confirmed = await Account.confirmedRevocation(ask: { headers in
+                headers["proof"] == "synthetic" ? (410, ["state": state]) : required
+            }, proof: { ["proof": "synthetic"] })
+            #expect(confirmed == (state == "revoked"))
+        }
+        let unavailable = await Account.confirmedRevocation(ask: { _ in required }, proof: { nil })
+        #expect(!unavailable)
+    }
+
+    @Test func signedOutOnAnotherDeviceWhileThisMacWasClosed() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let copy = try fixture(home("two", account: "same"))
+        let launch = HomeLink(brain: BrainLink(), defaults: try #require(defaults))
+        launch.window.codeHost.directory = { root.appending(path: "two") }
+        launch.localSignIn = { "twosame" }
+        _ = await launch.checkAccount(status: { _ in .signedOut }, revoked: { _ in false })
+        #expect(!fm.fileExists(atPath: copy.picture.path))
+        #expect(!fm.fileExists(atPath: copy.partial.path))
+        #expect(!fm.fileExists(atPath: copy.image.path))
+    }
+
+    @Test func aLateAnswerDoesNotCleanEitherAccount() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let old = try fixture(link)
+        _ = await link.checkAccount(status: { _ in .invalidated }, revoked: { _ in
+            link.localSignIn = { "new-sign-in" }
+            link.savedHome(account: "other")
+            return true
+        })
+        #expect(fm.fileExists(atPath: old.picture.path))
+        #expect(fm.fileExists(atPath: old.image.path))
+        link.localSignIn = { "unrecognized" }
+        #expect(link.taskFileOwner() == nil)
+    }
+
+    @Test func aPendingSignOutUsesTheAttemptThatCouldReadTheSignIn() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let original = try home("two", account: "same")
+        let copy = try fixture(original)
+        let store = try #require(defaults)
+        let initial = SignOutIntent(defaults: store) { _ in .unconfirmed }
+        #expect(await initial.begin() == .unconfirmed)
+
+        let launch = HomeLink(brain: BrainLink(), defaults: store)
+        launch.held = { true }
+        launch.window.codeHost.directory = { root.appending(path: "two") }
+        var reads = 0
+        launch.localSignIn = { reads < 2 ? nil : "twosame" }
+        #expect(launch.taskFileOwner() == nil)
+        let retry = SignOutIntent(defaults: store, retryAfter: .milliseconds(1)) { retrying in
+            await Account.signOut(retrying: retrying, home: launch, install: {
+                reads += 1
+                guard let token = launch.localSignIn() else { throw CocoaError(.fileReadNoPermission) }
+                return token
+            }, request: { token in
+                #expect(token == "twosame")
+                #expect(fm.fileExists(atPath: copy.picture.path))
+                return (200, ["signed_out": true])
+            })
+        }
+        #expect(await retry.finish() == .signedOut)
+        #expect(reads == 2)
+        #expect(!fm.fileExists(atPath: copy.picture.path))
+        #expect(!fm.fileExists(atPath: copy.image.path))
+    }
+
+    @Test func aReceiptNeedsTheSuccessfulAttemptsOwnBinding() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in (200, ["signed_out": false]) })
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in
+            (401, ["error": "unknown_install"])
+        }, checkRevocation: { _ in false })
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        let response = await Account.signOut(home: link, install: { "other" }, request: { _ in (200, ["signed_out": true]) })
+        #expect(response == .signedOut)
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in
+            link.localSignIn = { "later" }
+            link.savedHome(account: "same")
+            return (200, ["signed_out": true])
+        })
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(fm.fileExists(atPath: copy.image.path))
+    }
+
+    @Test func denialPrecedesTheRevocationCheck() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        await link.checkAccount(status: { _ in .invalidated }, revoked: { _ in
+            #expect(link.held?() == true)
+            #expect(link.taskFileOwner() == nil)
+            #expect(fm.fileExists(atPath: copy.picture.path))
+            return true
+        }, deny: { _ in
+            link.held = { true }
+            link.forgetSavedHome()
+            return true
+        })
+        #expect(!fm.fileExists(atPath: copy.picture.path))
+    }
+
+    @Test func aConfirmedSignOutWaitsForTheHelperAndKeepsCodeHistory() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let owner = try #require(link.codeAccount())
+        let host = link.window.codeHost
+        host.helperExecutable = { nil }
+        try host.attach(to: WKWebView(), account: owner)
+        link.held = { true }
+        #expect(link.codeAccount() == nil)
+        let relaunched = HomeLink(brain: BrainLink(), defaults: try #require(defaults))
+        relaunched.held = { true }
+        relaunched.localSignIn = { "twosame" }
+        let leaving = try #require(relaunched.taskFileOwner())
+        #expect(leaving == owner)
+        host.forgetTaskFiles(of: leaving)
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(await host.shutdown())
+        #expect(!fm.fileExists(atPath: copy.picture.path))
+        #expect(!fm.fileExists(atPath: copy.image.path))
+        #expect(fm.fileExists(atPath: copy.helper.path))
+    }
+
+    @Test func restartWithoutASignInWaitsForTheOtherProcessAndBlocksRejoin() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let other = try fixture(home("two", account: "other"))
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let harness = copy.helper.appending(path: "harness")
+        let marker = harness.appending(path: "files/.cleanup-pending")
+        let helper = Process()
+        let input = Pipe()
+        helper.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        helper.currentDirectoryURL = harness
+        helper.arguments = ["-batch", "-cmd", "BEGIN EXCLUSIVE;", "-cmd", ".once ready", "-cmd", "SELECT 1;", "helper-owner.sqlite"]
+        helper.standardInput = input
+        try helper.run()
+        defer { if helper.isRunning { helper.terminate() } }
+        let ready = harness.appending(path: "ready")
+        for _ in 0..<200 {
+            if (try? String(contentsOf: ready, encoding: .utf8)) == "1\n" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(helper.isRunning && fm.fileExists(atPath: ready.path))
+
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in (200, ["signed_out": true]) })
+        link.forgetSavedHome()
+        #expect(try Data(contentsOf: marker).isEmpty)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.helperExecutable = { nil }
+        fresh.resumeTaskCleanup()
+        #expect(throws: (any Error).self) { try fresh.attach(to: WKWebView(), account: owner) }
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(fm.fileExists(atPath: marker.path))
+
+        try input.fileHandleForWriting.close()
+        helper.waitUntilExit()
+        #expect(helper.terminationStatus == 0)
+        fresh.resumeTaskCleanup()
+        for url in [marker, copy.picture, copy.image, copy.partial] { #expect(!fm.fileExists(atPath: url.path)) }
+        for url in [other.picture, other.image, other.partial] { #expect(fm.fileExists(atPath: url.path)) }
+
+        try fresh.attach(to: WKWebView(), account: owner)
+        let rejoined = try fixture(home("two", account: "same"))
+        link.window.codeHost.resumeTaskCleanup()
+        #expect(fm.fileExists(atPath: rejoined.picture.path))
+        #expect(await fresh.shutdown())
+        #expect(fm.fileExists(atPath: rejoined.image.path))
+    }
+
+    @Test func incompleteCleanupKeepsTheFlagAndTheSourceForRetry() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let marker = copy.helper.appending(path: "harness/files/.cleanup-pending")
+        let shown = copy.image.deletingLastPathComponent()
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: shown.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shown.path) }
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        #expect(fm.fileExists(atPath: marker.path))
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(fm.fileExists(atPath: copy.image.path))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shown.path)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.resumeTaskCleanup()
+        for url in [marker, copy.picture, copy.image, copy.partial] { #expect(!fm.fileExists(atPath: url.path)) }
+    }
+
+    @Test func aRenamedPictureAndItsReplacementAcrossInterruption() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let folder = copy.picture.deletingLastPathComponent()
+        let renamed = folder.appending(path: "renamed.png")
+        let neighbor = folder.appending(path: "other.png")
+        try fm.moveItem(at: copy.picture, to: renamed)
+        try Data([7]).write(to: copy.picture)
+        try Data([8]).write(to: neighbor)
+        let owner = try #require(link.codeAccount())
+        let marker = copy.helper.appending(path: "harness/files/.cleanup-pending")
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        try #require(fm.fileExists(atPath: marker.path))
+        try #require(!fm.fileExists(atPath: copy.image.path))
+        try #require(fm.fileExists(atPath: renamed.path))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.resumeTaskCleanup()
+        #expect(!fm.fileExists(atPath: renamed.path))
+        #expect(!fm.fileExists(atPath: marker.path))
+        let work = folder.deletingLastPathComponent()
+        #expect(try fm.contentsOfDirectory(atPath: work.path) == ["fil_\(id)"])
+        fresh.forgetTaskFiles(of: owner)
+        #expect(try Data(contentsOf: copy.picture) == Data([7]))
+        #expect(try Data(contentsOf: neighbor) == Data([8]))
+        #expect(!fm.fileExists(atPath: marker.path))
+    }
+
+    @Test func aStandaloneFileIsNotProofAndDoesNotHoldUpRejoin() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let owner = try #require(link.codeAccount())
+        try fm.removeItem(at: copy.image)
+        try fm.removeItem(at: copy.picture)
+        try Data([9]).write(to: copy.picture)
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.helperExecutable = { nil }
+        fresh.resumeTaskCleanup()
+        #expect(throws: (any Error).self) { try fresh.attach(to: WKWebView(), account: owner) }
+        fresh.signedInOwner = { link.codeAccount() }
+        try fresh.attach(to: WKWebView(), account: owner)
+        #expect(await fresh.shutdown())
+        #expect(try Data(contentsOf: copy.picture) == Data([9]))
+        #expect(!fm.fileExists(atPath: copy.helper.appending(path: "harness/files/.cleanup-pending").path))
+        let other = try home("two", account: "other")
+        let otherOwner = try #require(other.codeAccount())
+        #expect(otherOwner != owner)
+        let otherRoot = try fresh.directory().appending(path: "\(otherOwner.uuidString)/Helper/harness/files")
+        #expect(!fm.fileExists(atPath: otherRoot.path))
+    }
+
+    @Test(arguments: ["source", "shown", "staged", "singleton", "retry", "replaced", "neighbor"])
+    func changedBytesRetireOnlyTheirRecord(_ step: String) throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let directory = root.appending(path: "two")
+        let cache = try #require(try TaskFileCopies(in: directory, account: owner))
+        let saved = copy.helper.appending(path: "harness/runs/\(run)/run.json")
+        func recorded() throws -> Bool {
+            let json = try JSONSerialization.jsonObject(with: Data(contentsOf: saved)) as? [String: Any]
+            return (json?["localCopies"] as? [String: Any])?["fil_\(id)"] != nil
+        }
+        try cache.mark()
+        let folder = copy.picture.deletingLastPathComponent()
+        let stage = folder.deletingLastPathComponent().appending(path: "fil_\(id).1.2")
+        let neighbor = folder.appending(path: "another.png")
+        if step == "neighbor" { try fm.linkItem(at: copy.picture, to: neighbor) }
+        var target = step == "shown" ? copy.image : copy.picture
+        if ["staged", "singleton", "replaced"].contains(step) {
+            try fm.moveItem(at: copy.image, to: stage)
+            if step != "staged" { try fm.removeItem(at: copy.picture) }
+            target = stage
+        }
+        if step == "retry" {
+            try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            #expect(throws: (any Error).self) { _ = try cache.finish() }
+            #expect(!fm.fileExists(atPath: copy.image.path))
+            #expect(try recorded())
+        }
+        if step == "replaced" {
+            try fm.removeItem(at: target)
+            try Data([1]).write(to: target)
+        } else {
+            let handle = try FileHandle(forWritingTo: target)
+            try handle.write(contentsOf: Data([9]))
+            try handle.close()
+        }
+        let fresh = try #require(try TaskFileCopies(in: directory, account: owner))
+        _ = try fresh.finish()
+        #expect(try !recorded())
+        #expect(try Data(contentsOf: target) == Data([step == "replaced" ? 1 : 9]))
+        if step == "neighbor" { #expect(try Data(contentsOf: neighbor) == Data([9])) }
+        if ["source", "shown", "staged", "neighbor"].contains(step) {
+            #expect(try Data(contentsOf: copy.picture) == Data([9]))
+            #expect(try Data(contentsOf: step == "staged" ? stage : copy.image) == Data([9]))
+        }
+    }
+
+    @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let marker = copy.helper.appending(path: "harness/files/.cleanup-pending")
+        try fm.createSymbolicLink(at: marker, withDestinationURL: copy.picture)
+        link.window.codeHost.resumeTaskCleanup()
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        try fm.removeItem(at: marker)
+        try Data([1]).write(to: marker)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
+        link.window.codeHost.resumeTaskCleanup()
+        #expect(fm.fileExists(atPath: copy.picture.path))
+        #expect(fm.fileExists(atPath: copy.image.path))
+    }
+}

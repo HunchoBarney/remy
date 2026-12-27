@@ -11248,6 +11248,85 @@ test("a card lost by a restart, or while the Brain slept, is said to be neither 
   assert.equal(f.ws.sent.filter(({ type, turn }) => type === "turn" && turn.who === "remy").length, 2, "his press doesn't say it again");
 });
 
+for (const setup of ["appsKey", "composioSessionAll"]) test(`a restart during ${setup} after approval only warns about an earlier change`, async (t) => {
+  for (const earlier of [false, true]) await t.test(earlier ? "after a reminder" : "no earlier change", async (t) => {
+    const f = await mailFixture(t);
+    const text = earlier ? "Remind me to get milk and email Ada" : "Email Ada";
+    if (earlier) {
+      macModel(f, ["reminders", { action: "add", title: "milk" }], ["apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "ada@example.test", body: "Hi" } }]);
+      macAnswers(f, () => ({ ok: true, text: "Added." }));
+    }
+    await f.say("a", text);
+    const card = f.ws.last("confirm")!.id;
+    const old = f.access();
+    const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    f.hooks.get = async (key) => {
+      if (key !== setup) return;
+      preparing.resolve();
+      await release.promise;
+    };
+    const approve = () => f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
+    const pending = approve();
+    try {
+      await preparing.promise;
+      assert.equal(f.ws.last("confirm.cleared")!.outcome, "yes");
+      assert.deepEqual(f.sent, []);
+      kill(t, f);
+      const again = questionOf(f, text);
+      assert.ok(again);
+      const expected = earlier
+        ? { text: `I restarted while I was working on “${text}”. A change may already have gone through, so check before asking again.`, again: undefined }
+        : { text: `I restarted before I could answer “${text}”.`, again };
+      assert.deepEqual(cutOff(f), [expected]);
+      await approve();
+      assert.equal(f.ws.last("confirm.cleared")!.outcome, "expired");
+      f.restart();
+      assert.deepEqual(cutOff(f), [expected]);
+      assert.deepEqual(f.sent, []);
+    } finally {
+      old.localWork.clear();
+      release.resolve();
+      await pending;
+      await f.drain();
+    }
+    assert.deepEqual(f.sent, []);
+  });
+});
+
+test("a restart during the receipt-backed reply check doesn't count reading Gmail as a send", async (t) => {
+  const f = await mailFixture(t, undefined, [PIPELINE], "GMAIL_REPLY_TO_THREAD");
+  const ws = await f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });
+  const request = crypto.randomUUID(), text = "Reply to the email from Ada Smith";
+  await f.frame(ws, "request.reserve", { request });
+  await f.frame(ws, "request", { id: request, text, via: "typed" });
+  await f.drain();
+  const card = ws.last("confirm")!.id;
+  const reading = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    if (input.endsWith("/execute") && reads(init)) {
+      reading.resolve();
+      await release.promise;
+    }
+    return original(input, init);
+  });
+  const pending = f.frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  try {
+    await reading.promise;
+    kill(t, f);
+    assert.deepEqual(cutOff(f), [{ text: `I restarted before I could answer “${text}”.`, again: questionOf(f, text) }]);
+    await f.frame(ws, "request.status", { request });
+    assert.equal(ws.last("reply")!.state, "error");
+    await f.frame(ws, "request.status", { request });
+    assert.equal(receipt(ws).outcome, "error");
+  } finally {
+    release.resolve();
+    await pending;
+    await f.drain();
+  }
+  assert.deepEqual(f.sent, []);
+});
+
 for (const how of ["a tap", "a yes"]) test(`a send a restart cut off after ${how} may already have gone through, and says so`, async (t) => {
   const dispatched = Promise.withResolvers<void>(), killed = Promise.withResolvers<void>();
   t.after(() => killed.resolve());

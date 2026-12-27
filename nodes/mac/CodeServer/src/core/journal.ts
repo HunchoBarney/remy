@@ -1,5 +1,6 @@
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { LocalCopy } from "./localCopies.ts";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer } from "../harness/publish.ts";
 import { ENDED, checkRunId, type EventKind, type FileRef, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
@@ -78,6 +79,7 @@ export interface Merging {
 }
 
 export interface Saved {
+  readonly localCopies?: Readonly<Record<string, LocalCopy>> | undefined;
   readonly at: number;
   /** Missing for a run that was stopped before it ever came here, and for one that merges. */
   readonly spec?: FolderSpec;
@@ -97,6 +99,9 @@ export interface Saved {
   readonly left?: readonly string[] | undefined;
   /** The turns that the first of those had, one each. */
   readonly leftTurns?: readonly string[];
+  readonly leftFrom?: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly pinnedLeft?: { readonly words: readonly string[]; readonly turnId: string } | undefined;
+  readonly pinRefused?: true;
   /** The turns those waited for in the task, which may still have them. */
   readonly taken?: readonly string[];
   /** What the agent was writing when this was last saved. */
@@ -176,6 +181,28 @@ export class Journal {
       .sort((a, b) => a.saved.at - b.saved.at);
   }
 
+  static forFiles(root: string, current: (id: string) => Journal | undefined) {
+    const journals: Journal[] = [];
+    const info = lstatSync(root, { throwIfNoEntry: false });
+    if (!info) return journals;
+    if (!info.isDirectory()) throw new Error("The task records are unavailable.");
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const run = entry.name;
+      if (!entry.isDirectory() || !/^run_[0-9a-f-]{36}$/.test(run)) continue;
+      const live = current(run);
+      if (live) {
+        journals.push(live);
+        continue;
+      }
+      const folder = join(root, run);
+      const record = join(folder, "run.json");
+      if (!lstatSync(record, { throwIfNoEntry: false })?.isFile()) continue;
+      const saved = JSON.parse(readFileSync(record, "utf8")) as Saved;
+      if (saved.spec?.runId === run && saved.localCopies) journals.push(new Journal(folder, run, saved));
+    }
+    return journals;
+  }
+
   get ended() {
     return ENDED.has(this.saved.state);
   }
@@ -185,10 +212,17 @@ export class Journal {
     return !this.ended || this.owed.length > 0;
   }
 
+  setCopy(id: string, proof: LocalCopy | undefined) {
+    const localCopies = { ...this.saved.localCopies };
+    if (proof) localCopies[id] = proof;
+    else delete localCopies[id];
+    this.save({ localCopies: Object.keys(localCopies).length ? localCopies : undefined });
+  }
+
   save(change: Partial<Saved>) {
     const saved = { ...this.saved, ...change };
     const next = join(this.folder, "run.json.next");
-    writeFileSync(next, JSON.stringify(saved), { mode: 0o600 });
+    writeFileSync(next, JSON.stringify(saved), { mode: 0o600, flush: "localCopies" in change });
     renameSync(next, join(this.folder, "run.json"));
     this.saved = saved;
   }

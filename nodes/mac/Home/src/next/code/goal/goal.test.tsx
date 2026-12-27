@@ -30,7 +30,7 @@ const task = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: "
 const planOf = (threads: Thread[], more: Partial<Plan> = {}): Plan => ({ id: "pln", at: 1, title: "Launch it", goal: "Launch it", project: "remy", state: "started", pieces: threads.map((t) => ({ id: t.id, title: t.title, text: t.title, agent: t.agent, runner: "brain", after: [], state: "going", thread: t.id })), ...more })
 const question = (thread: string, more: Partial<Request> = {}): Request => ({ id: "ask-" + thread, agent: "patch", kind: "question", title: "Which one for " + thread + "?", yes: "Answer", at: 1, thread, questions: [{ id: "q", text: "Which one for " + thread + "?", options: ["This", "That"] }], ...more }) as Request
 
-async function open(threads: Thread[], change: Partial<Work> = {}, place: Place = { area: "code", page: "goal", id: "pln" }) {
+async function open(threads: Thread[], change: Partial<Work> = {}, place: Place = { area: "code", page: "goal", id: "pln" }, sidebar = false) {
   let tell = () => {}
   const subscribe = source.subscribe
   source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
@@ -42,7 +42,7 @@ async function open(threads: Thread[], change: Partial<Work> = {}, place: Place 
   const route = new Route(place)
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
-  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Create route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{sidebar && <GoalSide route={route} native={false} />}<Create route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
   const name = (b: Element) => b.getAttribute("aria-label") ?? b.textContent!.trim()
   const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => name(b) === label)
   const press = (label: string) => act(async () => button(label)!.click())
@@ -105,7 +105,7 @@ it("sends a press the brain didn't answer again as the same press, and a refused
 })
 
 it("shows who has it, who is still to get it and who missed it and why", async () => {
-  const told: Told = { id: "ins", at: 2, text: "Use the new names", targets: [
+  const told: Told = { id: "ins", project: "remy", at: 2, text: "Use the new names", targets: [
     { run: "run-a", thread: "a", title: "Task a", state: "taken" },
     { run: "run-b", thread: "b", title: "Task b", state: "waiting" },
     { run: "run-c", thread: "c", title: "Task c", state: "missed", reason: "It had already finished." },
@@ -116,6 +116,78 @@ it("shows who has it, who is still to get it and who missed it and why", async (
   const { rows, el } = await open([a, { ...b, runner_id: "pc" }, c, task("d", { agent: "atlas", stopping: true, run: undefined }), task("e", { agent: "pixel" })], { told: [told], coders: [{ id: "pc", name: "Studio PC", kind: "pc", online: false }] as Work["coders"] })
   expect(el.textContent).toContain("1 of 5 got it")
   expect(rows("Who got it")).toEqual(["Task aGot it", "Task bGoes when Studio PC is back online", "Task cDidn’t get it. It had already finished.", "Task dNot confirmed yet", "Task eCan’t tell if it got this. Studio PC was removed."])
+})
+
+it("identifies workers on identically named tasks only while their original runs match", async () => {
+  const [patch, scout] = team().map((t) => ({ ...t, title: "Review" }))
+  const one: Told = { id: "first", project: "remy", at: 1, text: "Check the headings", targets: [
+    { thread: patch.id, run: patch.run!, title: "Review", state: "taken" },
+    { thread: scout.id, run: scout.run!, title: "Review", state: "waiting" },
+  ] }
+  const projects = [{ id: "remy", name: "Northstar", key: "NS", repos: [], branch: "main" }]
+  const { now, press, sent } = await open([patch, scout], { projects, told: [one] }, undefined, true)
+  await press("Group messages")
+  const details = document.querySelector<HTMLDetailsElement>('[role="dialog"][aria-label="Group messages"] details')!
+  details.open = true
+  const rows = () => [...details.querySelectorAll("li")].map((row) => [...row.children].slice(1).map((part) => part.textContent))
+  const taken = ["Patch · Review", "Got it"], waiting = ["Scout · Review", "On its way"]
+  expect(rows()).toEqual([taken, waiting])
+  await now({ threads: [scout, patch], told: [{ ...one, targets: [...one.targets].reverse() }] })
+  expect(rows()).toEqual([waiting, taken])
+  await now({ threads: [scout, { ...patch, run: "next", agent: "juno" }] })
+  expect(rows()).toEqual([waiting, ["Review", "Got it"]])
+  await now({ threads: [{ ...scout, project: "elsewhere" }] })
+  expect(rows()).toEqual([["Review", "Not confirmed yet"], ["Review", "Got it"]])
+  expect(sent()).toEqual([])
+})
+
+it("keeps the project’s receipts by message and run, even while a new press waits", async () => {
+  const [a, b, c] = team()
+  const title = "Review https://example.com/workspaces/northstar/projects/quarterly-launch/docs/translated-headings"
+  const one: Told = { id: "first", project: "remy", at: 1, text: "Check the headings", targets: [
+    { thread: a.id, run: a.run!, title, state: "waiting" },
+    { thread: b.id, run: b.run!, title: "Links", state: "waiting" },
+    { thread: c.id, run: c.run!, title: "Guide", state: "waiting" },
+  ] }
+  const other = { ...one, project: "elsewhere", id: "else", text: "Another project" }
+  const projects = [{ id: "remy", name: "Northstar", key: "NS", repos: [], branch: "main" }]
+  const { el, run, now, press, type, sent, button } = await open(team(), { projects, told: [one, other] }, undefined, true)
+  expect(el.textContent).not.toContain(other.text)
+  await type("New instructions")
+  run.mockReturnValueOnce(new Promise(() => {}))
+  await press("Send")
+  await press("Group messages")
+  const panel = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Group messages"]')
+  const first = panel()!.querySelector("details")!
+  first.open = true
+  expect(first.textContent).toContain("On its way")
+  expect(panel()!.textContent).not.toContain(other.text)
+  expect(panel()!.textContent).not.toContain("New instructions")
+  await now({ offline: true })
+  expect(first.textContent).not.toContain("On its way")
+  const newer = { ...one, id: "second", at: 2, targets: [{ run: "gone", title: "", state: "missed" as const }] }
+  await now({ offline: false, told: [newer, one], threads: [{ ...a, run: "next" }, { ...b, stopping: true }, { ...c, state: "done", run: undefined }] })
+  expect(panel()!.querySelectorAll("details")[1]).toBe(first)
+  expect(first.open).toBe(true)
+  expect([...first.querySelectorAll("li")].map((row) => row.textContent)).toEqual([title + "Not confirmed yet", "LinksNot confirmed yet", "GuideNot confirmed yet"])
+  await now({ told: [newer, { ...one, targets: [{ ...one.targets[0], state: "taken" }] }] })
+  expect(first.textContent).toContain(title + "Got it")
+  expect(first.querySelector("button")).toBeNull()
+  await now({ tells: false })
+  expect(panel()).toBeNull()
+  expect(button("Group messages")).toBeUndefined()
+  expect(el.textContent).not.toContain(one.text)
+  await now({ tells: true, threads: [], plans: [], told: [newer] })
+  await press("Group messages")
+  expect(panel()!.textContent).toContain("A deleted task")
+  await now({ projects: [] })
+  expect(panel()).toBeNull()
+  await now({ projects })
+  expect(panel()).toBeNull()
+  await press("Group messages")
+  await now({ told: [] })
+  expect(panel()).toBeNull()
+  expect(sent()).toEqual([expect.objectContaining({ type: "tell", text: "New instructions" })])
 })
 
 it("asks him to pick when there are too many at work for one message", async () => {
@@ -471,7 +543,7 @@ it("shows what Remy is doing beside his helpers, and moves the keyboard with him
 it("hides only the words he told several, not others that begin the same", () => {
   const [lead, help] = chat()
   const work: Work = { ...source.read(), plans: [], requests: [], threads: [lead, help] }
-  const told = (text: string): Told => ({ id: "ins", at: 5, text, targets: [{ run: "run-lead", thread: "lead", title: "Task lead", state: "taken" }] })
+  const told = (text: string): Told => ({ id: "ins", project: "remy", at: 5, text, targets: [{ run: "run-lead", thread: "lead", title: "Task lead", state: "taken" }] })
   const said = (text: string, one: Told) => conversation([{ kind: "you", id: "1", at: 6, text }], goalsOf(work)[0], [one]).some((l) => l.kind === "entry")
   expect(said("Continue", told("Continue"))).toBe(false)
   expect(said("Continue with the API first", told("Continue"))).toBe(true)

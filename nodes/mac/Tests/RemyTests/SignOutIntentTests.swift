@@ -54,6 +54,20 @@ struct SignOutIntentTests {
         #expect(!intent.pending)
     }
 
+    @Test func onlyAnExplicitTrueSignOutReceiptConfirmsSuccess() throws {
+        let malformed = ["", "{", "{}", "null", "[]", #"{"signed_out":null}"#, #"{"signed_out":false}"#,
+                         #"{"signed_out":1}"#, #"{"signed_out":"true"}"#, #"{"signed_out":true,"error":"unavailable"}"#]
+        for text in malformed {
+            let body = (try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]) ?? [:]
+            for retrying in [false, true] {
+                #expect(Account.signOutResult((200, body), retrying: retrying) == .unconfirmed)
+            }
+        }
+        let value = try JSONSerialization.jsonObject(with: Data(#"{"signed_out":true}"#.utf8))
+        let body = try #require(value as? [String: Any])
+        #expect(Account.signOutResult((200, body)) == .signedOut)
+    }
+
     @Test func aFirstTryRefusalEndsTheIntent() async {
         let defaults = store()
         for (reply, result) in [((409, ["error": "owner_home"]), Account.SignOut.ownerHome), ((401, ["error": "device_proof_invalid"]), .failed),

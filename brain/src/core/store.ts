@@ -262,6 +262,10 @@ export class CoreStore {
 
   private write<K extends CoreKind>(kind: K, object: CoreObjects[K]): CoreObjects[K] {
     const { revision, touched } = this.open;
+    if (kind === "issue") {
+      const issue = object as CoreObjects["issue"];
+      if (issue.source && !issue.discussion) object = { ...object, discussion: issue.revision || revision };
+    }
     const data = JSON.stringify({ ...object, revision });
     this.sql.exec(`INSERT INTO core_objects (kind, id, revision, at, title, state, project, agent, thread, parent, issue, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (kind, id) DO UPDATE SET revision = excluded.revision, at = excluded.at, title = excluded.title, state = excluded.state, project = excluded.project,

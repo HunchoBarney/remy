@@ -1,7 +1,8 @@
 // What becomes of his words where a task is both the Brain's and his: Remy closed on a run there, or its helper died. Driven
 // with the real adapter, runs and state on a stand-in engine that has read nothing.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync } from "node:fs";
+import { git, plainRepo } from "./repos.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -31,7 +32,7 @@ const open = async (root, { task, saved } = {}) => {
   const runs = join(root, "base", "harness", "runs");
   if (task) {
     const journal = Journal.create(runs, "run_x", { runId: "run_x", prompt: "A", ...SPEC });
-    journal.add("state", { state: "running" });
+    journal.add("state", { state: saved?.state ?? "running" });
     journal.save({ started: true, app: "opening-1", ...saved });
     new harness.State(join(root, "base", "harness", "state.json")).saveTask({
       ...{ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0" },
@@ -85,11 +86,417 @@ const unread = { task: { sent: [word("Words.", "swift-1")] } };
 const left = (found, run) => trial(found, async (mac, again) => {
   mac.ready();
   await until(() => mac.saved().state === "stopped");
-  assert.ok(mac.saved().left.includes("Words."));
+  if (found.task.sent.some((message) => message.checkPin)) {
+    assert.equal(mac.saved().left, undefined);
+    assert.ok(mac.saved().pinnedLeft.words.includes("Words."));
+  } else assert.ok(mac.saved().left.includes("Words."));
   await run(mac, again);
 });
 
+const pinnedUnread = { task: { pinned: true, sent: [{ ...word("Words.", "swift-1", "remy-one"), checkPin: true }] } };
+
+const makePinned = async (first) => {
+  const h = first.adapter.harness;
+  const folder = plainRepo(first.state.task("task").root);
+  const { projectId } = await h.handle("project.open", { path: folder });
+  const [{ repository, folder: offered }] = await h.offered([projectId]);
+  const base = git(folder, "rev-parse", "HEAD");
+  const plan = await h.plan({ projectId, repository, pinned: true, base }, "Words.", undefined);
+  first.state.dropTask("task", false);
+  h.begin(plan, { threadId: "task", turnId: "one", prompt: "Words.", commandId: "core:run_x", mode: "readOnly", model: "m" });
+  await h.build(plan, new AbortController().signal, () => {});
+  h.update("task", { ready: true });
+  return { h, folder, projectId, offered, base, plan };
+};
+
 describe("words that a closed run left", () => {
+  for (const via of ["Code", "Brain"]) test(`keep the unread first turn pinned when he goes on from ${via}`, () =>
+    left(pinnedUnread, async (first, again) => {
+      first.core.shut();
+      const mac = await again();
+      mac.ready();
+      if (via === "Brain") {
+        mac.next("Go on.");
+        assert.equal(mac.saved().left, undefined);
+        await until(() => mac.saved("run_y").state === "failed");
+        const events = mac.core.runs.get("run_y").journal.owed;
+        assert.equal(events.findLast((event) => event.kind === "state").data.pinRefused, true);
+        mac.core.kickAll();
+      } else {
+        await mac.say("Go on.", "swift-2");
+        await mac.rests();
+      }
+      assert.equal(mac.state.task("task").outcome, "failed");
+      assert.deepEqual(mac.sent, []);
+    }));
+
+  for (const withdraw of [true, false]) test(`the Brain takes words and pin together after model selection (withdraw: ${withdraw})`, () =>
+    left({ task: { pinned: true, sent: [...pinnedUnread.task.sent, word("Others.", "swift-2")] } }, async (mac) => {
+      const { turnId } = mac.saved().pinnedLeft;
+      const select = mac.adapter.modelSelection;
+      let resume;
+      mac.adapter.modelSelection = () => new Promise((resolve) => { resume = () => resolve(select()); });
+      mac.next("Go on.");
+      await until(() => resume);
+      if (withdraw) assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, true);
+      mac.adapter.modelSelection = select;
+      resume();
+      await until(() => mac.saved("run_y").state === (withdraw ? "done" : "failed"));
+      if (withdraw) {
+        assert.equal(mac.sent.length, 1);
+        assert.doesNotMatch(mac.sent[0], /Words\./);
+        assert.match(mac.sent[0], /Others\.\n\nGo on\.$/);
+      } else {
+        assert.equal(mac.saved("run_y").pinRefused, true);
+        assert.deepEqual(mac.sent, []);
+      }
+      assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, false);
+    }));
+
+  for (const original of [true, false]) test(`a lost worktree refuses only the unread pinned original (original: ${original})`, () =>
+    left(original ? pinnedUnread : { task: { ...unread.task, pinned: true, firstTurnId: "earlier" } }, async (mac) => {
+      delete mac.adapter.harness.folder;
+      mac.next("Go on.");
+      await until(() => mac.saved("run_y").state === "failed");
+      const state = mac.core.runs.get("run_y").journal.owed.findLast((event) => event.kind === "state").data;
+      assert.match(state.reason, /folder is gone/);
+      assert.equal(state.pinRefused, original ? true : undefined);
+      assert.deepEqual(mac.sent, []);
+      if (original) {
+        assert.deepEqual(await mac.waits(), ["Words."]);
+        assert.equal(mac.core.left("task"), undefined);
+      }
+    }));
+
+  test("a refused queued original stays unsent after restoring the exact worktree, listing and reconnecting", () =>
+    trial({}, async (first, again) => {
+      const { h, folder, projectId, offered, base, plan } = await makePinned(first);
+      h.queue("task", { turnId: "later", text: "Another request." }, "swift-2");
+      assert.equal((await h.checkout("task")).head, base);
+      first.core.shut();
+      renameSync(plan.path, plan.path + "-away");
+      const mac = await again();
+      delete mac.adapter.harness.folder;
+      delete mac.adapter.checkFolder;
+      mac.ready();
+      await until(() => mac.saved().state === "failed");
+      assert.equal(mac.saved().pinRefused, true);
+      assert.deepEqual(mac.state.task("task").queue, []);
+      assert.deepEqual(mac.state.task("task").refused.map((one) => one.turnId), ["one", "later"]);
+      renameSync(plan.path + "-away", plan.path);
+      const check = async (current) => {
+        assert.equal((await current.adapter.harness.checkout("task")).head, base);
+        assert.deepEqual(await current.waits(), ["Words.", "Another request."]);
+        current.adapter.connected();
+        await current.rests();
+        assert.deepEqual(current.sent, []);
+        assert.equal(current.state.task("task").outcome, "failed");
+      };
+      await check(mac);
+      mac.core.shut();
+      const reopened = await again();
+      delete reopened.adapter.harness.folder;
+      delete reopened.adapter.checkFolder;
+      await check(reopened);
+      reopened.ready();
+      await check(reopened);
+      git(folder, "commit", "-qm", "Moved", "--allow-empty");
+      const opened = await reopened.adapter.harness.handle("project.open", { path: folder });
+      assert.equal(opened.projectId, projectId);
+      reopened.adapter.offered.add(projectId);
+      const retry = { ...SPEC, runId: "run_retry", thread: "fresh", prompt: "Words.", folder: offered.folder, repo: offered.repo, pinned: true, base };
+      reopened.core.perform({ method: "run.start", key: "retry", params: retry });
+      reopened.core.kickAll();
+      await until(() => reopened.saved(retry.runId).state === "done");
+      const fresh = reopened.core.runs.get(retry.runId).threadId;
+      assert.notEqual(fresh, "task");
+      assert.equal((await reopened.adapter.harness.checkout(fresh)).head, base);
+      assert.equal(reopened.state.task("task").outcome, "failed");
+      const pending = async () => (await reopened.ask("thread.list", {})).result.threads.find((one) => one.threadId === "task").queue.map((one) => one.text);
+      assert.deepEqual(await pending(), ["Words.", "Another request."]);
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: "one" })).result.removed, true);
+      assert.deepEqual(await pending(), ["Another request."]);
+      await reopened.say("New", "swift-3", "queue");
+      await reopened.rests();
+      assert.deepEqual(await pending(), ["Another request."]);
+      await reopened.say("New steer", "swift-4");
+      await reopened.rests();
+      assert.deepEqual(reopened.sent, ["Words.", "New", "New steer"]);
+      assert.deepEqual(await pending(), ["Another request."]);
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: "later" })).result.removed, true);
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: "later" })).result.removed, false);
+    }));
+
+  for (const delivery of ["steer", "queue"]) test(`a refused Code resume keeps every message separate across restart and a fresh ${delivery}`, () =>
+    trial({}, async (mac, again) => {
+      const { h, plan, base } = await makePinned(mac);
+      delete h.folder;
+      delete mac.adapter.checkFolder;
+      h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+      mac.ready();
+      await until(() => mac.saved().state === "stopped");
+      git(plan.path, "commit", "-qm", "Changed", "--allow-empty");
+      assert.notEqual((await h.checkout("task")).head, base);
+      h.queue("task", { turnId: "later", text: "Other." }, "swift-3");
+      h.queue("task", { turnId: "another", text: "More." }, "swift-4");
+      const { turnId } = (await mac.say("Go on.\n\nCheck both.", "swift-2")).result;
+      await mac.rests();
+      assert.deepEqual(mac.sent, []);
+      assert.equal(mac.state.task("task").outcome, "failed");
+      const expected = ["Words.", "Go on.\n\nCheck both.", "Other.", "More."];
+      assert.deepEqual(await mac.waits(), expected);
+      mac.core.shut();
+      const reopened = await again();
+      delete reopened.adapter.harness.folder;
+      delete reopened.adapter.checkFolder;
+      reopened.ready();
+      assert.deepEqual(await reopened.waits(), expected);
+      const take = async (turnId) => assert.equal((await reopened.ask("turn.unqueue", { turnId })).result.removed, true);
+      await take(turnId);
+      await take("later");
+      assert.deepEqual(await reopened.waits(), ["Words.", "More."]);
+      await reopened.say("New", "swift-5", delivery);
+      await reopened.rests();
+      assert.deepEqual(reopened.sent, ["New"]);
+      const [original] = (await reopened.ask("thread.list", {})).result.threads[0].queue;
+      await take(original.turnId);
+      assert.deepEqual(await reopened.waits(), ["More."]);
+      await take("another");
+      assert.equal(await reopened.waits(), undefined);
+    }));
+
+  for (const withdraw of [true, false]) test(`a cut keeps a preparing steer separate from the pinned message (withdraw before resume: ${withdraw})`, () =>
+    trial({}, async (first, again) => {
+      const { h, plan } = await makePinned(first);
+      const steer = "Also.\n\nCheck this.";
+      h.amend("task", "one", steer, "swift-extra");
+      h.sending("task", word(h.queued("task", "one"), "swift-1", "remy-one"), true);
+      first.ready();
+      await until(() => first.saved().state === "stopped");
+      const { pinnedLeft, leftTurns, taken } = first.saved();
+      assert.deepEqual(pinnedLeft.words, ["Words.", steer]);
+      assert.equal(pinnedLeft.turnId, leftTurns[0]);
+      assert.equal(new Set(leftTurns).size, 2);
+      assert.deepEqual(taken, [leftTurns[0]]);
+      first.core.shut();
+      const mac = await again();
+      delete mac.adapter.harness.folder;
+      delete mac.adapter.checkFolder;
+      mac.ready();
+      const listed = async (app) => (await app.ask("thread.list", {})).result.threads[0].queue;
+      const take = async (app, turnId) => assert.equal((await app.ask("turn.unqueue", { turnId })).result.removed, true);
+      assert.deepEqual((await listed(mac)).map(({ turnId }) => turnId), leftTurns);
+      if (withdraw) {
+        await take(mac, leftTurns[1]);
+        assert.deepEqual(mac.saved().pinnedLeft, { turnId: leftTurns[0], words: ["Words."] });
+      }
+      git(plan.path, "commit", "-qm", "Changed", "--allow-empty");
+      mac.adapter.harness.queue("task", { turnId: "later", text: "Other." }, "swift-3");
+      const { turnId } = (await mac.say("Go on.", "swift-2")).result;
+      await mac.rests();
+      assert.equal(mac.state.task("task").outcome, "failed");
+      assert.deepEqual(mac.sent, []);
+      const expected = ["Words.", ...(withdraw ? [] : [steer]), "Go on.", "Other."];
+      assert.deepEqual(await mac.waits(), expected);
+      mac.core.shut();
+      const reopened = await again();
+      reopened.ready();
+      const held = await listed(reopened);
+      assert.deepEqual(held.map((one) => one.text), expected);
+      assert.equal(new Set(held.map((one) => one.turnId)).size, expected.length);
+      if (!withdraw) await take(reopened, held[1].turnId);
+      assert.deepEqual(await reopened.waits(), ["Words.", "Go on.", "Other."]);
+      await take(reopened, turnId);
+      await take(reopened, "later");
+      assert.deepEqual(await reopened.waits(), ["Words."]);
+      await take(reopened, held[0].turnId);
+      assert.equal(await reopened.waits(), undefined);
+    }));
+
+  for (const retry of [false, true]) for (const moved of [true, false]) test(`the pin is checked after project setup on ${retry ? "fresh retry" : "resume"} (moved: ${moved})`, () =>
+    trial({}, async (mac) => {
+      const { h, plan, folder, base, offered, projectId } = await makePinned(mac);
+      delete h.folder;
+      delete mac.adapter.checkFolder;
+      h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+      mac.ready();
+      await until(() => mac.saved().state === "stopped");
+      if (retry) {
+        git(plan.path, "commit", "-qm", "Changed", "--allow-empty");
+        await mac.say("Go on.", "swift-2");
+        await mac.rests();
+        assert.deepEqual(await mac.waits(), ["Words.", "Go on."]);
+        assert.deepEqual(mac.sent, []);
+        await h.handle("project.open", { path: folder });
+        mac.adapter.offered.add(projectId);
+      }
+      let release, path;
+      mac.adapter.ensureProject = (_, cwd) => new Promise((resolve) => {
+        path = cwd;
+        release = () => resolve("p");
+      });
+      if (retry) {
+        const params = { ...SPEC, runId: "run_retry", thread: "fresh", prompt: "Words.", folder: offered.folder, repo: offered.repo, pinned: true, base };
+        mac.core.perform({ method: "run.start", key: "retry", params });
+        mac.core.kickAll();
+      } else await mac.say("Go on.", "swift-2");
+      await until(() => release);
+      assert.equal(git(path, "rev-parse", "HEAD"), base);
+      assert.equal(path !== plan.path, retry);
+      if (moved) git(path, "commit", "-qm", "During setup", "--allow-empty");
+      assert.equal(git(path, "rev-parse", "HEAD") !== base, moved);
+      release();
+      if (retry) {
+        await until(() => mac.saved("run_retry").state === (moved ? "failed" : "done"));
+        assert.equal(mac.saved("run_retry").pinRefused, moved ? true : undefined);
+        assert.deepEqual(mac.state.task("task").refused.map((one) => one.text), ["Words.", "Go on."]);
+      } else {
+        await mac.rests();
+        assert.equal(mac.state.task("task").outcome, moved ? "failed" : "completed");
+        assert.deepEqual(await mac.waits(), moved ? ["Words.", "Go on."] : undefined);
+      }
+      assert.deepEqual(mac.sent, moved ? [] : [retry ? "Words." : "Words.\n\nGo on."]);
+    }));
+
+  for (const known of [true, false]) test(`a check after T3 setup protects the final ${known ? "message dispatch" : "thread launch"}`, () =>
+    trial({}, async (mac) => {
+      const { h, plan, base } = await makePinned(mac);
+      delete h.folder;
+      delete mac.adapter.checkFolder;
+      h.sending("task", word("Words.", "swift-1", "remy-one"), true);
+      mac.ready();
+      await until(() => mac.saved().state === "stopped");
+      delete mac.adapter.continueThread;
+      const rpc = {
+        "orchestration.getThreadProjection": () => ({ type: "read" }),
+        "orchestration.dispatchCommand": (command) => command,
+        "orchestration.launchThread": (command) => command,
+      };
+      const client = { rpc, call: async ({ type, initialMessage, text }) => {
+        if (type === "read" && known) return { thread: { projectId: "p" }, runs: [] };
+        if (type === "read" || type === "thread.runtime-mode.set") {
+          git(plan.path, "commit", "-qm", "During T3 setup", "--allow-empty");
+          if (!known) throw new Error("No orchestration projection exists for thread task.");
+          return;
+        }
+        mac.sent.push(initialMessage?.text ?? text);
+      } };
+      mac.adapter.call = (go) => go(client);
+      mac.adapter.connection = { client };
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.notEqual(git(plan.path, "rev-parse", "HEAD"), base);
+      assert.deepEqual(mac.sent, []);
+      assert.equal(mac.state.task("task").outcome, "failed");
+      assert.deepEqual(await mac.waits(), ["Words.", "Go on."]);
+    }));
+
+  for (const rejects of [true, false]) test(`Stop during pin verification cancels the whole Code resume (late rejection: ${rejects})`, () =>
+    left(pinnedUnread, async (mac, again) => {
+      let release;
+      const h = mac.adapter.harness;
+      h.verifyPin = () => new Promise((resolve, reject) => {
+        release = () => rejects ? reject(new Error("Changed")) : resolve();
+      });
+      await mac.say("Go on.", "swift-2");
+      await until(() => release);
+      h.queue("task", { turnId: "later", text: "Other." }, "swift-3");
+      const stopped = mac.ask("thread.stop", { threadId: "task" });
+      await until(() => mac.adapter.activeByThread.get("task")?.stopRequested);
+      release();
+      assert.equal((await stopped).result.stopped, true);
+      await mac.rests();
+      const empty = async (app) => {
+        assert.deepEqual(app.sent, []);
+        assert.equal(app.state.task("task").outcome, "stopped");
+        assert.equal(app.state.task("task").refused?.length ?? 0, 0);
+        assert.equal(app.core.left("task"), undefined);
+        assert.equal(app.saved().pinRefused, undefined);
+        assert.equal(await app.waits(), undefined);
+      };
+      await empty(mac);
+      mac.core.shut();
+      const reopened = await again();
+      reopened.ready();
+      await empty(reopened);
+      await reopened.say("New", "swift-4");
+      await reopened.rests();
+      assert.deepEqual(reopened.sent, ["New"]);
+    }));
+
+  test("the older single refusal keeps its follow-ups out of replay after the original is withdrawn", () =>
+    trial({ task: { pinned: true, outcome: "failed", refused: { turnId: "one", text: "Words." }, queue: [{ turnId: "two", text: "Other." }] }, saved: { state: "failed", pinRefused: true } }, async (first, again) => {
+      first.core.shut();
+      const reopened = await again();
+      reopened.ready();
+      assert.deepEqual(await reopened.waits(), ["Words.", "Other."]);
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: "one" })).result.removed, true);
+      await reopened.say("New", "swift-3", "queue");
+      await reopened.rests();
+      assert.deepEqual(reopened.sent, ["New"]);
+      assert.deepEqual(await reopened.waits(), ["Other."]);
+    }));
+
+  test("the pinned checkout can also disappear just before the engine receives it", () =>
+    left(pinnedUnread, async (mac) => {
+      delete mac.adapter.checkFolder;
+      let verified = false;
+      const verify = mac.adapter.harness.verifyPin.bind(mac.adapter.harness);
+      mac.adapter.harness.verifyPin = (...args) => { verified = true; return verify(...args); };
+      const { sending } = mac.adapter.harness;
+      mac.adapter.harness.sending = function (...args) {
+        sending.apply(this, args);
+        delete this.folder;
+      };
+      mac.next("Go on.");
+      await until(() => mac.saved("run_y").state === "failed");
+      assert.equal(mac.saved("run_y").pinRefused, true);
+      assert.equal(verified, false);
+      assert.deepEqual(mac.sent, []);
+    }));
+
+  test("protect a previous helper's saved first-message ancestry when it reopens", () =>
+    trial({ task: { pinned: true }, saved: { state: "stopped", left: ["Words."], leftTurns: ["replacement"], leftFrom: { replacement: ["one"] } } }, async (mac) => {
+      assert.equal(mac.saved().left, undefined);
+      assert.deepEqual(mac.saved().pinnedLeft, { words: ["Words."], turnId: "replacement" });
+      mac.ready();
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, []);
+    }));
+
+  test("an unread steer shares the first turn but not its pin", () =>
+    left({ task: { pinned: true, sent: [word("Words.", "swift-1", "remy-steer-swift-1")] } }, async (mac) => {
+      assert.equal(mac.saved().pinnedLeft, undefined);
+      mac.next("Go on.");
+      await until(() => mac.saved("run_y").state === "done");
+      assert.match(mac.sent.join("|"), /Words\.\n\nGo on\.$/);
+    }));
+
+  test("a Stop discards even a pinned message before the next local turn", () =>
+    left(pinnedUnread, async (mac) => {
+      assert.equal((await mac.ask("thread.stop", { threadId: "task" })).result.stopped, true);
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, ["Go on."]);
+    }));
+
+  test("do not pin a later unread message after the first was read", () =>
+    left({ task: { ...unread.task, pinned: true, firstTurnId: "earlier" } }, async (mac) => {
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, ["Words.\n\nGo on."]);
+    }));
+
+  test("do not carry a pin from a message he took back", () =>
+    left(pinnedUnread, async (mac) => {
+      const { turnId } = (await mac.say("Words.", "swift-1")).result;
+      assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, true);
+      await mac.say("Go on.", "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, ["Go on."]);
+    }));
+
   test("go with his next message in Code, once, and never again with one from the Brain, also after another restart", () =>
     left(unread, async (mac, again) => {
       await mac.say("Go on.", "swift-2");
@@ -278,4 +685,25 @@ test("words that a working run took aren't said again when only that couldn't be
     mac.ready();
     await until(() => journal.saved.said[0].given || journal.saved.said[0].queue);
     assert.deepEqual([failed, steered, journal.saved.said[0].given], [true, ["From him."], true]);
+  }));
+
+test("a returning Mac applies the stop for its prior run before delivering any more work", () =>
+  trial(unread, async (mac, again) => {
+    const reconnect = (host) => {
+      host.core.connect("Mac", [], false, false, "opening-2");
+      host.core.receive(JSON.stringify({ type: "runner.ready", acked: {}, commands: [
+        { command: "old-message", op: "message", run: "run_x", text: "No longer wanted" },
+        { command: "stop-old", op: "stop", run: "run_x" },
+      ] }), false);
+    };
+    reconnect(mac);
+    await until(() => mac.saved().state === "stopped");
+    assert.deepEqual(mac.sent, []);
+    assert.equal(mac.saved().said.some((word) => word.key === "old-message"), false);
+    mac.core.shut();
+    const fresh = await again();
+    reconnect(fresh);
+    await fresh.rests();
+    assert.equal(fresh.saved().state, "stopped");
+    assert.deepEqual(fresh.sent, []);
   }));

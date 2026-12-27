@@ -77,6 +77,9 @@ struct BrainLinkSettlementTests {
 
     private static let warning = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
 
+    private static let pending = "typed:error:Stop is pending. Remy may still be working on this. Check what happened before trying again."
+    private static let unconfirmed = "typed:error:Remy couldn’t confirm whether this stopped. Check what happened before trying again."
+
     /// An app-only Mac whose one typed request, sent without a receipt, was cut off by a dropped connection.
     private func dropped() -> (link: BrainLink, timer: BrainLinkReceiptsTests.Timer, sent: () -> [[String: Any]], replies: () -> [String]) {
         let timer = BrainLinkReceiptsTests.Timer()
@@ -182,7 +185,7 @@ struct BrainLinkSettlementTests {
         let mac = dropped()
         mac.link.stopRun("typed")
         #expect(mac.timer.fire(after: mac.link.reconcileFor) == 1)
-        #expect(mac.replies() == ["typed:error:Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then."])
+        #expect(mac.replies() == [Self.pending])
         #expect(returned(mac) == ["stop typed"])
     }
 
@@ -191,7 +194,74 @@ struct BrainLinkSettlementTests {
         mac.link.stopRun("typed")
         connect(mac.link, resumes: false)
         #expect(mac.sent().map { $0["type"] as? String } == ["stop"])
-        #expect(mac.replies() == ["typed:error:Remy stopped anything more from happening, but a step may already have gone out. Check what happened."])
+        #expect(mac.replies() == [Self.unconfirmed])
+    }
+
+    @Test(arguments: [true, false]) func anUnknownAnswerNeverConfirmsStop(_ writeFirst: Bool) throws {
+        let mac = dropped()
+        mac.link.stopRun()
+        var outcome: ((Bool) -> Void)?
+        mac.link.carry = { if $0["type"] as? String == "stop" { outcome = $1 } }
+        connect(mac.link)
+        let write = try #require(outcome)
+        if writeFirst { write(true) } else { mac.link.handle(resumed("unknown")) }
+        #expect(mac.replies().isEmpty)
+        if writeFirst { mac.link.handle(resumed("unknown")) } else { write(true) }
+        #expect(mac.replies() == [Self.unconfirmed])
+        _ = mac.timer.fire(after: mac.link.reconcileFor)
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        mac.link.carry = nil
+        #expect(returned(mac).isEmpty)
+        #expect(mac.replies() == [Self.unconfirmed])
+    }
+
+    @Test(arguments: [true, false]) func aStopWithoutAnAnswerTimesOutEvenOnALiveConnection(_ reconnecting: Bool) {
+        let mac = dropped()
+        if reconnecting {
+            mac.link.stopRun()
+            #expect(returned(mac) == ["stop", "request.resume"])
+        } else {
+            connect(mac.link)
+            mac.link.handle(resumed("running"))
+            mac.link.stopRun()
+            #expect(mac.sent().last?["type"] as? String == "stop")
+        }
+        #expect(mac.replies().isEmpty)
+        _ = mac.timer.fire(after: mac.link.reconcileFor)
+        #expect(mac.replies() == [Self.unconfirmed])
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        #expect(returned(mac).isEmpty)
+    }
+
+    @Test func aStopStillBeingWrittenAtTheDeadlineStaysPending() throws {
+        let mac = dropped()
+        mac.link.stopRun()
+        var outcome: ((Bool) -> Void)?
+        mac.link.carry = { if $0["type"] as? String == "stop" { outcome = $1 } }
+        connect(mac.link, resumes: false)
+        #expect(mac.replies().isEmpty)
+        _ = mac.timer.fire(after: mac.link.reconcileFor)
+        #expect(mac.replies() == [Self.pending])
+        let write = try #require(outcome)
+        write(true)
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        mac.link.carry = nil
+        #expect(returned(mac).isEmpty)
+        #expect(mac.replies() == [Self.pending])
+    }
+
+    @Test func aFinalReplyBeatsAnOutstandingStopWrite() throws {
+        let mac = dropped()
+        mac.link.stopRun()
+        var outcome: ((Bool) -> Void)?
+        mac.link.carry = { if $0["type"] as? String == "stop" { outcome = $1 } }
+        connect(mac.link)
+        mac.link.handle(resumed("running"))
+        mac.link.handle(.object(["type": .string("reply"), "id": .string("typed"), "text": .string("Lunch at noon"), "state": .string("done")]))
+        let write = try #require(outcome)
+        write(true)
+        _ = mac.timer.fire(after: mac.link.reconcileFor)
+        #expect(mac.replies() == ["typed:done:Lunch at noon"])
     }
 
     @Test func everyStopGoesBeforeAnythingElse() {
@@ -220,8 +290,11 @@ struct BrainLinkSettlementTests {
         mac.link.disconnect(message: "lost", reconnecting: true)
         mac.link.carry = nil
         let stop = run == nil ? "stop" : "stop typed"
-        #expect(returned(mac).first == stop)
+        #expect(returned(mac) == [stop, "request.resume"])
         if late { for outcome in failed { outcome(false) } }
+        #expect(mac.replies().isEmpty)
+        mac.link.handle(resumed("unknown"))
+        #expect(mac.replies() == [Self.unconfirmed])
         mac.link.disconnect(message: "lost", reconnecting: true)
         #expect(!returned(mac).contains(stop))
     }
@@ -250,9 +323,7 @@ struct BrainLinkSettlementTests {
         connect(mac.link, resumes: false)
         #expect(mac.replies().isEmpty)
         if went { outcome?(true) } else { mac.link.disconnect(message: "lost", reconnecting: true) }
-        #expect(mac.replies() == ["typed:error:" + (went
-            ? "Remy stopped anything more from happening, but a step may already have gone out. Check what happened."
-            : "Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then.")])
+        #expect(mac.replies() == [went ? Self.unconfirmed : Self.pending])
     }
 
     @Test func stoppingARunThatWaitsForHisYesReachesTheNextConnection() {

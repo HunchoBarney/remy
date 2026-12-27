@@ -303,7 +303,9 @@ export abstract class TurnEngine {
 
   protected pictures = (threadId: string, text: string) => this.core?.files.attach(threadId, text) ?? [];
 
-  protected launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
+  protected async launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
+    if (turn.preparing) await this.verifyPin(turn);
+    this.checkFolder(turn);
     return client.call(
       client.rpc["orchestration.launchThread"]({
         commandId: CommandId.make(randomUUID()),
@@ -438,19 +440,22 @@ export abstract class TurnEngine {
     let unanswered = false;
     try {
       await this.call(async (client) => {
+        signal.throwIfAborted();
         this.checkFolder(turn);
-        try {
-          return await this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, withNote(note, text));
-        } catch (error) {
+        const failed = (error: unknown): never => {
           unanswered = isUnanswered(error) || this.connection?.client !== client;
           throw error;
-        }
+        };
+        const project = await this.ensureProject(client, turn.cwd).catch(failed);
+        await this.verifyPin(turn);
+        signal.throwIfAborted();
+        return this.continueThread(client, turn, project, modelSelection, withNote(note, text)).catch(failed);
       }, "Could not start the turn.");
     } catch (error) {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
       if (!this.shutdownResult && !unanswered) this.note(() => harness.overSent(threadId, { messageId: turn.messageId }));
       turn.preparing = undefined;
-      return turn.finish(unanswered ? "crashed" : "failed");
+      return turn.finish(unanswered ? "crashed" : signal.aborted ? "stopped" : "failed");
     }
     turn.preparing = undefined;
     this.follow(turn);
@@ -521,10 +526,29 @@ export abstract class TurnEngine {
     }
   }
 
+  private async verifyPin(turn: Turn) {
+    const signal = turn.preparing?.abort.signal;
+    signal?.throwIfAborted();
+    try {
+      await this.harness?.verifyPin(turn.threadId, turn.turnId, turn.messageId);
+    } catch (error) {
+      signal?.throwIfAborted();
+      this.core?.pinRefused(turn.threadId);
+      throw error;
+    }
+  }
+
   /** A task may have waited long for its place, so its folder is looked at again right before the engine gets its turn. */
   private checkFolder(turn: Turn) {
+    turn.preparing?.abort.signal.throwIfAborted();
     const task = this.harness?.task(turn.threadId);
-    if (task) this.harness!.folder(task);
+    if (!task) return;
+    try {
+      this.harness!.folder(task);
+    } catch (error) {
+      if (error instanceof ProtocolError && error.extra.reason === "workspaceMissing" && this.harness!.needsPin(task, turn.turnId, turn.messageId)) this.core?.pinRefused(turn.threadId);
+      throw error;
+    }
   }
 
   protected async continueThread(
@@ -542,7 +566,6 @@ export abstract class TurnEngine {
       const task = this.harness?.task(turn.threadId);
       // A task's worktree is there before its thread is.
       if (task && isUnknownThread(error, turn.threadId)) {
-        this.checkFolder(turn);
         await this.launchThread(client, turn, projectId, modelSelection, prompt, task.title);
         return;
       }
@@ -570,6 +593,7 @@ export abstract class TurnEngine {
         }),
       );
     }
+    if (turn.preparing) await this.verifyPin(turn);
     this.checkFolder(turn);
     await client.call(
       client.rpc["orchestration.dispatchCommand"]({

@@ -396,7 +396,8 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `RESPONSES_RESERVE_CENTS` | 5 | The minimum Responses hold before applying the service-tier multiplier. The estimate includes input at cache-write rates, capped output tokens and, if offered, web search fees and follow-up passes up to the forwarded `max_tool_calls`. It then settles to reported `usage`. See [Responses reserve](#responses-reserve) |
 | `RESPONSES_IN_FLIGHT_PER_INSTALL` / `RESPONSES_IN_FLIGHT_GLOBAL` | 4 / 64 | Responses calls running at once per install (`too_many_in_flight`) and across the service (`service_busy`). A running call renews its slot every 15 seconds. One that was cut off, so its settlement never arrives, frees its slot 75 seconds after the last renewal and keeps its reserve charged. Every `/v1/responses` answer names the install's limits in `X-Remy-Places` and `X-Remy-Per-Minute`, so the Brain keeps calls waiting instead of sending more than fit |
 | `OWNER_RESPONSES_IN_FLIGHT` / `OWNER_RESPONSES_PER_MINUTE` | `RESPONSES_IN_FLIGHT_PER_INSTALL` / `RESPONSES_PER_MINUTE` | The same two limits for each of the owner's installs only: those on `developer` that the brain put on no account. Unset, he has everyone's. Once `OWNER_RESPONSES_PER_MINUTE` is set, his installs on one Google account no longer share a minute's calls. His answers name his own in `X-Remy-Places` and `X-Remy-Per-Minute`. The service's in-flight and daily limits still hold for him |
-| `OWNER_MONTHLY_CENTS` | none | What the owner's home may spend in a UTC month, metered Live included, before new work is refused with 429 `owner_monthly_limit` until the 1st. It is one total for the home: a removed install's spending stays in it, and spending from before the cap was set, or while a version without it ran, counts too, except on a device someone else has now, or a signed-out one whose past owner jarvis-keys can no longer tell. So if this version is deployed mid-month, or comes back after a rollback to one without it, set the cap from the 1st of the next month, or compare `ownerMonths` first. A day he shared a device with another account counts as his. Work that began under the cap finishes, so a month can end above it: a Live call stays on, and a Responses call whose `X-Remy-Work` (the Brain's name for the question or task) began under the cap runs for up to a day after it began. His Responses answers and refusals say how much is used in `X-Remy-Month-Percent`, of `X-Remy-Month-Limit` cents, holds included; his Mac shows a notice from 80% on, and `ALERT_EMAIL` gets one email at `LIVE_WARN_FRACTION` and one at the cap. Unset, only `GLOBAL_DAILY_CENTS` limits him; `0` refuses all new work. `ownerMonths` in `GET /admin/usage` shows what his months cost |
+| `OWNER_MONTHLY_CENTS` | none | What the owner's home may spend in a UTC month, metered Live included, before new work is refused with 429 `owner_monthly_limit` until the 1st. It is one total for the home: a removed install's spending stays in it, and spending from before the cap was set, or while a version without it ran, counts too, except on a device someone else has now, or a signed-out one whose past owner jarvis-keys can no longer tell. So if this version is deployed mid-month, or comes back after a rollback to one without it, set the cap from the 1st of the next month, or compare `ownerMonths` first. A day he shared a device with another account counts as his. Work that began under the cap finishes, so a month can end above it: a Live call stays on, and a Responses call whose `X-Remy-Work` (the Brain's name for the question or task) began under the cap runs for up to a day after it began. His Responses answers and refusals say how much is used in `X-Remy-Month-Percent`, of `X-Remy-Month-Limit` cents, holds included; his Mac shows a notice from 80% on, and `ALERT_EMAIL` gets one email at `LIVE_WARN_FRACTION` and one at the cap. Without either owner monthly setting, only `GLOBAL_DAILY_CENTS` limits his spend; `0` refuses all new work. `ownerMonths` in `GET /admin/usage` shows what his months cost |
+| `OWNER_MONTHLY_ADMISSION_CENTS` | none | [Check each new owner attempt](#optional-owner-admission-limit) against a separate UTC-month limit in cents |
 | `WEB_SEARCH_CALL_CENTS` | 1 | Charged per `web_search_call` in a Responses reply, on top of its tokens (OpenAI's $10 per 1,000 searches) |
 | `RESPONSES_CENTS_PER_MTOK` | `{"gpt-6.1-terra":{"input":100,"cachedInput":5,"output":500},"gpt-6.2-sol":{"input":200,"cachedInput":10,"output":1000},"gpt-6-luna":{"input":10,"cachedInput":1,"output":50}}` | Cents per million tokens per model, charged from each response's `usage`: uncached input, `input_tokens_details.cached_tokens` at `cachedInput`, cache writes at 1.25× `input` for 30 minutes and 2.5× for 12 hours (`cache_write_tokens_details.ttl_30m_tokens` / `ttl_12h_tokens`; `cache_write_tokens` OpenAI doesn't split takes the lifetime the request asked for), and output. A model named here replaces its default and the others keep theirs; every model in `RESPONSES_MODELS` needs a price |
 | `JEV_CALL_CENTS` | 0.5 | Charged per Jev call |
@@ -418,6 +419,41 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `LIVE_SPEAKS_FIRST_PER_DAY` / `LIVE_SPEAKS_FIRST_MAX_SECONDS` | 30 / 120 | `speaks_first` sessions per Mac per UTC day, and how long one runs before its meter closes it |
 | `ALERT_FROM` | none (`remy-alerts@gokayakusa.com` in wrangler.toml) | Sender of operator alerts; its domain needs Email Routing |
 | `ALERT_EMAIL` (secret) | none | Where alerts go. It must be a verified Email Routing destination address; until it is set and verified, alerts are only logged |
+
+### Optional owner admission limit
+
+`OWNER_MONTHLY_ADMISSION_CENTS` is a separate Worker setting, off when
+absent. It takes non-negative whole cents; zero stops every new owner
+attempt. It applies only to developers without a Brain account, across
+their installs. Each attempt, even a retry or follow-up with the same work
+ID, must pass this check **and** the existing limits. It doesn't change
+the legacy percentage headers, alerts, Brain pause, payer or plan.
+
+- Only Jev has a fixed Ledger charge. This rule requires an explicit
+  positive `JEV_CALL_CENTS` in half-cent increments, not the default or a
+  client quote. The Worker holds that price and settles at it or refunds
+  the hold. An exact fit passes; excess returns 429 `owner_admission_limit`.
+- A missing bound returns 403 `owner_cost_unbounded`. Responses (including
+  search and compute) and new Live sessions (including phone) are refused
+  even with room left. Their estimates don't establish a maximum.
+- UTC-month spend includes holds once and the whole device-day the new
+  charge would mark as the owner's. An expired concurrency slot doesn't
+  release a debit. Pending Responses block admission until the Ledger
+  knows their cost; a recorded excess above the hold counts immediately.
+  Ordinary settlements adjust the admission month, not the month of reply.
+  Open or unresolved owner Live sessions block admission even across a
+  month boundary. For non-owner Live on a shared device, check every
+  owner device-day this month from opening (or the unresolved observation)
+  through today: a delayed final report can still charge a previous day.
+  Existing sessions keep reporting and can still add cost.
+
+This is an admission rule, **not an invoice cap**. It uses the same
+historical attribution as `ownerMonths`, with the same gaps after older
+versions or rollbacks. It cannot reconstruct missing settlements or
+attribution after expiry. It doesn't cover carrier charges, direct
+subscriptions, other services or a provider charging a different rate.
+It needs a consistent Worker version and configuration; the
+[production backport gate](#production-backport-gate-kar-380) still applies.
 
 ### Responses reserve
 

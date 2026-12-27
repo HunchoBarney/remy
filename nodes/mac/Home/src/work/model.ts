@@ -55,6 +55,17 @@ export interface Spent {
   reported: number
   breakdown?: { input: number; output: number; cached?: number }
 }
+export interface Attempt {
+  at: number
+  state: RunState
+  stopping?: boolean
+  lost?: boolean
+  cents?: number
+  source?: "Remy server" | "Computer"
+  helper: boolean
+  unscoped: boolean
+  report?: { input: number; output: number; cached?: number; conversation?: number; counted: boolean }
+}
 export type Effort = "low" | "medium" | "high"
 export interface Thread {
   id: string
@@ -73,6 +84,7 @@ export interface Thread {
   run?: string
   /** Left out until every one of its runs is here. */
   spent?: Spent
+  attempts?: Attempt[]
   detached?: boolean
   stopping?: boolean
   /** The work that was cut off when its computer closed, and goes on only when he says so. */
@@ -245,7 +257,7 @@ export interface Connection {
 export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string; /** The title of that conversation. */ task?: string; state?: "done" | "failed" | "unconfirmed"; /** Work he stopped before it finished. */ stopped?: boolean; /** What it was about, to open it. */ item?: { kind: string; id?: string; url?: string } }
 
 /** One message he sent to several tasks at once, and whether each has it. */
-export interface Told { id: string; at: number; /** The start of it. */ text: string; targets: { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }[] }
+export interface Told { id: string; project: string; at: number; /** The start of it. */ text: string; targets: { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }[] }
 /** The most tasks one message goes to, as in the brain. */
 export const MAX_TOLD = 24
 

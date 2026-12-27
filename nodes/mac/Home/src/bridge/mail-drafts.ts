@@ -10,7 +10,7 @@ interface Saving { key: string; account: string; next?: MailCompose; running: Pr
 interface Desk {
   composers(): Record<string, Composer>
   composer(key: string, change: Partial<Composer> | Composer | null): void
-  online(): boolean
+  online(account: string): boolean
   /** Whether the brain keeps one reply for each conversation. */
   one(): boolean
   /** Whether Gmail's copy of this one is still being looked for, since the window last closed. */
@@ -51,7 +51,7 @@ export class MailDrafts {
   private saves = new Map<string, Saving>()
   private timers = new Map<string, { of: Composer; timer: ReturnType<typeof setTimeout> }>()
   /** Those Gmail didn't take, with what they said. */
-  private failed = new Map<string, { times: number; text: string; refused: number }>()
+  private failed = new Map<string, { account: string; times: number; text: string; refused: number }>()
   /** Drafts on their way out of Gmail. A save waits for them, so it isn't taken for a second reply. */
   private leaving = new Set<Promise<unknown>>()
   /** The version each conversation was last read again for. */
@@ -74,6 +74,11 @@ export class MailDrafts {
     this.items = []
   }
 
+  retire(account: string) {
+    for (const [key, entry] of this.saves) if (entry.account === account) this.saves.delete(key)
+    for (const [key, entry] of this.failed) if (entry.account === account) this.failed.delete(key)
+  }
+
   saving(key: string) { return this.saves.get(key) }
 
   /** The reply to a conversation, also one still on its way to Gmail after he closed it. */
@@ -85,7 +90,7 @@ export class MailDrafts {
   /** Called on every change: what he has changed is saved once he pauses. */
   follow() {
     const composers = this.desk.composers()
-    for (const [key, { of, timer }] of this.timers) if (composers[key] !== of || !this.desk.online()) {
+    for (const [key, { of, timer }] of this.timers) if (composers[key] !== of || !this.desk.online(of.account)) {
       clearTimeout(timer)
       this.timers.delete(key)
     }
@@ -106,7 +111,7 @@ export class MailDrafts {
 
   private due(composer: Composer) {
     const { key, touched, drafting, other, pressed, shut } = composer
-    return this.desk.online() && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !(shut && uploading(composer))
+    return this.desk.online(composer.account) && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !(shut && uploading(composer))
   }
 
   /** The connection is back: what Gmail didn't get is saved now. */
@@ -138,9 +143,11 @@ export class MailDrafts {
       entry.next = undefined
       try {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
+        if (this.saves.get(entry.key) !== entry) return
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
         const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, old ? undefined : this.desk.composers()[entry.key]?.base)
+        if (this.saves.get(entry.key) !== entry) return
         const { key } = entry
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
@@ -159,9 +166,10 @@ export class MailDrafts {
           this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
         }
       } catch (error) {
+        if (this.saves.get(entry.key) !== entry) return
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
         this.saves.delete(entry.key)
-        this.missed(entry.key, next.text, error as Error & { kind?: string })
+        this.missed(entry.key, next.account, next.text, error as Error & { kind?: string })
         throw error
       }
       next = entry.next
@@ -174,13 +182,13 @@ export class MailDrafts {
     return draft
   }
 
-  private missed(key: string, text: string, { kind, message }: Error & { kind?: string }) {
+  private missed(key: string, account: string, text: string, { kind, message }: Error & { kind?: string }) {
     const composer = this.desk.composers()[key]
     // He sent it, or another in its place, somewhere this window hadn't heard of.
     if (Object.values(OVER_ERROR).includes(message)) return composer && this.end(composer, composer.touched === true || composer.text !== text)
     const was = this.failed.get(key)
     const { times, refused } = was?.text === text ? was : { times: 0, refused: 0 }
-    this.failed.set(key, { times: times + 1, text, refused: refused + Number(kind === "answer") })
+    this.failed.set(key, { account, times: times + 1, text, refused: refused + Number(kind === "answer") })
     this.desk.composer(key, { saved: "failed", touched: true })
     const now = this.desk.composers()[key]
     if (now?.shut && !times) this.desk.lost(now)

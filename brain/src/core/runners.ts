@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
+import { completedCheckout, unavailable } from "./plan-checkout.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, type Work, wordsOf } from "./work.ts";
 
 export const RUNNER = "runner.v1";
@@ -17,7 +18,10 @@ const line = z.string().trim().min(1).max(500);
 const count = z.number().nonnegative();
 const on = z.literal(true);
 const reports = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional() }),
+  z.object({
+    type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional(), pin_refused: on.optional(),
+    checkout: z.object({ folder: line, workspace: name, head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).nullable() }).optional().catch(undefined),
+  }),
   z.object({ type: z.literal("waiting"), reason: line.optional() }),
   z.object({ type: z.literal("message"), text: z.string().min(1).max(64_000), from: z.literal("me").optional() }),
   z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional(), exit: z.number().int().optional(), full: on.optional() }),
@@ -44,7 +48,7 @@ const inbound = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
-    merges: on.optional(),
+    merges: on.optional(), pins: on.optional(),
     files: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
   }),
@@ -141,23 +145,31 @@ export class Runners {
     }
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, merges, files, runs }: Extract<Sent, { type: "runner.hello" }>): void {
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
-      const about = { kind, name, engines, parallel, folders, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now };
+      const about = { kind, name, engines, parallel, folders, pins: kind === "mac" ? pins : undefined, merges: kind === "mac" ? merges : undefined, files, online: true, seen_at: store.now };
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
       for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
+        const start = held.has(run.id) ? undefined : work.unanswered(run);
+        if (!run.stopping && !run.merge && (held.get(run.id) || start)) {
+          const thread = store.need("thread", run.thread);
+          const blocked = thread.pin && unavailable(store, thread.pin, runner, thread.project);
+          if (blocked) {
+            work.moveRun(run.id, "failed", { reason: blocked });
+            continue;
+          }
+        }
         if (held.has(run.id)) {
           if (run.lost) store.set("run", run, { lost: undefined });
           continue;
         }
-        const start = work.unanswered(run);
         if (start) {
           // It goes out again below, as it was, unless that may not start any more.
           if (this.barred(run) || work.outdated(run, start)) work.again(run);
@@ -330,6 +342,16 @@ export class Runners {
     switch (report.type) {
       case "state":
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
+        if (report.state === "failed" && report.pin_refused && !run.merge && store.need("thread", run.thread).pin?.runner === run.runner) {
+          store.set("run", store.need("run", run.id), { pin_refused: true });
+        }
+        if (report.state === "done" && !run.merge) {
+          const thread = store.need("thread", run.thread);
+          if (thread.pin && !thread.pin.refused && thread.pin.runner === run.runner && thread.workspace?.runner === run.runner) store.set("thread", thread, { pin: undefined });
+        }
+        if (report.state === "done" && report.checkout && completedCheckout(store, run, report.checkout)) {
+          store.set("run", store.need("run", run.id), { checkout: report.checkout });
+        }
         // He stopped it on that device, so what he queued behind it doesn't start either.
         if (report.state === "stopped" && !run.stopping && !report.cut && !run.merge) work.stopRuns(work.activeRuns(run.thread).flatMap((next) => (next.state === "queued" && !next.sent ? [next.id] : [])));
         if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason, cut: report.state === "stopped" && !run.stopping ? report.cut : undefined });
@@ -387,6 +409,7 @@ export class Runners {
 
   /** Why `run` may not be handed over, going by the schedules switch, its bot and his yes as they are now. */
   private barred(run: Run): { off?: true; wait: string; ask?: boolean } | undefined {
+    if (this.hub.store.need("thread", run.thread).pin?.refused) return { off: true, wait: "This wasn't sent. Retry the task in the plan, then resend this message in the new thread." };
     if (run.scheduled && !this.hub.agents!.schedules) return { off: true, wait: "Bot schedules are off, so this didn't start." };
     const agent = this.hub.store.need("agent", run.agent);
     if (agent.paused) return { wait: `${agent.name} is paused.` };

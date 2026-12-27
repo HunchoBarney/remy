@@ -8,6 +8,8 @@ import { MAIL_FALLBACK_MS, resetMailFallback } from "@/lib/mail-fallback"
 import { unanswered } from "@/lib/mail-needs"
 import { mailKey } from "@/lib/mail-rows"
 import { openMail } from "@/lib/mail"
+import { ContactDirectory } from "./contacts"
+import { ContactSources } from "./contact-sources"
 import { MailDesk } from "./mail"
 import type { ConnectedApp, Inbound, MailRow as HomeRow } from "./types"
 
@@ -101,6 +103,148 @@ describe("lists", () => {
     expect(joined.people.map((person) => person.name)).toEqual(["Bo Reyes", "Ana Lim"])
     expect(joined.at).toBe(NOW - HOUR)
     expect(joined.unread).toBe(true)
+  })
+
+  it.each(["same", "changed", "shared"])("doesn't reuse an interrupted search continuation (%s)", async (mode) => {
+    const t = setup()
+    t.desk.search("Dinner", true)
+    const first = t.last("mail.list")
+    t.page(first.id, "work", [row("old", 1)], 1, "x")
+    t.page(first.id, "home", [row("home", 1)], 0, mode === "shared" ? "y" : undefined)
+    await flush()
+    t.desk.more()
+    const prior = t.last("mail.list")
+    expect(prior.cursors).toEqual(mode === "shared" ? { work: "x", home: "y" } : { work: "x" })
+    const paused = gmail("work", "home")
+    paused.accounts![0].status = "needs_auth"
+    t.sync({ apps: [paused] })
+    t.sync({ apps: [gmail("work", "home")] })
+    const cursor = mode === "changed" ? "z" : "x"
+    t.page(t.last("mail.list").id, "work", [row("new", 1)], 0, cursor)
+    await flush()
+    if (mode === "shared") {
+      t.page(prior.id, "work", [row("late", 2)], 1, "wrong")
+      t.page(prior.id, "home", [row("valid", 2)], 0)
+      await flush()
+      expect(t.desk.recipientRows.some((entry) => entry.id === "valid")).toBe(true)
+    }
+    expect(t.desk.snapshot().list.loadingMore).toBe(false)
+    t.desk.more()
+    const current = t.last("mail.list")
+    expect(current.id).not.toBe(prior.id)
+    expect(current.cursors).toEqual({ work: cursor })
+    if (mode !== "shared") t.page(prior.id, "work", [row("late", 2)], 0, "wrong")
+    t.page(current.id, "work", [row("fresh", 3)], 0)
+    await flush()
+    expect(t.ids()).toContain("fresh")
+    expect(t.ids()).toContain("home")
+    expect(t.desk.recipientRows.some((entry) => entry.id === "late")).toBe(false)
+    expect(t.desk.snapshot().list.more).toBe(false)
+  })
+
+  it.each(["needs_auth", "error"] as const)("leaves a stopped mailbox (%s) for All and reads it again when it returns", async (status) => {
+    const t = setup()
+    const accounts = ["work", "home"].map((key) => ({ key, labels: [] }))
+    const first = t.desk.accounts()
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await first
+    t.desk.open({ label: "INBOX" })
+    const all = t.last("mail.list")
+    t.page(all.id, "work", [row("w", 1)], 1)
+    t.page(all.id, "home", [row("h", 2)], 0)
+    await flush()
+    t.desk.pick("work")
+    t.page(t.last("mail.list").id, "work", [row("w", 1)], 0)
+    await flush()
+    t.desk.go({ account: "work", id: "w" })
+    const reply = t.last("mail.thread")
+    t.desk.refresh()
+    const late = t.last("mail.list")
+    const app = gmail("work", "home")
+    app.accounts![0].status = status
+    t.sync({ apps: [app] })
+    t.page(late.id, "work", [row("late", 0)], 0)
+    expect(t.desk.snapshot().mailbox).toBeUndefined()
+    expect(t.desk.snapshot().list.account).toBeUndefined()
+    t.desk.go({ account: "work", id: "w" })
+    expect(t.desk.snapshot().open).toBeUndefined()
+    expect(t.desk.snapshot().accounts).toEqual([accounts[1]])
+    expect(t.ids()).toEqual(["h"])
+
+    const prior = t.desk.accounts(true)
+    const old = t.last("mail.accounts")
+    t.sync({ apps: [gmail("work", "home")] })
+    expect(t.last("mail.accounts").id).not.toBe(old.id)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    t.say({ type: "mail.accounts", id: old.id, accounts: [accounts[1]] })
+    t.say({ type: "mail.thread", id: reply.id, thread: thread("w") })
+    t.page(t.last("mail.list").id, "work", [row("fresh", 1)], 0)
+    await prior
+    await flush()
+    expect(t.desk.snapshot().accounts).toEqual(accounts)
+    expect(t.ids()).toEqual(["fresh", "h"])
+    expect(t.desk.all().map((r) => r.id).sort()).toEqual(["fresh", "h"])
+  })
+
+  it("keeps the other mailbox selected and never restores a stopped scope from search", async () => {
+    const t = setup()
+    const app = gmail("work", "home")
+    app.accounts![0].status = "needs_auth"
+    t.desk.pick("work")
+    t.desk.search("receipts")
+    t.sync({ apps: [app] })
+    t.desk.search("")
+    expect(t.desk.snapshot().list.account).toBeUndefined()
+    expect(t.desk.snapshot().list.view).toEqual({ label: "INBOX" })
+    t.desk.pick("home")
+    t.page(t.last("mail.list").id, "home", [row("h", 1)], 0)
+    t.sync({ apps: [gmail("work", "home")] })
+    expect(t.desk.snapshot().mailbox).toBe("home")
+    expect(t.ids()).toEqual(["h"])
+  })
+
+  it("returns to the mailbox picked during search even after the first one reconnects", async () => {
+    const t = setup()
+    t.desk.pick("work")
+    t.desk.search("receipts")
+    t.desk.pick("home")
+    const app = gmail("work", "home")
+    app.accounts![0].status = "error"
+    t.sync({ apps: [app] })
+    t.desk.search("")
+    expect(t.last("mail.list").accounts).toEqual(["home"])
+    t.page(t.last("mail.list").id, "home", [row("h", 1)], 0)
+    t.sync({ apps: [gmail("work", "home")] })
+    await flush()
+    expect(t.desk.snapshot()).toMatchObject({ mailbox: "home", list: { account: "home", view: { label: "INBOX" } } })
+    expect(t.ids()).toEqual(["h"])
+  })
+
+  it.each([0, 1])("retries a failed mailbox refresh with %i other accounts cached", async (others) => {
+    const keys = others ? ["work", "home"] : ["work"]
+    const t = setup(keys)
+    const accounts = keys.map((key) => ({ key, labels: [] }))
+    await vi.advanceTimersByTimeAsync(500)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await flush()
+    const old = gmail(...keys)
+    old.accounts![0].status = "needs_auth"
+    t.sync({ apps: [old] })
+    expect(t.desk.snapshot().accounts).toHaveLength(others)
+    t.sync({ apps: [gmail(...keys)] })
+    t.page(t.last("mail.list").id, "work", [row("fresh", 1)], 0)
+    if (others) t.say({ type: "error", id: t.last("mail.accounts").id, error: "Busy" })
+    else await vi.advanceTimersByTimeAsync(45_001)
+    await flush()
+    expect(t.desk.snapshot().accountsError).toBe(others ? "Busy" : "Gmail didn't answer")
+    expect(t.ids()).toEqual(["fresh"])
+    const count = t.count("mail.accounts")
+    t.desk.retry()
+    expect(t.count("mail.accounts")).toBe(count + 1)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await flush()
+    expect(t.desk.snapshot().accountsError).toBeUndefined()
+    expect(t.desk.snapshot().accounts).toEqual(accounts)
   })
 
   it("shows a mailbox that works while another fails or never answers, then reads only that one again", async () => {
@@ -323,6 +467,284 @@ describe("search", () => {
     await flush()
     expect(t.ids()).toEqual([])
     expect(t.desk.snapshot().list.loading).toBe(true)
+  })
+
+  it.each(["replacement", "work"])("invalidates delayed recipient pages when work returns as %s", async (key) => {
+    const t = setup()
+    const first = t.desk.find("lunch")
+    t.page(t.last("mail.list").id, "work", [row("initial", 1)], 0)
+    await first
+    const original = t.desk.recipientRows
+    expect(original.map((row) => row.id)).toEqual(["initial"])
+    const pending = t.desk.find("lunch")
+    const { id } = t.last("mail.list")
+    t.page(id, "work", [row("partial", 2)], 2, "next")
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    expect(t.desk.recipientRows).not.toBe(original)
+    expect(t.desk.recipientRows).toEqual([])
+    const linked = gmail(key, "home")
+    linked.accounts![0].account = "work@example.com"
+    t.sync({ apps: [linked] })
+    const empty = t.desk.recipientRows
+    const changed = vi.fn()
+    const off = t.desk.subscribe(changed)
+    const requests = t.count("mail.list")
+    t.page(id, "work", [row("late", 0)], 1)
+    t.page(id, "home", [row("healthy", 3)], 0)
+    await expect(pending).resolves.toMatchObject({ rows: [{ id: "healthy" }], errors: [] })
+    expect(t.count("mail.list")).toBe(requests)
+    expect(changed).toHaveBeenCalled()
+    expect(t.desk.recipientRows).not.toBe(empty)
+    expect(t.desk.recipientRows.map((row) => row.id)).toEqual(["healthy"])
+    const fresh = t.desk.find("lunch")
+    t.page(t.last("mail.list").id, key, [row("fresh", 0)], 0)
+    await fresh
+    expect(t.desk.recipientRows.map((row) => row.id)).toEqual(["healthy", "fresh"])
+    off()
+  })
+
+  it.each(["needs_auth", "removed"])("keeps the first healthy contact page when work goes silent after %s", async (stop) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadMail("lunch", t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    expect(first.accounts).toBeUndefined()
+    t.page(first.id, "home", [row("healthy", 1)], 1)
+    await flush()
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    if (stop === "removed") t.desk.removed("gmail", "work")
+    else t.sync({ apps: [stopped] })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().mail.lunch
+    expect(read).toMatchObject({ state: "ready", rows: [{ account: "home", id: "healthy" }] })
+    t.sync({ apps: [gmail("home")] })
+    t.sync({ apps: [gmail("work", "home")] })
+    await flush()
+    const recipients = t.desk.recipientRows
+    expect(recipients.map(row => row.id)).toEqual(["healthy"])
+    const requests = t.count("mail.list")
+    t.page(first.id, "work", [row("late", 0)], 0, "old")
+    await flush()
+    expect(directory.snapshot().mail.lunch).toBe(read)
+    expect(t.desk.recipientRows).toBe(recipients)
+    expect(t.count("mail.list")).toBe(requests)
+  })
+
+  it.each(["silent", "cached", "unknown", "extra", "replacement"])("keeps a partial first contact page at the deadline: %s", async (kind) => {
+    const t = setup()
+    if (kind === "cached") t.desk.sync({ connection: "online", features: ["mail.v1"], apps: [gmail("work", "home")], loaded: { apps: true } as never, stale: { apps: NOW }, settings: null as never })
+    if (kind === "unknown") t.sync({ apps: [{ ...gmail(), accounts: undefined }] })
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadMail("lunch", t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    expect(first.accounts).toBeUndefined()
+    t.page(first.id, "home", [row("healthy", 1)], kind === "extra" ? 2 : 1, "older")
+    if (kind !== "silent") {
+      const stopped = kind === "replacement" ? gmail("work", "home", "new") : gmail("work", "home")
+      stopped.accounts![0].status = "needs_auth"
+      t.sync({ apps: [stopped] })
+    }
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().mail.lunch
+    expect(read).toMatchObject({ state: "failed", rows: [{ id: "healthy" }] })
+    const requests = t.count("mail.list")
+    t.page(first.id, "work", [row("late", 0)], 0, "old")
+    await flush()
+    expect(directory.snapshot().mail.lunch).toBe(read)
+    expect(t.desk.recipientRows.map(row => row.id)).toEqual(["healthy"])
+    expect(t.count("mail.list")).toBe(requests)
+  })
+
+  it.each(["success", "error", "timeout"])("waits for delayed inventory after a same-count mailbox replacement: %s", async (answer) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadMail("lunch", t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    expect(first.accounts).toBeUndefined()
+    t.sync({ apps: [gmail("home")] })
+    t.page(first.id, "home", [row("healthy", 1)], 1)
+    await flush()
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    t.sync({ apps: [gmail("home", "new")] })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().mail.lunch.state).toBe("loading")
+    if (answer === "success") t.page(first.id, "new", [row("recent", 0)], 0)
+    if (answer === "error") t.say({ type: "mail.page", id: first.id, page: { account: "new", rows: [], error: "Refused" }, left: 0 })
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().mail.lunch
+    expect(read.state).toBe(answer === "success" ? "ready" : "failed")
+    expect(read.rows.map(row => row.id)).toEqual(answer === "success" ? ["recent", "healthy"] : ["healthy"])
+    const requests = t.count("mail.list")
+    t.page(first.id, "new", [row("late", 0)], 0, "older")
+    await flush()
+    expect(directory.snapshot().mail.lunch).toBe(read)
+    expect(t.desk.recipientRows.map(row => row.id)).toEqual(read.rows.map(row => row.id))
+    expect(t.count("mail.list")).toBe(requests)
+  })
+
+  it("does not treat a request error as a stopped first-page mailbox", async () => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    new ContactSources(directory).loadMail("lunch", t.desk.find.bind(t.desk))
+    await flush()
+    const { id } = t.last("mail.list")
+    t.page(id, "home", [row("healthy", 1)], 1)
+    t.desk.removed("gmail", "work")
+    t.say({ type: "error", id, error: "Busy" })
+    await flush()
+    expect(directory.snapshot().mail.lunch).toMatchObject({ state: "failed", rows: [{ id: "healthy" }] })
+  })
+
+  it.each([
+    ["silent", "needs more"], ["terminal", "needs more"],
+    ["silent", "no cursor"], ["terminal", "no cursor"],
+    ["silent", "limit met"], ["terminal", "limit met"],
+  ])("settles Sent at its original deadline with work %s and home %s", async (work, home) => {
+    const t = setup()
+    const searches = () => t.sent.filter(message => message.type === "mail.list" && message.view.query === "in:sent")
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadSent(t.desk.find.bind(t.desk))
+    await flush()
+    const first = t.last("mail.list")
+    const rows = Array.from({ length: home === "limit met" ? 50 : 1 }, (_, i) => row("healthy-" + i, i))
+    t.page(first.id, "home", rows, 1, home === "no cursor" ? undefined : "older")
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().sent?.state).toBe("loading")
+    if (work === "terminal") t.page(first.id, "work", [row("stale", 0)], 0, "stale")
+    await flush()
+    const continued = work === "terminal" && home === "needs more"
+    if (continued) expect(t.last("mail.list")).toMatchObject({ accounts: ["home"], cursors: { home: "older" } })
+    await vi.advanceTimersByTimeAsync(2)
+    const read = directory.snapshot().sent!
+    expect(read.state).toBe(home === "needs more" ? "failed" : "ready")
+    expect(read.rows.map(row => row.id)).toEqual(rows.map(row => row.id))
+    expect(searches().length).toBe(continued ? 2 : 1)
+    t.page(searches().at(-1)!.id, "home", [row("late", 0)], 0, "more")
+    await flush()
+    expect(directory.snapshot().sent).toBe(read)
+    expect(t.desk.recipientRows).toHaveLength(rows.length)
+    expect(searches().length).toBe(continued ? 2 : 1)
+  })
+
+  it.each(["slow", "refused", "request error", "silent"])("settles Sent without renewing carried rows when work is %s", async (answer) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    const old = row("old", 3)
+    directory.set({ sent: { state: "ready", rows: [old], at: NOW - HOUR } })
+    sources.readAt.set(old, NOW - HOUR)
+    sources.loadSent(t.desk.find.bind(t.desk))
+    await flush()
+    const { id } = t.last("mail.list")
+    t.page(id, "home", [row("healthy", 1)], 1)
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(directory.snapshot().sent?.state).toBe("loading")
+    if (answer === "slow") t.page(id, "work", [row("new", 2)], 0)
+    if (answer === "refused") t.say({ type: "mail.page", id, page: { account: "work", rows: [], error: "Refused" }, left: 0 })
+    if (answer === "request error") t.say({ type: "error", id, error: "Busy" })
+    await vi.advanceTimersByTimeAsync(2)
+    const sent = directory.snapshot().sent!
+    expect(sent.state).toBe(answer === "slow" ? "ready" : "failed")
+    expect(sent.rows.map(row => row.id)).toEqual(["healthy", answer === "slow" ? "new" : "old"])
+    expect(sources.readAt.get(sent.rows[0])).toBe(sent.at)
+    expect(sources.readAt.get(sent.rows[1])).toBe(answer === "slow" ? sent.at : NOW - HOUR)
+  })
+
+  it("continues only the healthy first page when work stops before home's answer", async () => {
+    const t = setup()
+    const found = t.desk.find("lunch")
+    const first = t.last("mail.list")
+    t.sync({ apps: [gmail("home")] })
+    t.page(first.id, "home", [row("healthy", 1)], 1, "older")
+    await flush()
+    expect(t.last("mail.list")).toBe(first)
+    t.sync({ apps: [gmail("work", "home")] })
+    t.say({ type: "mail.page", id: first.id, page: { account: "work", rows: [row("stale", 0)], error: "Refused", next: "old" }, left: 0 })
+    await flush()
+    const continued = t.last("mail.list")
+    expect(continued).toMatchObject({ accounts: ["home"], cursors: { home: "older" } })
+    t.sync({ apps: [gmail("work", "home")] })
+    t.page(first.id, "work", [row("late", 0)], 0, "old")
+    t.page(continued.id, "home", [row("another", 2)], 0)
+    await expect(found).resolves.toMatchObject({ rows: [{ id: "healthy" }, { id: "another" }], errors: [] })
+  })
+
+  it.each(["silence", "error"])("keeps healthy contact mail when the only continued mailbox stops before %s", async (answer) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadMail("lunch", (query, limit) => t.desk.find(query, limit))
+    await flush()
+    const first = t.last("mail.list").id
+    t.page(first, "home", [row("healthy", 1)], 1)
+    t.page(first, "work", [row("old", 2)], 0, "next")
+    await flush()
+    const continued = t.last("mail.list")
+    expect(continued).toMatchObject({ accounts: ["work"], cursors: { work: "next" } })
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    t.sync({ apps: [gmail("work", "home")] })
+    if (answer === "error") t.say({ type: "error", id: continued.id, error: "Busy" })
+    await flush()
+    const read = directory.snapshot().mail.lunch
+    expect(read).toMatchObject({ state: "ready", rows: [{ account: "home", id: "healthy" }] })
+    const recipients = t.desk.recipientRows
+    expect(recipients.map((row) => row.id)).toEqual(["healthy"])
+    await vi.advanceTimersByTimeAsync(20_001)
+    t.page(continued.id, "work", [row("late", 0)], 0)
+    await flush()
+    expect(directory.snapshot().mail.lunch).toBe(read)
+    expect(t.desk.recipientRows).toBe(recipients)
+  })
+
+  it.each(["before", "after", "refusal", "request error"])("finishes a mixed continuation with home's answer: %s", async (answer) => {
+    const t = setup()
+    const found = t.desk.find("lunch")
+    const first = t.last("mail.list").id
+    t.page(first, "work", [], 1, "one")
+    t.page(first, "home", [row("first", 1)], 0, "two")
+    await flush()
+    const { id, cursors } = t.last("mail.list")
+    expect(cursors).toEqual({ work: "one", home: "two" })
+    if (answer === "before") t.page(id, "home", [row("second", 2)], 1)
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    await flush()
+    if (answer === "after") t.page(id, "home", [row("second", 2)], 1)
+    if (answer === "refusal") t.say({ type: "mail.page", id, page: { account: "home", rows: [], error: "Refused" }, left: 1 })
+    if (answer === "request error") t.say({ type: "error", id, error: "Busy" })
+    const errors = answer === "refusal" ? ["Refused"] : answer === "request error" ? ["Busy"] : []
+    await expect(found).resolves.toMatchObject({ rows: errors.length ? [{ id: "first" }] : [{ id: "first" }, { id: "second" }], errors })
+  })
+
+  it.each([0, 1])("forgets a search from the previous home with %i answers outstanding", async (left) => {
+    const t = setup()
+    const found = t.desk.find("from:ana@example.com")
+    t.page(t.last("mail.list").id, "work", [row("old", 1)], left, "next")
+    t.desk.clear()
+    await expect(found).resolves.toEqual({ rows: [], errors: [] })
+    expect(t.desk.all()).toEqual([])
+    expect(t.count("mail.list")).toBe(1)
   })
 
   it("finds mail for another page without touching the list on screen", async () => {
@@ -756,6 +1178,23 @@ describe("sending", () => {
   })
 })
 
+it("cancels a queued save when its mailbox leaves, even if the previous answer is already here", async () => {
+  const t = setup()
+  const first = compose({ text: "One", draft: "old" })
+  t.desk.composer(first.key, { key: first.key, kind: "new", account: "work", to: first.to, cc: [], bcc: [], subject: "Hi", text: "One", draft: "old" })
+  const saving = t.desk.saveDraft(first)
+  void t.desk.saveDraft({ ...first, text: "Two" })
+  t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "old" })
+  t.sync({ apps: [gmail("home")] })
+  t.sync({ apps: [gmail("work", "home")] })
+  await saving
+  await vi.advanceTimersByTimeAsync(8_000)
+  expect(t.desk.snapshot().composers).toEqual({})
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.count("mail.draft.discard")).toBe(0)
+  expect(t.count("mail.send")).toBe(0)
+})
+
 it("moves a draft still being saved to the mailbox he picks, and leaves none behind", async () => {
   const t = setup()
   t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "One", touched: true })
@@ -1000,6 +1439,75 @@ describe("writing", () => {
     expect(t.count("mail.draft.save")).toBe(0)
   })
 
+  it("cancels an armed autosave on the inventory stop alone, before any mailbox refresh", async () => {
+    const t = setup()
+    await vi.advanceTimersByTimeAsync(500)
+    const accounts = ["work", "home"].map((key) => ({ key, labels: [] }))
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await flush()
+    const key = t.desk.write({ account: "work", to: "bo@example.com" })!
+    t.desk.composer(key, { text: "Hello", draft: "d1", touched: true })
+    await vi.advanceTimersByTimeAsync(100)
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    stopped.accounts![0].stopped_at = Date.now()
+    t.sync({ apps: [stopped] })
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(t.count("mail.draft.save")).toBe(0)
+    expect(t.desk.snapshot().composers[key]).toMatchObject({ account: "work", draft: "d1", text: "Hello", touched: true })
+    t.sync({ apps: [gmail("work", "home")] })
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(t.count("mail.draft.save")).toBe(0)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(t.count("mail.draft.save")).toBe(1)
+    expect(t.last("mail.draft.save").compose).toMatchObject({ account: "work", draft: "d1", text: "Hello" })
+  })
+
+  it.each(["removed", "replaced", "recovered"] as const)("keeps a paused draft with its original mailbox until %s", async (end) => {
+    const t = setup()
+    const accounts = ["work", "home"].map((key) => ({ key, labels: [] }))
+    const first = t.desk.accounts()
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await first
+    const key = t.desk.write({ account: "work", to: "bo@example.com", text: "Original" })!
+    t.desk.composer(key, { draft: "original", touched: true })
+    const paused = gmail("work", "home")
+    paused.accounts![0].status = "needs_auth"
+    t.sync({ apps: [paused] })
+    const writes = () => t.sent.filter((m) => ["mail.draft.save", "mail.draft.discard", "mail.send"].includes(m.type))
+    expect(t.desk.write({ account: "work" })).toBeUndefined()
+    t.desk.from(key, "home")
+    t.desk.submit(key)
+    t.desk.discard(key)
+    t.desk.close(key)
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(t.desk.snapshot().composers[key]).toMatchObject({ account: "work", draft: "original", text: "Original", touched: true })
+    expect(writes()).toEqual([])
+
+    if (end !== "recovered") {
+      const next = end === "removed" ? gmail("home") : gmail("replacement", "home")
+      if (end === "replaced") next.accounts![0].account = "work@example.com"
+      t.sync({ apps: [next] })
+      if (end === "replaced") t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "replacement", labels: [] }, accounts[1]] })
+      await vi.advanceTimersByTimeAsync(8_000)
+      t.desk.again()
+      expect(t.desk.snapshot().composers).toEqual({})
+      expect(writes()).toEqual([])
+      return
+    }
+
+    t.sync({ apps: [gmail("work", "home")] })
+    await vi.advanceTimersByTimeAsync(1_600)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ ...accounts[0], error: "Busy" }, accounts[1]] })
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(writes()).toEqual([])
+    t.desk.retry("work")
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+    await vi.advanceTimersByTimeAsync(1_600)
+    expect(writes()).toMatchObject([{ type: "mail.draft.save", compose: { account: "work", draft: "original", text: "Original" } }])
+  })
+
   it("loses the reply with its mailbox, and moves a new message to one that's left", async () => {
     const t = await reply(["work", "home"])
     void t.desk.accounts().catch(() => {})
@@ -1007,6 +1515,8 @@ describe("writing", () => {
     await flush()
     t.desk.composer(t.key, { text: "Yes" })
     const fresh = t.desk.write({ to: "bo@example.com", account: "work" })!
+    t.desk.from(fresh, "home")
+    expect(t.desk.snapshot().composers[fresh].account).toBe("home")
     t.sync({ apps: [gmail("home")] })
     expect(t.writer()).toBeUndefined()
     expect(t.desk.snapshot().composers[fresh]).toMatchObject({ account: "home", to: ["bo@example.com"] })
