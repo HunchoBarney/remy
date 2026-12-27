@@ -15,7 +15,7 @@ const event = (id: string, at: number, summary = id): Row => ({ id, summary, sta
 function open(rows: Row[], extra: object = {}) {
   const google = { rows, extra, reads: 0, lists: 0, cut: "" };
   const at = { now: NOW };
-  const calendar = new Calendar(memorySql(), () => at.now);
+  const sql = memorySql(), calendar = new Calendar(sql, () => at.now);
   const patches: Record<string, unknown>[] = [];
   const run = async (tool: string, args: { timeMin: string; timeMax: string; event_id: string }) => {
     if (tool === "GOOGLECALENDAR_PATCH_EVENT") { patches.push(args); return {}; }
@@ -30,7 +30,7 @@ function open(rows: Row[], extra: object = {}) {
     const shown = (await get(...WEEK, false)).events.find((e) => e.id === "googlecalendar:" + id)!;
     return async () => { await calendar.update(["googlecalendar"], run as never, { ...shown, start: shown.start + HOUR, end: shown.end + HOUR }, PACIFIC); return patches.at(-1)!; };
   };
-  return { google, at, calendar, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
+  return { google, at, calendar, sql, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
 }
 
 test("a meeting the left column finds reaches the week on its next read", async () => {
@@ -302,6 +302,75 @@ for (const mode of ["timed", "legacy", "unchanged"]) test(`a confirmed match kee
     assert.equal(merged.age, (mode === "legacy" ? 22 : 2) * 60_000);
   }
   assert.equal(google.reads, 5);
+});
+
+for (const cleanup of ["write", "restart", "mixed"]) test(`Calendar storage expires carried rows on the original hour: ${cleanup}`, async () => {
+  const { at, google, week, get, sql, calendar } = open([event("a", NOW + HOUR, "Old")]);
+  const stored = () => sql.exec("SELECT at, value FROM plan_cache WHERE instr(key, ':events:') > 0 ORDER BY key").toArray()
+    .map(({ at, value }) => [at, JSON.parse(String(value)).rows.map((row: { title: string }) => row.title)]);
+  await week();
+  at.now += 10 * 60_000;
+  google.rows = [event("a", NOW + HOUR, "New")];
+  await get(...WEEK, true);
+  assert.deepEqual(stored(), [[NOW, ["Old"]], [at.now, ["New"]]]);
+  google.cut = "events";
+  google.rows = [];
+  at.now = NOW + 59 * 60_000;
+  assert.deepEqual((await get(...WEEK, true)).events, []);
+  assert.deepEqual(stored(), [[NOW, ["Old"]], [NOW, ["New"]]]);
+  if (cleanup === "write") {
+    at.now += 12 * 60_000;
+    await calendar.cache.read("other", async () => true);
+  } else {
+    at.now += 30_000;
+    const reopened = new Calendar(sql, () => at.now);
+    assert.equal(reopened.cache.nextCalendar(), NOW + HOUR);
+    if (cleanup === "mixed") google.rows = [event("b", NOW + 2 * HOUR, "Fresh")];
+    await get(...WEEK, true);
+    const checked = at.now;
+    at.now = NOW + HOUR;
+    const next = new Calendar(sql, () => at.now);
+    if (cleanup === "mixed") {
+      assert.deepEqual(stored(), [[checked, ["Fresh"]]]);
+      at.now = checked + HOUR;
+      next.cache.expireCalendars();
+    }
+  }
+  assert.deepEqual(stored(), []);
+});
+
+for (const version of ["A2", "matched", "carried", "moved", "moved A2"]) test(`a narrow deletion keeps the confirmation of the remaining week: ${version}`, async () => {
+  const a = (title: string) => event("a", NOW + 3 * DAY + HOUR, title);
+  const b = event("b", NOW + HOUR, "B0"), c = event("c", NOW + 3 * DAY + 2 * HOUR, "C0");
+  const extra = version === "matched" ? [c] : [];
+  const { google, at, week, get, check } = open([b, version.startsWith("moved") ? event("a", NOW + HOUR, "A0") : a("A0"), ...extra]);
+  await week();
+  at.now += 10 * 60_000;
+  google.rows = [b, a(version === "matched" ? "A0" : "A1"), ...extra];
+  await get(...WEEK, true);
+  at.now += 21 * 60_000;
+  google.cut = "events";
+  google.rows = version.endsWith("A2") ? [a("A2")] : version === "matched" ? [{ ...c, summary: "C2" }] : [];
+  await get(...WEEK, true);
+  at.now += 30_000;
+  google.cut = "";
+  google.rows = [];
+  await check();
+  at.now += 30_000;
+  const current = await week();
+  assert.deepEqual(current.events.map(e => e.title), version === "matched" ? ["A0", "C2"] : [version.endsWith("A2") ? "A2" : "A1"]);
+  assert.equal(current.age, (version.endsWith("A2") ? 1 : 22) * 60_000);
+  assert.equal(current.oldest_at, version.endsWith("A2") ? NOW + 31 * 60_000 : NOW);
+  assert.equal(google.reads, 4);
+  if (version.startsWith("moved")) {
+    google.cut = "events";
+    await get(...WEEK, true);
+    at.now += 60_000;
+    const again = await week();
+    assert.deepEqual(again.events, current.events);
+    assert.equal(again.age, current.age + 60_000);
+    assert.equal(again.oldest_at, NOW);
+  }
 });
 
 test("a retained calendar list row still bounds freshly read events", async () => {

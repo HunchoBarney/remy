@@ -3,7 +3,7 @@ import type { PlanCache } from "./calendar.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; matched_at?: number[]; outdated?: true };
+type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; matched_at?: number[]; moved?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -38,7 +38,8 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   const checked = cache.saved<Kept<T>>(checkOf(key));
   if (!checked || Array.isArray(checked) || checked.outdated || timeOf(checked) < timeOf(saved)) return cut;
   const missed = new Map(saved.rows.map((row, index) => [row.id, index]));
-  for (const row of cut.rows) missed.delete(row.id);
+  const present = new Set(cut.rows.map((row) => row.id));
+  for (const id of present) missed.delete(id);
   const matched_at = saved.rows.map((row, index) =>
     missed.has(row.id) && checked.matched_at?.length === saved.rows.length ? checked.matched_at[index] : 0);
   const keep: T[] = [], carried_at: number[] = [];
@@ -46,16 +47,16 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   const readAt = checked.carried_at ? timeOf(checked) : checked.rows_at ?? timeOf(checked);
   checked.rows.forEach((row, index) => {
     const slot = missed.get(row.id);
-    if (slot === undefined) return;
+    if (slot === undefined && (present.has(row.id) || (index < start && !checked.moved?.includes(index)))) return;
     const at = checked.carried_at?.[index - start] ?? readAt;
-    if (JSON.stringify(row) === JSON.stringify(saved.rows[slot])) matched_at[slot] = at;
+    if (slot !== undefined && JSON.stringify(row) === JSON.stringify(saved.rows[slot])) matched_at[slot] = at;
     else if (saved.outdated) {
       keep.push(row);
       carried_at.push(at);
     }
   });
   if (matched_at.some(Boolean)) cut = { ...cut, matched_at };
-  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], carried_at, rows_at: Math.min(...carried_at) } : cut;
+  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], carried_at, oldest_at: timeOf(saved), rows_at: Math.min(...carried_at) } : cut;
 }
 
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */
@@ -109,6 +110,7 @@ function differ(saved: Page, fresh: Page): boolean {
  */
 function dropBehind(cache: PlanCache, prefix: string, days: { suffix: string; from: number; to: number }, fresh: Kept): boolean {
   let dropped = false;
+  const pruned = new Map<string, { removed: boolean[]; ids: Set<string> }>();
   for (const [name, saved] of cache.entries<Kept>(prefix)) {
     const kept = daysOf(name);
     if (!kept) continue;
@@ -119,8 +121,25 @@ function dropBehind(cache: PlanCache, prefix: string, days: { suffix: string; fr
     const gone = new Set(whole(fresh).incomplete ? [] : shared(saved).rows.filter((row) => !here.has(row.id)));
     const old = !Array.isArray(saved) && saved.outdated === true;
     if (old ? !gone.size : !differ(shared(saved), shared(fresh))) continue;
-    cache.rewrite(prefix + kept.suffix, { ...whole(saved), rows: whole(saved).rows.filter((row) => !gone.has(row)), outdated: true });
+    const page = whole(saved);
+    const key = prefix + kept.suffix;
+    const next: Timed<Page["rows"][number]> = { ...page, rows: page.rows.filter((row) => !gone.has(row)), outdated: true };
+    if (gone.size && !kept.suffix.startsWith("today:")) {
+      pruned.set(checkOf(key), { removed: page.rows.map((row) => gone.has(row)), ids: new Set([...gone].map((row) => row.id)) });
+    }
+    if (gone.size && next.carried_at) {
+      const start = page.rows.length - next.carried_at.length;
+      next.carried_at = next.carried_at.filter((_, index) => !gone.has(page.rows[start + index]));
+    }
+    cache.rewrite(key, next);
     dropped ||= !old;
+  }
+  for (const [key, { removed, ids }] of pruned) {
+    const checked = cache.saved<Kept<{ id: string }>>(key);
+    if (!checked || Array.isArray(checked) || checked.outdated) continue;
+    const matched_at = checked.matched_at?.length === removed.length ? checked.matched_at.filter((_, index) => !removed[index]) : undefined;
+    const moved = checked.rows.flatMap((row, index) => ids.has(row.id) || checked.moved?.includes(index) ? [index] : []);
+    if (checked.matched_at || moved.length) cache.rewrite(key, { ...checked, matched_at, moved: moved.length ? moved : undefined });
   }
   return dropped;
 }

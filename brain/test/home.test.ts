@@ -13,6 +13,43 @@ registerHooks({
     : next(specifier, context),
 });
 const { default: worker, Home } = await import("../src/index.ts");
+test("Calendar storage expires on the idle Home alarm without delaying earlier work", async (t) => {
+  const now = Date.parse("2026-11-25T10:00:00Z"), hour = 3_600_000;
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const sql = memorySql(), pending: Promise<unknown>[] = [];
+  let alarm: number | null = now + 15 * 60_000;
+  const storage = {
+    sql, get: async () => undefined, put: async () => {}, delete: async () => {},
+    getAlarm: async () => alarm, setAlarm: async (at: number) => { alarm = at; },
+  };
+  const ctx = { storage, getWebSockets: () => [], waitUntil: (work: Promise<unknown>) => pending.push(work) };
+  const home = new Home(ctx as never, {} as never) as any;
+  const key = "cal:googlecalendar:events:calendar:today:1-2";
+  const stored = () => sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()
+    .map(row => [row.at, JSON.parse(String(row.value)).rows]);
+  const checked_at = now + 10 * 60_000;
+  t.mock.timers.setTime(checked_at);
+  await home.calendar.cache.read(key, async () => ({
+    rows: ["Fresh", "Carried"], checked_at, oldest_at: now, carried_at: [now], incomplete: true,
+  }));
+  await Promise.all(pending);
+  assert.equal(alarm, now + 15 * 60_000);
+  alarm = null;
+  const restarted = new Home(ctx as never, {} as never) as any;
+  await Promise.all(pending);
+  assert.equal(alarm, now + hour);
+  t.mock.timers.setTime(now + hour);
+  assert.deepEqual(stored(), [[now, ["Fresh", "Carried"]]]);
+  alarm = null;
+  await restarted.alarm();
+  assert.deepEqual(stored(), [[checked_at, ["Fresh"]]]);
+  assert.equal(alarm, checked_at + hour);
+  t.mock.timers.setTime(checked_at + hour);
+  alarm = null;
+  await restarted.alarm();
+  assert.deepEqual(stored(), []);
+});
+
 test("a device push drops stale sockets without skipping a healthy device", async (t) => {
   const sent: Record<string, unknown[]> = { closed: [], rejected: [], live: [] };
   const closes: number[] = [];

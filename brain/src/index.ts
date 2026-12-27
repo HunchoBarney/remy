@@ -1647,7 +1647,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private whoopLink?: Whoop;
   private readonly mailConnectScan = new MailConnectScan(this.ctx.storage);
   private passportAsked?: { node?: string; at: number };
-  private readonly calendar = new Calendar(this.ctx.storage.sql);
+  private readonly calendar = new Calendar(this.ctx.storage.sql, Date.now, undefined, (at) => this.wakeAt(at));
   private readonly eventEdits = new EventEdits(this.calendar);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly scopedPlans = new Map<string, { calendar: Calendar; tasks: Tasks }>();
@@ -2618,6 +2618,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.tellCutOff();
+    this.wakeAt(this.calendar.cache.nextCalendar());
   }
 
   /** Only the Worker reaches a home, after it has checked the connection. */
@@ -3271,6 +3272,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   async alarm(): Promise<void> {
+    this.calendar.cache.expireCalendars();
     this.recorded((record) => record.prune());
     this.sweepResumes();
     if (this.savedCleanup && !this.cleanupLive()) this.clearConfirm();
@@ -3387,6 +3389,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     for (const socket of this.ctx.getWebSockets()) if (socket !== asked && attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, frame);
   }
 
+  private wakeAt(at: number): void {
+    if (!Number.isFinite(at) || (this.coreWakeAt > Date.now() && this.coreWakeAt <= at)) return;
+    this.coreWakeAt = at;
+    this.ctx.waitUntil((async () => {
+      const set = await this.ctx.storage.getAlarm?.();
+      if (set == null || set > at) await this.ctx.storage.setAlarm(at);
+    })());
+  }
+
   /** One alarm serves the chat's expiry, the next proactive check and the request log's 30 days, whichever comes first. */
   private async schedule(): Promise<void> {
     const historyAt = await this.ctx.storage.get<number>("historyAt");
@@ -3414,7 +3425,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity,
       this.gitHubKept(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity, this.whoopKept(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
     // What the core needs may have come sooner while this looked at the rest.
-    const at = Math.min(next, this.hasCore() ? this.core().agents!.next() : Infinity);
+    const at = Math.min(next, this.calendar.cache.nextCalendar(), this.hasCore() ? this.core().agents!.next() : Infinity);
     if (!Number.isFinite(at)) return;
     this.coreWakeAt = at;
     await this.ctx.storage.setAlarm(at);
@@ -4675,7 +4686,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private plansFor({ connections }: CoreAgent): { calendar: Calendar; tasks: Tasks } {
     if (connections === "all") return { calendar: this.calendar, tasks: this.tasks };
     const scope = connections.map(({ app, key = "" }) => `${app}=${key}`).sort().join(",") || "none";
-    const found = this.scopedPlans.get(scope) ?? { calendar: new Calendar(this.ctx.storage.sql, Date.now, scope), tasks: new Tasks(this.ctx.storage.sql, Date.now, scope) };
+    const found = this.scopedPlans.get(scope) ?? { calendar: new Calendar(this.ctx.storage.sql, Date.now, scope, (at) => this.wakeAt(at)), tasks: new Tasks(this.ctx.storage.sql, Date.now, scope) };
     this.scopedPlans.set(scope, found);
     return found;
   }
@@ -4784,14 +4795,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return { account: { app: "gmail", id }, seen: its.seen, ...answersMail(await connectionKey("gmail", id), thread, its, addresses([recipient_email, extra_recipients, cc, bcc].flat()).map((one) => one.email)) };
       },
       wait: (work) => this.ctx.waitUntil(work),
-      wake: (at) => {
-        if (this.coreWakeAt > Date.now() && this.coreWakeAt <= at) return;
-        this.coreWakeAt = at;
-        this.ctx.waitUntil((async () => {
-          const set = await this.ctx.storage.getAlarm();
-          if (set === null || set > at) await this.ctx.storage.setAlarm(at);
-        })());
-      },
+      wake: (at) => this.wakeAt(at),
       due: ({ old_bot, schedule }, at) => { if (old_bot && schedule) ranHere(this.ctx.storage.sql, old_bot, this.bots.ran(old_bot, localDay(at, schedule.time_zone))); },
       schedules: this.env.BOT_SCHEDULES === "on",
     };
