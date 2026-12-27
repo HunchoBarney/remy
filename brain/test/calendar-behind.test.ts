@@ -156,6 +156,39 @@ test("a read says how old its days are, and days read again are new wherever the
   assert.equal(google.reads, before);
 });
 
+test("only a partial page that keeps an earlier row keeps its original hour", async () => {
+  const a = event("a", NOW + HOUR), b = event("b", NOW + 2 * HOUR);
+  for (const saved of [[a, b], [], [a], [event("a", NOW + HOUR, "old")]]) {
+    const { at, google, week, get } = open(saved);
+    await week();
+    at.now += 45 * 60_000;
+    google.rows = [a];
+    google.cut = "events";
+    const fresh = await get(...WEEK, true);
+    assert.equal(fresh.oldest_at, at.now);
+    const merged = await week();
+    const kept = saved.includes(b);
+    assert.deepEqual(merged.events.map((event) => event.title), kept ? ["a", "b"] : ["a"]);
+    assert.equal(merged.checks?.[0].status, "partial");
+    assert.equal(merged.checks?.[0].checked_at, at.now);
+    assert.equal(merged.oldest_at, kept ? NOW : at.now);
+    assert.equal(merged.age, kept ? 45 * 60_000 : 0);
+    assert.equal(google.reads, 2);
+  }
+});
+
+test("a retained calendar list row still bounds freshly read events", async () => {
+  const { at, google, week, get } = open([event("a", NOW + HOUR)]);
+  await week();
+  at.now += 45 * 60_000;
+  google.cut = "calendars";
+  await get(...WEEK, true);
+  google.cut = "";
+  const fresh = await get(...MONTH, false);
+  assert.equal(fresh.checks?.[0].checked_at, at.now);
+  assert.equal(fresh.oldest_at, NOW);
+});
+
 test("a reminder with no length doesn't hide that another event of those days was cancelled", async () => {
   const ping = event("ping", NOW + 5 * DAY);
   ping.end = ping.start;

@@ -29,11 +29,15 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
     if (!calendar) return
     const now = Date.now()
     if (message) {
-      const checks = message.checks?.map(check => check.checked_at) ?? []
-      const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
-      const part = message.part ?? "brain"
-      const cached = part === "brain" && !message.id && before && at.brain === asOf && cloud(before) === cloud(message)
-      at[part] = Math.min((cached ? now : asOf) - Math.max(0, message.age ?? 0), ...checks)
+      const { part = "brain", checks = [], age = 0, oldest_at } = message
+      if (oldest_at !== undefined) at[part] = Math.min(now, oldest_at)
+      else {
+        const times = checks.map(check => check.checked_at)
+        const asOf = times.length ? Math.min(now, Math.max(...times)) : now
+        const cached = part === "brain" && !message.id && before && at.brain === asOf && cloud(before) === cloud(message)
+        if (checks.some(check => check.status === "partial")) times.push(at[part] ?? 0)
+        at[part] = Math.min((cached ? now : asOf) - Math.max(0, age), ...times)
+      }
     }
     const expire = (part: Part) => {
       if (calParts[part] && state.stale.calendar !== undefined) at[part] ??= state.stale.calendar

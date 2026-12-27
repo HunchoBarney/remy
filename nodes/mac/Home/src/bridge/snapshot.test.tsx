@@ -290,6 +290,41 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Standup")
   })
 
+  it.each(["retained", "legacy", "empty", "replaced"])("times a partial page by the rows it kept after Undo: %s", kind => {
+    const from = today(), to = from + 3 * 86_400_000, first = from + 10 * 3_600_000
+    const later = first + 45 * 60_000
+    vi.setSystemTime(first)
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", items: [item("keep")] })
+    const reads = () => sent.filter(m => m.type === "calendar.get")
+    const answer = { type: "calendar", from, to, calendars: [{ id: "c", name: "Work", source: "googlecalendar", shown: true }] }
+    const a = { calendar: "c", id: "a", title: "Standup", start: first, end: to }
+    const b = { ...a, id: "b", title: "Planning" }
+    const kept = kind === "legacy" || kind === "retained"
+    const saved = kept ? [a, b] : kind === "empty" ? [] : [{ ...a, title: "Old" }]
+    push({ ...answer, id: reads()[0].id, age: 0, events: [...saved, { ...a, calendar: "remy", id: "local" }],
+      checks: [{ slug: "googlecalendar", status: "ok", checked_at: first }] })
+    vi.setSystemTime(later)
+    client.browseCalendar(from, to)
+    const count = reads().length
+    const events = kept ? [a, b] : [a]
+    const oldest = kept ? first : later
+    push({ ...answer, events, checks: [{ slug: "googlecalendar", status: "partial", checked_at: later }],
+      ...(kind === "legacy" ? { age: 0 } : { age: later - oldest, oldest_at: oldest }) })
+    const refresh = reads().slice(count)
+    expect(refresh).toHaveLength(2)
+    for (const { id } of refresh) push({ type: "error", id, error: "Unavailable" })
+    vi.advanceTimersByTime(oldest + 3_600_000 - later - 1)
+    expect(client.state.calendar?.events).toEqual(events)
+    expect(client.state.calendarGrid?.events).toEqual(events)
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar.at).toBe(oldest)
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar?.events ?? []).toEqual([])
+    expect(client.state.calendarGrid?.events).toEqual([])
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)).not.toHaveProperty("calendar")
+  })
+
   it.each(["equivalent", "account", "nested", "order"])("compares a cached native page by value after keys move: %s", change => {
     const from = today(), to = from + 3 * 86_400_000, checked = from + 10 * 3_600_000
     vi.setSystemTime(checked)
