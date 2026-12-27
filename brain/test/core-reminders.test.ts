@@ -64,6 +64,40 @@ test("an answer to a reminder that has another time by now changes nothing, and 
   assert.equal(refused(it, { issue, at: NOW }), "refused");
 });
 
+test("Done on a notification only completes that open reminder, and a lost reply can be replayed after reopening", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const it = lab(t, () => say(""));
+  await it.open(MAC);
+  const issue = (await it.change({ op: "issue.create", issue: { title: "Water the fern" } })).made;
+  const done = (was: number) => ({
+    type: "core.change", id: crypto.randomUUID(), key: crypto.randomUUID(),
+    command: { op: "issue.update", issue, was, set: { state: "done" } },
+  });
+  const answer = (message: ReturnType<typeof done>) => it.core.handle(message, "mac");
+  await it.change({ op: "issue.remind", issue, at: NOW });
+  const old = done(NOW);
+  await it.change({ op: "issue.remind", issue, at: NOW + HOUR });
+  assert.equal(answer(old).code, "conflict");
+  assert.equal(it.object("issue", issue).state, "todo");
+  await it.change({ op: "issue.remind", issue, at: null });
+  assert.equal(answer(old).code, "conflict");
+
+  await it.change({ op: "issue.remind", issue, at: NOW + HOUR });
+  t.mock.timers.setTime(NOW + HOUR);
+  const current = done(NOW + HOUR);
+  assert.equal(answer(current).type, "core");
+  assert.equal(it.object("issue", issue).state, "done");
+  it.close();
+  it.restart();
+  await it.open(MAC);
+  await it.change({ op: "issue.update", issue, set: { state: "todo" } });
+  assert.equal(answer(current).type, "core");
+  assert.equal(it.object("issue", issue).state, "todo");
+  await it.change({ op: "issue.update", issue, set: { state: "canceled" } });
+  assert.equal(answer(done(NOW + HOUR)).code, "conflict");
+  assert.equal(it.object("issue", issue).state, "canceled");
+});
+
 test("a day without a time is kept as that day, and gives way when a time is set", async (t) => {
   const it = lab(t, () => say(""));
   await it.open(MAC);

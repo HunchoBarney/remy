@@ -82,6 +82,7 @@ interface IngressHost {
   placeForWindow(ws?: WebSocket): Promise<Place | undefined>;
   forecast(ws: WebSocket, always: boolean): Promise<unknown>;
   gitHub(home: string | undefined): GitHubApp | undefined;
+  hostedMac(ws: WebSocket): boolean;
   gitHubMac(ws: WebSocket): boolean;
   whoop(home: string | undefined): Whoop | undefined;
   whoopMac(ws: WebSocket): boolean;
@@ -206,6 +207,7 @@ function buildFeatureList(home: IngressHost, ws: WebSocket, device: NonNullable<
     ...(current.keyed ? [...(env.BRAIN_URL ? ["devices.link"] : []), ...(home.runnerGate ? ["runners"] : [])] : []),
     ...controls,
     ...(env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []),
+    ...(home.hostedMac(ws) ? ["hosted.settings"] : []),
     ...(billing ? ["billing.test", ...(billingSite(env) ? ["billing.site"] : [])] : []),
   ];
 }
@@ -769,7 +771,7 @@ export async function handleInboundMessage(home: IngressHost, ws: WebSocket, mes
     case "apps.disconnect": case "scan.status": case "scan.retry":
     case "github.status": case "github.connect": case "github.disconnect": case "github.token":
     case "whoop.status": case "whoop.connect": case "whoop.disconnect": case "whoop.day":
-    case "usage.get": case "billing.open":
+    case "hosted.settings": case "usage.get": case "billing.open":
     case "feed.get": case "feed.act": case "feed.draft": case "feed.find":
     case "feed.detail": case "feed.send": case "feed.mutes": case "feed.unmute":
     case "bots.get": case "bots.change": case "confirm.answer": case "activity.undo":

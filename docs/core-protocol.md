@@ -62,7 +62,7 @@ The brain also sends, with no `id`:
 
 - The brain has no alarm. The device rings each at `at`, a fixed moment in any time zone, and keeps those to come itself, so they reach him with the app closed or offline.
 - An `id` changes with its time, so tell him once for each, and take away those that leave the list. One that is past and wasn't told is told at once.
-- Done is `issue.update` with `state: "done"`. Snooze is `issue.remind` with a new `at`, and `was` the time he answered.
+- Done is `issue.update` with `state: "done"`. Snooze is `issue.remind` with a new `at`. On a notification both send `was`, the time he answered. An `issue.update` with `was` requires an open issue still reminding him at that time, or it returns `conflict`.
 - `text` is the issue's title, which he will see on a locked screen.
 
 ## Keeping a copy
@@ -90,6 +90,7 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 
 - `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days, or 100 for what Home may send again from words it kept (`MADE` in `store.ts`).
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
+- For Start and Give it to, Home sends `thread.create` with `issue`, `agent`, `text` and `expect_issue: {title, body_revision, assignee, instructions}`. The description revision is the core revision that last wrote it (null for a legacy issue until the next description change); an unassigned issue has null assignee. Before first acceptance the brain checks the issue and selected bot against those values. It remembers only the usual answer, not the expectations. A lost answer replays by key; a brain that doesn't understand this shape refuses it, and Home never retries without it.
 - `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `repo` is the repository he was shown, and it is refused with `conflict` when that isn't the first in the project any more. `thread.send` goes to the run in progress, or starts one.
   With `queue: true` it always starts a new one that waits for what is going.
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.

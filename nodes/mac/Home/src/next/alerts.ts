@@ -3,7 +3,8 @@ import { toast } from "sonner"
 import type { RemyClient } from "@/bridge/client"
 import type { Work } from "@/work/model"
 import { NO_CODER } from "@/work/from-core"
-import { useStore } from "@/work/store"
+import { OFFLINE, Refused, UNSURE } from "@/work/refused"
+import { useStore, type WorkNotices } from "@/work/store"
 import { isAwake } from "@/hooks/use-awake"
 import { nameOf } from "./bits"
 import { goalsOf, openAt, started } from "./code/goal/goals"
@@ -11,8 +12,28 @@ import { addDevice, threadPlace, type Place, type Route } from "./route"
 import { inDock } from "./talk"
 
 /** Says what didn't go through, with the way to fix it when there is one. */
-export const sayRefused = (route: () => Route, client: RemyClient) => (message: string) =>
-  void toast.error(message, message === NO_CODER && client.state.features.includes("devices.link") ? { action: { label: "Add a device", onClick: () => route().go(addDevice) } } : undefined)
+export const sayRefused = (route: () => Route, client: RemyClient): WorkNotices => {
+  const say = (message: string) =>
+    void toast.error(message, message === NO_CODER && client.state.features.includes("devices.link") ? { action: { label: "Add a device", onClick: () => route().go(addDevice) } } : undefined)
+  const scope = () => "unsent:" + client.state.homeGeneration + ":"
+  let prefix = scope()
+  const reset = () => {
+    for (const { id } of toast.getToasts()) if (typeof id === "string" && id.startsWith(prefix)) toast.dismiss(id)
+    prefix = scope()
+  }
+  const result: WorkNotices["result"] = (command, failure) => {
+    const id = "key" in command && command.key ? prefix + command.type + ":" + command.key : undefined
+    if (failure?.fail === say && failure.message === OFFLINE && failure.cause instanceof Refused && failure.cause.code === "unsent") {
+      toast.error("Remy wasn’t ready. This attempt wasn’t sent.", { id })
+      return
+    }
+    if (id && toast.getToasts().some((notice) => notice.id === id)) toast.dismiss(id)
+    if (!failure) return
+    const { message, cause, fail } = failure
+    fail(message === OFFLINE && cause instanceof Refused && !cause.code ? UNSURE : message)
+  }
+  return Object.assign(say, { result, reset })
+}
 
 export interface Alert { id: string; title: string; detail: string; place: Place }
 /** What changed between two looks that he should hear about: something needs him, finished or failed. A child reports to its parent, so only a child that needs him is news. */

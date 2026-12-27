@@ -11,16 +11,19 @@ import { Refused, UNSURE } from "./refused"
 import { transient } from "./outbox"
 
 type Reply = Extract<CoreOutbound, { type: "core" }>
+export const bodyRead = ({ body_at, body_revision, excerpt }: Issue, text: string) => ({ body_at, body_revision, excerpt, text })
+
 interface PressHost {
   copy: Copy
   client: Pick<RemyClient, "state" | "undo" | "undoDid" | "completeTask">
   carrier: Carrier
   saving: Map<string, Promise<unknown>>
-  bodies: Map<string, { at: number; text: string }>
+  bodies: Map<string, ReturnType<typeof bodyRead>>
   ended: from.Stops
   reminds: boolean
   features: string[]
   durable: boolean
+  assignOnly?: boolean
   current(): boolean
   queued(id: string): boolean
   subscribe(listener: () => void): () => void
@@ -35,6 +38,20 @@ interface PressHost {
 
 /** How long a Stop may take to be confirmed before he is told it wasn’t. */
 const STOP_MS = 5_000
+
+function taking(issue: Issue, { assignee, state }: IssuePatch) {
+  const now = issue.assignee === "me" ? "me" : issue.assignee?.agent
+  return assignee && assignee !== "me" && (assignee !== now || state === "doing") ? assignee : undefined
+}
+
+export function startsIssue(copy: Copy, issue: Issue | undefined, patch: IssuePatch): boolean {
+  if (!issue || !taking(issue, patch)) return false
+  const state = patch.state ?? issue.state
+  if (state === "done" || state === "canceled") return false
+  const busy = copy.all("thread").some((t) => (t.issue === issue.id || issue.links.some((l) => l.kind === "thread" && l.id === t.id)) && t.active)
+  const blocked = issue.blocked_by.some((b) => { const state = copy.get("issue", b)?.state; return state && state !== "done" && state !== "canceled" })
+  return !busy && !blocked
+}
 
 export class CorePress {
   constructor(private host: PressHost) {}
@@ -378,29 +395,29 @@ export class CorePress {
     const { copy } = this.host
     const issue = copy.get("issue", id)
     if (!issue) throw new Refused("That issue is gone.")
-    const { assignee } = patch
-    const now = issue.assignee === "me" ? "me" : issue.assignee?.agent
-    if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing")) {
+    const assignee = taking(issue, patch)
+    if (assignee) {
       const { agents, projects } = this.host.read()
       const who = agents.find((a) => a.id === assignee)
       if (cantCode(projects.find((p) => p.id === issue.project), who)) throw new Refused(`${who!.name} can’t write code, so it can’t take ${id}. Give it to Remy or a coding bot.`)
     }
-    const busy = copy.all("thread").some((t) => (t.issue === id || issue.links.some((l) => l.kind === "thread" && l.id === t.id)) && t.active)
-    const blocked = issue.blocked_by.some((b) => { const state = copy.get("issue", b)?.state; return state && state !== "done" && state !== "canceled" })
-    const open = !["done", "canceled"].includes(from.coreState[patch.state ?? "todo"]) && (patch.state || !["done", "canceled"].includes(issue.state))
     let started: string | undefined
     const left = { ...patch }
     // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
-    if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing") && open && !busy && !blocked) {
+    const start = !this.host.assignOnly && startsIssue(copy, issue, patch)
+    if (assignee && patch.state === "doing" && !start) throw new Refused("This issue wasn’t ready to start. Check its status and try again.", "unsent")
+    if (assignee && start) {
       this.saved(issue.project, id, assignee)
       const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
-      const project = at && from.project(at), agent = who && from.agent(who, copy)
+      if (!who) throw new Refused("That bot is gone.", "not_found")
+      const project = at && from.project(at), agent = from.agent(who, copy)
       const coding = from.codes(project, agent)
       const coder = coding ? from.coderFor(from.available(this.host.read()), project, agent) : undefined
       const why = coding && from.refusal(coder, project)
       if (why) throw new Refused(why)
       // The issue's own words can be someone else's, so they reach the bot as the issue and never as what he said.
-      started = (await this.host.change({ op: "thread.create", agent: assignee, issue: id, runner: coder?.id, repo: coder && project?.repo, text: "Work on this issue." }).catch((error) => {
+      const expect_issue = { title: issue.title, body_revision: issue.body_revision ?? null, assignee: issue.assignee ?? null, instructions: who.instructions }
+      started = (await this.host.change({ op: "thread.create", agent: assignee, issue: id, expect_issue, runner: coder?.id, repo: coder && project?.repo, text: "Work on this issue." }).catch((error) => {
         const there = copy.all("thread").find((t) => t.issue === id && t.active && t.agent === assignee)
         if (error instanceof Refused && error.code === "conflict" && there) return { made: there.id }
         throw error
@@ -430,14 +447,14 @@ export class CorePress {
     const current = read ? read.body ?? "" : this.host.bodies.get(id)?.text
     if (moved(issue.title, was.title, title) || (current !== undefined && moved(current, was.body, body))) {
       if (read) this.host.take({ changes: read.changes })
-      if (read) this.host.bodies.set(id, { at: issue.body_at, text: read.body ?? "" })
+      if (read) this.host.bodies.set(id, bodyRead(issue, read.body ?? ""))
       this.host.changed()
       throw new Refused("That was changed somewhere else, so nothing was written over.", "conflict")
     }
     try {
       const made = found(await this.host.change({ op: "issue.update", issue: id, expect: issue.revision, set: { title, body } }))
       if (!this.host.current()) throw new Refused("That was for another home.")
-      if (made && body !== undefined) this.host.bodies.set(id, { at: made.body_at, text: body })
+      if (made && body !== undefined) this.host.bodies.set(id, bodyRead(made, body))
       this.host.changed()
       return {}
     } catch (error) {
