@@ -2625,6 +2625,67 @@ for (const enabled of [true, false]) for (const phase of ["immediate", "restart"
   assert.deepEqual([answer.sent, answer.failed?.[0].maybe_sent, replies(), out(), composio.of("GMAIL_DELETE_DRAFT")], [[], true, ["Yes"], ["Yes"], []]);
 });
 
+test("a Home reply saved twice before detail can still change its recipient", async (t) => {
+  const { say, compose, mine, out } = await both(t);
+  let saved = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const { draft } = saved;
+  for (const [index, text] of ["Later", "Even later", "Even later"].entries()) {
+    const to = index === 2 ? ["lee@acme.example"] : ["dana@acme.example"];
+    const { version: base, revision: opened } = saved;
+    saved = await say({ type: "mail.draft.save", compose: compose(text, { draft, opened, to }), base, opened });
+    assert.equal(saved.type, "mail.draft");
+    assert.notEqual(saved.revision, opened);
+    assert.equal(saved.draft, draft);
+  }
+  assert.deepEqual([mine.get(saved.revision)?.to, mine.get(saved.revision)?.text, out()], ["lee@acme.example", "Even later", []]);
+});
+
+for (const action of ["add", "replace", "remove", "id only"]) test(`a Home upload edited before detail can be saved and reviewed: ${action}`, async (t) => {
+  const { mine, say, compose, composio, inside, out } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const { draft } = first;
+  const file = { name: "A.pdf", mime: "application/pdf", size: 10, key: "local-a" };
+  const a = await say({ type: "mail.draft.save", compose: compose(OLD, { draft, opened: first.revision, files: [file] }), base: first.version, opened: first.revision });
+  assert.ok(a.revision && a.version && a.draft === draft);
+  const removing = action === "remove" || action === "id only";
+  const files = action === "add" ? [file] : [];
+  if (!removing) {
+    const more = { name: "B.pdf", mime: file.mime, size: file.size };
+    const issued = await say({ type: "mail.upload", account: work, ...more, md5: "0".repeat(32), source: { thread: "a", draft, opened: a.revision } });
+    assert.equal(issued.type, "mail.upload");
+    files.push({ ...more, key: issued.key });
+  }
+  if (action === "id only") {
+    const run = mine.run.bind(mine);
+    mine.run = (tool, args) => {
+      const result = run(tool, args) as any;
+      return tool === "GMAIL_CREATE_EMAIL_DRAFT" ? { id: result.id } : result;
+    };
+  }
+  const save = () => say({ type: "mail.draft.save", compose: compose(OLD, removing ? {} : { draft, opened: a.revision, files }), opened: a.revision, base: removing ? undefined : a.version });
+  const changed = await save();
+  assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
+  if (action === "id only") {
+    assert.equal(changed.type, "error");
+    assert.equal((await save()).type, "error");
+    assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT"), out()], [a.revision, 2, [], []]);
+    return;
+  }
+  assert.ok(changed.version && changed.revision && changed.revision !== a.revision);
+  assert.equal(changed.draft !== draft, removing);
+  if (removing) assert.equal((await say({ type: "mail.draft.discard", account: work, draft, opened: a.revision })).type, "ok");
+  const edited = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: changed.draft, opened: changed.revision, ...(files.length && { files }) }), opened: changed.revision, base: changed.version });
+  assert.ok(edited.revision && edited.revision !== changed.revision && edited.draft === changed.draft);
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  assert.equal(thread.messages.find((one: any) => one.draft === edited.draft)?.id, edited.revision);
+  assert.deepEqual(out(), []);
+  await say({ type: "mail.send", compose: compose(NEW, { draft: edited.draft, opened: edited.revision, base: edited.version, files, shown: thread.seen }), hold: 10_000 });
+  inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+  await inside.mailDesk.desk.outbox.run();
+  const sent = mine.messages.filter((one) => one.labels.includes("SENT"));
+  assert.deepEqual([out(), sent[0]?.files?.map((one) => one.id) ?? [], [...mine.drafts]], [[NEW], files.map((one) => one.key), []]);
+});
+
 for (const refused of [true, false]) for (const field of ["to", "bcc"]) test(`a reply begun without detail accepts an acknowledged ${field} edit, refused ${refused}`, async (t) => {
   const { mine, item, say, compose, composio, replies, out } = await both(t);
   const { draft, version, revision } = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
