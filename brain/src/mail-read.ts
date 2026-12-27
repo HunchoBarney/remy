@@ -550,7 +550,10 @@ export async function sentEvidence(run: MailRun, id: string) {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
   if (!raw || messageId(raw) !== id || !gmailLabels(raw).has("SENT")) return;
   return (mail: MailCompose) => {
-    if (mail.forward) return true;
+    if (mail.forward) {
+      const title = subject(raw);
+      return !title || /^\s*fwd?\s*:/i.test(title);
+    }
     if (mail.thread && !threadId(raw)) return true;
     return matchesMessage(raw, id, mail, raw) !== false;
   };

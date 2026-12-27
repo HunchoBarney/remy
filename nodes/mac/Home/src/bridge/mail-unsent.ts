@@ -118,7 +118,7 @@ export class UnsentMail {
         continue
       }
       back[key] = composer
-      if (draft !== undefined && thread && !card && !pressed) this.changed.push(composer)
+      if (draft !== undefined && composer.kind !== "new" && thread && !card && !pressed) this.changed.push(composer)
     }
     return back
   }

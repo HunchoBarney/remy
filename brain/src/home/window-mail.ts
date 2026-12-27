@@ -261,7 +261,8 @@ async function precheckFeedReply(
     : approval ? desk?.outbox.homeAttempt(approval) : undefined;
   const earlier = replay ?? unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
-    const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+    const read = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+    const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
     const conflict = replay && (replay.text !== reply.text || (unsent && unsent.text !== replay.text) || (marker && marker.text !== await sha256(reply.text)));
     if (!found || (replay && !found.proof) || conflict || (found.proof && replay?.disputed?.())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
@@ -376,6 +377,7 @@ async function sendSingleFeedReply(
     });
   };
   let work: Promise<Proof> | undefined;
+  let started = 0;
   let settled: ((refused: boolean, unsure?: boolean) => void) | undefined;
   let went = false;
   const refused = false;
@@ -386,7 +388,7 @@ async function sendSingleFeedReply(
     const checked = await precheckFeedReply(host, apps, desk, item, source, run, reply, approval, totalReplies, name, failed, answered);
     if (checked.stop) return checked.refused;
     const { mailbox, thread, used } = checked;
-    const started = Date.now();
+    started = Date.now();
     settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval) : undefined;
     if (marker) {
       host.feed.unsure(marker.id, marker.words, started);
@@ -420,7 +422,14 @@ async function sendSingleFeedReply(
       host.sending.delete(item.id);
       settled?.(wasRefused, !went);
     };
-    if (work) work.then(() => release(), (error) => release(!unknownOutcome(error)));
+    if (work) work.then((proof) => {
+      try {
+        if (!went && item.app === "gmail" && proof.verified) {
+          went = true;
+          host.feed.confirmedLate(item.id, reply.text, started);
+        }
+      } finally { release(); }
+    }, (error) => release(!unknownOutcome(error)));
     else release();
   }
   return refused;

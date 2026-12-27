@@ -235,7 +235,7 @@ export class MailOutbox {
     if (thread && this.sql.exec("SELECT account, thread, person, text FROM mail_from_home WHERE account = ? AND thread = ? AND key IS NULL", mail.account, thread).toArray().some((row) => this.possible(this.homeMail(row), mail))) return false;
     const matches = id && this.pending(mail).length ? await this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
     if (this.row(mail.key)?.error === AMBIGUOUS) return false;
-    return !this.pending(mail).some(({ state, mail: other }) => state === "sending" || (other && (!matches || matches(other))));
+    return !this.pending(mail).some(({ mail: other }) => other && (matches ? matches(other) : this.possible(mail, other)));
   }
 
   async check(key: string): Promise<boolean> {
@@ -366,7 +366,7 @@ export class MailOutbox {
     this.markCompeting(mail, matches);
     if (this.row(mail.key)?.tried !== undefined) for (const row of homes) {
       const other = this.homeMail(row);
-      if (matches ? matches(other) : this.possible(mail, other)) this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id = ? AND unsure = 1", row.id);
+      if (matches ? matches(other) : this.possible(mail, other)) this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id = ? AND unsure = 1", String(row.id));
     }
     this.set(mail.key, "sent", undefined, thread);
   }

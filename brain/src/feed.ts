@@ -255,7 +255,7 @@ export class Feed {
         const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item } = kept;
         const reason = why(item, now, timeZone);
         const old = legacyGmailId(item.id);
-        const maybeSent = unsure.has(item.id) || (old && (unsure.get(old) ?? -Infinity) > now - UNSURE_AGE);
+        const maybeSent = unsure.has(item.id) || unsure.has(item.id + ":confirmed") || (old && (unsure.get(old) ?? -Infinity) > now - UNSURE_AGE);
         return { ...item, ...(ref?.thread && item.app === "gmail" ? { conversation: ref.thread } : {}), ...(reason ? { why: reason } : {}), ...this.reply(kept), ...(maybeSent ? { maybe_sent: true } : {}) };
       });
     const partial = new Set<string>();
@@ -686,13 +686,18 @@ export class Feed {
   /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */
   unsure(id: string, text: string, at: number): void {
     this.sql.exec("DELETE FROM feed_unsure WHERE at < ? AND item NOT IN (SELECT tried FROM feed_saved WHERE tried IS NOT NULL)", this.now() - UNSURE_AGE);
+    this.sql.exec("DELETE FROM feed_unsure WHERE item = ?", id + ":confirmed");
     this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", id, at, text);
   }
 
+  confirmedLate(id: string, text: string, at: number) {
+    this.sql.exec("UPDATE feed_unsure SET item = ? WHERE item = ? AND at = ? AND text = ?", id + ":confirmed", id, at, text);
+  }
+
   /** The reply that may have posted to `id`, and when it was sent. */
-  unsent(id: string): { at: number; text: string } | undefined {
-    const row = this.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", id).toArray()[0];
-    return row ? { at: Number(row.at), text: String(row.text) } : undefined;
+  unsent(id: string): { at: number; text: string; confirmed?: true } | undefined {
+    const row = this.sql.exec("SELECT item, at, text FROM feed_unsure WHERE item IN (?, ?)", id, id + ":confirmed").toArray()[0];
+    return row ? { at: Number(row.at), text: String(row.text), ...(row.item !== id && { confirmed: true as const }) } : undefined;
   }
 
   legacyUnsent(id: string): boolean {
@@ -702,7 +707,7 @@ export class Feed {
 
   /** It's settled: readback says whether the reply posted. */
   sure(id: string): void {
-    this.sql.exec("DELETE FROM feed_unsure WHERE item = ?", id);
+    this.sql.exec("DELETE FROM feed_unsure WHERE item IN (?, ?)", id, id + ":confirmed");
     this.saved.sure(id);
   }
 
