@@ -105,9 +105,11 @@ function through(raw: Raw) {
 export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, homeQuestion?: () => Promise<string | undefined>): Promise<{ thread?: string; id?: string; at: number } | "earlier" | undefined> {
   if (mail.thread && !mail.forward) {
     const all = await sentRows(run, { thread: mail.thread });
-    const reviewed = new Set([...(mail.shown ?? []), ...(mail.seen ?? [])]);
+    const scope = mail.seen ?? mail.shown;
+    const reviewed = new Set(scope);
+    let unseen = Infinity;
     const questions: { id: string; at: number; through: number }[] = [];
-    if (pressed !== undefined) {
+    if (pressed !== undefined || scope) {
       const present = new Set<string>();
       for (const raw of all) {
         const labels = gmailLabels(raw), id = messageId(raw);
@@ -115,8 +117,11 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
         if (!labels.has("SENT")) {
           const at = messageAt(raw);
           if (!id || !at) return;
-          if (at > pressed) continue;
-          questions.push({ id, at, through: through(raw) });
+          if (scope && !reviewed.has(id)) unseen = Math.min(unseen, at);
+          if (pressed !== undefined) {
+            if (at > pressed) continue;
+            questions.push({ id, at, through: through(raw) });
+          }
         }
         if (id) present.add(id);
       }
@@ -128,6 +133,7 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
     const found = await uniqueSent(copies.filter(mayAnswer), mail, since, run, 0, messageAt, eligible);
     if (found) {
       const at = messageAt(found);
+      if (unseen !== Infinity && (through(found) >= unseen || copies.some((raw) => messageId(raw) === messageId(found) && through(raw) >= unseen))) return;
       const uncertain = questions.filter((one) => one.through >= since && (one.through >= at || reviewed.has(one.id)));
       if (uncertain.length) {
         const original = await homeQuestion?.();

@@ -1557,7 +1557,7 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
 }
 
 for (const enabled of [false, true]) for (const delayed of [false, true]) {
-  for (const mode of ["tie", "later", "rounded", "earlier", "no question"]) {
+  for (const mode of ["tie", "later", "rounded", "rounded Sent", "rounded incoming", "earlier", "precise earlier", "no question"]) {
     test("matching a Mail write across an unseen question: " + JSON.stringify({ enabled, delayed, mode }), async (t) => {
       const start = Math.floor(Date.now() / 1000) * 1000;
       let now = start - 1000;
@@ -1568,7 +1568,8 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
       const saved = await say({ type: "mail.draft.save", compose: next });
       assert.ok(saved.draft && saved.version);
       const mail = { ...next, draft: saved.draft, base: saved.version };
-      const delivered = mode === "earlier" || mode === "no question";
+      const delivered = mode === "earlier" || mode === "precise earlier" || mode === "no question";
+      const close = mode === "rounded Sent" || mode === "rounded incoming" || mode === "precise earlier";
       let attempted = false, hidden = delayed;
       composio.fault = (tool) => {
         if (tool !== "GMAIL_REPLY_TO_THREAD") return;
@@ -1579,13 +1580,15 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
       t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
         if (attempted && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && now < start) {
           now = start + 2000;
-          if (mode !== "no question") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Another?", at: start });
-          if (!delivered) mine.add({ id: "other", thread: "a", from: mine.address, to: next.to[0], text: NEW, labels: ["SENT"], at: start + (mode === "later" ? 100 : 0) });
+          if (mode !== "no question") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Another?", at: start + (close ? 19 : 0) });
+          if (mode === "precise earlier") mine.messages.find((one) => one.labels.includes("SENT"))!.at = start + 5;
+          if (!delivered) mine.add({ id: "other", thread: "a", from: mine.address, to: next.to[0], text: NEW, labels: ["SENT"], at: start + (mode === "later" ? 100 : close ? 5 : 0) });
         }
         const data = run(tool, args) as any;
         if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && hidden) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
-        if (mode === "rounded") for (const one of data?.messages ?? [data]) {
-          if (one?.messageTimestamp) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+        if (mode.startsWith("rounded")) for (const one of data?.messages ?? [data]) {
+          if (!one?.messageTimestamp) continue;
+          if (mode === "rounded" || mode === (one.labelIds.includes("SENT") ? "rounded Sent" : "rounded incoming")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
         }
         return data;
       });
