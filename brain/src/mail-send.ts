@@ -180,7 +180,7 @@ const FILES_GONE = "The draft with these files was sent or deleted. Add the file
 export class DraftSaves extends Map<string, { id: Promise<string>; files: boolean; version?: number; uncertain?: string; uploads?: { scope: string; files: string[]; keys: string[]; original?: string; source: string } }> {
   constructor(private free: (mail: MailCompose, draft?: string) => string | undefined) { super(); }
 
-  uploadScope(mail: MailCompose, draft: string, revision: string) {
+  uploadScope(mail: Pick<MailCompose, "account" | "thread">, draft: string, revision: string) {
     return sha256(JSON.stringify([mail.account, mail.thread, draft, revision]));
   }
 

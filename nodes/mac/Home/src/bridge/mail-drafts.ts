@@ -38,7 +38,7 @@ const REFUSED = 3
 /** Whether a message is just words to one person: only those can take another reply's place as they are. */
 const plain = ({ to, cc, bcc, files, kept }: Composer) => to.length === 1 && !cc.length && !bcc.length && !files?.length && !kept
 
-const reviewEdit = ({ opened_people, opened_uploads, opened_files, files }: MailCompose) => !!(opened_people || opened_uploads || (opened_files && !files?.length))
+const reviewEdit = ({ opened_people, opened_cc, opened_uploads, opened_files, files, draft_files }: MailCompose) => !!(opened_people || (opened_cc !== undefined && (files?.length || draft_files)) || opened_uploads || (opened_files && !files?.length))
 
 /** Whether a message goes to just the person Home would send this item's reply to, so both can show it. */
 export const forItem = (composer: Composer, item: FeedItem) => plain(composer) && sameAddress(composer.to[0], item.from?.handle ?? "")
@@ -114,7 +114,8 @@ export class MailDrafts {
 
   needsReview(composer: Composer, seen?: string[]) {
     const { thread, draft, shown, saved } = composer
-    if (!thread || !draft || (shown && !(saved === "failed" && seen?.some((id) => !shown.includes(id))))) return false
+    if (!thread || !draft) return false
+    if (shown && (saved !== "failed" || !(seen ?? this.desk.held(composer.account, thread)?.seen)?.some((id) => !shown.includes(id)))) return false
     return reviewEdit(composeOf(composer))
   }
 
@@ -222,7 +223,7 @@ export class MailDrafts {
         entry.version = answer.version
         entry.opened = answer.opened
         entry.sourceFiles = answer.opened && next.files?.length ? { id: answer.opened, count: next.files.length, original: next.files } : undefined
-        entry.sourceRecipients = answer.opened ? { id: answer.opened, cc: next.cc ?? [], ...(!next.files?.length && { people: { to: next.to, bcc: next.bcc ?? [] } }) } : undefined
+        entry.sourceRecipients = answer.opened ? { id: answer.opened, cc: next.cc ?? [], people: { to: next.to, bcc: next.bcc ?? [] } } : undefined
         draft = answer.draft || (old ? undefined : draft)
         const cleanup = active() && !this.desk.sent(key)
         if (cleanup && old && draft && old !== draft) this.desk.discard(next.account, old)
@@ -269,7 +270,8 @@ export class MailDrafts {
     const was = this.failed.get(key)
     const { times, refused } = was?.text === text ? was : { times: 0, refused: 0 }
     this.failed.set(key, { account, times: times + 1, text, refused: refused + Number(kind === "answer") })
-    this.desk.composer(key, { saved: "failed", touched: true })
+    const blocked = kind === "answer" && refused + 1 >= REFUSED && typeof composer?.sourceFiles?.original === "string"
+    this.desk.composer(key, { saved: "failed", touched: true, ...(blocked && { other: { version: 0 }, shut: undefined }) })
     const now = this.desk.composers()[key]
     if (now?.shut && !times) this.desk.lost(now)
   }

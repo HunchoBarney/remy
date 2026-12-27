@@ -178,7 +178,7 @@ export type MailHelp =
 export type MailRequest =
   | { type: "mail.accounts"; id: string; checks?: { account: string; label: string }[] }
   | { type: "mail.list"; id: string; accounts?: string[]; view: MailView; /** By account: only the mailboxes named here are read, each from its cursor. */ cursors?: Record<string, string> }
-  | { type: "mail.thread"; id: string; account: string; thread: string }
+  | { type: "mail.thread"; id: string; account: string; thread: string; resume?: { key: string; draft: string; opened: string; base?: number } }
   | { type: "mail.body"; id: string; account: string; message: string }
   | { type: "mail.file"; id: string; account: string; message: string; file: MailFile; /** A small picture's bytes as a data: URL instead of a link. */ inline?: true }
   | { type: "mail.label"; id: string; account: string; address: string; edit: LabelEdit }
@@ -200,7 +200,7 @@ export type MailAnswer =
   | { type: "mail.accounts"; id: string; accounts: MailAccount[] }
   /** One per mailbox as it arrives, `left` counting down to 0. With no mailbox connected: one with no page. */
   | { type: "mail.page"; id: string; page?: MailPage; left: number }
-  | { type: "mail.thread"; id: string; thread: MailThread }
+  | { type: "mail.thread"; id: string; thread: MailThread; uploads?: { id: string; count: number; original: string } }
   | { type: "mail.body"; id: string; message: MailMessage }
   /** `url` is an https link, or a data: URL for a picture asked for `inline` and for a small file Gmail sent inside the message. */
   | { type: "mail.file"; id: string; name: string; mime: string; url: string }

@@ -1,5 +1,5 @@
 import { toast } from "sonner"
-import type { MailCompose, MailFile, MailMessage, MailOut, MailThread } from "@/lib/mail"
+import type { MailAnswer, MailCompose, MailFile, MailMessage, MailOut, MailRequest, MailThread } from "@/lib/mail"
 import { newKey, savedDraft, written } from "@/lib/mail-compose"
 import type { Words } from "./words"
 
@@ -103,6 +103,7 @@ interface Desk {
   taken(composer: Composer): boolean
   show(composers: Record<string, Composer>): void
   thread(account: string, id: string, fresh: boolean): Promise<MailThread | undefined>
+  resume(account: string, thread: string, resume: Extract<MailRequest, { type: "mail.thread" }>["resume"]): Promise<Extract<MailAnswer, { type: "mail.thread" }>>
   body(account: string, id: string): Promise<MailMessage>
   /** Conversations in Drafts a new message may be. */
   places(composer: Composer): Promise<string[]>
@@ -215,7 +216,7 @@ export class UnsentMail {
       if (!composer.opened || current.other) return
       const source = read?.now
       const verified = source?.reviewed === composer.opened && source.base === composer.base && source.sourceRecipients?.id === composer.opened
-      const proof = verified ? { sourceRecipients: source.sourceRecipients } : { other: { version: 0 }, shut: undefined }
+      const proof = verified ? { sourceRecipients: source.sourceRecipients, sourceFiles: source.sourceFiles } : { other: { version: 0 }, shut: undefined }
       this.desk.show({ ...composers, [key]: { ...current, ...proof } })
       return
     }
@@ -232,10 +233,22 @@ export class UnsentMail {
       // Gmail can take a moment to list one he has just saved.
       if (last) await new Promise((resolve) => setTimeout(resolve, 3_000))
       for (const place of composer.thread ? [composer.thread] : await this.desk.places(composer)) {
-        const thread = await this.desk.thread(composer.account, place, last)
+        const { account, key, opened, draft, base } = composer
+        const resumed = opened && draft && composer.files && !composer.kept && composer.touched && composer.thread
+          ? await this.desk.resume(account, place, { key, opened, draft, base }) : undefined
+        const thread = resumed ? resumed.thread : await this.desk.thread(account, place, last)
         if (thread && (thread.account !== composer.account || thread.id !== place)) throw new Error("Check the conversation")
         const message = thread?.messages.find((one) => one.draft === composer.draft)
-        if (message) return { now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && savedDraft(thread!) === composer.draft && { base: thread!.saved }) } }
+        if (message && thread) {
+          const now = await this.asSaved(composer, message, thread.subject)
+          if (composer.thread && thread.saved !== undefined && savedDraft(thread) === draft) now.base = thread.saved
+          if (resumed && (now.kept?.length || resumed.uploads)) {
+            const proof = resumed.uploads
+            if (!proof || proof.id !== opened || proof.count !== now.kept?.length || !proof.count || !/^[a-f0-9]{64}$/.test(proof.original)) throw new Error("Check the draft files")
+            now.sourceFiles = proof
+          }
+          return { now }
+        }
         if (!thread || thread.messages.some((one) => one.draft === "")) throw new Error("Gmail didn't say")
       }
     }

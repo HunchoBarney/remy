@@ -65,6 +65,10 @@ export class MailDesk extends MailReader {
         || Object.values(this.state.composers).some((one) => one.draft === composer.draft) || this.state.outbox.some((out) => out.compose?.draft === composer.draft),
       show: (composers) => this.set({ composers }),
       thread: (account, id, fresh) => this.thread(account, id, fresh),
+      resume: async (account, thread, resume) => {
+        if (!this.readable(account)) throw new Error("Mailbox unavailable")
+        return this.ask({ type: "mail.thread", account, thread, resume }, "mail.thread")
+      },
       body: (account, id) => this.body(account, id),
       places: (composer) => this.draftPlaces(composer),
     })
@@ -867,10 +871,12 @@ export class MailDesk extends MailReader {
     this.composer(at, null)
     this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
-    const compose = composeOf(composer)
+    const source = composer.sourceRecipients
+    const versioned = source && composer.base !== undefined && !composer.opened && !composer.reviewed && !source.reviewed
+      && Array.isArray(composer.sourceFiles?.original) && composer.sourceFiles.id === source.id
+    const compose = composeOf(versioned && source ? { ...composer, sourceRecipients: { ...source, people: undefined } } : composer)
     if (composer.kind === "new" && composer.thread) delete compose.thread
     const press = this.withShown(compose, composer.shown)
-    const source = composer.sourceRecipients
     if (press.shown && press.draft && source?.reviewed && source.id === press.opened) {
       press.opened_people = source.people
       press.opened_cc = source.cc

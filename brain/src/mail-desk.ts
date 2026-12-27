@@ -816,7 +816,22 @@ export class MailDesk {
         if (!gmailId(message.thread)) throw new Refusal("That conversation is gone");
         const route = await this.route(message.account);
         const drafts = await this.drafted(route, message.thread, Date.now());
-        return send({ type: "mail.thread", id, thread: await this.from(route, (run) => mailThread(run, message.account, message.thread, undefined, () => this.sorter(route, true), drafts)) });
+        const thread = await this.from(route, (run) => mailThread(run, message.account, message.thread, undefined, () => this.sorter(route, true), drafts));
+        const resume = message.resume;
+        if (resume && thread.messages.some((one) => one.draft === resume.draft && one.id === resume.opened && !one.labels.includes("TRASH"))) {
+          const { key, draft, opened, base } = resume;
+          const name = base === undefined ? `draft:${route.key}:${draft}` : key;
+          const scope = await this.drafts.uploadScope(message, draft, opened);
+          const entry = this.drafts.get(name);
+          const uploads = entry?.uploads;
+          const same = base === undefined ? thread.saved_draft !== draft : thread.saved_draft === draft && thread.saved === base;
+          if (same && draft && entry && entry.version === base && uploads?.scope === scope && uploads.original
+            && await entry.id.catch(() => undefined) === draft && this.drafts.get(name) === entry && entry.uploads === uploads
+            && this.replies.messageIn(draft) === opened && ![...this.drafts.values()].some((one) => one.uncertain === scope)) {
+            return send({ type: "mail.thread", id, thread, uploads: { id: opened, count: uploads.files.length, original: uploads.original } });
+          }
+        }
+        return send({ type: "mail.thread", id, thread });
       }
       case "mail.body": {
         if (!gmailId(message.message)) throw new Refusal("That message is gone");

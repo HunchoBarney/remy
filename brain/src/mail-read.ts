@@ -324,6 +324,7 @@ export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, up
     } else if (kept.length !== source.length || kept.some((email, i) => email !== source[i].toLowerCase())) return false;
   }
   if (!uploaded) return true;
+  if (uploaded.files.length && !mail.shown && uploaded.source !== await savedContent(copy, mail)) return false;
   return uploaded.source === await savedContent(copy, { ...people, cc: emails(body.cc) });
 }
 

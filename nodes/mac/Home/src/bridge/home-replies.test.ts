@@ -575,6 +575,44 @@ it.each([
   expect(t.count("mail.draft.discard")).toBe(0)
 })
 
+for (const stale of [false, true]) it.each(["to", "cc", "bcc"])("reviews %s without changing the PDF (older review: " + stale + ")", async (field) => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  t.client.setReplyDraft(ana.id, "Noon")
+  await t.saved({ draft: "d1", version: 1, opened: "r1" })
+  const { key, to } = t.composers()[0]
+  const file = { key: "a", name: "A.pdf", mime: "application/pdf", size: 10 }
+  desk.composer(key, { touched: true, files: [{ ...file, id: "a" }] })
+  await t.saved({ draft: "d1", version: 2, opened: "r2" })
+  const proposal = { [field]: [...(field === "to" ? to : []), "pat@example.com"] }
+  desk.composer(key, { ...proposal, touched: true, ...(stale && { shown: ["previous"] }) })
+  await vi.advanceTimersByTimeAsync(2_000)
+  if (stale) {
+    const first = t.last("mail.draft.save")
+    expect(first.compose).toMatchObject({ shown: ["previous"], ...proposal })
+    t.push({ type: "error", id: first.id, error: "Check the conversation" } as never)
+    await flush()
+  }
+  expect(t.count("mail.draft.save")).toBe(stale ? 3 : 2)
+  const { el, unmount } = mountWriter(t)
+  try {
+    expect(t.composers()[0].shown).toEqual(stale ? ["previous"] : undefined)
+    act(() => Array.from(el.querySelectorAll("button")).find((one) => one.textContent === "Save changes")!.click())
+  } finally {
+    unmount()
+  }
+  await t.saved({ draft: "d1", version: 3, opened: "r3" })
+  const proof = field === "cc" ? { opened_cc: [] } : { opened_people: { to, bcc: [] } }
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 2, compose: { ...proposal, ...proof, draft: "d1", opened: "r2", shown: ["m1"], files: [file] } })
+  desk.composer(key, { text: "Later", touched: true })
+  await t.saved({ draft: "d1", version: 4, opened: "r4" })
+  const last = t.last("mail.draft.save")
+  expect(last).toMatchObject({ base: 3, compose: { ...proposal, text: "Later", shown: ["m1"], files: [file] } })
+  expect(last.compose.opened_people ?? last.compose.opened_cc ?? last.compose.opened_uploads).toBeUndefined()
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+})
+
 it.each(["to", "add", "swap", "remove", "id only", "refused"])("reviews the latest Home draft after another save: %s", async (change) => {
   const t = open()
   await flush()

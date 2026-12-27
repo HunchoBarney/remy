@@ -1755,6 +1755,56 @@ for (const later of ["unchanged", "same words", "evicted", "unknown", "different
   });
 }
 
+for (const secondary of [false, true]) for (const mode of ["add", "swap", "remove", "to", "cc", "bcc", "lost", "tampered"]) {
+  test(`review the same uploaded draft after reopening: ${mode} (secondary: ${secondary})`, async (t) => {
+    const { say, compose, mine, inside, composio, asksAgain } = await both(t);
+    const primary = secondary && await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+    const read = (resume?: object) => say({ type: "mail.thread", account: work, thread: "a", resume });
+    const { thread } = await read();
+    const a = { key: "a", name: "a.pdf", mime: "application/pdf", size: 10 };
+    const b = { ...a, key: "b", name: "b.pdf" };
+    const saved = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened: message.id, files: [a] }), base: secondary ? undefined : thread.saved });
+    const { opened, version: base } = saved;
+    assert.ok(opened && mine.drafts.get(draft) === opened);
+    const resume = { key: "compose-1", draft, opened, base };
+    const before = mutations(composio);
+    const { uploads } = await read(resume);
+    assert.match(uploads.original, /^[a-f0-9]{64}$/);
+    assert.deepEqual([uploads.id, uploads.count], [opened, 1]);
+    assert.equal((await read()).uploads, undefined);
+    assert.equal((await read({ ...resume, opened: message.id })).uploads, undefined);
+    assert.equal((await read({ ...resume, base: secondary ? 1 : base + 1 })).uploads, undefined);
+    const recipient = ["to", "cc", "bcc"].includes(mode);
+    const to = ["dana@acme.example"], extra = "pat@acme.example";
+    const files = recipient ? [a] : mode === "add" ? [a, b] : mode === "remove" ? [] : [b];
+    const change = recipient ? { [mode]: mode === "to" ? [...to, extra] : [extra] } : {};
+    const proof = recipient ? mode === "cc" ? { opened_cc: [] } : { opened_people: { to, bcc: [] } }
+      : { opened_files: 1, opened_uploads: mode === "tampered" ? "0".repeat(64) : uploads.original };
+    const save = (more: object) => say({ type: "mail.draft.save", compose: compose("Edited", { draft, opened, base, files, ...change, ...more }), base });
+    if (recipient) {
+      assert.ok((await save({})).error);
+      await asksAgain(Date.now());
+      assert.ok((await save({ ...proof, shown: ["a1"] })).error);
+    }
+    if (mode === "lost") {
+      inside.mailDesk.desk.drafts.clear();
+      assert.equal((await read(resume)).uploads, undefined);
+    }
+    assert.deepEqual(mutations(composio), before);
+    const result = await save({ ...proof, shown: recipient ? ["a1", "a2"] : ["a1"] });
+    if (mode === "lost" || mode === "tampered") {
+      assert.ok(result.error);
+      assert.deepEqual([mutations(composio), mine.drafts.get(draft)], [before, opened]);
+    } else {
+      assert.ok(result.opened && result.opened !== opened && result.opened === mine.drafts.get(result.draft), JSON.stringify(result));
+      assert.equal(result.draft === draft, mode !== "remove");
+      assert.equal((await read(resume)).uploads, undefined);
+    }
+    if (primary) assert.equal(mine.drafts.get(primary.draft), primary.opened);
+  });
+}
+
 for (const secondary of [false, true]) for (const action of ["to", "bcc", "save to", "save bcc", "save remove to", "save remove bcc", "undo", "retry", "send refused", "changed after refusal", "lost", "500", "408", "claimed", "newer", "changed", "missing", "hidden", "wrong cc", "restart", "restart clean"]) {
   test(`replace the last upload: ${action} (secondary: ${secondary})`, async (t) => {
     const { say, compose, mine, inside, composio, settle, mailed, out, restart } = await both(t);
