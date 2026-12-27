@@ -134,7 +134,7 @@ export class GridRead {
       const onMac = (id: string) => id.startsWith("mac:")
       let saved: Part[] | undefined = waiting && here.length ? [...new Set<Part>(here.map(e => onMac(e.calendar) ? "mac" : "brain"))] : undefined
       // Until any days are read here, the ones Home already shows
-      if (reached < to && (!online || !this.seen.spans.length)) {
+      if (reached < to && (!online || !this.seen.spans.some(span => span.from < to && span.to > from))) {
         const key = (e: CalEvent) => e.calendar + "\n" + e.id, known = new Set(here.map(key))
         if (calendar) here.push(...calendar.events.filter(e => {
           if (!within(e) || e.start >= calendar.to || e.end <= calendar.from || known.has(key(e))) return false
@@ -202,7 +202,7 @@ export class GridRead {
 
   held(event: CalEvent, calendars: CalendarSource[], saved?: Part[]) {
     const move = this.move(event, calendars)
-    if (move?.answer) return move.answer === "missing"
+    if (move?.answer && !move.borrowed) return move.answer === "missing"
     return !!move?.preview || saved?.includes(event.calendar.startsWith("mac:") ? "mac" : "brain") === true
   }
 
@@ -211,8 +211,8 @@ export class GridRead {
     const access = new Map<CalendarSource, Access>()
     let rows: CalEvent[] = []
     for (const event of events) {
-      const answer = this.move(event, calendars)?.answer
-      if (answer !== "missing") rows.push(answer?.event ?? event)
+      const move = this.move(event, calendars), answer = move?.answer
+      if (answer !== "missing") rows.push(move?.borrowed ? event : answer?.event ?? event)
     }
     for (const move of this.moves.values()) {
       const { answer, at, access: permission } = move
@@ -222,7 +222,7 @@ export class GridRead {
       if (!answer || answer === "missing" || !source.shown) continue
       const { event } = answer, id = eventKey(event)
       rows = rows.filter(e => e.id !== event.id || eventKey(e) !== id || occurrence(e) === occurrence(event))
-      if (!answer.home && clock() - at > FRESH_FOR) continue
+      if (move.borrowed || !answer.home && clock() - at > FRESH_FOR) continue
       if (event.start < to && event.end > from && !rows.some(e => eventKey(e) === id)) rows.push(event)
     }
     return { events: rows, calendars: calendars.map(c => {
@@ -266,35 +266,46 @@ export class GridRead {
       if (check ? check.status === "failed" : incomplete?.length || checks?.some(c => c.slug === source.source)) continue
       reads.set(source.id, { source, at, checkedAt: check?.checked_at ?? (age === undefined ? undefined : at - age) })
     }
+    const { calendar, calendarGrid } = this.home.state()
     const retained = new Map<CalEvent, CalEvent[]>()
-    for (const event of [...this.seen.events, ...(this.home.state().calendarGrid?.events ?? [])]) {
-      const incoming = placements.get(eventKey(event))
-      if (!incoming || occurrence(event) !== occurrence(incoming)) continue
-      const read = reads.get(event.calendar), previous = this.observed.get(event)
-      if (!read || !previous || !sameOwner(previous.source, read.source)) continue
-      const copies = retained.get(incoming)
-      if (copies) copies.push(event)
-      else retained.set(incoming, [event])
+    for (const days of [this.seen, calendar, calendarGrid]) {
+      if (!days) continue
+      for (const event of days.events) {
+        const incoming = placements.get(eventKey(event))
+        if (!incoming || incoming.start !== event.start || incoming.end !== event.end) continue
+        const read = reads.get(event.calendar)
+        if (!read || !days.calendars.some(c => sameOwner(c, read.source))) continue
+        const copies = retained.get(incoming)
+        if (copies) copies.push(event)
+        else retained.set(incoming, [event])
+      }
     }
     for (const event of placements.values()) {
       const read = reads.get(event.calendar)
       if (!read) continue
       const copies = retained.get(event) ?? []
-      for (const copy of copies) this.observe(event, this.observed.get(copy)!)
+      for (const copy of copies) {
+        const previous = this.observed.get(copy)
+        if (previous && sameOwner(previous.source, read.source)) this.observe(event, previous)
+      }
       this.observe(event, read)
       const accepted = this.observed.get(event)!
       for (const copy of copies) this.observe(copy, accepted)
     }
-    for (const event of this.seen.events) {
-      if (event.start < to && event.end > from) continue
-      const previous = this.observed.get(event)
-      if (!previous || !placements.has(eventKey(event))) continue
-      const { source, checkedAt, at } = previous
-      const key = occurrence(event)
-      if (this.moves.has(key)) continue
-      const move: Move = { calendar: event.calendar, provider: source.source, account: source.connection_key, start: event.start, end: event.end,
-        at, checkedAt, access: previous, borrowed: false, answer: { event, home: false } }
-      if (calendars.some(c => owns(c, move))) this.moves.set(key, move)
+    for (const days of [this.seen, calendar]) {
+      if (!days) continue
+      for (const event of days.events) {
+        if (event.start < to && event.end > from) continue
+        if (days === calendar && (event.start >= calendar.to || event.end <= calendar.from)) continue
+        const previous = this.observed.get(event)
+        if (!previous || !placements.has(eventKey(event))) continue
+        const { source, checkedAt, at } = previous
+        const key = occurrence(event)
+        if (this.moves.has(key) || !days.calendars.some(c => sameOwner(c, source))) continue
+        const move: Move = { calendar: event.calendar, provider: source.source, account: source.connection_key, start: event.start, end: event.end,
+          at, checkedAt, access: previous, borrowed: days === calendar, answer: { event, home: false } }
+        if (calendars.some(c => owns(c, move))) this.moves.set(key, move)
+      }
     }
   }
 
@@ -540,7 +551,7 @@ export class GridRead {
       if (move.calendar.startsWith("mac:") !== (part === "mac")) continue
       if (move.answer && move.answer !== "missing" && move.answer.home) expired.add(key)
       const rejected = move.answer === "missing" && clock() - move.at > FRESH_FOR
-      if ((!move.answer || rejected) && !this.seen.events.some(e => occurrence(e) === key)) this.moves.delete(key)
+      if ((move.borrowed && move.answer) || ((!move.answer || rejected) && !this.seen.events.some(e => occurrence(e) === key))) this.moves.delete(key)
     }
     if (expired.size) this.retire(expired)
     if (!grid || !this.borrowed.has(part) && !expired.size) return

@@ -379,14 +379,17 @@ it.each(observationCases)("keeps the newest check per occurrence (borrowed: $bor
   expect(reopen(later)).toMatchObject({ events: [moved], calendars: [{ writable: true }] })
 })
 
-it.each([
+const interruptedCases = [
   { change: "title", split: true }, { change: "title", split: false },
   { change: "order", split: true }, { change: "order", split: false },
-])("remembers a Brain-only check after paging away ($change, later split: $split)", ({ change, split }) => {
+].flatMap(test => [false, true].map(borrowed => ({ ...test, borrowed })))
+
+it.each(interruptedCases)("remembers a Brain-only check after paging away (borrowed: $borrowed, $change, later split: $split)", ({ borrowed, change, split }) => {
   const { client, go, asked, push, pass } = home()
   const later = [at(34), at(41)] as const
-  const old = { ...instance, start: at(27, 15), end: at(27, 16) }
-  const sibling = { ...instance, id: "googlecalendar:studio:p:standup_20261223T230000Z", start: at(28, 15), end: at(28, 16) }
+  const first = borrowed ? THIS : NEXT, day = borrowed ? 22 : 27
+  const old = { ...instance, start: at(day, 15), end: at(day, 16) }
+  const sibling = { ...instance, id: "googlecalendar:studio:p:standup_20261223T230000Z", start: at(day + 1, 15), end: at(day + 1, 16) }
   const moved = { ...old, start: at(35, 15), end: at(35, 16) }
   const mac = { ...work, id: "mac:team", source: "mac" }
   const local = { ...old, id: "mac:late@" + old.start, calendar: mac.id, title: "Late Mac row" }
@@ -401,32 +404,59 @@ it.each([
   const fail = () => push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
   const grid = () => client.shown.calendarGrid!
   const reopen = (range: readonly [number, number]) => { go(range); fail(); return grid() }
-  go(NEXT)
+  if (borrowed) act(() => client.refreshCalendar())
+  else go(first)
   read(rows, Date.now() - 2 * MIN, true, true)
-  go(NEXT)
+  go(first)
+  expect(grid()).toMatchObject({ events: rows, unseen: borrowed })
   const changed = change === "title" ? [old, { ...sibling, title: "Sibling updated" }] : [sibling, old]
   const abandoned = read(changed, Date.now(), false, false)
   expect(grid()).toMatchObject({ events: changed, calendars: [{ writable: false }], loading: true })
   go(later)
   fail()
-  go(NEXT)
+  go(first)
   push({ ...abandoned, type: "calendar", part: "mac", calendars: [mac], events: [local] })
-  expect(grid()).toMatchObject({ events: rows, calendars: [expect.objectContaining({ writable: false })], loading: true })
+  expect(grid()).toMatchObject({ events: rows, calendars: [expect.objectContaining({ writable: false })], loading: true, unseen: borrowed })
   fail()
   go(later)
   read([moved], Date.now() - MIN, true, !split)
-  expect(grid().events).toEqual([])
-  expect(reopen(NEXT)).toMatchObject({ events: rows, calendars: [{ writable: false }] })
+  expect(grid()).toMatchObject({ events: [], calendars: [{ writable: false }] })
+  expect(reopen(first)).toMatchObject({ events: rows, calendars: [{ writable: false }], unseen: borrowed })
   expect(reopen(later).events).toEqual([])
   pass(1)
   act(() => client.browseCalendar(...later, true))
   read([moved], Date.now(), false, !split)
-  expect(reopen(NEXT).events).toEqual([sibling])
+  expect(reopen(first).events).toEqual([sibling])
   expect(reopen(later)).toMatchObject({ events: [moved], calendars: [{ writable: false }], unseen: split })
   pass(1)
   act(() => client.browseCalendar(...later, true))
   read([moved], Date.now(), true, !split)
   expect(reopen(later)).toMatchObject({ events: [moved], calendars: [{ writable: true }], unseen: split })
+})
+
+it("expires Home rows on their original deadline after a Brain-only check and a stale move", () => {
+  const { client, go, asked, push, pass } = home()
+  const since = Date.now() - 59 * MIN
+  const later = [at(34), at(41)] as const
+  const moved = { ...standup, start: at(35, 15), end: at(35, 16) }
+  act(() => client.refreshCalendar())
+  push({ ...asked().at(-1)!, type: "calendar", calendars: [work], events: [standup], oldest_at: since,
+    checks: [{ slug: work.source, status: "ok", checked_at: since }] })
+  go(THIS)
+  push({ ...asked().at(-1)!, type: "calendar", part: "brain", calendars: [{ ...work, writable: false }], events: [{ ...standup }],
+    checks: [{ slug: work.source, status: "ok", checked_at: Date.now() }] })
+  go(later)
+  push({ ...asked().at(-1)!, type: "calendar", part: "brain", calendars: [work], events: [moved],
+    checks: [{ slug: work.source, status: "ok", checked_at: Date.now() - MIN }] })
+  expect(client.shown.calendarGrid!.events).toEqual([])
+  go(THIS)
+  push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+  pass(MIN - 1)
+  expect(client.state.calendar?.events).toEqual([standup])
+  expect(client.shown.calendarGrid).toMatchObject({ events: [standup], calendars: [{ writable: false }], unseen: true })
+  pass(1)
+  expect(client.state.calendar?.events ?? []).toEqual([])
+  expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: true })
 })
 
 it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "account", "provider", "repeats", "series"])(
