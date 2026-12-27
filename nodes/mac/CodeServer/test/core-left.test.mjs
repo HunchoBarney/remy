@@ -466,6 +466,11 @@ describe("words that a closed run left", () => {
         assert.deepEqual(events, stop === "denied" || stop === "stop" ? ["refresh"] : stop === "allowed" ? ["refresh", "pin", "send"] : ["refresh", "pin"]);
         const outcomes = { stop: "stopped", cancel: "stopped", moved: "failed", denied: "authenticationRequired", limited: "limitReached", allowed: "completed" };
         assert.equal(h.task(task).outcome, outcomes[stop]);
+        if (stop === "limited" || stop === "denied") {
+          assert.deepEqual(h.task(task).queue.map(({ text }) => text), retry ? ["Words."] : ["Words.", "Go on."]);
+          assert.equal(h.task(task).queue[0].checkPin, true);
+          assert.equal(h.task(task).sent, undefined);
+        }
         assert.equal(mac.state.codexBlock, stop === "denied" ? "refused" : stop === "limited" ? "limited" : undefined);
         assert.deepEqual(mac.sent, stop === "allowed" ? [retry ? "Words." : "Words.\n\nGo on."] : []);
         assert.equal(git(path, "rev-parse", "HEAD") === base, stop !== "moved");

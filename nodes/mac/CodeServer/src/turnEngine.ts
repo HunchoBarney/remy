@@ -323,13 +323,28 @@ export abstract class TurnEngine {
 
   protected pictures = (threadId: string, text: string) => this.core?.files.attach(threadId, text) ?? [];
 
-  protected async launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
-    await this.checkPlan(client, modelSelection.model);
+  private async handoff<T>(client: T3Client, turn: Turn, model: string, send: () => Promise<T>): Promise<T> {
+    const rejected = (error: unknown): never => {
+      const harness = this.harness;
+      if (harness && turn.preparing && !turn.stopRequested && !turn.preparing.abort.signal.aborted) {
+        this.note(() => this.waits(harness, turn.threadId, harness.unsent(turn.threadId, turn.messageId)));
+      }
+      throw error;
+    };
+    await this.checkPlan(client, model).catch(rejected);
     if (turn.stopRequested) return fail("stale", "This task was stopped.");
     if (turn.preparing) await this.verifyPin(turn);
-    this.plan.requireCurrent();
+    try {
+      this.plan.requireCurrent();
+    } catch (error) {
+      return rejected(error);
+    }
     this.checkFolder(turn);
-    return client.call(
+    return send();
+  }
+
+  protected async launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
+    return this.handoff(client, turn, modelSelection.model, () => client.call(
       client.rpc["orchestration.launchThread"]({
         commandId: CommandId.make(randomUUID()),
         threadId: ThreadId.make(turn.threadId),
@@ -341,7 +356,7 @@ export abstract class TurnEngine {
         workspaceStrategy: { type: "root" },
         initialMessage: { messageId: MessageId.make(turn.messageId), text: prompt, attachments: this.pictures(turn.threadId, prompt) },
       }),
-    );
+    ));
   }
 
   /** A task in its own worktree: checked first, then answered, then made while Swift watches. */
@@ -619,12 +634,7 @@ export abstract class TurnEngine {
         }),
       );
     }
-    await this.checkPlan(client, modelSelection.model);
-    if (turn.stopRequested) return fail("stale", "This task was stopped.");
-    if (turn.preparing) await this.verifyPin(turn);
-    this.plan.requireCurrent();
-    this.checkFolder(turn);
-    await client.call(
+    await this.handoff(client, turn, modelSelection.model, () => client.call(
       client.rpc["orchestration.dispatchCommand"]({
         type: "message.dispatch",
         createdBy: "user",
@@ -637,7 +647,7 @@ export abstract class TurnEngine {
         modelSelection,
         dispatchMode: { type: "start_immediately" },
       }),
-    );
+    ));
   }
 
   /** Streams the thread into the turn until the turn finishes. */

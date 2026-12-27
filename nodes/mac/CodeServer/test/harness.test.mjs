@@ -614,10 +614,18 @@ for (const [outcome, block, code] of [["limitReached", "limited", "limitReached"
     const once = launch();
     const queue = [{ turnId: "next", text: "Hold this" }];
     once.harness.state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "Progress", createdAt: "0", updatedAt: "0", turnId: "one", firstTurnId: "one", mode: "readOnly", model: "large", launched: true, queue });
+    const later = [{ turnId: "other-next", text: "First\n\nstill first" }, { turnId: "other-last", text: "Second" }];
+    once.harness.state.saveTask({ ...saved().tasks.task, threadId: "parallel", title: "Other progress", turnId: "two", firstTurnId: "two", queue: later });
+    const parallel = once.newTurn("parallel", root, "readOnly", "two", "second");
     const keys = Object.keys(saved());
     const turn = once.newTurn("task", root, "readOnly", "one", "first");
     turn.finish(outcome);
     await turn.finished;
+    parallel.finish("completed");
+    await parallel.finished;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(starts, 0);
+    assert.deepEqual(saved().tasks.parallel.queue, later);
     assert.deepEqual(Object.keys(saved()).filter((k) => !keys.includes(k)), ["codexBlock"]);
     assert.equal(saved().codexBlock, block);
     assert.equal(saved().tasks.task.outcome, outcome);
@@ -645,6 +653,7 @@ for (const [outcome, block, code] of [["limitReached", "limited", "limitReached"
     await assert.rejects(a.auth.disconnect(), /full/);
     assert.equal(saved().codexBlock, block);
     assert.equal(a.harness.state.codexBlock, block);
+    assert.deepEqual(a.harness.task("parallel").queue, later);
     a.harness.state.write = write;
     assert.deepEqual(await a.auth.disconnect(), { state: "signedOut" });
     assert.equal("codexBlock" in saved(), false);
@@ -655,7 +664,14 @@ for (const [outcome, block, code] of [["limitReached", "limited", "limitReached"
     await a.checkPlan(client, "large");
     const restarted = launch();
     await restarted.auth.status(true);
+    const list = await restarted.harnessHandled(restarted.harness, "thread.list", {});
+    assert.deepEqual(list.result.threads.find((task) => task.threadId === "parallel").queue, later);
+    list.after();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(saved().tasks.parallel.outcome, "completed");
+    assert.equal(saved().tasks.parallel.title, "Other progress");
     restarted.resumeQueues(restarted.harness);
+    await restarted.advanceOrFail(restarted.harness, "parallel");
     await restarted.advanceOrFail(restarted.harness, "task");
     assert.equal(starts, 0);
     assert.deepEqual(saved().tasks.task.queue, queue);
@@ -664,6 +680,11 @@ for (const [outcome, block, code] of [["limitReached", "limited", "limitReached"
     next.after();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(starts, 1);
+    const explicit = await restarted.turnStart({ threadId: "parallel", mode: "readOnly", prompt: "Try again", model: "large", commandId: "retry-other" });
+    assert.deepEqual(saved().tasks.parallel.queue, [{ turnId: explicit.result.turnId, text: "Try again" }, ...later]);
+    explicit.after();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(starts, 2);
   });
 }
 
@@ -719,3 +740,87 @@ test("losing the saved model holds a queued message until an explicit new choice
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const known of [true, false]) {
+  test("losing a model at the final " + (known ? "message dispatch" : "thread launch") + " holds each message until explicit retry", async (t) => {
+    const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-last-model-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const calls = [], sent = [];
+    const provider = (slug) => ({
+      driver: "codex", instanceId: "codex", installed: true, enabled: true, status: "ready",
+      auth: { status: "authenticated", type: "chatgpt", subscriptionSharing: true }, models: [{ slug }],
+    });
+    let cached = "a", exists = known;
+    const client = {
+      rpc: {
+        "server.getConfig": () => ({ type: "cached" }),
+        "server.refreshProviders": () => ({ type: "fresh" }),
+        "orchestration.getThreadProjection": () => ({ type: "read" }),
+        "orchestration.dispatchCommand": (command) => command,
+        "orchestration.launchThread": (command) => ({ ...command, type: "launch" }),
+      },
+      call: async ({ type, text, initialMessage, modelSelection }) => {
+        calls.push(type);
+        if (type === "cached") return { providers: [provider(cached)] };
+        if (type === "fresh") return { providers: [provider("b")] };
+        if (type === "read") {
+          if (!exists) throw new Error("No orchestration projection exists for thread task.");
+          return { thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] };
+        }
+        exists = true;
+        sent.push([type, modelSelection.model, initialMessage?.text ?? text]);
+      },
+    };
+    const open = () => {
+      const a = new harness.Adapter({
+        options: { baseDir: join(root, "base"), worktrees: join(root, "trees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+        diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+      });
+      a.harness.folder = () => root;
+      a.call = (go) => go(client);
+      a.connection = { client };
+      a.ensureProject = async () => "p";
+      a.follow = (turn) => turn.finish("completed");
+      return a;
+    };
+    const idle = async (a) => {
+      for (let n = 0; n < 100; n++) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (!a.activeByThread.size && !a.asks.size) return;
+      }
+      assert.fail("a turn never settled");
+    };
+    const a = open();
+    const words = ["First\n\nstill first", "Next\n\nstill next"];
+    const queue = words.map((text, i) => ({ turnId: "item-" + i, text }));
+    a.harness.state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "a", launched: true, outcome: "completed", queue });
+    await a.advanceOrFail(a.harness, "task");
+    await idle(a);
+    assert.deepEqual(calls, ["cached", "read", "fresh"]);
+    assert.deepEqual(sent, []);
+    assert.equal(a.harness.task("task").sent, undefined);
+    assert.equal(a.harness.task("task").model, "a");
+    const held = a.harness.task("task").queue;
+    assert.deepEqual(held.map((one) => one.text), words);
+    assert.notEqual(held[0].turnId, "item-0");
+    cached = "b";
+    const b = open();
+    const list = await b.harnessHandled(b.harness, "thread.list", {});
+    list.after();
+    await idle(b);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(b.harness.task("task").queue, held);
+    const retry = { threadId: "task", mode: "readOnly", prompt: "Try with b", model: "b", commandId: "explicit" };
+    const accepted = await b.turnStart(retry);
+    accepted.after();
+    await idle(b);
+    const expected = [[known ? "message.dispatch" : "launch", "b", retry.prompt], ...words.map((text) => ["message.dispatch", "b", text])];
+    assert.deepEqual(sent, expected);
+    assert.deepEqual(b.harness.task("task").queue, []);
+    const c = open();
+    assert.equal((await c.turnStart(retry)).result.turnId, accepted.result.turnId);
+    c.resumeQueues(c.harness);
+    await idle(c);
+    assert.deepEqual(sent, expected);
+  });
+}

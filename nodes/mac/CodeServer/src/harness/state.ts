@@ -194,10 +194,17 @@ export class State {
   clearCodexBlock() {
     const before = this.saved.codexBlock;
     if (!before) return;
+    const tasks = this.saved.tasks;
+    this.saved.tasks = { ...tasks };
+    for (const task of this.tasks) {
+      if (!task.queue?.length || (task.outcome !== "completed" && task.queue[0]!.turnId !== task.turnId)) continue;
+      this.saved.tasks[task.threadId] = { ...task, refused: [...(task.refused ?? []), ...task.queue], queue: [] };
+    }
     delete this.saved.codexBlock;
     try {
       this.write();
     } catch (error) {
+      this.saved.tasks = tasks;
       this.saved.codexBlock = before;
       throw error;
     }

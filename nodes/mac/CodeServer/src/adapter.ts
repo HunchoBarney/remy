@@ -599,8 +599,9 @@ export class Adapter extends TurnEngine {
     const messageEnds = words.map((text) => (offset += text.length + 2) - 2);
     for (const end of message.messageEnds ?? []) messageEnds.push(offset + end);
     const prompt = [...words, message.text].join("\n\n");
-    const first = task.pinned && (message.checkPin || left?.checkPin);
-    harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from: message.from, ...(first && { checkPin: true, messageEnds }), mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
+    const explicit = !asked.run && !task.queue?.some((one) => one.turnId === message.turnId);
+    const first = task.pinned && (message.checkPin || left?.checkPin || (explicit && task.queue?.[0]?.checkPin));
+    harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from: message.from, ...(first && { checkPin: true, messageEnds }), mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId, explicit);
     this.waitNoMore(left);
     const turn = this.newTurn(threadId, cwd, mode, message.turnId, message.messageId);
     const ending = this.ending.get(threadId);
