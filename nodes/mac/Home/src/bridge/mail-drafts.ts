@@ -143,8 +143,8 @@ export class MailDrafts {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
-        const editing = old ? undefined : this.desk.composers()[entry.key]
-        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, opened: old ? undefined : opened }, editing?.base, old ? undefined : opened)
+        const revision = old ? undefined : opened
+        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, opened: revision }, old ? undefined : this.desk.composers()[entry.key]?.base, revision)
         const { key } = entry
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
@@ -154,7 +154,7 @@ export class MailDrafts {
         }
         draft = answer.draft || (old ? undefined : draft)
         if (old && draft && old !== draft) this.desk.discard(next.account, old, opened)
-        entry.saved = { draft: answer.draft, revision: answer.revision }
+        entry.saved = answer
         opened = answer.revision
         if (next.account !== entry.account) {
           if (draft) this.desk.discard(next.account, draft, opened)
@@ -162,7 +162,7 @@ export class MailDrafts {
         } else {
           if (draft) this.files.set(draft, next.files ?? [])
           this.failed.delete(key)
-          this.desk.composer(key, { draft, opened: answer.revision, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
+          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
         }
       } catch (error) {
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft, opened)

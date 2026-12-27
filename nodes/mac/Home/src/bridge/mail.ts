@@ -1685,10 +1685,10 @@ export class MailDesk {
   discardDraft(account: string, draft: string, opened?: string) {
     const session = this.session
     const kept = () => {
-      if (session === this.session && this.allows(account)) toast.error("Couldn’t discard the Gmail draft", { description: "Open it again to check what’s there." })
+      if (session === this.session && this.allows(account)) toast.error("Open the Gmail draft again to discard it")
       return false
     }
-    if (!opened) return Promise.resolve(kept())
+    if (!opened) return kept()
     return this.writing.leave(this.ask({ type: "mail.draft.discard", account, draft, opened }, "ok").then(() => true, kept))
   }
 }
