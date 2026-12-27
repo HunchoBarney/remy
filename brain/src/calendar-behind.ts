@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { type PlanCache, Refusal } from "./plan-cache.ts";
-import type { CalEvent, InviteAnswer } from "./calendar.ts";
+import type { Attendee, CalEvent, InviteAnswer } from "./calendar.ts";
 import type { Feed, Kept as Invite } from "./feed.ts";
 
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
@@ -38,6 +38,16 @@ export function feedCheck(feed: Feed, shown: Invite) {
     valid = !!latest && inviteStamp(latest) === expected;
     return valid;
   };
+}
+
+const MAX_ATTENDEES = 50;
+
+/** An event's guest list, at most MAX_ATTENDEES besides him and its organizer, or nothing when it has none. */
+export function guestList(all: Attendee[], outlook = false) {
+  if (!all.length) return {};
+  const attendees = all.filter((one, n) => n < MAX_ATTENDEES || one.you || one.organizer);
+  const incomplete = outlook && (attendees.length < all.length || attendees.some((one) => !one.email));
+  return { attendees, ...(incomplete ? { guests_incomplete: true as const } : {}) };
 }
 
 export function noGuests(cache: PlanCache, now: () => number, id: string, calendar: string) {

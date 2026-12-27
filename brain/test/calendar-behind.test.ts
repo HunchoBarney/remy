@@ -155,6 +155,34 @@ test("a cold Google move checks the original id even when its old and new times 
   assert.equal(patches.length, 1);
 });
 
+test("Outlook cancellation needs the whole guest list both on screen and on the live read", async () => {
+  for (const extra of ["neither", "shown", "live", "unknown"]) {
+    const calendar = new Calendar(memorySql(), () => NOW);
+    const guest = (address: string) => ({ emailAddress: { address } });
+    const attendees = Array.from({ length: 49 }, (_, i) => guest(`guest${i}@example.test`));
+    const row = { ...event("meeting", NOW + HOUR), subject: "Review", isOrganizer: true, organizer: guest("owner@example.test") };
+    let live = false, deletes = 0;
+    const run = async (tool: string) => {
+      if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "work", canEdit: true }] };
+      if (tool === "OUTLOOK_DELETE_CALENDAR_EVENT") return ++deletes;
+      assert.equal(tool, "OUTLOOK_GET_CALENDAR_VIEW");
+      const list = extra === (live ? "live" : "shown") ? [...attendees, guest("later@example.test")] : attendees;
+      return { value: [{ ...row, attendees: extra === "unknown" ? [{ emailAddress: { name: "Guest" } }] : list }] };
+    };
+    const [shown] = (await calendar.get(["outlook"], run, ...WEEK, "UTC", true)).events;
+    assert.equal("guests_incomplete" in shown, false);
+    const seen = shown.attendees!.flatMap(({ email }) => email ?? []);
+    assert.equal(seen.length, extra === "unknown" ? 1 : 50);
+    const ask = calendar.remove(shown, "UTC", undefined, true);
+    assert.ok("action" in ask);
+    live = true;
+    const result = deletePressed(calendar, ask, { event: shown, seen }, run, "UTC", () => false);
+    if (extra === "neither") await result;
+    else await assert.rejects(result, /changed/);
+    assert.equal(deletes, extra === "neither" ? 1 : 0);
+  }
+});
+
 test("a fresh Outlook copy cannot overrule another copy with guests", async () => {
   let now = NOW;
   const calendar = new Calendar(memorySql(), () => now);

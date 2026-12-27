@@ -10,7 +10,8 @@ const CHANGED = "That event has changed or gone since you saw it, so nothing was
 
 const people = (list: (string | undefined)[]) => createHash("sha256")
   .update(JSON.stringify(list.flatMap((one) => one?.toLowerCase() ?? []).sort())).digest("hex");
-const recipients = (row: Omit<CalEvent, "calendar">) => people((row.attendees ?? []).map(({ email }) => email));
+const recipients = (row: Omit<CalEvent, "calendar">) => row.guests_incomplete || (row.guests && !row.attendees?.length)
+  ? undefined : people((row.attendees ?? []).map(({ email }) => email));
 
 type PressCheck = (() => boolean) & { read?: (row: Omit<CalEvent, "calendar">) => void };
 

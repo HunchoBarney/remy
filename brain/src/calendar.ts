@@ -1,6 +1,6 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { cachedCopies, type Check, inviteCheck, liveCheck, matchedCopy, noGuests, readPage, rememberTitle } from "./calendar-behind.ts";
+import { cachedCopies, type Check, guestList, inviteCheck, liveCheck, matchedCopy, noGuests, readPage, rememberTitle } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
 import { endOfDay, type Execute, type Kept, googleCalendarPage, googleEventId, line, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
@@ -21,7 +21,7 @@ export interface CalendarSource { id: string; name: string; source: string; acco
 /** One event; times are epoch ms, and an all-day event ends at the following midnight. `pin` is where its calendar puts the place. `prep` is the last email thread with its guests, for today's next few meetings. `answer` is there only on an invite he can answer in Remy, with the series it repeats in. */
 export interface CalEvent {
   id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; guests?: boolean; repeats?: true;
-  attendees?: Attendee[]; guest_list?: Attendee[]; prep?: Related[]; answer?: InviteAnswer;
+  attendees?: Attendee[]; guest_list?: Attendee[]; guests_incomplete?: true; prep?: Related[]; answer?: InviteAnswer;
 }
 
 export interface InviteAnswer { status: "yes" | "no" | "maybe" | "pending"; series?: string }
@@ -173,7 +173,6 @@ const SEARCH_CALENDAR_PAGE_SIZE = 250;
 export const SEARCH_PAGES = 4;
 export const SEARCH_CALENDARS_AT_ONCE = 4;
 const SEARCH_RESULTS = 30;
-const MAX_ATTENDEES = 50;
 /** How long accepting an invite may take before its answer goes, then for each call. Together they fit in the time Home waits (ACCEPT_WAIT_MS). */
 export const ACCEPT_MS = { before: 15_000, read: 10_000, write: 20_000, reread: 10_000 };
 const GOOGLE_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
@@ -358,7 +357,7 @@ export const CALENDAR_APPS: Record<string, {
             name: String(attendee.emailAddress?.name || attendee.emailAddress?.address || "Guest"),
             ...optional({ email: text(attendee.emailAddress?.address), status: OUTLOOK_STATUS[attendee.status?.response] }),
           })),
-        ]) : {}),
+        ], true) : {}),
         ...optional({ place: text(event.location?.displayName), pin: pinOf(event.location?.coordinates), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
       }));
     },
@@ -460,9 +459,6 @@ function mentions(event: Record<string, any>, words: string[], him: (person: { e
   const found = plain([event.summary, event.location, ...people].filter((value) => typeof value === "string").join("\n"));
   return words.every((word) => found.includes(word));
 }
-
-/** An event's guest list, at most MAX_ATTENDEES besides him and its organizer, or nothing when it has none. */
-const guestList = (attendees: Attendee[]): { attendees?: Attendee[] } => (attendees.length ? { attendees: attendees.filter((one, n) => n < MAX_ATTENDEES || one.you || one.organizer) } : {});
 
 /**
  * An event's times as an app's fields: exact instants, or for an all-day event its first day and the day after its last (both apps take the end as exclusive).
@@ -589,7 +585,7 @@ export class Calendar {
       return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, retry, checkToday)
         .then(({ rows: found, ...read }) => {
           const check: CalendarRead = checkToday && found.some((event) => event.end <= event.start) ? { ...read, incomplete: true } : read;
-          const events = found.map(({ attendees, ...event }) => {
+          const events = found.map(({ attendees, guests_incomplete: _, ...event }) => {
             const { marked, shown, holder } = guestsOn(calendar, attendees);
             return {
               ...event, calendar: calendar.id,
