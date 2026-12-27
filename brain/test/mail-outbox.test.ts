@@ -319,6 +319,16 @@ test("a detached standalone save cannot claim the last acknowledged draft by loc
   assert.deepEqual([mine.drafts.size, mine.drafts.get(first.draft), mine.get(local.revision)?.text, composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [2, second.revision, "More locally", 1, 0]);
 });
 
+test("overlapping first saves follow typing order in their mailbox, then release the key", async () => {
+  const { ask, mine, other, composio } = setup();
+  const save = (text: string, account = work) => ask({ type: "mail.draft.save", compose: { key: "compose-1", account, subject: "Plan", to: [], text } });
+  const [first, second, away, third] = await Promise.all([save("a"), save("ab"), save("Elsewhere", home), save("abc")]);
+  assert.deepEqual([first.draft, second.draft, mine.drafts.size, mine.get(third.revision)?.text], [third.draft, third.draft, 1, "abc"]);
+  assert.deepEqual([other.drafts.size, other.get(away.revision)?.text], [1, "Elsewhere"]);
+  const next = await save("Independent");
+  assert.deepEqual([mine.drafts.size, mine.drafts.get(first.draft), mine.get(next.revision)?.text, composio.of("GMAIL_UPDATE_DRAFT").length], [2, third.revision, "Independent", 2]);
+});
+
 for (const thread of [undefined, "a"]) test(`a previous send at the start of the same second is not a receipt: ${thread}`, async (t) => {
   const start = Math.floor(Date.now() / 1000) * 1000;
   let now = start;
