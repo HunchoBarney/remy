@@ -3,7 +3,7 @@ import { Refusal } from "./calendar-store.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
+import { addresses, couldBeHome, gmailId, jsonBytes, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -146,7 +146,17 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   const forwarded = original?.text !== undefined && !original.clipped ? (mail.text.trim() ? mail.text : "") + "\n" + original.text : undefined;
   const expected = mail.forward ? { ...mail, thread: undefined, subject: await mailSubject(run, mail.forward) } : mail;
   const found = await uniqueSent(rows, expected, since, run, 0, messageAt, eligible, forwarded);
-  return found ? { thread: threadId(found), id: messageId(found), at: messageAt(found) } : undefined;
+  if (!found) return;
+  const id = messageId(found), thread = threadId(found), at = messageAt(found);
+  if (eligible && at <= since && couldBeHome(mail)) {
+    if (!thread || thread !== id) return;
+    const conversation = await sentRows(run, { thread });
+    if (conversation.some((row) => threadId(row) !== thread || !messageId(row))) return;
+    const roots = conversation.filter((row) => messageId(row) === id);
+    if (roots.length !== 1 || !gmailLabels(roots[0]).has("SENT") || messageAt(roots[0]) !== at) return;
+    if (conversation.some((row) => messageId(row) !== id && !gmailLabels(row).has("DRAFT") && messageAt(row) <= messageThrough(found))) return;
+  }
+  return { thread, id, at };
 }
 
 /** Saves what he has so far in Gmail's own Drafts; returns its draft id. */

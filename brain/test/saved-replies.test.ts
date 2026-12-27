@@ -936,6 +936,91 @@ test("a reply he turned down doesn't go from a Home that hasn't heard", async (t
 
 const fromHome = (item: string, text: string, more: Record<string, unknown> = {}) => ({ type: "feed.send", replies: [{ item, text, key: "compose-1", seen: [], ...more }] });
 
+for (const outcome of ["prior", "overlap", "direct", "later", "unrelated", "ambiguous", "other account"]) for (const delayed of [false, true]) {
+  test("a standalone draft after Home: " + JSON.stringify({ outcome, delayed }), async (t) => {
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    let now = start;
+    t.mock.method(Date, "now", () => now);
+    const pair = outcome === "other account";
+    const scenario = async (home: boolean) => {
+      now = start;
+      const { say, mine, open, item, compose, restart, inside, desk, replies, composio, settle } = await both(t, false);
+      await open();
+      const sql = inside.feed.sql;
+      const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
+      if (pair) {
+        inside.feed.unsure("approval:another", await sha256(JSON.stringify(["ca_other", "a", mail.to[0], mail.text])), now);
+        const add = mine.add.bind(mine);
+        t.mock.method(mine, "add", (one: Parameters<typeof add>[0]) => add(one.labels?.includes("SENT") ? { ...one, id: "copy", thread: "a" } : one));
+        if (home) {
+          composio.fault = unclear("lost");
+          assert.ok((await say(fromHome(item, mail.text))).failed[0].maybe_sent);
+          restart();
+          composio.fault = undefined;
+          assert.match((await say(fromHome(item, OLD, { key: "compose-2" }))).failed[0].error, /did go/);
+        }
+      } else {
+        assert.deepEqual((await say(fromHome(item, mail.text))).sent, [item]);
+        assert.equal(sql.exec("SELECT 1 FROM feed_unsure").toArray().length, 0);
+      }
+      restart(true);
+      now += 500;
+      const { draft, opened } = await say({ type: "mail.draft.save", compose: mail });
+      assert.ok(draft && opened);
+      const run = mine.run.bind(mine);
+      let hidden = delayed;
+      t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+        const data = run(tool, args) as any;
+        if (tool === "GMAIL_SEND_EMAIL") {
+          const copy = mine.get(data.id)!;
+          if (outcome !== "unrelated") copy.thread = data.threadId = "a";
+          if (outcome === "later" || outcome === "ambiguous") {
+            now += 1500;
+            copy.at = now;
+            if (outcome === "ambiguous") mine.add({ ...copy, id: "duplicate" });
+          }
+        }
+        if (hidden && data?.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+        for (const one of data?.messages ?? [data]) if (one?.labelIds?.includes("SENT") && one.messageTimestamp) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+        return data;
+      });
+      const failed = outcome === "prior" || (pair && home);
+      composio.fault = (tool) => tool !== "GMAIL_SEND_EMAIL" || outcome === "direct" ? undefined : failed ? { status: 503 } : "lost";
+      desk().outbox.recheckMs = 0;
+      await say({ type: "mail.send", compose: { ...mail, draft, opened }, hold: 0 });
+      await desk().outbox.run();
+      await settle();
+      const proven = ["direct", "later", "unrelated"].includes(outcome);
+      const status = () => [desk().outbox.items()[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length];
+      const sent = ["sent", undefined, 1], kept = ["unsure", opened, 0];
+      assert.deepEqual(status(), proven && (!delayed || outcome === "direct") ? sent : kept);
+      now += 500;
+      if (pair) {
+        sql.exec(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 2000)
+          INSERT INTO did(id, at, agent, data) SELECT 'other:' || n, ?, 'remy', '{"state":"done","text":"other"}' FROM ids`, now);
+        inside.record.prune();
+        assert.equal(sql.exec("SELECT 1 FROM did WHERE app = 'gmail'").toArray().length, 0);
+      }
+      restart(true);
+      composio.fault = undefined;
+      hidden = false;
+      const tables = ["feed_saved", "feed_over", "feed_made", "feed_unsure", "feed_hidden", "mail_from_home", "mail_outbox"];
+      const state = pair && {
+        data: tables.map((name) => sql.exec("SELECT * FROM " + name).toArray()),
+        copy: mine.run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: "copy", format: "full" }),
+        list: mine.run("GMAIL_FETCH_EMAILS", { query: "in:sent", max_results: 20 }),
+      };
+      await say({ type: "mail.outbox", check: mail.key });
+      await settle();
+      assert.deepEqual(status(), proven ? sent : kept);
+      assert.deepEqual([replies().length, composio.of("GMAIL_SEND_EMAIL").length], [Number(home), 1]);
+      return state;
+    };
+    const prior = await scenario(true);
+    if (pair) assert.deepEqual(prior, await scenario(false));
+  });
+}
+
 for (const homeFirst of [false, true]) for (const scenario of [
   "confirmed", "pending", "later", "precise", "separate", ...(homeFirst ? ["expired", "later expired", "other mailbox", "legacy", "visible"] : []),
 ]) {

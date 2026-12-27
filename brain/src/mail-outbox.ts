@@ -1,7 +1,7 @@
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
-import { FRAME_BYTES, jsonBytes, deliveryText } from "./mail-read.ts";
+import { couldBeHome, FRAME_BYTES, jsonBytes, deliveryText } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
@@ -328,13 +328,9 @@ export class MailOutbox {
     return () => approvalMarkers(this.sql, scoped ? [hashes[0]] : hashes);
   }
 
-  private couldBeHome(mail: MailCompose) {
-    return !mail.forward && !mail.files?.length && !mail.draft_files && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length;
-  }
-
   private async eligible(mail: MailCompose, since: number, thread: string | undefined, at: number) {
     if (at <= since && this.priorMail(mail, since, thread)) return false;
-    if (!thread || !this.couldBeHome(mail)) return true;
+    if (!thread || !couldBeHome(mail)) return true;
     if (at <= since && this.now() - at > HOME_KEPT_MS) return false;
     const rows = this.homeRows({ ...mail, thread }, await this.markers(mail, thread));
     return !rows.some((row) => row.state != null || row.at >= since || at <= since);
@@ -424,7 +420,7 @@ export class MailOutbox {
     if (row?.state === "unsure" && row.mail) {
       const mail = row.mail;
       if (row.tried !== undefined) this.markCompeting(mail);
-      const reply = row.tried !== undefined && this.couldBeHome(mail);
+      const reply = row.tried !== undefined && couldBeHome(mail);
       return this.forget(key, reply ? AMBIGUOUS : undefined);
     }
     if (row?.state === "failed" || row?.state === "sent") this.forget(key, row.error === AMBIGUOUS ? AMBIGUOUS : undefined);
@@ -478,10 +474,10 @@ export class MailOutbox {
 
   private async send(mail: MailCompose, pressed: number): Promise<void> {
     let markers: (() => HomeApproval[]) | undefined;
-    const unreviewed = mail.thread && !mail.shown && !mail.seen && this.couldBeHome(mail);
+    const unreviewed = mail.thread && !mail.shown && !mail.seen && couldBeHome(mail);
     let history: "retired" | "active" | undefined;
     let held: SavedAttempt | undefined;
-    if (mail.thread && this.couldBeHome(mail)) {
+    if (mail.thread && couldBeHome(mail)) {
       try {
         markers = await this.markers(homeReply(mail), mail.thread, true);
         if (unreviewed) history = await this.courier.draftHistory?.(mail);
@@ -537,7 +533,7 @@ export class MailOutbox {
   }
 
   private async sent(mail: MailCompose, { thread, id }: Receipt = {}): Promise<void> {
-    const reply = this.couldBeHome(mail);
+    const reply = couldBeHome(mail);
     const detail = () => id ? this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
     const resolveThread = !thread && reply;
     let evidence = resolveThread ? await detail() : undefined;
