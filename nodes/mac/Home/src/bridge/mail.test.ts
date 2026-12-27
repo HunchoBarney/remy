@@ -2227,6 +2227,31 @@ describe("sending again", () => {
     expect(t.count("mail.send")).toBe(0)
   })
 
+  it("does not open an editable original when the only files are in Gmail", async () => {
+    const saved = compose({ thread: "a", shown: ["a-1"], draft: "d1", draft_files: true })
+    const t = await stuck("unsure", { thread: "a", compose: saved })
+    t.desk.reopen("k1")
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(t.sent.filter(({ type }) => type === "mail.draft.save" || type === "mail.draft.discard")).toEqual([])
+    expect(t.desk.snapshot().composers).toEqual({})
+    expect(t.desk.snapshot().outbox).toEqual([t.item])
+    expect(t.count("mail.outbox.clear") + t.count("mail.submit") + t.count("mail.send")).toBe(0)
+  })
+
+  it("saves a new copy, not the original draft, after the debounce", async () => {
+    const saved = compose({ thread: "a", shown: ["a-1"], draft: "d1", opened: "old", base: 23 })
+    const t = await stuck("unsure", { thread: "a", compose: saved })
+    const next = t.desk.reopen("k1")!
+    await vi.advanceTimersByTimeAsync(1_500)
+    const request = t.last("mail.draft.save")
+    expect(request.compose).toMatchObject({ key: next, text: saved.text, thread: "a" })
+    expect(request.compose.draft).toBeUndefined()
+    expect(request.compose.opened).toBeUndefined()
+    expect(request.base).toBeUndefined()
+    expect(request.replaces).toBeUndefined()
+    expect(t.count("mail.draft.discard") + t.count("mail.submit")).toBe(0)
+  })
+
   it("checks an unsure key once without sending or clearing, even with an older brain", async () => {
     const t = await stuck("unsure")
     t.desk.sendAgain("k1")

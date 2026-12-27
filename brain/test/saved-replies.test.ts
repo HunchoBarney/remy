@@ -3449,3 +3449,18 @@ test("a pre-review Mac sending two replies gets the update and Check Sent instru
   assert.match(result.error, /Update Remy.*Check Sent/);
   assert.deepEqual([replies(), out()], [[], []]);
 });
+
+for (const field of ["to", "cc", "bcc"] as const) test("a new " + field + " during Gmail's last file check stops dispatch", async (t) => {
+  const { review, send, version, composio, out, mine, draft } = await keptReply(t);
+  const shown = await review();
+  assert.deepEqual(shown.to, ["dana@acme.example"]);
+  const before = composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").length;
+  composio.fault = (tool) => {
+    if (tool === "GMAIL_LIST_DRAFTS" && composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").length > before) version[field] = "other@work.example";
+    return undefined;
+  };
+  const state = await send(shown.ticket);
+  assert.equal(version[field], "other@work.example");
+  assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_REPLY_TO_THREAD"].map((tool) => composio.of(tool).length), [0, 0, 0, 0]);
+  assert.deepEqual([state, out(), mine.drafts.get(draft)], ["failed", [], version.id]);
+});
