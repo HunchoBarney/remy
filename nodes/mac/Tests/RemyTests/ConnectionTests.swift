@@ -13,7 +13,8 @@ struct HomeHandshakeTests {
         var page: [String] = []
         var sent: [String] = []
 
-        init(defaults: UserDefaults = .standard) {
+        init() {
+            let defaults = UserDefaults(suiteName: "HomeHandshakeTests-\(UUID().uuidString)")!
             link = BrainLink(scheduleReceiptTimer: { [timer] in timer.schedule($0, $1) },
                              requiresReceipts: false, connections: ConnectionLog(write: { _, _ in }))
             home = HomeLink(brain: link, defaults: defaults)
@@ -47,7 +48,7 @@ struct HomeHandshakeTests {
     }
 
     @Test func aReplacementHomeGetsOnlyTheCurrentHandshakeAfterItsKey() throws {
-        let rig = Rig(defaults: UserDefaults(suiteName: "HomeHandshakeTests-\(UUID().uuidString)")!)
+        let rig = Rig()
         let home = rig.home
         home.localSignIn = { "install-token" }
         home.window.forgetStoredPage = { [weak rig] in rig?.page.append("clear") }
