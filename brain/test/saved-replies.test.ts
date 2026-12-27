@@ -1513,6 +1513,39 @@ test("a reply he begins while the last one is on its way is saved beside it, and
   assert.deepEqual([out(), draftsOf(mine)], [[NEW], ["And one more thing"]]);
 });
 
+for (const route of ["native", "secondary", "standalone"]) for (const format of ["cc", "bcc", "summary", "invalid", "missing data"]) test(`a first line needs a verified empty draft: ${route}, ${format}`, async (t) => {
+  const { mine, say, compose, composio } = await both(t);
+  const copy = format === "bcc" ? "bcc" : "cc", address = "alex@example.com";
+  const valid = format === "cc" || format === "bcc";
+  const thread = route === "standalone" ? "b" : "a";
+  const opened = mine.add({ from: mine.address, to: "", [copy]: address, text: "", thread, labels: ["DRAFT"], at: Date.now() }).id;
+  const draft = "r-blank";
+  mine.drafts.set(draft, opened);
+  if (route === "secondary") await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const result = run(tool, args) as any;
+    const raw = tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? result.messages.find((one: any) => one.messageId === opened)
+      : tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === opened ? result : undefined;
+    if (raw) {
+      raw[copy] = address;
+      if (format === "summary") delete raw.payload;
+      else if (format !== "bcc") raw.payload = { mimeType: "text/plain", body: format === "missing data" ? {} : { data: format === "invalid" ? "!" : "" } };
+    }
+    return result;
+  };
+  const read = (await say({ type: "mail.thread", account: work, thread })).thread;
+  const shown = read.messages.find((one: any) => one.id === opened);
+  const edit = compose("First line", { key: "compose-2", draft, opened, to: [], [copy]: [address], thread: route === "standalone" ? undefined : thread });
+  const result = await say({ type: "mail.draft.save", compose: edit, ...(route === "native" && { base: read.saved }) });
+  const current = mine.drafts.get(draft)!;
+  const saved = mine.get(current);
+  const discard = await say({ type: "mail.draft.discard", account: work, draft, opened: current });
+  assert.deepEqual([shown.text, shown.more, result.type, composio.of("GMAIL_UPDATE_DRAFT").length, saved?.text, saved?.[copy], discard.type, composio.of("GMAIL_DELETE_DRAFT").length],
+    valid ? ["", undefined, "mail.draft", 1, "First line", address, "ok", 1] : [undefined, true, "error", 0, "", address, "error", 0]);
+  if (!valid) assert.equal(mine.drafts.get(draft), opened);
+});
+
 for (const pinned of [true, false]) test(`saving another reply needs the version he read: ${pinned}`, async (t) => {
   const { say, compose, mine, row } = await both(t);
   const args = { thread_id: "a", recipient_email: "lawyer@law.example", body: "First" };
