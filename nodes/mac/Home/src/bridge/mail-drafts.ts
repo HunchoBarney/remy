@@ -1,10 +1,10 @@
-import { written, composeOf, newKey, replySubject, sameAddress, savedDraft, uploading } from "@/lib/mail-compose"
+import { written, composeOf, newKey, replySubject, sameAddress, savedDraft, theirs, uploading } from "@/lib/mail-compose"
 import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; next?: MailCompose; revision?: string; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; next?: MailCompose; saved?: Pick<Saved, "draft" | "revision">; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -54,6 +54,7 @@ export class MailDrafts {
   private failed = new Map<string, { times: number; text: string; refused: number }>()
   /** Drafts on their way out of Gmail. A save waits for them, so it isn't taken for a second reply. */
   private leaving = new Set<Promise<unknown>>()
+  private discarding = new Set<ReturnType<typeof setTimeout>>()
   /** The version each conversation was last read again for. */
   private asked = new Map<string, number>()
   private items: FeedItem[] = []
@@ -70,6 +71,8 @@ export class MailDrafts {
 
   clear() {
     for (const { timer } of this.timers.values()) clearTimeout(timer)
+    for (const timer of this.discarding) clearTimeout(timer)
+    this.discarding.clear()
     for (const map of [this.timers, this.saves, this.failed, this.asked, this.files]) map.clear()
     this.items = []
   }
@@ -151,7 +154,8 @@ export class MailDrafts {
         }
         draft = answer.draft || (old ? undefined : draft)
         if (old && draft && old !== draft) this.desk.discard(next.account, old, opened)
-        opened = entry.revision = answer.revision
+        entry.saved = { draft: answer.draft, revision: answer.revision }
+        opened = answer.revision
         if (next.account !== entry.account) {
           if (draft) this.desk.discard(next.account, draft, opened)
           draft = opened = undefined
@@ -186,6 +190,39 @@ export class MailDrafts {
     this.desk.composer(key, { saved: "failed", touched: true })
     const now = this.desk.composers()[key]
     if (now?.shut && !times) this.desk.lost(now)
+  }
+
+  discard(composer: Composer, remove: (draft: string, revision?: string) => void) {
+    const { account, thread, draft, opened, key } = composer
+    const saving = this.saves.get(key)
+    if (saving) saving.next = undefined
+    const restore = (draft?: string, opened?: string) => {
+      const next = newKey()
+      this.desk.composer(next, { ...composer, key: next, draft, opened, saved: undefined, touched: true, pressed: undefined })
+      return true
+    }
+    if (theirs(composer)) {
+      if (thread) this.desk.reread(account, thread)
+      return () => restore(draft, opened)
+    }
+    const discard = () => {
+      if (saving) void saving.running.then((id) => { if (id) remove(id, saving.saved?.revision) })
+      else if (draft) remove(draft, opened)
+    }
+    if (!draft || !composer.kept) {
+      discard()
+      return () => restore()
+    }
+    const timer = setTimeout(() => {
+      this.discarding.delete(timer)
+      discard()
+    }, 7_000)
+    this.discarding.add(timer)
+    return () => {
+      if (!this.discarding.delete(timer)) return
+      clearTimeout(timer)
+      return restore(draft, saving?.saved?.draft === draft ? saving.saved.revision : opened)
+    }
   }
 
   /** A draft on its way out of Gmail. */

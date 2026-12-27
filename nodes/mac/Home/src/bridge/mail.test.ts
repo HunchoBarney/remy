@@ -958,6 +958,7 @@ describe("files", () => {
     await vi.advanceTimersByTimeAsync(7_000)
     expect(t.count("mail.draft.discard")).toBe(undo ? 0 : 1)
     if (!undo) expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v2" })
+    else expect(Object.values(t.desk.snapshot().composers)[0]).toMatchObject({ draft: "d1", opened: "v2" })
   })
 
   it("retires the approved upload draft, not the replacement's revision", async () => {

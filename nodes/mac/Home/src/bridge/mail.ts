@@ -350,8 +350,6 @@ export class MailDesk {
     this.told.clear()
     for (const id of this.draftNotes) toast.dismiss(id)
     this.draftNotes.clear()
-    for (const timer of this.discarding.values()) clearTimeout(timer)
-    this.discarding.clear()
     this.state = { ...initial, composers: this.unsent.open(), revision: this.state.revision }
   }
 
@@ -1622,30 +1620,24 @@ export class MailDesk {
   /** Notices about drafts that can still be opened or taken back. */
   private draftNotes = new Set<string>()
 
-  private discarding = new Map<string, ReturnType<typeof setTimeout>>()
-
   discard(key: string) {
     const session = this.session
     const composer = this.state.composers[key]
-    const saving = this.writing.saving(key)
     this.composer(key, null)
     if (!composer) return
     composer.files?.forEach((file) => this.stop(file))
-    const { account, thread, draft, opened } = composer, stays = theirs(composer)
-    if (saving) saving.next = undefined
-    const remove = async () => {
-      const id = saving ? await saving.running : draft
-      if (!id || session !== this.session) return
-      const revision = saving ? saving.revision : opened
-      if (await this.discardDraft(account, id, revision) && thread && session === this.session) this.dropDraft(account, thread, id)
-    }
-    if (stays) void (thread && this.thread(account, thread, true))
-    else if (draft && composer.kept) {
-      this.discarding.set(draft, setTimeout(() => { this.discarding.delete(draft); void remove() }, 7_000))
-    } else void remove()
+    const { account, thread } = composer
+    const undo = this.writing.discard(composer, async (draft, opened) => {
+      if (session !== this.session) return
+      if (await this.discardDraft(account, draft, opened) && thread && session === this.session) this.dropDraft(account, thread, draft)
+    })
     if (!written(composer)) return
     this.draftNotes.add("mail-draft-" + key)
-    toast("Draft discarded", { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => { if (session !== this.session) return; const next = newKey(); const waiting = composer.draft && this.discarding.get(composer.draft); if (composer.kept && !waiting && !stays) return; clearTimeout(waiting || undefined); this.discarding.delete(composer.draft ?? ""); this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? composer.draft : undefined, saved: undefined, touched: true, pressed: undefined }); for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id); composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail() } } })
+    toast("Draft discarded", { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => {
+      if (session !== this.session || !undo()) return
+      for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id)
+      thread && !composer.card ? openMail({ account, thread }) : showMail()
+    } } })
   }
 
   /** A draft he sent or threw away stops showing in its conversation without waiting for Gmail. */

@@ -414,7 +414,7 @@ it("never deletes a draft another window has put newer words in, unless he turne
     const t = open()
     await flush()
     const desk = t.client.mail.desk!
-    desk.composer("mail-key-1", { ...mailReply, ...(how === "close" && { text: "" }), draft: "d1", base: 1, touched: true })
+    desk.composer("mail-key-1", { ...mailReply, ...(how === "close" && { text: "" }), draft: "d1", opened: "v1", base: 1, touched: true })
     t.push(elsewhere(9))
     await flush()
     expect(t.composers()[0].other).toMatchObject({ version: 9 })
@@ -424,6 +424,7 @@ it("never deletes a draft another window has put newer words in, unless he turne
     else desk[how === "close" ? "close" : "discard"]("mail-key-1")
     await vi.advanceTimersByTimeAsync(8_000)
     expect.soft(t.sent.filter((m) => m.type === "mail.draft.discard").map((m) => m.draft), how).toEqual(picked ? ["d1"] : [])
+    if (picked) expect.soft(t.last("mail.draft.discard"), how).toMatchObject({ opened: "v1" })
     if (how === "from") expect.soft(t.composers()[0].other).toBeUndefined()
   }
 })
@@ -432,11 +433,21 @@ it("deletes his own draft when he discards it with the card's words still unpick
   const t = open({ mail: false })
   t.client.setReplyDraft(ana.id, "From the card")
   const desk = t.client.mail.start(MailDesk)
-  desk.composer("mail-key-1", { ...mailReply, draft: "d1", saved: "saved", base: 1 })
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", opened: "v1", saved: "saved", base: 1 })
   await flush()
   desk.discard("mail-key-1")
   await flush()
-  expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1" })
+  expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v1" })
+})
+
+it("leaves an unpinned draft in Gmail until it can be reviewed", async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", saved: "saved", base: 1 })
+  desk.discard("mail-key-1")
+  await vi.advanceTimersByTimeAsync(8_000)
+  expect(t.count("mail.draft.discard")).toBe(0)
 })
 
 it("opens a reply he closed before picking when he clicks its draft", async () => {
