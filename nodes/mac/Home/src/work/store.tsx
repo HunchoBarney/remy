@@ -163,7 +163,8 @@ function withEdits(work: Work, edits: Map<string, Edited>, dropped: Set<string>)
 }
 
 export interface WorkNotices {
-  result(command: Command, failure?: { message: string; cause: unknown }): void
+  (message: string): void
+  result?(command: Command, failure?: { message: string; cause: unknown }): void
 }
 
 export class WorkStore {
@@ -180,7 +181,7 @@ export class WorkStore {
   private failed = new WeakMap<Command, "refused" | "unsent">()
   private own = new Words()
   /** `words` is where what he typed is kept, new for another home. */
-  constructor(readonly source: WorkSource, private notices: WorkNotices | ((message: string) => void) = () => {}, private now = () => Date.now(), private words = () => this.own) { this.generation = source.generation }
+  constructor(readonly source: WorkSource, private onError: (message: string) => void = () => {}, private now = () => Date.now(), private words = () => this.own) { this.generation = source.generation }
 
   subscribe = (listener: () => void) => {
     const first = !this.listeners.size
@@ -270,7 +271,7 @@ export class WorkStore {
   }
 
   /** Does what he pressed. `fail` hears why it didn't go through. */
-  run = (pressed: Command, fail?: (message: string) => void): Promise<Answer | undefined> => {
+  run = (pressed: Command, fail: (message: string) => void = this.onError): Promise<Answer | undefined> => {
     this.followHome()
     const generation = this.generation
     const pressedKey = JSON.stringify(pressed), waiting = this.starting.get(pressedKey)
@@ -291,7 +292,7 @@ export class WorkStore {
       if (off || generation !== this.source.generation) return unsent()
       end()
       return this.send(this.seen(pressed), fail)
-    }, (error: Error) => { end(); this.tell(); if (generation === this.source.generation) this.report(pressed, fail, { message: error.message, cause: error }); return unsent() })
+    }, (error: Error) => { end(); this.tell(); if (generation === this.source.generation) fail(error.message); return unsent() })
     const start = { command: pressed, answer, callOff: () => { off = true; end(); this.tell() } }
     this.starting.set(pressedKey, start)
     this.pending = [...this.pending, entry]
@@ -300,13 +301,7 @@ export class WorkStore {
     return answer
   }
 
-  private report(command: Command, fail?: (message: string) => void, failure?: { message: string; cause: unknown }) {
-    const notices = fail ?? this.notices
-    if (typeof notices !== "function") notices.result(command, failure)
-    else if (failure) notices(failure.message)
-  }
-
-  private send(command: Command, fail?: (message: string) => void): Promise<Answer | undefined> {
+  private send(command: Command, fail: WorkNotices): Promise<Answer | undefined> {
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
     const kept = command.type === "request.answer" && "yes" in command && command.yes ? "request:" + command.request : undefined
     // His sign-in may change before the answer; these words stay with the home they were for.
@@ -325,7 +320,9 @@ export class WorkStore {
       if (error instanceof Error && "code" in error && error.code) this.failed.set(command, error.code === "unsent" ? "unsent" : "refused")
       // Not answered, it may have gone; turned down, the words are his again.
       if (words && this.failed.has(command)) home.set(kept, words)
-      this.report(command, fail, { message: error instanceof Error && error.message ? error.message : "That didn’t go through. Try again.", cause: error })
+      const message = error instanceof Error && error.message ? error.message : "That didn’t go through. Try again."
+      if (fail.result) fail.result(command, { message, cause: error })
+      else fail(message)
       return undefined
     } finally {
       this.pending = this.pending.filter((p) => p !== entry)
@@ -333,7 +330,7 @@ export class WorkStore {
       this.tell()
     } })()
     entry.done = answered.then((answer) => {
-      if (answer) this.report(command, fail)
+      if (answer) fail.result?.(command)
       return Boolean(answer)
     })
     return answered

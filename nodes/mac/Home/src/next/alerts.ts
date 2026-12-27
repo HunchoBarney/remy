@@ -12,8 +12,10 @@ import { addDevice, threadPlace, type Place, type Route } from "./route"
 import { inDock } from "./talk"
 
 /** Says what didn't go through, with the way to fix it when there is one. */
-export const sayRefused = (route: () => Route, client: RemyClient): WorkNotices => ({
-  result(command, failure) {
+export const sayRefused = (route: () => Route, client: RemyClient): WorkNotices => {
+  const say = (message: string) =>
+    void toast.error(message, message === NO_CODER && client.state.features.includes("devices.link") ? { action: { label: "Add a device", onClick: () => route().go(addDevice) } } : undefined)
+  const result: WorkNotices["result"] = (command, failure) => {
     const id = "key" in command && command.key ? "unsent:" + command.type + ":" + command.key : undefined
     if (failure?.message === OFFLINE && failure.cause instanceof Refused && failure.cause.code === "unsent") {
       toast.error("Remy wasn’t ready. This attempt wasn’t sent.", { id })
@@ -22,10 +24,10 @@ export const sayRefused = (route: () => Route, client: RemyClient): WorkNotices 
     if (id && toast.getToasts().some((notice) => notice.id === id)) toast.dismiss(id)
     if (!failure) return
     const { message, cause } = failure
-    if (message === OFFLINE && cause instanceof Refused && !cause.code) return void toast.error(UNSURE)
-    toast.error(message, message === NO_CODER && client.state.features.includes("devices.link") ? { action: { label: "Add a device", onClick: () => route().go(addDevice) } } : undefined)
-  },
-})
+    say(message === OFFLINE && cause instanceof Refused && !cause.code ? UNSURE : message)
+  }
+  return Object.assign(say, { result })
+}
 
 export interface Alert { id: string; title: string; detail: string; place: Place }
 /** What changed between two looks that he should hear about: something needs him, finished or failed. A child reports to its parent, so only a child that needs him is news. */
