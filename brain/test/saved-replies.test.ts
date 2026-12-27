@@ -12,7 +12,7 @@ registerHooks({
     : next(specifier, context),
 });
 const { Home } = await import("../src/index.ts");
-const { Feed } = await import("../src/feed.ts");
+const { Feed, SOURCES } = await import("../src/feed.ts");
 
 const work = await connectionKey("gmail", "ca_work");
 const HOUR = 3_600_000;
@@ -57,10 +57,11 @@ async function both(t: TestContext, mail = true, incoming = Date.now() - HOUR) {
   let asked = 0;
   /** What answers a request, once everything it started is done. */
   const say = async (message: Record<string, unknown>) => {
-    const id = String(++asked);
+    const id = message.id ?? String(++asked);
+    const start = sent.length;
     await instance.webSocketMessage(ws as never, JSON.stringify({ id, ...message }));
     await settle();
-    return sent.filter((answer) => answer.id === id).at(-1);
+    return sent.slice(start).filter((answer) => answer.id === id).at(-1);
   };
   mine.add({ id: "a1", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Can you confirm the 60 day exit?", at: incoming, labels: ["INBOX", "UNREAD"] });
   const row = async () => (await say({ type: "feed.get", mail: true })).mail.find((one: any) => one.title === "Contract");
@@ -69,8 +70,9 @@ async function both(t: TestContext, mail = true, incoming = Date.now() - HOUR) {
   const compose = (text: string, more: Record<string, unknown> = {}) => ({ key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text, thread: "a", ...more });
   return {
     composio, mine, inside, item, sent, row, say, settle, compose,
-    restart: (enabled?: boolean) => {
-      instance = new Home(inside.ctx, enabled === undefined ? inside.env : { ...inside.env, MAIL_VIEW: enabled ? "on" : "off" });
+    restart: (enabled?: boolean, core?: "owner" | "off") => {
+      const env = enabled === undefined ? inside.env : { ...inside.env, MAIL_VIEW: enabled ? "on" : "off" };
+      instance = core ? new Home({ ...inside.ctx, id: { equals: (id: string) => id === "owner" } }, { ...env, CORE: core, HOME: { idFromName: String } }) : new Home(inside.ctx, env);
       homes.push(instance);
       return instance as any;
     },
@@ -3411,4 +3413,108 @@ test("a draft of his own he discarded can't be sent from a window that was away,
     await mailed();
     assert.deepEqual(out(), ["Something else"]);
   }
+});
+
+const oldPress = (item: string, seq: number) => ({
+  type: "feed.send", id: `write-home-0-ui-${Date.now().toString(36)}-${seq.toString(36)}`, replies: [{ item, text: NEW }],
+});
+
+for (const owner of [false, true]) for (const source of ["upgrade", "rollback", "candidate"]) {
+  for (const delivered of [true, false]) test(`old Home: ${source} after a lost answer, delivered ${delivered}, owner ${owner}`, async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+    t.mock.method(Date, "now", () => now);
+    const current = source === "candidate";
+    const { inside, item, open, say, composio, replies, out, restart, asksAgain } = await both(t, current && owner);
+    const reopen = () => restart(owner, owner ? "owner" : "off");
+    const held = (answer: any) => assert.deepEqual([answer.sent, answer.failed?.[0]?.item, answer.failed?.[0]?.maybe_sent], [[], item, true]);
+    const counts = (writes: number, copies: number) => {
+      assert.deepEqual(replies(), Array(writes).fill(NEW));
+      assert.deepEqual(out(), Array(copies).fill(NEW));
+    };
+    assert.equal((await open()).id, item);
+    const sql = inside.feed.sql;
+    if (source === "rollback") {
+      composio.fault = unclear({ status: 503 });
+      held(await say(oldPress(item, 0)));
+      assert.equal(inside.feed.unsent(item).approvals.length, 1);
+      now += 5000;
+    }
+    const first = oldPress(item, 1);
+    const at = now;
+    composio.fault = unclear(delivered ? "lost" : { status: 503 });
+    if (current) {
+      held(await say(first));
+    } else {
+      const apps = await inside.apps("owner");
+      const question = inside.answerable(item);
+      await assert.rejects(SOURCES.gmail.reply!((tool, args) => apps.execute(tool, args, undefined, question.gmailAccount), question, NEW));
+      if (source === "upgrade") {
+        sql.exec("DROP TABLE feed_unsure");
+        sql.exec("CREATE TABLE feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
+      }
+      sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", item, at, NEW);
+    }
+    const writes = source === "rollback" ? 2 : 1;
+    counts(writes, Number(delivered));
+    const home = reopen();
+    assert.equal(home.coreOn, owner);
+    const original = home.feed.unsent(item);
+    assert.deepEqual([original.at, original.text, original.approvals?.length], [at, NEW, current ? 1 : undefined]);
+    held(await say(first));
+    counts(writes, Number(delivered));
+    composio.fault = undefined;
+    const again = reopen();
+    if (!delivered) {
+      held(await say(first));
+      counts(writes, 0);
+      const fresh = await say(oldPress(item, 2));
+      if (current) {
+        assert.deepEqual(fresh.sent, [item]);
+        counts(2, 1);
+      } else {
+        held(fresh);
+        counts(writes, 0);
+        assert.deepEqual(again.feed.unsent(item), original);
+        assert.equal(again.feed.hidden(item), false);
+        return;
+      }
+    } else {
+      assert.deepEqual((await say(first)).sent, [item]);
+      counts(writes, 1);
+    }
+    assert.equal(again.feed.unsent(item), undefined);
+    assert.equal(again.feed.hidden(item), true);
+    now += 5000;
+    const next = await asksAgain(now);
+    assert.notEqual(next.id, item);
+    assert.equal(next.maybe_sent, undefined);
+    counts(writes + Number(!delivered), 1);
+    now += 5000;
+    const last = reopen();
+    assert.deepEqual((await say(oldPress(next.id, 3))).sent, [next.id]);
+    counts(writes + Number(!delivered) + 1, 2);
+    assert.equal(last.feed.hidden(next.id), true);
+  });
+}
+
+for (const cold of [false, true]) for (const edited of [false, true]) test(`old Home settles only its own saved reply: restart ${cold}, edited ${edited}`, async (t) => {
+  const { inside, item, composio, say, save, mine, replies, out, restart, said } = await both(t);
+  const draft = await save(NEW);
+  const frame = oldPress(item, 1);
+  composio.fault = unclear("lost");
+  const lost = await say(frame);
+  assert.deepEqual([lost.sent, lost.failed?.[0]?.maybe_sent, replies(), out()], [[], true, [NEW], [NEW]]);
+  composio.fault = undefined;
+  if (edited) assert.equal(await save(OLD, { draft }), draft);
+  const revision = mine.drafts.get(draft);
+  assert.ok(revision);
+  const home = cold ? restart(true, "owner") : inside;
+  assert.deepEqual((await say(frame)).sent, [item]);
+  assert.deepEqual([home.feed.hidden(item), home.feed.unsent(item), replies(), out()], [true, undefined, [NEW], [NEW]]);
+  const keep = edited || cold;
+  assert.deepEqual([...mine.drafts], keep ? [[draft, revision]] : []);
+  assert.equal(composio.of("GMAIL_DELETE_DRAFT").length, Number(!keep));
+  assert.equal(said("mail.replied").length, Number(!keep));
+  const saved = restart().feed.sql.exec("SELECT draft, text, tried FROM feed_saved").toArray();
+  assert.deepEqual(saved.map((one: any) => [one.draft, one.text, one.tried]), keep ? [[draft, edited ? OLD : NEW, null]] : []);
 });
