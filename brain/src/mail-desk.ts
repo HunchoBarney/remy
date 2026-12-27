@@ -377,7 +377,7 @@ export class MailDesk {
           const its = drafts.filter(({ id }) => id === one.draft);
           let how: "gone" | "changed" | "filed" = "gone";
           for (const { id, raw, text } of its) {
-            const same = typeof text === "string" && this.replies.tracked(one, { id: messageId(raw) ?? "", draft: id, text }) && (!one.to || onlyTo(raw, one.to));
+            const same = typeof text === "string" && this.replies.tracked(one, { id: messageId(raw) ?? "", draft: id, text }) && (!one.to || unsentDraft(raw).plainTo === one.to);
             if (same && !carries(raw)) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");
           }
@@ -436,10 +436,10 @@ export class MailDesk {
     const before = base === undefined ? undefined : his;
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
-    if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text ? { text: other.text } : {}) } };
+    if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text && given.to.length === 1 && other.to === given.to[0].toLowerCase() ? { text: other.text } : {}) } };
     if (his?.state === "native" && given.draft && !other) throw new Refusal("Open the conversation again and check your draft before saving.");
     if (his && (other?.state === "native" || ((his.state === "saved" || his.state === "failed") && (his.draft || his.revisions?.[0]?.id) && (other || his.composer === given.key || (given.draft && given.draft === his.draft))))) {
-      const changedDrafts = await this.checkDraft(route, mailbox, thread, his, given);
+      const changedDrafts = await this.checkDraft(route, mailbox, thread, his, given, base);
       if (this.replies.find(mailbox, thread)?.version !== his.version) throw new Refusal("Your draft changed. Open the conversation again before saving.");
       if (changedDrafts) {
         this.replies.seen(mailbox, thread, changedDrafts, Date.now());
@@ -448,7 +448,7 @@ export class MailDesk {
         this.host.saved?.();
         return { draft: "", changed: { version: changed.version } };
       }
-      if (other) this.drafts.delete(given.key);
+      if (other || (!his.to && !given.draft && base === undefined)) this.drafts.delete(given.key);
     }
     const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
     const row = other && this.replies.row(mailbox, thread);
@@ -474,7 +474,7 @@ export class MailDesk {
     return { draft, version };
   }
 
-  private async checkDraft(route: Route, mailbox: string, thread: string, other: SavedReply, given: MailCompose) {
+  private async checkDraft(route: Route, mailbox: string, thread: string, other: SavedReply, given: MailCompose, base?: number) {
     const check = new Refusal("Check your draft in Gmail, then open the conversation again before saving.");
     const run = this.reader(route);
     const messages = await threadMessages(run, thread, undefined, true).catch(() => { throw check; });
@@ -482,15 +482,27 @@ export class MailDesk {
     const current = this.replies.active(mailbox, thread, drafts.map(unsentDraft));
     const first = other.revisions?.[0];
     const raw = drafts.find((one) => messageId(one) === first?.id);
-    if (!first?.id || !raw || (other.state === "native" ? !sameNative(other, current) : !this.replies.tracked(other, unsentDraft(raw)))) return current;
+    if (!first?.id || !raw) return current;
+    const observed = unsentDraft(raw);
+    if (other.state === "native" ? !sameNative(other, current) : !this.replies.tracked(other, observed)) return current;
+    const opened = given.draft && given.opened === first.id;
+    const inMail = new Refusal("Review your unsent reply in Mail before replacing it.");
+    if (other.state === "native") {
+      if (!given.draft && current.some((one) => one.copied)) throw inMail;
+    } else if (other.to) {
+      if (observed.plainTo !== other.to) throw check;
+      if (!opened && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
+    } else if (!opened && (base !== undefined || given.draft)) {
+      const kept = given.draft && (given.draft_files || given.cc?.length || given.bcc?.length || given.to.length > 1 || given.files?.length);
+      if (!kept || !editingDraft(raw, other.copies[0], given)) throw inMail;
+    }
     if (other.state === "native" && !given.draft && (current.length !== 1 || given.to.length !== 1 || !onlyTo(raw, given.to[0].toLowerCase()))) return;
     const ids = await draftIds(run).catch(() => { throw check; });
     const draft = ids.get(first.id);
     if (!draft || (first.draft && first.draft !== draft) || (given.draft && given.draft !== draft)) throw check;
     if (other.state === "native") {
       if (given.draft) {
-        const opened = given.opened === first.id || (given.to.length === 1 && reviewable(other, given.to[0]));
-        if (!opened || current.length !== 1 || !editingDraft(raw, other.copies[0], given)) throw check;
+        if (!(opened || (given.to.length === 1 && reviewable(other, given.to[0]))) || current.length !== 1 || !editingDraft(raw, other.copies[0], given)) throw check;
       } else if (!reviewable(other, given.to[0]) || current[0].plainTo !== given.to[0].toLowerCase()) throw check;
     }
   }

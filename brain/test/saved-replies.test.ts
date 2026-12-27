@@ -857,12 +857,31 @@ test("Home sends what he wrote although Gmail never took it as a draft", async (
 const draftsOf = (mine: FakeMailbox) => mine.messages.filter((one) => one.labels.includes("DRAFT")).map((one) => one.text).sort();
 
 test("a reply Home couldn't show him stays when an older Home sends another without asking", async (t) => {
-  const { save, row, reply, replies, mine } = await both(t);
-  await save(NEW, { cc: ["bob@acme.example"] });
-  const { draft, saved_reply } = await row();
-  assert.equal(draft, undefined);
-  await reply("Call me first.", { over: saved_reply.version });
-  assert.deepEqual([replies(), draftsOf(mine)], [["Call me first."], [NEW]]);
+  for (const field of ["cc", "bcc"] as const) for (const native of [false, true]) {
+    const { save, row, reply, replies, mine, say, compose, item, said, composio } = await both(t);
+    const copies = { [field]: ["bob@acme.example"] };
+    const id = native ? mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: NEW, ...copies }).id : await save(NEW, copies);
+    const revision = mine.drafts.get(id)!;
+    await say({ type: "mail.thread", account: work, thread: "a" });
+    const { draft, saved_reply } = await row();
+    assert.deepEqual([draft, saved_reply.gmail], [undefined, undefined]);
+    const over = saved_reply.version;
+    assert.match((await reply("Call me first.", { over })).failed[0].error, /Review.*Mail/);
+    for (const key of ["compose-1", "compose-2"]) {
+      const answer = await say(fromHome(item, OLD, { key, over }));
+      assert.deepEqual(answer.sent, []);
+      for (const target of [undefined, id]) {
+        const keep = await say({ type: "mail.draft.save", compose: compose(OLD, { key, draft: target }), base: over });
+        assert.match(keep.error, /Mail|Gmail/);
+      }
+    }
+    assert.deepEqual([replies(), said("mail.replied"), draftsOf(mine), mine.drafts.get(id), mine.get(revision)?.[field]], [[], [], [NEW], revision, "bob@acme.example"]);
+    assert.deepEqual(["GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length), [native ? 0 : 1, 0, 0]);
+    const edit = await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-2", draft: id, opened: revision, ...copies }), base: over });
+    assert.equal(edit.draft, id);
+    const updated = mine.get(mine.drafts.get(id)!)!;
+    assert.deepEqual([updated.text, updated[field]], [OLD, "bob@acme.example"]);
+  }
 });
 
 test("of the drafts he wrote in Gmail, only a single one to the same person goes when he keeps another", async (t) => {

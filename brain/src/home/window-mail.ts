@@ -282,7 +282,7 @@ async function precheckFeedReply(
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
   const outdated = () => {
     const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = host.feed.savedFor(item);
-    return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
+    return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined, item.from?.handle);
   };
   const stale = outdated();
   if (stale) {

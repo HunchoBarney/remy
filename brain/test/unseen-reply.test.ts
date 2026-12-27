@@ -498,14 +498,23 @@ async function savedYes(t: TestContext) {
   return { ...it, compose, draft, original, version, send };
 }
 
-for (const kind of ["same", "replaced", "other words"]) test(`Home: a name after a signature separator cannot authorize cleanup or a new revision (${kind})`, async (t) => {
+for (const kind of ["same", "replaced", "other words", "wrong target", "Cc", "Bcc"]) test(`Home: a name after a signature separator cannot authorize cleanup or a new revision (${kind})`, async (t) => {
   const it = await savedYes(t);
   const body = `${YES}\n--\n${kind === "other words" ? "Wait a moment" : it.mine.name}`;
   if (kind === "replaced") it.mine.run("GMAIL_UPDATE_DRAFT", { ...TO, draft_id: it.draft, body });
-  else it.mine.get(it.original)!.text = body;
+  else {
+    const draft = it.mine.get(it.original)!;
+    draft.text = body;
+    if (kind === "wrong target") draft.to = "another@acme.example";
+    if (kind === "Cc") draft.cc = "another@acme.example";
+    if (kind === "Bcc") draft.bcc = "another@acme.example";
+  }
   const revision = it.mine.drafts.get(it.draft);
   await it.send();
-  assert.deepEqual([it.replies(), it.mine.drafts.get(it.draft), it.composio.of("GMAIL_DELETE_DRAFT").length], [kind === "same" ? [YES] : [], revision, 0]);
+  const went = kind === "same";
+  assert.deepEqual([it.replies(), it.mine.drafts.get(it.draft), it.composio.of("GMAIL_DELETE_DRAFT").length], [went ? [YES] : [], revision, 0]);
+  assert.deepEqual(it.composio.of("GMAIL_REPLY_TO_THREAD").map(({ args }) => [args.recipient_email, args.message_body, args.include_signature]), went ? [[TO.recipient_email, YES, false]] : []);
+  assert.equal(it.sent.filter((one) => one.type === "mail.replied").length, Number(went));
 });
 
 for (const [below, holds] of [["", false], ["\n\nAnd one more thing.", true]] as const) test(`Home: his reply with the email it answers quoted under it is still his reply${holds ? ", but not with words below that" : ""}`, async (t) => {

@@ -27,10 +27,11 @@ export function SavedReply({ item, disabled, onLeave }: { item: FeedItem; disabl
     <div role="status" className="mt-2 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
       <div className="min-w-0 flex-1 basis-48">
         <p className="text-muted-foreground">{text ? "You saved another reply in Mail after this" : `${behind ? "You have another reply" : "Your unsent reply is"} in ${inMail ? "Mail" : "Gmail"}`}</p>
-        {text && <p className="mt-0.5 line-clamp-3 whitespace-pre-line">{text}</p>}
-        {gmail && <p dir="auto" className="mt-0.5 max-h-28 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{gmail}</p>}
+        {text || gmail
+          ? <p dir="auto" className="mt-0.5 max-h-28 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{text || gmail}</p>
+          : behind && !waiting && <p>Review it there before replacing it.</p>}
       </div>
-      {behind && <Button size="xs" variant="ghost" className="rounded-full" disabled={disabled || waiting} onClick={() => client.settleReply(item, true)}>Keep this one</Button>}
+      {behind && (text || gmail) && <Button size="xs" variant="ghost" className="rounded-full" disabled={disabled || waiting} onClick={() => client.settleReply(item, true)}>Keep this one</Button>}
       {text
         ? <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={disabled} onClick={() => client.settleReply(item, false)}>Use Mail’s</Button>
         : <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={open}>{inMail ? "Open in Mail" : "Open in Gmail"}</Button>}

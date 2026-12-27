@@ -243,7 +243,8 @@ export function carries(raw: Raw): boolean {
 /** Whether a message goes to this one address, with no copies, files or pictures. */
 export function onlyTo(raw: Raw, email: string): boolean {
   const { to, cc, bcc = [], files, inline } = message(raw, true) ?? { to: [], cc: [], files: [] };
-  return to.length === 1 && to[0].email.toLowerCase() === email && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length;
+  return to.length === 1 && to[0].email.toLowerCase() === email && !cc.length && !bcc.length && !files.length && !inline && !attached(raw).length
+    && shown(raw, "to").every((one) => one.toLowerCase() === email) && !shown(raw, "cc").length && !shown(raw, "bcc").length;
 }
 
 export function editingDraft(raw: Raw, copy: string, mail: MailCompose): boolean {
@@ -461,18 +462,20 @@ export interface HisReply {
   asked?: number;
 }
 /** An unsent draft in a conversation. Gmail gives it a new `id` whenever its words change. */
-export interface UnsentDraft { id: string; text: string; draft?: string; plainTo?: string; signature?: string }
+export interface UnsentDraft { id: string; text: string; draft?: string; plainTo?: string; signature?: string; copied?: true }
 export function unsentDraft(raw: Raw): UnsentDraft {
   const id = messageId(raw) ?? "", copy = text(raw.messageText ?? raw.preview?.body);
   const body = message(raw, false), to = body?.to[0]?.email.toLowerCase();
   const plain = to && body?.text === copy && !body.html && !body.clipped && onlyTo(raw, to);
   const signature = plain && /\r?\n-- ?\r?\n([^\r\n]+)$/.exec(copy);
-  return { id, text: copy, ...(plain ? { plainTo: to } : {}), ...(signature && signature[1] === body?.from.name ? { signature: signature[0] } : {}) };
+  const copied = shown(raw, "cc").length || shown(raw, "bcc").length || (body?.to.length ?? 0) > 1;
+  return { id, text: copy, ...(copied ? { copied: true } : {}), ...(plain ? { plainTo: to } : {}), ...(signature && signature[1] === body?.from.name ? { signature: signature[0] } : {}) };
 }
 /** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
 /** Whether he took everything out of a draft, going by all Gmail gives of it. */
 const emptied = (raw: Raw) => {
+  if (shown(raw, "cc").length || shown(raw, "bcc").length) return false;
   const { text: plain, html = "" } = message(raw, true) ?? {};
   return [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !plain?.trim() && !htmlText(html).trim() && !carries(raw);
 };

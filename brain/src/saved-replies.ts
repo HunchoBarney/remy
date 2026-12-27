@@ -51,13 +51,14 @@ export interface HomeReply { text: string; saved?: unknown; edited?: unknown; ov
  * Why a reply sent from Home can't go: his own in the same conversation is newer than the one it showed, or already on
  * its way. `shown` is what Home may offer of `saved`. A Home from before saved replies names no version.
  */
-export function staleReply(reply: HomeReply, saved: SavedReply | undefined, shown: string | undefined, suggested: string | undefined, waiting: MailOutState | "home" | undefined): string | undefined {
+export function staleReply(reply: HomeReply, saved: SavedReply | undefined, shown: string | undefined, suggested: string | undefined, waiting: MailOutState | "home" | undefined, target?: string): string | undefined {
   if (waiting === "home") return "Your reply is already on its way.";
   if (waiting === "held" || waiting === "sending") return "Your reply from Mail is already on its way.";
   if (waiting === "failed") return "Your reply in Mail didn't send. Send it again or remove it there first.";
   if (waiting === "unsure") return "Your reply from Mail may already have sent. Check it in Mail first.";
   if (waiting === "sent") return "You just answered this from Mail. Check the conversation first.";
   if (saved?.state === "saving") return "Mail is still saving your reply. Try again in a moment.";
+  if (saved && (saved.state === "native" ? saved.revisions?.some((one) => one.copied) : (saved.state === "saved" || saved.draft) && (!saved.to || (target && saved.to !== target.toLowerCase())))) return "Review your unsent reply in Mail before sending.";
   const same = shown?.trim() === reply.text;
   const fits = reply.key !== undefined && saved?.composer === reply.key && saved.state !== "native" ? true
     : reply.over !== undefined ? reply.over === saved?.version
@@ -72,8 +73,8 @@ const QUOTED = /\n *On (?=[^\n]*\d)[^\n]{1,300}wrote: *(?:\n *(?:>[^\n]*)?)*$/;
 /** Whether a draft in Gmail still says exactly what was saved, also with the email it answers quoted under it. */
 export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && [copy, copy.replace(/\r/g, "").replace(/&gt;/g, ">").replace(QUOTED, "")].some((one) => words(one) === words(text));
 export function sameNative({ revisions, copies }: SavedReply, drafts: UnsentDraft[]): boolean {
-  return revisions?.length === drafts.length && drafts.every(({ id, text, draft }) =>
-    id && revisions.some((one, i) => one.id === id && copies[i] === text && (!draft || draft === one.draft)));
+  return revisions?.length === drafts.length && drafts.every(({ id, text, draft, copied, plainTo }) =>
+    id && revisions.some((one, i) => one.id === id && one.copied === copied && one.plainTo === plainTo && copies[i] === text && (!draft || draft === one.draft)));
 }
 export function reviewable(row: SavedReply, to?: string): string | undefined {
   const copy = row.copies[0];
@@ -81,8 +82,8 @@ export function reviewable(row: SavedReply, to?: string): string | undefined {
     && copy && copy.length <= TEXT_MAX && !unchanged(copy, "")) return copy;
 }
 /** Whether a draft with these words, and this id if Gmail gave one, is the reply that is over. */
-export const isOver = (over: OverReply, { id, draft, text }: UnsentDraft) =>
-  id === over.message && (!draft || draft === over.draft) && over.copies.some((copy) => unchanged(text, copy));
+export const isOver = (over: OverReply, { id, draft, text, plainTo }: UnsentDraft) =>
+  (!over.to || over.to === plainTo) && id === over.message && (!draft || draft === over.draft) && over.copies.some((copy) => unchanged(text, copy));
 
 /**
  * The reply he has begun in a conversation and not sent, one for each, so Home offers what he wrote last instead of
@@ -142,8 +143,8 @@ export class SavedReplies {
     const beside = picked && known?.revisions?.[0]?.beside;
     return his.filter((draft) => {
       if (beside && draft.id === beside.id && draft.text === beside.text && (!draft.draft || draft.draft === beside.draft)) return false;
-      if (!known || !this.sameRevision(known, draft)) return true;
-      return !known.copies.some((copy) => unchanged(draft.text, copy) || (draft.signature && draft.text.slice(0, -draft.signature.length) === copy));
+      if (!known || !this.sameRevision(known, draft) || (known.to && draft.plainTo !== known.to)) return true;
+      return !known.copies.some((copy) => unchanged(draft.text, copy) || (known.to && draft.signature && draft.text.slice(0, -draft.signature.length) === copy));
     });
   }
 
