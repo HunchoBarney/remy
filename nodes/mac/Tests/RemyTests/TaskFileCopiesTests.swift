@@ -664,7 +664,7 @@ struct TaskFileCopiesTests {
         for (url, bytes) in later { #expect(try Data(contentsOf: url) == bytes) }
     }
 
-    @Test(arguments: ["released", "busy", "replaced"])
+    @Test(arguments: ["released", "busy", "replaced", "unwritable"])
     func rejoinDuringCapture(_ phase: String) async throws {
         defer { try? fm.removeItem(at: root) }
         let home = try self.home("two", account: "same")
@@ -672,7 +672,10 @@ struct TaskFileCopiesTests {
         let old = try fixture(home)
         let base = root.appending(path: "two")
         let cache = try #require(try TaskFileCopies(in: base, account: owner))
-        try cache.mark()
+        let unmarked = phase == "unwritable"
+        if unmarked {
+            try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: old.helper.appending(path: "harness/files").path)
+        } else { try cache.mark() }
         let marker = old.helper.appending(path: "harness/files/.cleanup-pending")
         let first = CodeHost()
         first.directory = { base }
@@ -716,10 +719,10 @@ struct TaskFileCopiesTests {
         first.taskRunNames = { runs in
             scans += 1
             try #require(scans == 1)
-            try #require(try cache.pending() != nil)
+            try #require((try cache.pending() != nil) == !unmarked)
             second.resumeTaskCleanup()
             try #require(try cache.pending() == nil)
-            try #require(!fm.fileExists(atPath: old.picture.path))
+            try #require(fm.fileExists(atPath: old.picture.path) == unmarked)
             try second.attach(to: WKWebView(), account: owner)
             try helper.run()
             try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data([33]))
@@ -728,7 +731,7 @@ struct TaskFileCopiesTests {
             saved = try Data(contentsOf: journal)
             return try runs.names()
         }
-        first.resumeTaskCleanup()
+        if unmarked { first.forgetTaskFiles(of: owner) } else { first.resumeTaskCleanup() }
         let original = try #require(saved)
         if phase == "busy" {
             try input.fileHandleForWriting.write(contentsOf: Data([1]))
@@ -746,6 +749,77 @@ struct TaskFileCopiesTests {
         #expect((try? Data(contentsOf: source)) == Data("GIF89a".utf8))
         #expect((try? Data(contentsOf: image)) == Data("GIF89a".utf8))
         #expect(try Data(contentsOf: journal) == original)
+    }
+
+    @Test(arguments: [true, false])
+    func anotherRemovalWhileRetrying(_ confirmed: Bool) async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let old = try fixture(link)
+        let first = link.window.codeHost
+        let cache = try #require(try TaskFileCopies(in: first.directory(), account: owner))
+        let lock = Process()
+        let input = Pipe(), ready = Pipe()
+        lock.standardInput = input
+        lock.standardOutput = ready
+        lock.executableURL = URL(filePath: "/usr/bin/env")
+        lock.currentDirectoryURL = old.helper.appending(path: "harness")
+        lock.arguments = ["node", "--input-type=module", "-e", """
+            import fs from "node:fs";
+            import { DatabaseSync } from "node:sqlite";
+            const db = new DatabaseSync("helper-owner.sqlite");
+            db.exec("BEGIN EXCLUSIVE");
+            fs.writeSync(1, "!");
+            fs.readSync(0, Buffer.alloc(1));
+            db.close();
+            """]
+        try lock.run()
+        defer { if lock.isRunning { lock.terminate() } }
+        try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data([33]))
+        var scans = 0
+        first.taskRunNames = { runs in scans += 1; return try runs.names() }
+        first.forgetTaskFiles(of: owner)
+        let original = try #require(try cache.pending())
+        try #require(scans == 1)
+        try input.fileHandleForWriting.close()
+        lock.waitUntilExit()
+        try #require(lock.terminationStatus == 0)
+        let second = try home("two", account: "same")
+        let host = second.window.codeHost
+        host.resumeTaskCleanup()
+        try #require(try cache.pending() == nil)
+        try #require(!fm.fileExists(atPath: old.picture.path))
+        host.helperExecutable = { nil }
+        try host.attach(to: WKWebView(), account: owner)
+        let later = TaskFileCopiesTests()
+        let copy = try later.fixture(second)
+        let journal = old.helper.appending(path: "harness/runs/\(later.run)/run.json")
+        let before = try Data(contentsOf: journal)
+        second.held = { true }
+        _ = await Account.signOut(home: second, install: { "twosame" }, request: { _ in (200, ["signed_out": confirmed]) })
+        let next = try cache.pending()
+        try #require((next != nil) == confirmed)
+        try #require(next != original)
+        first.resumeTaskCleanup()
+        first.resumeTaskCleanup()
+        #expect(try cache.pending() == nil)
+        #expect(scans == (confirmed ? 2 : 1))
+        for url in [copy.picture, copy.image, copy.partial] {
+            #expect(fm.fileExists(atPath: url.path) == !confirmed)
+        }
+        let after = try Data(contentsOf: journal)
+        if confirmed {
+            let saved = try JSONSerialization.jsonObject(with: after) as? [String: Any]
+            #expect(saved?["localCopies"] == nil)
+        } else {
+            #expect(after == before)
+        }
+        first.helperExecutable = { nil }
+        first.signedInOwner = { owner }
+        try first.attach(to: WKWebView(), account: owner)
+        #expect(await first.shutdown())
+        #expect(await host.shutdown())
     }
 
     @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {
