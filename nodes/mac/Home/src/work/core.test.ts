@@ -1778,6 +1778,65 @@ it("saves instructions and starts when explicitly reopening a done issue", async
   expect(words.get(place)).toBeUndefined()
 })
 
+it.each([false, true])("refuses Start while a blocker only looks done, pending title: %s", async pending => {
+  const h = await sharedBot()
+  const words = new Words()
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const blocker = (await store.run({ type: "issue.create", title: "Check dates" }))!.id!
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check fares", blocked_by: [blocker] } }).made!
+  await vi.waitFor(() => expect(store.read().issues.find(i => i.id === issue)?.blocked_by).toEqual([blocker]))
+  const place = "bot:" + h.id + ":instructions"
+  const draft = { text: "Only check trains.", was: h.bot().instructions }
+  sendDraft(words, place, draft, Promise.resolve(false))
+  await Promise.resolve()
+  h.hold()
+  const moving = store.run({ type: "issue.update", issue: blocker, patch: { state: "done" } })
+  const [confirm] = h.take()
+  h.release()
+  expect(store.read().issues.find(i => i.id === blocker)?.state).toBe("done")
+  expect(h.source.read().issues.find(i => i.id === blocker)?.state).toBe("todo")
+  let finish!: (saved: boolean) => void
+  if (pending) sendDraft(words, "issue:" + issue + ":title", { text: "Fares", was: "Check fares" }, new Promise(done => { finish = done }))
+  const before = h.mac.sent.length
+  const press = { type: "issue.update", issue, patch: { assignee: h.id, state: "doing" } } as const
+  const start = store.run(press)
+  expect(store.read().issues.find(i => i.id === issue)?.state).toBe("todo")
+  if (!pending) expect(await start).toBeUndefined()
+  confirm()
+  expect(await moving).toBeDefined()
+  if (pending) finish(true)
+  expect(await start).toBeUndefined()
+  expect(store.failure(press)).toBe("unsent")
+  expect(h.error).toHaveBeenCalledWith(expect.stringContaining("blocked"))
+  expect(h.mac.sent.slice(before).filter(m => m.type === "core.change")).toEqual([])
+  expect(h.core.store.need("issue", issue).state).toBe("todo")
+  expect(h.core.store.need("issue", issue).assignee).toBeUndefined()
+  expect(words.get(place)).toEqual(draft)
+  expect(h.bot().instructions).toBe(draft.was)
+  expect((await store.run(press))?.id).toBeTruthy()
+  expect(h.bot().instructions).toBe(draft.text)
+})
+
+it("never turns Start into a move if an issue becomes blocked during preflight", async () => {
+  const h = await sharedBot()
+  const words = new Words()
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const blocker = (await store.run({ type: "issue.create", title: "Check dates" }))!.id!
+  const issue = (await store.run({ type: "issue.create", title: "Check fares" }))!.id!
+  let finish!: (saved: boolean) => void
+  sendDraft(words, "issue:" + issue + ":title", { text: "Fares", was: "Check fares" }, new Promise(done => { finish = done }))
+  const before = h.mac.sent.length
+  const start = store.run({ type: "issue.update", issue, patch: { assignee: h.id, state: "doing" } })
+  h.elsewhere({ op: "issue.update", issue, set: { blocked_by: [blocker] } })
+  await vi.waitFor(() => expect(h.source.read().issues.find(i => i.id === issue)?.blocked_by).toEqual([blocker]))
+  finish(true)
+  expect(await start).toBeUndefined()
+  expect(h.error).toHaveBeenCalledWith(expect.stringContaining("blocked"))
+  expect(h.mac.sent.slice(before).filter(m => m.type === "core.change")).toEqual([])
+  expect(h.core.store.need("issue", issue).state).toBe("todo")
+  expect(h.core.store.need("issue", issue).assignee).toBeUndefined()
+})
+
 it("does not start an issue with older bot instructions when the issue save succeeds last", async () => {
   const h = await sharedBot()
   const words = new Words()

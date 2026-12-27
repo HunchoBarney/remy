@@ -185,6 +185,7 @@ final class HomeLink {
         guard held?() != true, let token = localSignIn() else { return nil }
         let signIn = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
         if defaults.string(forKey: Self.savedHomeSignInName) != signIn {
+            if defaults.string(forKey: Self.savedHomeKeyName) != nil { forgetReceipts() }
             defaults.removeObject(forKey: Self.savedHomeKeyName)
             defaults.removeObject(forKey: Self.savedHomeAccountName)
             defaults.set(signIn, forKey: Self.savedHomeSignInName)
@@ -213,7 +214,7 @@ final class HomeLink {
         runOrder = []
         sessionChat = []
         made = []
-        activity = []
+        forgetReceipts()
         typed = [:]
         asked = [:]
         question = nil
@@ -224,7 +225,7 @@ final class HomeLink {
         place = nil
         window.forgetSavedHome()
         brain.runner?.accountChanged()
-        window.send(["type": "activity", "items": activity])
+        sendReceipt(["type": "activity", "items": activity])
     }
 
     /// The brain says which account this Mac is signed in to: a saved Home from
@@ -548,8 +549,7 @@ final class HomeLink {
             return
         case "place": place = object
         case "calendar", "tasks": object["part"] = "brain"
-        case "activity":
-            if let item = object["item"] as? [String: Any] { rememberActivity(item) }
+        case "activity", "did": return sendReceipt(object)
         case "error":
             if let id = object["id"] as? String {
                 if typed[id] == .mailOffer { typed[id] = nil }
@@ -930,7 +930,7 @@ final class HomeLink {
         watchEventKit()
         window.send(["type": "settings", "settings": settings()])
         if talk != nil { sendTalk() }
-        window.send(["type": "activity", "items": activity])
+        sendReceipt(["type": "activity", "items": activity])
         if let place { window.send(place) }
         made.forEach(window.send)
         confirmations = confirmations.filter { ($0.value["expires_at"] as? NSNumber)?.intValue ?? 0 > now }
@@ -974,8 +974,6 @@ final class HomeLink {
         homeSession += 1
         homeEpoch = UUID().uuidString
         accountKey = nil
-        defaults.removeObject(forKey: Self.undoKey)
-        defaults.removeObject(forKey: Self.receiptKey)
         signedIn = nil
         features = nil
         (aim, aimSent) = (nil, nil)
@@ -1158,9 +1156,10 @@ final class HomeLink {
             sendCalendar(id: id)
             Task { await sendAgenda() }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String) && message["dedupe"] as? Bool == true:
+            let owner = defaults.string(forKey: Self.savedHomeKeyName)
             Task {
                 let open = await self.eventKit.openReminders()
-                guard epoch == self.homeEpoch else {
+                guard epoch == self.homeEpoch, owner == self.defaults.string(forKey: Self.savedHomeKeyName) else {
                     self.window.send(["type": "error", "id": id, "error": "Your Remy account changed, so Remy didn't add it."])
                     return
                 }
@@ -1213,20 +1212,12 @@ final class HomeLink {
         return entry["made"] as? [String: Any]
     }
 
-    private func keepReceipt(_ key: String, _ made: [String: Any]) {
-        var kept = (defaults.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
+    private func keepReceipt(_ key: String, _ fields: [String: Any], in store: String) {
+        var kept = (defaults.dictionary(forKey: store) as? [String: [String: Any]]) ?? [:]
         let now = Date().timeIntervalSince1970
         kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
-        kept[key] = ["made": made, "at": now]
-        defaults.set(kept, forKey: Self.receiptKey)
-    }
-
-    private func keepUndo(_ activity: String, kind: String, item: String, print: String) {
-        var kept = (defaults.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
-        let now = Date().timeIntervalSince1970
-        kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
-        kept[activity] = ["kind": kind, "item": item, "print": print, "at": now]
-        defaults.set(kept, forKey: Self.undoKey)
+        kept[key] = fields.merging(["at": now]) { _, at in at }
+        defaults.set(kept, forKey: store)
     }
 
     /// Home's Undo for things this Mac added: each activity's own event or
@@ -1247,8 +1238,7 @@ final class HomeLink {
                 what.insert(kind)
                 let receipt: [String: Any] = ["id": "mac-" + UUID().uuidString, "at": Int(now * 1000), "app": kind == "event" ? "Calendar" : "Reminders",
                                               "text": text, "undoable": false, "undone": true, "verified": true]
-                rememberActivity(receipt)
-                window.send(["type": "activity", "item": receipt])
+                sendReceipt(["type": "activity", "item": receipt])
             } catch {
                 failed.append(activity)
             }
@@ -1269,15 +1259,14 @@ final class HomeLink {
             let kind = app == "Calendar" ? "event" : "task"
             let print = made.existing || made.id.isEmpty ? nil : eventKit.fingerprint(kind: kind, item: made.id)
             let undoable = print != nil
-            if let print { keepUndo(activity, kind: kind, item: made.id, print: print) }
+            if let print { keepReceipt(activity, ["kind": kind, "item": made.id, "print": print], in: Self.undoKey) }
             let answer: [String: Any] = ["id": made.id, "activity": activity, "existing": made.existing, "verified": made.verified, "undo": undoable]
-            if let key { keepReceipt(key, answer) }
+            if let key { keepReceipt(key, ["made": answer], in: Self.receiptKey) }
             window.send(["type": "ok", "id": id, "made": answer])
             if !made.existing {
                 let item: [String: Any] = ["id": activity, "at": Int(Date().timeIntervalSince1970 * 1000), "app": app, "text": made.text,
                                            "undoable": false, "verified": made.verified]
-                rememberActivity(item)
-                window.send(["type": "activity", "item": item])
+                sendReceipt(["type": "activity", "item": item])
             }
         } catch {
             window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "That didn't work."])
@@ -1291,12 +1280,25 @@ final class HomeLink {
             ok(id)
             let item: [String: Any] = ["id": "mac-" + UUID().uuidString, "at": now, "app": app, "text": text,
                                        "undoable": false, "verified": true]
-            rememberActivity(item)
-            window.send(["type": "activity", "item": item])
+            sendReceipt(["type": "activity", "item": item])
         } catch {
             window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "\(app) didn't save that: \(error.localizedDescription)"])
         }
         if app == "Calendar" { sendCalendar(id: nil) } else { Task { await sendTasks(id: nil) } }
+    }
+
+    private func forgetReceipts() {
+        activity = []
+        claimed.removeAll()
+        defaults.removeObject(forKey: Self.undoKey)
+        defaults.removeObject(forKey: Self.receiptKey)
+    }
+
+    private func sendReceipt(_ message: [String: Any]) {
+        if let item = message["item"] as? [String: Any] { rememberActivity(item) }
+        var tagged = message
+        tagged["workHome"] = defaults.object(forKey: Self.savedHomeKeyName) ?? NSNull()
+        window.send(tagged)
     }
 
     private func rememberActivity(_ item: [String: Any]) {

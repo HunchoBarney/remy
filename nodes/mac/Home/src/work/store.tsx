@@ -8,7 +8,7 @@ import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type Ab
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
   readonly generation?: number
-  startsIssue?(command: Extract<Command, { type: "issue.update" }>): boolean
+  startsIssue?(command: Extract<Command, { type: "issue.update" }>): boolean | string
   read(): Work
   subscribe(listener: () => void): () => void
   /** Rejects with a message a person can read. */
@@ -53,13 +53,14 @@ export interface WorkSource {
 
 interface Pending { command: Command; at: number; /** The issue's last comment when he added one. */ last?: string; /** Whether it was taken. */ done?: Promise<boolean> }
 /** The issue or bot a command puts to work, which is told what is saved of it. */
-function startsOn(command: Command, work: Work, source: WorkSource): { issue?: Issue; agent?: Agent } {
+function startsOn(command: Command, work: Work, source: WorkSource): { issue?: Issue; agent?: Agent } | string {
   const issue = (id?: string) => ({ issue: work.issues.find((i) => i.id === id) })
   const agent = (id?: string) => ({ agent: work.agents.find((a) => a.id === id) })
   if (command.type === "issue.update") {
     const { assignee } = command.patch
     if (!assignee || assignee === "me") return {}
     const starts = !command.was && (source.startsIssue?.(command) ?? command.patch.state === "doing")
+    if (typeof starts === "string") return starts
     return starts ? { ...issue(command.issue), ...agent(assignee) } : issue(command.issue)
   }
   if (command.type === "thread.start") return { ...issue(command.issue), ...agent(command.agent) }
@@ -235,8 +236,8 @@ export class WorkStore {
   }
 
   /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. All of it is taken as he presses, so what he writes after that stays his. Rejects when some of it isn't saved. Undefined with nothing to save. */
-  private saveFirst(command: Command, generation: number | undefined): Promise<void> | undefined {
-    const { issue, agent } = startsOn(command, this.read(), this.source), words = this.words()
+  private saveFirst({ issue, agent }: { issue?: Issue; agent?: Agent }, generation: number | undefined): Promise<void> | undefined {
+    const words = this.words()
     const fields = [
       ...(issue ? [{ of: issue.key || "It", place: "issue:" + issue.id + ":title", field: "title", value: issue.title }, { of: issue.key || "It", place: "issue:" + issue.id + ":body", field: "body", value: issue.body ?? "", partial: issue.partial }] : []),
       ...(agent ? [{ of: "What " + agent.name + " does", place: "bot:" + agent.id + ":instructions", field: "instructions", value: agent.instructions }] : []),
@@ -273,7 +274,13 @@ export class WorkStore {
     const pressedKey = JSON.stringify(pressed), waiting = this.starting.get(pressedKey)
     if (waiting) return waiting.answer
     for (const start of [...this.starting.values()]) if (callsOff(pressed, start.command, this.read())) start.callOff()
-    const saved = this.saveFirst(pressed, generation)
+    const target = startsOn(pressed, this.read(), this.source)
+    if (typeof target === "string") {
+      this.failed.set(pressed, "unsent")
+      fail(target)
+      return Promise.resolve(undefined)
+    }
+    const saved = this.saveFirst(target, generation)
     if (!saved) return this.send(this.seen(pressed), fail)
     // It shows at once, like any other press, and goes back if his words can't be saved.
     const entry: Pending = { command: pressed, at: this.now() }

@@ -26,13 +26,13 @@ interface IssueHost {
 }
 
 export function startsIssue(copy: Copy, issue: Issue | undefined, { assignee, state }: IssuePatch) {
-  if (!issue || !assignee || assignee === "me" || !state) return false
-  if (issue.assignee !== "me" && issue.assignee?.agent === assignee && state !== "doing") return false
-  const next = from.coreState[state]
-  if (next === "done" || next === "canceled") return false
+  if (!assignee || assignee === "me" || state !== "doing") return false
+  if (!issue) return "That issue is gone."
   const busy = copy.all("thread").some((t) => (t.issue === issue.id || issue.links.some((l) => l.kind === "thread" && l.id === t.id)) && t.active)
   const blocked = issue.blocked_by.some((b) => { const state = copy.get("issue", b)?.state; return state && state !== "done" && state !== "canceled" })
-  return !busy && !blocked
+  if (busy) return "Someone is already working on this issue."
+  if (blocked) return "This issue is still blocked. Try again when the other work is done."
+  return true
 }
 
 export async function editIssue(command: IssueCommand, host: IssueHost): Promise<Answer> {
@@ -86,7 +86,9 @@ export async function editIssue(command: IssueCommand, host: IssueHost): Promise
     let started: string | undefined
     const left = { ...patch }
     // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
-    if (assignee && startsIssue(copy, issue, patch)) {
+    const start = startsIssue(copy, issue, patch)
+    if (typeof start === "string") throw new Refused(start, "unsent")
+    if (assignee && start) {
       host.saved(issue.project, id, assignee)
       const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
       const project = at && from.project(at), agent = who && from.agent(who, copy)

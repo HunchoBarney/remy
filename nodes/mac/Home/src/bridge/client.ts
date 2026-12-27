@@ -589,8 +589,8 @@ export class RemyClient {
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
       feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
-      did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
-      loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
+      activity: [], did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
+      loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false, activity: false },
     })
     for (const [id, finish] of this.writes) if (id.startsWith("write-home-") || id.startsWith("card-home-")) finish()
     this.feedWrites.clear()
@@ -1743,6 +1743,7 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    if ((message.type === "activity" || message.type === "did") && message.workHome !== undefined && message.workHome !== this.words.key) return
     if (this.mail.receive(message)) return
     if (this.phone.receive(message) || this.whoop.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return

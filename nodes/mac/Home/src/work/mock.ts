@@ -2,7 +2,7 @@ import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, contactDraft, refusal } from "./from-core"
 import type { FileInfo } from "./files"
-import { chosenFor, editRepo, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanDraftPiece, type PlanPiece, type Printed, type Request, type SavedContact, type Step, type StepId, type Thread, type Told, type Work, type Workspace } from "./model"
+import { blocked, chosenFor, editRepo, issueThread, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanDraftPiece, type PlanPiece, type Printed, type Request, type SavedContact, type Step, type StepId, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -380,6 +380,16 @@ export class MockWork implements WorkSource {
   }
 
 
+  startsIssue(command: Extract<Command, { type: "issue.update" }>) {
+    const { assignee, state } = command.patch
+    if (!assignee || assignee === "me" || state !== "doing") return false
+    const issue = this.work.issues.find(i => i.id === command.issue)
+    if (!issue) return "That issue is gone."
+    if (live(issueThread(this.work, issue)?.state)) return "Someone is already working on this issue."
+    if (blocked(this.work, issue)) return "This issue is still blocked. Try again when the other work is done."
+    return true
+  }
+
   run = async (command: Command): Promise<Answer> => {
     await this.wait()
     if (this.work.offline) throw new Error("Remy is offline. Nothing was sent.")
@@ -518,13 +528,13 @@ export class MockWork implements WorkSource {
       case "issue.update": {
         const before = this.work.issues.find((i) => i.id === command.issue)!
         const { assignee } = command.patch
-        const busy = this.work.threads.some((t) => (t.issue === before.id || before.threads.includes(t.id)) && live(t.state))
-        const starts = assignee && assignee !== "me" && command.patch.state === "doing" && !busy
+        const starts = this.startsIssue(command)
+        if (typeof starts === "string") throw new Error(starts)
         const at = this.work.projects.find((p) => p.id === before.project), who = this.work.agents.find((a) => a.id === assignee)
         const why = starts && codes(at, who) && refusal(coderFor(this.work.coders, at, who), at)
         if (why) throw new Error(why)
         this.set({ issues: this.work.issues.map((i) => (i === before ? { ...i, ...command.patch } : i)) })
-        if (starts) {
+        if (starts && assignee) {
           const { id } = await this.run({ type: "thread.start", text: "Work on this issue.", agent: assignee, project: before.project, issue: before.id })
           return { id }
         }

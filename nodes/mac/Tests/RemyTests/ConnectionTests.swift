@@ -47,6 +47,39 @@ struct HomeHandshakeTests {
         }
     }
 
+    @Test func receiptsStayWithTheirHomeAcrossKeyAndAccountChanges() throws {
+        let rig = Rig()
+        let home = rig.home
+        home.localSignIn = { "install-one" }
+        home.window.forgetStoredPage = { [weak rig] in rig?.page.append("clear") }
+        home.window.sendHomeKey = { [weak rig] key in rig?.page.append(key) }
+        home.savedHome(account: "a")
+        let first = try #require(home.savedHomeKey())
+        func add(_ id: String) {
+            home.fromBrain(.object(["type": .string("activity"), "item": .object(["id": .string(id), "at": .number(1)])]))
+        }
+        add("mac-calendar-a")
+        home.savedHome(account: "a")
+        #expect(home.activity.first?["id"] as? String == "mac-calendar-a")
+        rig.page = []
+        home.localSignIn = { "install-two" }
+        home.savedHome(account: "a")
+        let second = try #require(home.savedHomeKey())
+        #expect(first != second)
+        #expect(rig.page == [second])
+        #expect(home.activity.isEmpty)
+        add("mac-reminder-a")
+        #expect(home.activity.count == 1)
+        rig.page = []
+        home.savedHome(account: "b")
+        let third = try #require(home.savedHomeKey())
+        #expect(second != third)
+        #expect(rig.page == ["clear", third])
+        #expect(home.activity.isEmpty)
+        add("mac-calendar-b")
+        #expect(home.activity.compactMap { $0["id"] as? String } == ["mac-calendar-b"])
+    }
+
     @Test func aReplacementHomeGetsOnlyTheCurrentHandshakeAfterItsKey() throws {
         let rig = Rig()
         let home = rig.home
