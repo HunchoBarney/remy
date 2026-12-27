@@ -183,6 +183,28 @@ test("Outlook historical guests cannot be overridden by a fresh guestless copy",
   assert.deepEqual(writes, []);
 });
 
+test("a cold Google invite compares the Feed title before Calendar clips its own title", async () => {
+  const { calendar, google, row, route, id, ask, read, patches } = invitation();
+  const title = "A " + "B".repeat(198);
+  google.rows = [row("A  " + "B".repeat(198))];
+  const shown = { app: "googlecalendar", kind: "invite", title, id, at: NOW, due_at: NOW + 3 * HOUR, end_at: NOW + 4 * HOUR } as const;
+  assert.equal(calendar.cached(id, route), false);
+  await calendar.cachePrimaryInvite(route, id, ...WEEK, "UTC");
+  const current = calendar.inviteCheck(id, route);
+  assert.equal(current(shown), true);
+  assert.equal(current({ ...shown, title: title.slice(0, -1) }), false);
+  assert.equal(current({ ...shown, title: title.slice(0, -1) + "C" }), false);
+  const held = calendar.reviews.get((await ask()).action)!;
+  const [event] = (await read(WEEK)).events;
+  assert.equal(event.title, "A  " + "B".repeat(197));
+  assert.equal("feedTitle" in event, false);
+  google.rows = [row("A  " + "B".repeat(197) + "C")];
+  await read(WEEK, true);
+  assert.equal(current(shown), false);
+  assert.equal(held.current(), false);
+  assert.deepEqual(patches, []);
+});
+
 test("a later confirmation does not extend a cut title's original review", async () => {
   const { at, calendar, google, read, route, ask, row, id } = invitation();
   const title = "A".repeat(199) + " B";

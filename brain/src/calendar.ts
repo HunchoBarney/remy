@@ -157,6 +157,7 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
+type ProviderEvent = CalEvent & { feedTitle?: string };
 type CalendarRead = { checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true; row_origins?: number[] } | T[];
@@ -188,7 +189,7 @@ function calendarPage(data: CalendarData, items: unknown, limit: number, incompl
 export const CALENDAR_APPS: Record<string, {
   name: string;
   calendars(run: Execute, incomplete?: () => void): Promise<Listed[]>;
-  events(run: Execute, calendar: string, from: number, to: number, timeZone: string, evidence?: (page: ReturnType<typeof googleCalendarPage>) => void, incomplete?: () => void, checkToday?: boolean): Promise<Omit<CalEvent, "calendar">[]>;
+  events(run: Execute, calendar: string, from: number, to: number, timeZone: string, evidence?: (page: ReturnType<typeof googleCalendarPage>) => void, incomplete?: () => void, checkToday?: boolean): Promise<Omit<ProviderEvent, "calendar">[]>;
   create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string; id?: string }>;
   update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before: CalEvent[], current?: boolean): Promise<{ url?: string }>;
   remove(calendar: string, id: string): AppAction;
@@ -289,9 +290,11 @@ function pinOf(point?: Coordinates): Pin | undefined {
 }
 
 /** One Google Calendar event as the window shows it, without its calendar. */
-export function googleEvent(event: GoogleEvent, timeZone: string): Omit<CalEvent, "calendar"> {
+export function googleEvent(event: GoogleEvent, timeZone: string): Omit<ProviderEvent, "calendar"> {
+  const answer = inviteAnswer(event), title = text(event.summary, 200) ?? "(no title)";
+  const feedTitle = answer?.status === "pending" ? line(event.summary, 200) ?? "(no title)" : title;
   return {
-    id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
+    id: `googlecalendar:${event.id}`, title, ...(feedTitle !== title ? { feedTitle } : {}),
     start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
     ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}), ...(event.recurringEventId ? { repeats: true as const } : {}),
     ...guestList(list(event.attendees).filter((attendee) => !attendee.resource).map((attendee) => ({
@@ -301,7 +304,7 @@ export function googleEvent(event: GoogleEvent, timeZone: string): Omit<CalEvent
     ...optional({
       place: text(event.location), notes: text(event.description, 2000),
       link: text(event.hangoutLink) ?? text(list(event.conferenceData?.entryPoints).find((point) => point.entryPointType === "video")?.uri),
-      answer: inviteAnswer(event),
+      answer,
     }),
   };
 }
@@ -490,7 +493,7 @@ export class Calendar {
       return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, retry, checkToday)
         .then(({ rows: found, ...read }) => {
           const check: CalendarRead = checkToday && found.some((event) => event.end <= event.start) ? { ...read, incomplete: true } : read;
-          const events = found.map(({ attendees, ...event }) => {
+          const events = found.map(({ attendees, feedTitle: _, ...event }) => {
             const { marked, shown, holder } = guestsOn(calendar, attendees);
             return {
               ...event, calendar: calendar.id,
@@ -621,7 +624,7 @@ export class Calendar {
             const matched = new Set<string>();
             const keep = (row: GoogleEvent) => {
               if (row.status === "cancelled" || !mentions(row, words, him)) return;
-              const { attendees, answer, ...event } = googleEvent(row, timeZone);
+              const { attendees, answer, feedTitle: _, ...event } = googleEvent(row, timeZone);
               if (!Number.isFinite(event.start) || !Number.isFinite(event.end)) { failed = true; return; }
               const found: FoundEvent = {
                 ...event, id: googleEventId(googleScope(route), native(event.id), calendar.default ? undefined : id), calendar: googleScope(route) + id,
@@ -695,7 +698,7 @@ export class Calendar {
       if (!shown) return true;
       const event = next.cached;
       const at = (ms: number) => shown.all_day ? startOfDay(new Date(ms).toISOString().slice(0, 10), timeZone) : ms;
-      return event.answer?.status === "pending" && event.answer.series === shown.series && line(event.title, 200) === line(shown.title, 200)
+      return event.answer?.status === "pending" && event.answer.series === shown.series && (event.feedTitle ?? event.title) === shown.title
         && !!event.all_day === !!shown.all_day && shown.due_at !== undefined && event.start === at(shown.due_at)
         && (shown.end_at === undefined || event.end === at(shown.end_at));
     };
@@ -707,7 +710,7 @@ export class Calendar {
 
   /** Every saved copy may veto emailing guests or overwriting notes. Only matching current reads can authorize a change. */
   private cachedCopies(id: string, prefix: string, calendar?: string) {
-    const matches = this.cache.entries<CachedPage<CalEvent>>(prefix).flatMap(([key, page]) => {
+    const matches = this.cache.entries<CachedPage<ProviderEvent>>(prefix).flatMap(([key, page]) => {
       const source = key.slice(prefix.length).split(":").slice(0, -2).join(":");
       if (calendar !== undefined && source !== calendar) return [];
       const rows = Array.isArray(page) ? page : page.rows;
