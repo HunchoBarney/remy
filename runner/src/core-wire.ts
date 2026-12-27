@@ -53,7 +53,7 @@ export class CoreWire {
     this.unlisted = Object.fromEntries(runs.splice(0, Math.max(0, runs.length - HELD)).map(({ runId, seen }) => [runId, seen]));
     const { name, engines, parallel }: RunnerInfo = message.runner;
     this.folders = message.folders?.slice(0, FOLDERS).map(({ folder, name, repo, branch }) => ({ folder, name: line(name) || folder, ...(repo && { repo }), ...(branch && { branch: line(branch) }) }));
-    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
+    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], ...(this.folders && { pins: true }), ...(message.merges && { merges: true }), ...(message.files && { files: true }), ...(message.runner.kind === "pc" && message.files && { checkedRemoval: true }), runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
   }
 
   /** The Brain drops one with a field that doesn't fit, and with it everything the run reports, so each is made to fit. */

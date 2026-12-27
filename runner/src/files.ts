@@ -57,7 +57,8 @@ export class FileStore {
     checked(runId: string, path: string, info: BigIntStats, sha256: string): void;
     has(path: string, bytes?: Buffer): boolean;
   };
-  protected startCopy?: (runId: string, id: string, coming: string, path: string) => {
+  protected forgetCopies?: (ids: readonly string[]) => void;
+  protected startCopy?: (runId: string, id: string, coming: string, path: string, as?: Identity) => {
     append(bytes: Buffer): void;
     publish(): void;
     close(): void;
@@ -139,6 +140,7 @@ export class FileStore {
 
   /** Deletes them, whatever work has them. */
   forget(ids: readonly string[]): void {
+    if (this.forgetCopies) return this.forgetCopies(ids);
     for (const work of existsSync(this.root) ? readdirSync(this.root) : []) {
       const folder = join(this.root, work);
       // A part of one that a crash cut short has more after its id.
@@ -191,7 +193,7 @@ export class FileStore {
         mkdirSync(dir, { recursive: true });
         chmodSync(dir, as ? 0o711 : 0o700);
       }
-      copy = this.startCopy?.(runId, id, coming, path);
+      copy = this.startCopy?.(runId, id, coming, path, as);
       if (!copy) writeFileSync(coming, "", { mode: 0o600 });
       for (let at: number | undefined = 0, had = 0; at !== undefined; ) {
         const part: Part = await this.part(runId, id, at, signal);
@@ -207,7 +209,7 @@ export class FileStore {
         if (part.next === undefined ? had !== size : part.next !== had || !bytes.length) throw new Error(`${name} didn't arrive whole.`);
         at = part.next;
       }
-      if (as) chownSync(coming, as.uid, as.gid);
+      if (as && !copy) chownSync(coming, as.uid, as.gid);
       this.checkAccess?.();
       if (copy) {
         copy.publish();

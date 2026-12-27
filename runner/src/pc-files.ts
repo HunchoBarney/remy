@@ -1,0 +1,114 @@
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { FileStore } from "./files.ts";
+import type { Journal } from "./journal.ts";
+import { download, identity, inspect, unconfirmed, type LocalCopy } from "./pc-copy.ts";
+import type { Identity } from "./proc.ts";
+
+function entries(path: string): string[] {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return [];
+  if (!info.isDirectory()) throw unconfirmed();
+  return readdirSync(path);
+}
+
+const place = (run: Journal) => run.saved.spec.workspace ?? run.id;
+
+export class PcFiles extends FileStore {
+  private readonly runs: Map<string, Journal>;
+  private readonly active = new Map<string, () => void>();
+  private readonly checked = new Map<string, LocalCopy>();
+  protected override readonly reading = new Set<{ id: string }>();
+
+  constructor(root: string, ask: ConstructorParameters<typeof FileStore>[1], runs: Map<string, Journal>) {
+    super(root, ask);
+    this.runs = runs;
+  }
+
+  protected override readonly currentFiles = {
+    prepare: (runId: string, id: string, path: string) => {
+      this.checked.delete(path);
+      const run = this.runs.get(runId);
+      if (!run || !/^fil_[0-9a-f-]{36}$/.test(id) || dirname(path) !== join(this.root, place(run), id)) throw unconfirmed();
+      for (const folder of [this.root, dirname(dirname(path)), dirname(path)]) {
+        if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === false) throw unconfirmed();
+      }
+      if (lstatSync(path, { throwIfNoEntry: false })?.isFile() === false) throw unconfirmed();
+    },
+    checked: (_run: string, path: string, info: BigIntStats, sha256: string) => {
+      this.checked.set(path, identity(info, sha256));
+    },
+    recheck: () => {},
+    has: (path: string, bytes?: Buffer) => {
+      const proof = this.checked.get(path);
+      if (!proof) return false;
+      try {
+        return inspect(path, proof) === "same" && (!bytes || createHash("sha256").update(bytes).digest("hex") === proof.sha256);
+      } catch { return false; }
+    },
+  };
+
+  protected override startCopy = (runId: string, id: string, coming: string, path: string, as?: Identity) => {
+    const run = this.runs.get(runId)!;
+    const folder = dirname(path);
+    if (this.active.has(folder)) throw unconfirmed();
+    if (run.saved.localCopies?.[id]) this.reconcile(place(run), id, false);
+    const copy = download(run, id, coming, path, as);
+    this.active.set(folder, copy.close);
+    return {
+      append: copy.append,
+      publish: () => { this.checked.set(path, copy.publish()); },
+      close: () => {
+        if (this.active.get(folder) === copy.close) this.active.delete(folder);
+        copy.close();
+      },
+    };
+  };
+
+  private reconcile(work: string, id: string, remove: boolean) {
+    if (!/^[\w-]+$/.test(work) || !/^fil_[0-9a-f-]{36}$/.test(id)) throw unconfirmed();
+    const owners = [...this.runs.values()].filter((run) => place(run) === work && run.saved.localCopies?.[id]);
+    if (owners.length > 1) throw unconfirmed();
+    const owner = owners[0], proof = owner?.saved.localCopies?.[id];
+    const folder = join(this.root, work);
+    const dir = join(folder, id);
+    const names = entries(folder);
+    const parts = names.filter((name) => name.startsWith(id + ".") && /^\.\d+\.\d+$/.test(name.slice(id.length)));
+    const paths = [...parts.map((name) => join(folder, name)), ...entries(dir).map((name) => join(dir, name))];
+    let outstanding = false;
+    for (const path of paths) {
+      if (proof && inspect(path, proof) === "same") {
+        if (!remove) throw unconfirmed();
+        unlinkSync(path);
+      } else outstanding = true;
+    }
+    if (proof) owner!.setCopy(id, undefined);
+    if (remove && names.includes(id) && !entries(dir).length) rmdirSync(dir);
+    if (outstanding) throw unconfirmed();
+  }
+
+  protected override forgetCopies = (ids: readonly string[]) => {
+    for (const read of this.reading) if (ids.includes(read.id)) this.reading.delete(read);
+    for (const path of this.checked.keys()) if (ids.includes(basename(dirname(path)))) this.checked.delete(path);
+    for (const [path, close] of this.active) if (ids.includes(basename(path))) close();
+    const works = new Set(entries(this.root));
+    for (const run of this.runs.values()) if (run.saved.localCopies) works.add(place(run));
+    for (const id of ids) for (const work of works) this.reconcile(work, id, true);
+  };
+
+  override clear(work = ""): void {
+    for (const path of this.checked.keys()) if (!work || basename(dirname(dirname(path))) === work) this.checked.delete(path);
+    for (const run of this.runs.values()) {
+      if (!run.saved.localCopies || (work && work !== place(run))) continue;
+      for (const id of Object.keys(run.saved.localCopies)) {
+        try {
+          entries(this.root);
+          this.reconcile(place(run), id, true);
+        } catch {
+          if (!work) run.setCopy(id, undefined);
+        }
+      }
+    }
+  }
+}

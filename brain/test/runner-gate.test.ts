@@ -195,3 +195,46 @@ test("with `CORE` set to `owner`, computers join the owner's home and no other",
   const reply = await worker.fetch(new Request("https://brain/v1/runner"), { RUNNERS: "on", CORE: "owner", RUNNER_GATE: gate, DIRECTORY: { idFromName: String, get: () => ({}) } } as never);
   assert.equal(await reply.text(), "the gate");
 });
+
+test("task file removal needs this PC socket's own hello, not an earlier version's", async () => {
+  Object.assign(globalThis, { WebSocketRequestResponsePair: class {} });
+  const sent: { type: string; commands?: unknown[] }[] = [];
+  const connect = (kind = "pc") => ({
+    readyState: WebSocket.OPEN,
+    deserializeAttachment: () => ({ id: RUNNER, home: HOME, kind }),
+    send: (data: string) => sent.push(JSON.parse(data)),
+  }) as unknown as WebSocket;
+  let socket = connect();
+  const gate = new RunnerGate({ storage: { sql: memorySql() }, setWebSocketAutoResponse() {}, getWebSockets: () => [socket] } as never, {
+    HOME: { idFromName: String, get: () => ({ runnerSays: async () => true }) },
+  } as never);
+  const hello = (checkedRemoval?: true) => gate.webSocketMessage(socket, JSON.stringify({
+    type: "runner.hello", name: "Laptop", engines: ["engine"], parallel: 1, folders: [], runs: [], files: true, checkedRemoval,
+  }));
+  const forget = { op: "forget" as const, run: "fil_1", command: "one", files: ["fil_1"] };
+  const stop = { op: "stop" as const, run: "run_2", command: "two" };
+  const live = () => gate.send(RUNNER, { type: "runner.command", command: forget });
+  const ready = () => gate.send(RUNNER, { type: "runner.ready", runner: RUNNER, commands: [forget, stop], acked: {}, live: true });
+  await hello(true);
+  await live();
+  assert.equal(sent.pop()?.type, "runner.command");
+  socket = connect();
+  await live();
+  assert.equal(sent.pop()?.type, "runner.ask");
+  await hello();
+  await live();
+  await ready();
+  assert.deepEqual(sent.pop()?.commands, [stop]);
+  assert.equal(sent.length, 0);
+  socket = connect();
+  await hello(true);
+  await ready();
+  assert.deepEqual(sent.pop()?.commands, [forget, stop]);
+  await hello();
+  await live();
+  assert.equal(sent.length, 0);
+  socket = connect("cloud");
+  await hello();
+  await live();
+  assert.equal(sent.pop()?.type, "runner.command");
+});

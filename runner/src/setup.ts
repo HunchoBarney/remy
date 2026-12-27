@@ -7,6 +7,7 @@
 import { chownSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { ownHome } from "./codex.ts";
 import { replace } from "./journal.ts";
+import { retireProofs } from "./retire-proofs.ts";
 import { join, knows, newSecret, readSignIn, type SignIn } from "./sign-in.ts";
 
 const GATEWAY = 10_003;
@@ -52,6 +53,9 @@ if (step === "prepare") {
   // Only a sure answer: if the Brain is away, these may be all that is left of a code that was used.
   if (answer === 426) forget("joining");
 } else if (step === "forget") {
+  try {
+    if (readSignIn(SIGN_INS[0]!).kind === "pc" && !retireProofs("/data/runner")) console.warn("Some local task file records couldn't be cleared.");
+  } catch { console.warn("Local task file cleanup couldn't be confirmed."); }
   forget("sign-in.json", "joining");
 } else {
   console.error("prepare, join <brain> <name> <code> [kind], known or forget");

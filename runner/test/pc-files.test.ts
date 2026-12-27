@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { Journal } from "../src/journal.ts";
+import { download } from "../src/pc-copy.ts";
+import { PcFiles } from "../src/pc-files.ts";
+import { retireProofs } from "../src/retire-proofs.ts";
+import { spec } from "./harness.ts";
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "remy-pc-files-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const work = "run_" + randomUUID(), id = "fil_" + randomUUID();
+  const runs = join(root, "runs"), files = join(root, "files");
+  const dir = join(files, work, id);
+  mkdirSync(dir, { recursive: true });
+  const run = Journal.create(runs, spec(work, []));
+  const record = join(run.dir, "run.json");
+  const saved = () => JSON.parse(readFileSync(record, "utf8"));
+  const path = join(dir, "task.txt");
+  const coming = dir + ".1.2";
+  const begin = () => {
+    const copy = download(run, id, coming, path);
+    copy.append(Buffer.from("first"));
+    return copy;
+  };
+  const restart = () => new PcFiles(files, () => assert.fail(), new Map(Journal.open(runs).map((run) => [run.id, run])));
+  return { root, work, id, run, record, saved, path, coming, begin, restart };
+}
+
+test("a restart uses only the committed record, including both names at publication", (t) => {
+  const { id, record, saved, path, coming, begin, restart } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const info = statSync(path, { bigint: true });
+  assert.deepEqual(saved().localCopies, { [id]: {
+    device: String(info.dev), inode: String(info.ino), birth: String(info.birthtimeNs),
+    sha256: createHash("sha256").update("first").digest("hex"),
+  } });
+  linkSync(path, coming);
+  writeFileSync(record + ".next", "{");
+  restart().forget([id]);
+  assert.ok(!existsSync(path) && !existsSync(coming));
+  assert.equal(saved().localCopies, undefined);
+});
+
+test("a same-byte replacement and a legacy download are not adopted", (t) => {
+  const { id, saved, path, begin, restart } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  renameSync(path, path + ".outside");
+  writeFileSync(path, "first");
+  const outside = join(path, "../../../../original");
+  renameSync(path + ".outside", outside);
+  assert.throws(() => restart().forget([id]), /confirm/);
+  assert.equal(saved().localCopies, undefined);
+  assert.throws(() => restart().forget([id]), /confirm/);
+  assert.equal(readFileSync(path, "utf8"), "first");
+  assert.equal(readFileSync(outside, "utf8"), "first");
+});
+
+test("a copy interrupted before publication stays unconfirmed without its record", (t) => {
+  const { id, saved, path, coming, begin, restart } = fixture(t);
+  const copy = begin();
+  renameSync(coming, path);
+  copy.close();
+  assert.throws(() => restart().forget([id]), /confirm/);
+  assert.equal(saved().localCopies, undefined);
+  assert.equal(readFileSync(path, "utf8"), "first");
+});
+
+test("local retirement clears only the new field and reports an interrupted record", (t) => {
+  const { root, saved, path, record, begin } = fixture(t);
+  const before = saved();
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  writeFileSync(record + ".next", "{");
+  assert.equal(retireProofs(root), false);
+  assert.ok(saved().localCopies);
+  assert.equal(readFileSync(record + ".next", "utf8"), "{");
+  rmSync(record + ".next");
+  assert.equal(retireProofs(root), true);
+  assert.deepEqual(saved(), before);
+  assert.equal(readFileSync(path, "utf8"), "first");
+  writeFileSync(record, JSON.stringify({ localCopies: {}, future: true }));
+  assert.equal(retireProofs(root), false);
+  assert.deepEqual(saved(), { localCopies: {}, future: true });
+});

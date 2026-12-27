@@ -283,3 +283,32 @@ for (const edited of [false, true]) {
     else assert.equal(existsSync(target), false);
   });
 }
+
+test("old replies cannot turn an edited PC copy into a confirmation", { skip }, async (t) => {
+  const { core, file, target, remove, disconnect, again } = await sentPair(t);
+  assert.equal(core.heard.find((m) => m.type === "runner.hello")?.checkedRemoval, true);
+  await disconnect();
+  const key = remove();
+  const order = core.orders().find(({ command }) => command.command === key)!;
+  const root = join(target, "../../../..");
+  const original = core.all("run")[0]!.id;
+  const answers = join(root, "answers.json");
+  writeFileSync(answers, JSON.stringify([[key, { error: { code: "failed", message: "old answer" } }]]));
+  writeFileSync(target, "edits");
+  await again();
+  const replies = () => core.heard.filter((m) => m.type === "runner.accept" && m.command === key);
+  assert.equal(replies().length, 1);
+  assert.match(replies()[0]!.error, /confirm/);
+  assert.deepEqual(core.orders(), [order]);
+  assert.equal(readFileSync(target, "utf8"), "edits");
+  const record = join(root, "runs", original, "run.json");
+  assert.equal(JSON.parse(readFileSync(record, "utf8")).localCopies?.[file], undefined);
+  await core.restart();
+  await core.wait("the next handshake", () => replies().length === 2);
+  assert.deepEqual(core.orders(), [order]);
+  assert.equal(readFileSync(target, "utf8"), "edits");
+  rmSync(target);
+  await core.restart();
+  await core.wait("confirmed absence", () => !core.orders().length);
+  assert.equal(replies().at(-1)?.error, undefined);
+});

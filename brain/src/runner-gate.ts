@@ -108,6 +108,7 @@ const STATUS = { invalid: 400, unknown_code: 404, used_up: 410 };
 /** One object for every home's runners, so nothing from an unknown computer reaches a home. */
 export class RunnerGate extends DurableObject<Env> {
   private readonly signIns = new RunnerSignIns(this.ctx.storage.sql as unknown as Sql);
+  private readonly checkedRemoval = new WeakMap<WebSocket, boolean>();
   private readonly homes = new Map<string, RunnerHome>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -175,7 +176,21 @@ export class RunnerGate extends DurableObject<Env> {
   async send(runner: string, message: RunnerOutbound): Promise<boolean> {
     const socket = this.open(runner);
     if (!socket) return false;
-    try { socket.send(JSON.stringify(message)); return true; } catch { return false; }
+    try {
+      if ((message.type === "runner.ready" && message.commands.some((c) => c.op === "forget")) ||
+          (message.type === "runner.command" && message.command.op === "forget")) {
+        if ((socket.deserializeAttachment() as Known).kind === "pc" && !this.checkedRemoval.get(socket)) {
+          if (!this.checkedRemoval.has(socket)) {
+            this.checkedRemoval.set(socket, false);
+            socket.send(JSON.stringify({ type: "runner.ask" }));
+          }
+          if (message.type === "runner.command") return true;
+          message = { ...message, commands: message.commands.filter((c) => c.op !== "forget") };
+        }
+      }
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch { return false; }
   }
 
   async remove(home: string, runner: string): Promise<void> { if (this.signIns.remove(home, runner)) this.close(runner); }
@@ -191,9 +206,10 @@ export class RunnerGate extends DurableObject<Env> {
     if (socket.readyState !== WebSocket.OPEN) return;
     const { id, home, kind } = socket.deserializeAttachment() as Known;
     if (typeof data !== "string" || data.length > MAX_MESSAGE) return socket.close(1009, "too big");
-    let message: { type?: unknown } | null;
+    let message: { type?: unknown; checkedRemoval?: unknown } | null;
     try { message = JSON.parse(data); } catch { return; }
     if (typeof message?.type !== "string" || !message.type.startsWith("runner.")) return;
+    if (kind === "pc" && message.type === "runner.hello") this.checkedRemoval.set(socket, message.checkedRemoval === true);
     const taken = await this.tell(home, (it) => it.runnerSays(id, kind, message as RunnerInbound)).catch(() => false);
     // It keeps what nobody confirmed and says it again on its next connection.
     if (!taken) socket.close(AGAIN, "try again");
