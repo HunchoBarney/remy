@@ -222,7 +222,7 @@ export interface Issue {
   comments?: { id: string; seq?: number; by?: string; name?: string; at: number; text: string }[]
 }
 export interface Repo { repo: string; /** Its main branch, when it isn't "main". */ branch?: string }
-export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
+export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string; folder?: string }[] }
 /** A computer that only does coding work. His own devices aren't among these. */
 export interface Computer {
   nickname?: string
@@ -237,6 +237,14 @@ export interface Computer {
   parallel: number
   seen_at?: number
   added_at: number
+}
+export interface CodingDevice {
+  kind: "mac" | "pc" | "cloud"
+  online: boolean
+  engines: string[]
+  parallel: number
+  seen_at?: number
+  folders?: { folder: string; name: string }[]
 }
 /** A computer that can code, his own Mac and PC included. */
 export interface Coder { id: string; name: string; kind: "mac" | "pc" | "cloud"; online: boolean; /** Its agents can be given files. */ files?: true }
@@ -302,6 +310,7 @@ export interface Work {
   computers: Computer[]
   /** Every computer that can code, the newest first. */
   coders: Coder[]
+  codingDevices?: Record<string, CodingDevice>
   /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
   adds?: "soon" | "now"
   /** The last code, until a computer used it. */

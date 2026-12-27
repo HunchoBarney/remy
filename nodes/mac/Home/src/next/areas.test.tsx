@@ -54,12 +54,22 @@ it("opens Add a device from another screen, and goes back to the list", async ()
 })
 
 it("lists under a computer only the projects and work that are on it", async () => {
+  const work = source.read()
+  const mac = { folder: "f1", name: "gaze-voice" }, pc = { folder: "f1", name: "Remy source" }
+  vi.spyOn(source, "read").mockReturnValue({
+    ...work,
+    codingDevices: {
+      dev_mac: { kind: "mac", online: true, engines: ["codex"], parallel: 2, folders: [mac] },
+      dev_pc: { kind: "pc", online: true, engines: ["codex"], parallel: 1, folders: [pc] },
+    },
+    projects: work.projects.map((p) => p.id === "gaze" ? { ...p, folders: [{ ...mac, runner: "dev_mac" }] } : p.id === "remy" ? { ...p, folders: [{ ...pc, runner: "dev_pc" }] } : p),
+  })
   const { el, part } = await open(Devices, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }, { id: "pc", kind: "windows", name: "PC", online: true }] })
-  expect(part("Projects")).toContain("gaze-voice")
-  expect(part("Coding")).toContain("Reconnect at once")
+  expect(part("Folders")).toBe("Foldersgaze-voice")
+  expect(part("Active tasks")).toContain("Reconnect at once")
   await act(async () => [...el.querySelectorAll("nav button")].find((b) => b.textContent!.includes("PC"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })))
-  await vi.waitFor(() => expect(part("Projects")).toBe("ProjectsremyC:\\Code\\remymain"))
-  expect(part("Coding")).toBeUndefined()
+  await vi.waitFor(() => expect(part("Folders")).toBe("FoldersRemy sourceremy"))
+  expect(part("Active tasks")).toBeUndefined()
 })
 
 it("adds a PC that only codes: a code that renews itself, then the PC, then it is gone again", async () => {
@@ -89,8 +99,9 @@ it("adds a PC that only codes: a code that renews itself, then the PC, then it i
   await pass(10_000)
   expect([...el.querySelectorAll("h2")].map((h) => h.textContent)).toContain("KARANVIR-PC")
   expect(el.querySelector("[aria-current=true]")?.textContent).toBe("KARANVIR-PCSetting up")
+  expect(part("Coding")).not.toContain("Wake this PC")
   await pass(10_000)
-  expect(part("What it does")).toContain("Coding with CodexUp to 4 tasks at once")
+  expect(part("Coding")).toContain("Tools: CodexUp to 4 tasks at once")
   await press("Remove…")
   await press("Remove")
   await pass(1000)
@@ -109,11 +120,11 @@ it("shows a PC that has Remy and codes as one device, and stops its coding befor
   ] })
   const rows = () => [...el.querySelectorAll("nav button")].map((b) => b.textContent)
   const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
-  expect(rows()).toEqual(["This MacOnline", "Karanvir's PC (previous-pc)Asleep", "Karanvir's PC (studio-pc)Ready to code", "Karanvir's PC (DEN-PC)Online"])
+  expect(rows()).toEqual(["This MacOnline", "Karanvir's PC (previous-pc)Offline", "Karanvir's PC (studio-pc)Online", "Karanvir's PC (DEN-PC)Online"])
   expect(el.querySelector("aside p")?.textContent).toBe("3 of 4 online")
   await act(async () => { el.querySelectorAll<HTMLElement>("nav button")[2].click() })
   await pass(500)
-  expect(part("What it does")).toContain("Coding with Codex")
+  expect(part("Coding")).toContain("OnlineTools: Codex")
   expect(part("This home")).toMatch(/Codes since .+Stop coding…Added .+Remove…/)
   const sent = vi.spyOn(client, "send")
   const left = vi.spyOn(source, "run")
@@ -149,13 +160,13 @@ it("holds both removal actions on a missed nickname push without rematching two 
   const receive = (message: Inbound) => act(async () => { push(message) })
 
   await choose(2)
-  expect(part("What it does")).toContain("Up to 2 tasks")
+  expect(part("Coding")).toContain("Up to 2 tasks")
   await choose(0)
   await press("Edit nickname")
   await act(async () => { [...document.querySelectorAll("button")].find((button) => button.textContent === "Reset nickname")!.click() })
   await receive({ type: "ok", id: id("device.nickname") })
   await choose(2)
-  expect(part("What it does")).toContain("Up to 2 tasks")
+  expect(part("Coding")).toContain("Up to 2 tasks")
   expect(part("This home")).toBeUndefined()
   await receive({ type: "error", id: id("devices.list"), error: "unavailable" })
   expect(part("This home")).toBeUndefined()
