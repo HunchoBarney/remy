@@ -204,7 +204,7 @@ function parts(raw: Raw, strict: boolean): Body {
       const charset = /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1];
       let body: string;
       try {
-        body = strict ? new TextDecoder(charset || "utf-8", { fatal: true }).decode(decoded) : decode(decoded, charset);
+        body = strict ? new TextDecoder(charset || "utf-8", { fatal: true, ignoreBOM: false }).decode(decoded) : decode(decoded, charset);
       } catch {
         found.unreadable = true;
         return;
