@@ -577,9 +577,11 @@ export class DidLog {
     const key = hashed(replyKey(item, words));
     const rows = this.sql.exec("SELECT key FROM did WHERE (id = ? OR key = ?) AND json_extract(data, '$.state') = 'done'", `${id}:${item}`, key).toArray();
     if (rows.some((row) => row.key === key)) return "same";
-    if (rows.length || (since !== undefined && (since < this.now - DID_DAYS * DAY ||
-      this.sql.exec("SELECT 1 FROM did WHERE at >= ? LIMIT 1 OFFSET ?", since, DID_ROWS - 1).toArray().length))) return "other";
-    return undefined;
+    if (rows.length) return "other";
+    if (since === undefined) return;
+    const press = /^write-home-[0-9]+-ui-([0-9a-z]+)-[0-9a-z]+$/.exec(id);
+    if (press && parseInt(press[1], 36) < this.now - DID_DAYS * DAY) return "other";
+    if (this.sql.exec("SELECT 1 FROM did WHERE at >= ? LIMIT 1 OFFSET ?", since, DID_ROWS - 1).toArray().length) return "other";
   }
 
   confirmReply(id: string, item: Source, words: string, url: string | undefined, gone: ReadonlySet<string>): boolean {

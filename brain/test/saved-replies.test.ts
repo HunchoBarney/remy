@@ -3706,3 +3706,32 @@ test("old Home can review the next question after its first press found the earl
   assert.deepEqual((await say(oldPress(next.id, 3))).sent, [next.id]);
   assert.deepEqual([replies(), out()], [[NEW, NEW], [NEW, NEW]]);
 });
+
+for (const mail of [false, true]) test(`old Home keeps the original attempt when edited words find no receipt, Mail ${mail}`, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+  t.mock.method(Date, "now", () => now);
+  const { inside, item, open, say, restart, composio, mine, replies, out } = await both(t, mail);
+  await open();
+  const first = oldPress(item, 1);
+  composio.fault = unclear("lost");
+  assert.equal((await say(first)).failed[0].maybe_sent, true);
+  const original = inside.feed.unsent(item);
+  composio.fault = undefined;
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+    return data;
+  };
+  now += 1000;
+  const edit = { ...oldPress(item, 2), replies: [{ item, text: OLD }] };
+  const changed = await say(edit);
+  assert.deepEqual([changed.sent, changed.failed?.[0]?.maybe_sent], [[], true]);
+  now += 63 * 60_000;
+  assert.deepEqual(restart().feed.unsent(item), original);
+  assert.equal((await say(first)).failed[0].maybe_sent, true);
+  mine.run = run;
+  restart();
+  assert.deepEqual((await say(first)).sent, [item]);
+  assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+});

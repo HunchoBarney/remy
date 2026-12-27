@@ -5640,7 +5640,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const prior = legacy && this.record.priorReply(message.id, item.id, reply.text, unsent ? undefined : item.at);
             const earlier = unsent ?? (prior || this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
-              const recheck = prior || (legacy && this.feed.hidden(item.id, Number.MAX_SAFE_INTEGER));
+              const recheck = prior || (legacy && (this.feed.hidden(item.id, Number.MAX_SAFE_INTEGER) || earlier.text !== reply.text));
               if (legacy && !unsent) receipt.replay = true;
               const found = await checkSentReply(source.sent!(run, item, earlier.text, earlier.at, receipt));
               const replay = recheck || (competing && (!approvals || approvals.length >= 8 || !approval || approvals.includes(approval)));
