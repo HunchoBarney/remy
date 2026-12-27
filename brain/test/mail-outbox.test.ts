@@ -418,6 +418,7 @@ for (const mode of ["page", "last page", "unidentified", "preview", "unreadable"
     const checked = await ask({ type: "mail.outbox", check: reopened.key });
     if (mode.endsWith("page")) assert.ok(composio.of("GMAIL_FETCH_EMAILS").some(({ args }) => args.page_token === "20"));
     const verified = mode === "preview" || mode === "truncated" || mode === "last page";
+    assert.equal(checked.checked, verified ? reopened.key : undefined);
     assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length],
       [verified ? "sent" : "unsure", verified ? undefined : opened, verified ? 1 : 0, 1]);
   });

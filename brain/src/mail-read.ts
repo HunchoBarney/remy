@@ -659,8 +659,8 @@ export async function sentRows(run: MailRun, scope: { thread: string } | { to: s
   for (let page = 0; page < 5; page++) {
     const data = await run(tool, { ...args, ...(cursor && { page_token: cursor }) }) as Raw | null;
     const tokens = [data?.nextPageToken, data?.next_page_token].filter((value) => value != null && value !== "");
-    if (tokens.some((value) => typeof value !== "string" || !value.trim() || value !== tokens[0])) break;
-    const next = tokens[0];
+    const next = tokens[0] ?? "";
+    if (typeof next !== "string" || (next && !next.trim()) || tokens.some((value) => value !== next)) break;
     if (!Array.isArray(data?.messages)) {
       if (!thread && !page && !next && (data?.resultSizeEstimate ?? data?.result_size_estimate) === 0) return [];
       break;

@@ -345,11 +345,15 @@ export class MailOutbox {
     if (row?.state !== "unsure" || !row.mail || this.working.has(key)) return false;
     const mail = row.mail;
     const home = row.tried === undefined ? this.homeSent(mail, row.at) : undefined;
+    let checked = false;
     await this.hands(key, async () => {
-      const copy = await this.lookup(mail, row.tried ?? home?.at ?? row.at, home?.asked);
+      const read = await this.lookup(mail, row.tried ?? home?.at ?? row.at, home?.asked).then((copy) => ({ copy }), () => undefined);
+      if (!read) return;
+      const { copy } = read;
+      checked = true;
       if (copy && copy !== "earlier" && await this.available(mail, copy) && this.row(key)?.state === "unsure") await this.sent(mail, copy);
     });
-    return true;
+    return checked;
   }
 
   private start(key: string, due: number): void {
