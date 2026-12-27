@@ -174,12 +174,7 @@ describe("Work connection", () => {
     expect(h.queries.filter(op => op === "open")).toHaveLength(1)
   })
 
-  it.each([
-    { name: "a direct key rotation", cache: true, reset: null },
-    { name: "a rotation without storage", cache: false, reset: null },
-    { name: "a disconnect", cache: true, reset: { type: "connection", state: "offline" } },
-    { name: "sign-out", cache: true, reset: { type: "snapshot.clear" } },
-  ] satisfies { name: string; cache: boolean; reset: Inbound | null }[])("requires a current socket offer across $name", async ({ cache, reset }) => {
+  async function openedHome(cache: boolean) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     vi.stubGlobal("window", { remyHomeKey: "a", webkit: { messageHandlers: { remy: {} } } })
     vi.stubGlobal("localStorage", { getItem: () => null, removeItem: vi.fn(), setItem: vi.fn() })
@@ -189,6 +184,40 @@ describe("Work connection", () => {
     await vi.advanceTimersByTimeAsync(0)
     h.shop()
     expect(h.store.read().threads).toMatchObject([{ title: "Shelves" }])
+    return h
+  }
+
+  it.each([
+    { name: "a live replacement", cache: true, key: "b", types: [CORE] },
+    { name: "a live replacement without storage", cache: false, key: "b", types: [CORE] },
+    { name: "an empty offer", cache: true, key: "b", types: [] },
+    { name: "a revoked Core offer", cache: true, key: "b", types: ["other"] },
+    { name: "sign-out followed by the same key", cache: true, key: "a", types: null },
+  ])("retires the old owner across a native purge with $name", async ({ cache, key, types }) => {
+    const h = await openedHome(cache)
+    h.push({ type: "snapshot.clear" })
+    h.push({ type: "home.key", key })
+    if (types) h.push({ type: "features", types })
+    h.push(online)
+    h.push({ type: "settings", settings: { hotkey: "", apps: [], epoch: "same", account_key: "account" } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().threads).toEqual([])
+    if (types?.includes(CORE)) {
+      expect(h.openOwners).toEqual(["a", "b"])
+      expect(h.store.read().loading).toBeFalsy()
+      expect(h.store.read().issues).toHaveLength(1)
+    } else {
+      expect(h.openOwners).toEqual(["a"])
+    }
+  })
+
+  it.each([
+    { name: "a direct key rotation", cache: true, reset: null },
+    { name: "a rotation without storage", cache: false, reset: null },
+    { name: "a disconnect", cache: true, reset: { type: "connection", state: "offline" } },
+    { name: "sign-out", cache: true, reset: { type: "snapshot.clear" } },
+  ] satisfies { name: string; cache: boolean; reset: Inbound | null }[])("requires a current socket offer across $name", async ({ cache, reset }) => {
+    const h = await openedHome(cache)
     if (reset) h.push(reset)
     h.push({ type: "home.key", key: "b" })
     h.push({ type: "settings", settings: { hotkey: "", apps: [], epoch: "same", account_key: "account" } })
