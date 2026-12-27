@@ -1,6 +1,6 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { cachedCopies, type Check, inviteCheck, matchedCopy, readPage } from "./calendar-behind.ts";
+import { cachedCopies, type Check, inviteCheck, matchedCopy, readPage, rememberTitle } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
 import { endOfDay, type Execute, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
@@ -398,7 +398,7 @@ export function googleEvent(event: Record<string, any>, timeZone: string): Omit<
     ...optional({
       place: text(event.location), notes: text(event.description, 2000),
       link: text(event.hangoutLink) ?? text(list(event.conferenceData?.entryPoints).find((point) => point.entryPointType === "video")?.uri),
-      answer: inviteAnswer(event),
+      answer: rememberTitle(inviteAnswer(event), event.summary),
     }),
   };
 }

@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { type PlanCache, Refusal } from "./plan-cache.ts";
-import type { CalEvent } from "./calendar.ts";
-import type { Kept as Invite } from "./feed.ts";
+import type { CalEvent, InviteAnswer } from "./calendar.ts";
+import { type Kept as Invite, line } from "./feed.ts";
 
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
@@ -9,6 +10,21 @@ type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; started_
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
+
+const inviteTitles = new WeakMap<InviteAnswer, string>();
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+export function rememberTitle(answer: InviteAnswer | undefined, summary: unknown) {
+  if (answer) inviteTitles.set(answer, digest(JSON.stringify(line(summary, 200) ?? "(no title)")));
+  return answer;
+}
+
+function evidence(row: object) {
+  const { answer } = row as Partial<CalEvent>;
+  return JSON.stringify([row, answer && inviteTitles.get(answer)]);
+}
+
+const fingerprint = (source: string, event: CalEvent) => digest(JSON.stringify([source, evidence(event)]));
 
 export function inviteCheck(cache: PlanCache, now: () => number, id: string, shown: Invite | undefined, midnight: (day: string) => number) {
   const [app, account] = id.split(":");
@@ -20,7 +36,9 @@ export function inviteCheck(cache: PlanCache, now: () => number, id: string, sho
 
 export function matchesInvite(event: Omit<CalEvent, "calendar">, shown: Invite, midnight: (day: string) => number) {
   const at = (ms: number) => shown.all_day ? midnight(new Date(ms).toISOString().slice(0, 10)) : ms;
-  return event.answer?.status === "pending" && event.answer.series === shown.series && event.title === shown.title
+  const title = event.answer && inviteTitles.get(event.answer);
+  return event.answer?.status === "pending" && event.answer.series === shown.series
+    && shown.title !== undefined && digest(JSON.stringify(shown.title)) === title
     && !!event.all_day === !!shown.all_day && shown.due_at !== undefined && event.start === at(shown.due_at)
     && (shown.end_at === undefined || event.end === at(shown.end_at));
 }
@@ -55,28 +73,34 @@ export function cachedCopies(cache: PlanCache, now: () => number, id: string, pr
       const at = direct ? started : Math.min(started, page.oldest_at ?? Infinity, page.rows_at ?? Infinity);
       const until = at + cache.keeps;
       if ((page.outdated && until > atRead) || (liveDelete && until <= atRead)) {
-        const key = JSON.stringify([source, cached]);
+        const key = fingerprint(source, cached);
         reread = reread === "cold" || reread === key ? key : undefined;
       } else reread = undefined;
       if (page.outdated || !(until > atRead)) continue;
-      if (best && (source !== best.calendar || JSON.stringify(cached) !== JSON.stringify(best.cached))) conflict = true;
+      if (best && (source !== best.calendar || evidence(cached) !== evidence(best.cached))) conflict = true;
       if (!best || best.until < until) best = { cached, calendar: source, until };
     }
   }
   if (!best || conflict) return { copies: liveDelete && reread !== undefined ? [] : copies, current: undefined, reread };
-  const { until, calendar: source, cached } = best;
-  const snapshot = JSON.stringify(cached), generation = cache.guard();
+  const original = new WeakSet([best.cached]);
+  const check = reviewCheck(cache, now, id, prefix, calendar, original, fingerprint(best.calendar, best.cached), best.until);
+  return { copies, current: { ...best, check }, reread: undefined };
+}
+
+function reviewCheck(cache: PlanCache, now: () => number, id: string, prefix: string, calendar: string | undefined,
+  original: WeakSet<CalEvent>, expected: string, until: number) {
+  const generation = cache.guard();
   let valid = true;
   const check = (): boolean => {
     if (!valid || now() >= until) return false;
     const next = cachedCopies(cache, now, id, prefix, calendar);
-    if (!next.copies.includes(cached)) {
+    if (!next.copies.some((row) => original.has(row))) {
       try { generation(); } catch { valid = false; }
     }
-    valid = valid && now() < until && next.current?.calendar === source && JSON.stringify(next.current.cached) === snapshot;
+    valid = valid && now() < until && !!next.current && fingerprint(next.current.calendar, next.current.cached) === expected;
     return valid;
   };
-  return { copies, current: { ...best, check: Object.assign(check, { until }) }, reread: undefined };
+  return Object.assign(check, { until });
 }
 
 /** Where a check of a range or of the list is kept, next to what the window was shown, which later saves are compared with. */
@@ -122,7 +146,7 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
     const slot = missed.get(row.id);
     if (slot === undefined && (present.has(row.id) || (index < start && !checked.moved?.includes(index)))) return;
     const at = checked.carried_at?.[index - start] ?? readAt;
-    if (slot !== undefined && JSON.stringify(row) === JSON.stringify(saved.rows[slot])) matched_at[slot] = at;
+    if (slot !== undefined && evidence(row) === evidence(saved.rows[slot])) matched_at[slot] = at;
     else if (saved.outdated) {
       keep.push(row);
       carried_at.push(at);
@@ -180,8 +204,8 @@ const whole = (read: Kept) => (Array.isArray(read) ? { rows: read } : read) as P
 
 /** Whether two reads of the same days, or of the same list, differ. What a cut-short read leaves out says nothing. */
 function differ(saved: Page, fresh: Page): boolean {
-  const was = new Map(saved.rows.map((row) => [row.id, JSON.stringify(row)]));
-  const is = new Map(fresh.rows.map((row) => [row.id, JSON.stringify(row)]));
+  const was = new Map(saved.rows.map((row) => [row.id, evidence(row)]));
+  const is = new Map(fresh.rows.map((row) => [row.id, evidence(row)]));
   for (const [id, row] of is) if (was.has(id) ? was.get(id) !== row : !saved.incomplete) return true;
   return !fresh.incomplete && [...was.keys()].some((id) => !is.has(id));
 }

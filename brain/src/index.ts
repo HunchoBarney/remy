@@ -10,7 +10,7 @@ import { type AccountRoute, type ActivityItem, type App, type AppAction, type Ap
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, googleEvent, Undos } from "./calendar.ts";
 import { matchesInvite } from "./calendar-behind.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, googleEventId, type Kept, line, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
+import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { readYear } from "./calendar-year.ts";
 import { answerInvite, invitePress } from "./invites.ts";
@@ -5530,7 +5530,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             return;
           }
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
-          const { apps, run, google } = await this.inviteRoute(home, item.id, timeZone, item);
+          const { apps, run, google, current } = await this.inviteRoute(home, item.id, timeZone, item);
+          if (!current()) throw new Refusal("Refresh the calendar first.");
           const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
           if (ws.readyState >= 2) return;
           if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
@@ -6657,24 +6658,21 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }); }
 
   private async inviteRoute(home: string | undefined, id: string, timeZone: string, pressed?: Kept) {
-    let current = this.calendar.inviteCheck(id);
+    let current = this.calendar.inviteCheck(id, pressed, timeZone);
+    if (!current && pressed && this.calendar.inviteCheck(id)) throw new Refusal("Refresh the calendar first.");
     const { apps, run, google } = await this.cloudReads(home, true, () => current?.() ?? true);
     const latest = this.feed.item(id, true);
     const invite = latest && (pressed ?? latest);
     if (!current && google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined) {
       const day = localDay(invite.due_at, timeZone);
-      let shown: Kept | undefined;
       await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone, ({ rows }) => {
         const matches = rows.filter((row) => typeof row.id === "string" && googleEventId(`googlecalendar:${google.key}:`, row.id) === id);
-        if (matches.length !== 1 || (line(matches[0].summary, 200) ?? "(no title)") !== invite.title) throw new Refusal("Refresh the calendar first.");
-        const event = googleEvent(matches[0], timeZone);
-        shown = { ...invite, title: event.title };
-        if (!matchesInvite(event, shown, (day) => startOfDay(day, timeZone))) throw new Refusal("Refresh the calendar first.");
+        if (matches.length !== 1 || !matchesInvite(googleEvent(matches[0], timeZone), invite, (day) => startOfDay(day, timeZone))) throw new Refusal("Refresh the calendar first.");
       });
-      current = shown && this.calendar.inviteCheck(id, shown, timeZone);
+      current = this.calendar.inviteCheck(id, invite, timeZone);
     }
-    if (!current?.()) throw new Refusal("Refresh the calendar first.");
-    return { apps, run, google };
+    if (!current?.() || (pressed && (!latest || !this.calendar.inviteCheck(id, latest, timeZone)))) throw new Refusal("Refresh the calendar first.");
+    return { apps, run, google, current };
   }
 
   /**

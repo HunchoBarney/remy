@@ -6613,6 +6613,56 @@ for (const changed of [false, true]) test(`a cold feed decline compares the whol
   assert.deepEqual(writes, []);
 });
 
+for (const change of ["none", "title", "time", "answer", "series"]) test(`a second invite's refill still checks the first Feed row: ${change}`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const at = (hours: number) => ({ dateTime: new Date(NOW + hours * HOUR).toISOString() });
+  const summary = "A  " + "B".repeat(198);
+  const events = ["First", "Second"].map((id, n) => ({
+    id, summary: n ? "Second" : summary, start: at(3 + 2 * n), end: at(4 + 2 * n), organizer: { email: "host@example.test" },
+    attendees: [{ email: "guest@example.test", self: true, responseStatus: "needsAction" }],
+  }));
+  const writes: unknown[] = [];
+  const provider = homeReadProvider(async (tool, args) => {
+    const done = (data: unknown) => Response.json({ data, result_type: "completed" });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_PATCH_EVENT") { writes.push(args.event_id); return done({}); }
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return done({ items: events });
+  });
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "feed.get", id: "feed", kinds: ["invite"] });
+  const items = sent.find((frame) => frame.id === "feed").items as FeedItem[];
+  assert.equal(items.find((item) => item.id === googleEvent("ca-cal", "First"))?.title, "A " + "B".repeat(198));
+  const decline = (item: string, id: string) => say({ type: "feed.act", id, item: googleEvent("ca-cal", item), action: "rsvp", answer: "no" });
+  if (change === "title") events[0].summary = summary.slice(0, -1) + "C";
+  if (change === "time") events[0].start = at(2);
+  if (change === "answer") events[0].attendees[0].responseStatus = "accepted";
+  if (change === "series") Object.assign(events[0], { recurringEventId: "series" });
+  if (change !== "none") {
+    await decline("First", "before");
+    assert.match(sent.find((frame) => frame.id === "before")?.error, /Refresh/);
+  }
+  await decline("Second", "second");
+  const question = sent.findLast((frame) => frame.type === "confirm");
+  assert.match(question?.prompt, /Second/);
+  await say({ type: "confirm.answer", id: question.id, yes: false, source: "tap" });
+  await decline("First", "retry");
+  const cards = sent.filter((frame) => frame.type === "confirm");
+  if (change === "none") {
+    assert.equal(cards.length, 2);
+    assert.ok(cards[1].prompt.includes(summary.slice(0, 200)));
+    await say({ type: "confirm.answer", id: cards[1].id, yes: true, source: "tap" });
+    assert.deepEqual(writes, ["First"]);
+  } else {
+    assert.match(sent.find((frame) => frame.id === "retry")?.error, /Refresh/);
+    assert.equal(cards.length, 1);
+    assert.deepEqual(writes, []);
+  }
+});
+
 test("a reconnected window can see a reviewed invite only for the rest of its original hour", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const { ws, say, sent, instance, connect, invite, writes } = await invited(t);

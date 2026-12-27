@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { queryObjects } from "node:v8";
 import { Calendar, eventKey, type GoogleCalendarRoute, Undos } from "../src/calendar.ts";
 import type { Check } from "../src/calendar-behind.ts";
 import { deletePressed } from "../src/calendar-delete.ts";
@@ -361,6 +362,48 @@ test("an account clear cannot restore a review by refilling the same invite", as
     assert.equal(first(), mode === "other" || mode === "refresh");
     assert.ok(calendar.reviewed.get((await ask()).action)?.());
   }
+});
+
+test("unanswered cards do not keep a provider row alive after its hour", async () => {
+  class Marker {}
+  const { calendar, at, read, ask, route } = invitation();
+  const [event] = (await read(WEEK)).events;
+  const mark = () => {
+    const [, page] = calendar.cache.entries<{ rows: object[] }>("cal:googlecalendar:account:events:")[0];
+    Object.setPrototypeOf(page.rows[0], Marker.prototype);
+  };
+  mark();
+  at.now += HOUR - 1000;
+  const review = await ask(), deletion = calendar.remove(event, "UTC", route);
+  assert.ok("action" in deletion);
+  assert.ok(calendar.reviewed.get(review.action)?.());
+  assert.ok(calendar.reviewed.get(deletion.action)?.());
+  at.now += 1000;
+  calendar.cache.expireCalendars();
+  await new Promise<void>((done) => setImmediate(done));
+  assert.equal(queryObjects(Marker), 0);
+  assert.equal(calendar.reviewed.get(review.action)?.(), false);
+  assert.equal(calendar.reviewed.get(deletion.action)?.(), false);
+});
+
+test("a change past the calendar title cutoff invalidates an open card on an overlapping read", async () => {
+  const { calendar, read, row, at, ask, route, id } = invitation();
+  row.summary = "A  " + "B".repeat(198);
+  const feed = await SOURCES.googlecalendar.read(route.run, NOW, async (_, find) => find(), "UTC");
+  assert.ok(Array.isArray(feed));
+  const item = { ...feed[0], id };
+  await read(WEEK);
+  const pressed = calendar.inviteCheck(id, item);
+  const review = calendar.reviewed.get((await ask()).action)!;
+  assert.ok(pressed?.());
+  assert.ok(review());
+  at.now += 1000;
+  row.summary = row.summary.slice(0, -1) + "C";
+  await read(MONTH, true);
+  assert.equal(pressed(), false);
+  assert.equal(review(), false);
+  assert.equal(calendar.inviteCheck(id, item), undefined);
+  assert.ok(calendar.inviteCheck(id, { ...item, title: item.title!.slice(0, -1) + "C" })?.());
 });
 
 test("a meeting the left column finds reaches the week on its next read", async () => {
