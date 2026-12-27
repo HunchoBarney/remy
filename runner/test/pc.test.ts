@@ -258,6 +258,39 @@ test("on real Docker it builds, proves itself safe, joins, and says what is miss
   assert.equal(brain.joined.length, 2, "a removed PC is asked for a new code");
   assert.equal(kept(), "false false local keep");
 
+  assert.equal(compose("stop", "runner").status, 0);
+  const interrupted = setup(files + `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { download } from "./src/pc-copy.ts";
+    const copy = download({ dir: root + "/runs/" + work, saved: { spec: { workspace: work } } }, id, dir + ".3.4", path + ".new");
+    copy.append(Buffer.from("new"));
+    copy.publish();
+    copy.close();
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (file) => {
+      if (file === record) throw new Error("busy");
+      unlink(file);
+    };
+    syncBuiltinESMExports();
+    process.argv = ["node", "setup", "forget"];
+    await import("./src/setup.ts");
+  `);
+  const signedOut = () => setup(files + `
+    const signedIn = ["runner", "gateway"].some(who => ["sign-in.json", "joining"].some(name => existsSync("/secrets/" + who + "/" + name)));
+    console.log([signedIn, existsSync(record), readFileSync(path + ".new", "utf8")].join(" "));
+  `).stdout.trim();
+  assert.equal(signedOut(), "false true new");
+  const retried = setup(`
+    process.argv = ["node", "setup", "forget"];
+    await import("./src/setup.ts");
+  `);
+  assert.deepEqual([interrupted.status, retried.status, signedOut(), kept()], [4, 0, "false false new", "false false local keep"]);
+  const fourth = await run(`${brain.code}\n`);
+  assert.equal(fourth.code, 0, fourth.said);
+  assert.equal(brain.joined.length, 3);
+  assert.equal(kept(), "false false local keep");
+
   assert.equal((await run("REMOVE\n", "-Do", "remove")).code, 0);
   assert.equal(compose("ps", "-aq").stdout.trim(), "");
   const left = compose("run", "--rm", "-T", "setup", "sh", "-c", "ls /secrets/*/sign-in.json /data/codex/auth.json; true").stdout;
