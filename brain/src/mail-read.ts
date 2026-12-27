@@ -117,12 +117,16 @@ function named(value: unknown): string[] {
     .map((part) => (/^[^<>]*<([^<>]*)> *$/.exec(part)?.[1] ?? part.replace(/^[^:<>@]*:/, "")).trim().replace(/^'(.*)'$/, "$1"));
 }
 
+function headerValues(raw: unknown, matches: (key: string) => boolean): unknown[] {
+  return (Array.isArray(raw) ? raw : [raw]).flatMap((one) => !isGmailRow(one) ? [] : [
+    ...(matches(text(one.name)) ? [one.value] : []),
+    ...Object.entries(one).flatMap(([key, inner]) => matches(key) ? [inner] : /^(?:payload|headers|data)$/i.test(key) ? headerValues(inner, matches) : []),
+  ]);
+}
+
 /** Everyone in a message's To, Cc or Bcc, from every place Gmail's answer names them. */
 function shown(raw: unknown, field: string): string[] {
-  return (Array.isArray(raw) ? raw : [raw]).flatMap((one) => !one || typeof one !== "object" ? [] : [
-    ...(text(one.name).toLowerCase() === field ? named(one.value) : []),
-    ...Object.entries(one).flatMap(([key, inner]) => key.toLowerCase() === field ? named(inner) : /^(?:payload|headers|data)$/i.test(key) ? shown(inner, field) : []),
-  ]);
+  return headerValues(raw, (key) => key.toLowerCase() === field).flatMap(named);
 }
 
 /** How far before a send Gmail's copy may be stamped, for clocks that disagree. A copy that early may be the send or an older email. */
@@ -428,12 +432,70 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
     ...(sort ? { sort } : {}), ...his });
 }
 
+function draftAddress(field: string) {
+  const email = /^(?:"[^"\\]*"|[^<>"(),:;@]*)\s*<([^<>]+)>$/.exec(field)?.[1] ?? field;
+  return EMAIL.test(email) ? email : undefined;
+}
+
+export function draftRecipients(value: string | undefined, field: "To" | "Cc"): string[] {
+  if (value === undefined || value === "") return [];
+  const why = () => new Refusal(`Give every ${field} recipient as a plain email address, separated by commas. I couldn't read the whole list.`);
+  if (typeof value !== "string") throw why();
+  const recipients: string[] = [];
+  let start = 0;
+  for (const part of (value + ",").matchAll(/"[^"\\]*"|[,;]/g)) {
+    if (part[0].startsWith('"')) continue;
+    const address = draftAddress(value.slice(start, part.index).trim());
+    if (!address) throw why();
+    recipients.push(address);
+    start = part.index + 1;
+  }
+  return recipients;
+}
+
+function draftReply(raw: Raw, last: MailMessage, complete: boolean) {
+  const headers = [raw.payload?.headers, raw.headers].filter((value) => value !== undefined);
+  const fields = (name: string) => headerValues(raw, (key) => key.trim().toLowerCase().replace(/[-_]/g, "") === name);
+  const replies = fields("replyto");
+  const values = replies.length ? replies : [...fields("from"), ...fields("sender")];
+  const targets = values.map((value) => {
+    const field = text(value).trim();
+    const clean = field.replace(/\s*\([^()]*\)$/, "").trim();
+    if (field !== clean) complete = false;
+    return draftAddress(clean);
+  });
+  const to = targets[0];
+  if (!to || !targets.every((address) => address === to)) return;
+  const full = headers.length > 0 && headers.every((rows) => Array.isArray(rows) && rows.length && rows.every((row) => isGmailRow(row) && text(row.name).trim()));
+  const answering = last.reply_to ?? [last.from];
+  return { to, bound: complete && full && replies.length <= 1 && answering.length === 1 && answering[0].email === to };
+}
+
 /** A conversation's messages with whatever words Gmail gave for each, for Remy to read rather than for showing. */
-export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal): Promise<{ subject: string; messages: MailMessage[]; /** Every message there is, for `unseen`. */ seen: string[] }> {
-  const all = await threadMessages(run, thread, signal);
+export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal, draft = false): Promise<{ subject: string; messages: MailMessage[]; /** Every message there is, for `unseen`. */ seen: string[]; reply?: { to: string; bound: boolean } }> {
+  let complete = true;
+  let count = 0;
+  const checked: MailRun = async (...args) => {
+    const page = await run(...args) as Raw | null;
+    if (!Array.isArray(page?.messages) || page.messages.some((raw: unknown) => !isGmailRow(raw) || !messageId(raw) || threadId(raw) !== thread)) complete = false;
+    if ([page?.nextPageToken, page?.next_page_token].some((token) => token != null && typeof token !== "string")) complete = false;
+    if (Array.isArray(page?.messages)) count += page.messages.length;
+    return page;
+  };
+  const all = await threadMessages(draft ? checked : run, thread, signal, draft).catch((error) => {
+    if (!draft || !(error instanceof Unproven)) throw error;
+    complete = false;
+    return error.found;
+  });
   const kept = all.filter((raw) => !gmailLabels(raw).has("TRASH"));
   const raws = kept.length ? kept : all;
-  return { subject: raws[0] ? subject(raws[0]) : "", messages: raws.flatMap((raw) => message(raw, true) ?? []), seen: delivered(all).map((raw) => messageId(raw)!) };
+  const messages = raws.flatMap((raw) => message(raw, true) ?? []);
+  const result = { subject: raws[0] ? subject(raws[0]) : "", messages, seen: delivered(all).map((raw) => messageId(raw)!) };
+  if (!draft) return result;
+  const incoming = messages.filter((one) => !one.from.you);
+  const last = incoming.at(-1);
+  const ordered = incoming.length === 1 || incoming.every(({ at }, i) => at && (!i || incoming[i - 1].at < at));
+  return last ? { ...result, reply: draftReply(raws.find((raw) => messageId(raw) === last.id)!, last, complete && count === all.length && ordered) } : result;
 }
 
 /** A draft gets quoted by nothing, and sending it makes it a new message. */
@@ -555,24 +617,25 @@ export async function mailAccount(run: MailRun, key: string, signal?: AbortSigna
       if (signal?.aborted) throw error;
       return read(await run("GMAIL_LIST_LABELS", {}, signal));
     }),
-    mailSender(run, signal, true),
+    mailSender(run, signal, false, true),
   ]);
   return { key, ...result, ...me };
 }
 
 /** Who mail sent from this mailbox comes from. */
-export async function mailSender(run: MailRun, signal?: AbortSignal, labels = false): Promise<Pick<MailAccount, "address" | "name" | "signature" | "labelsFor">> {
+export async function mailSender(run: MailRun, signal?: AbortSignal, draft = false, labels = false): Promise<Pick<MailAccount, "address" | "name" | "signature" | "labelsFor"> & { primary?: string }> {
+  const failed = (error: unknown) => { if (draft) throw error; return undefined; };
   const [sendAs, profile] = await Promise.all([
-    run("GMAIL_LIST_SEND_AS", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
-    run("GMAIL_GET_PROFILE", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
+    run("GMAIL_LIST_SEND_AS", {}, signal).catch(failed) as Promise<Raw | undefined>,
+    run("GMAIL_GET_PROFILE", {}, signal).catch(failed) as Promise<Raw | undefined>,
   ]);
   const identities = list(sendAs?.sendAs ?? sendAs?.send_as);
   const me = identities.find((one) => one.isDefault) ?? identities.find((one) => one.isPrimary) ?? identities[0];
-  const primary = addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
-  const address = addresses(me?.sendAsEmail)[0]?.email ?? primary;
+  const primary = text(profile?.emailAddress ?? profile?.email_address).trim();
+  const address = addresses(me?.sendAsEmail)[0]?.email ?? addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
   const name = headerText(me?.displayName);
   const signature = htmlText(text(me?.signature)).slice(0, 2000);
-  return { ...(labels ? { labelsFor: primary ?? null } : {}), ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
+  return { ...(draft && EMAIL.test(primary) ? { primary } : {}), ...(labels ? { labelsFor: addresses(primary)[0]?.email ?? null } : {}), ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
 }
 
 /** The https link in Composio's answer for a file, wherever its version of the tool puts it. */

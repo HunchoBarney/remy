@@ -144,6 +144,51 @@ test("days read again show in every other view of them on its next read, whichev
   }
 });
 
+test("a cached push keeps the oldest list and event check even after a newer read", async () => {
+  const { at, google, get, week } = open([event("standup", NOW + 2 * HOUR)]);
+  await week();
+  at.now += 45 * 60_000;
+  const cached = await week();
+  assert.equal(cached.age, 45 * 60_000);
+  assert.equal(cached.oldest_at, NOW);
+  assert.equal(cached.checks?.[0].checked_at, NOW);
+  assert.equal(google.reads, 1);
+
+  await get(...MONTH, true);
+  const mixed = await week();
+  assert.equal(mixed.checks?.[0].checked_at, at.now);
+  assert.equal(mixed.oldest_at, NOW);
+});
+
+test("a partial recheck dates only rows it actually kept from the saved week", async () => {
+  for (const before of [[], [event("a", NOW + HOUR)]]) {
+    const { at, google, get, week } = open(before);
+    await week();
+    at.now += 45 * 60_000;
+    google.rows = [event("a", NOW + HOUR, "new")];
+    google.cut = "events";
+    await get(...WEEK, true);
+    const current = await week();
+    assert.deepEqual(current.events.map(e => e.title), ["new"]);
+    assert.equal(current.checks?.[0].status, "partial");
+    assert.equal(current.oldest_at, at.now);
+    assert.equal(google.reads, 2);
+  }
+});
+
+test("a partial recheck does not renew rows borrowed from the earlier page", async () => {
+  const { at, google, get, week } = open([event("a", NOW + HOUR), event("b", NOW + 2 * HOUR)]);
+  await week();
+  at.now += 45 * 60_000;
+  google.rows = google.rows.slice(0, 1);
+  google.cut = "events";
+  await get(...WEEK, true);
+  const mixed = await week();
+  assert.deepEqual(mixed.events.map(e => e.title), ["a", "b"]);
+  assert.equal(mixed.checks?.[0].checked_at, at.now);
+  assert.equal(mixed.oldest_at, NOW);
+});
+
 test("a read says how old its days are, and days read again are new wherever they show next", async () => {
   const { at, google, get } = open([event("kickoff", NOW + 6 * DAY)]);
   assert.equal((await get(...NEXT, false)).age, 0);

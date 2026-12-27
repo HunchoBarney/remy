@@ -67,28 +67,29 @@ function notAsShown(row: GoogleRow | undefined, shown: InvitePress["shown"], tim
  * nothing is sent unless the event is still as its row showed it, and nothing needs to be when Google already has this answer.
  * The receipt is `verified` only when Google shows the answer on it: otherwise it was sent, not confirmed. `said` is the line for the record.
  */
-export async function answerInvite(calendar: Calendar, google: GoogleCalendarRoute, press: InvitePress, timeZone: string, stopped: () => boolean): Promise<{ item: ActivityItem; said: string } | undefined> {
+export async function answerInvite(calendar: Calendar, route: () => Promise<GoogleCalendarRoute>, press: InvitePress, timeZone: string, stopped: () => boolean): Promise<{ item: ActivityItem; said: string } | undefined> {
   const { event, answer, scope, shown, at } = press;
-  const within = (ms: number) => AbortSignal.timeout(Math.max(0, Math.min(ms, at + ANSWER_MS - calendar.now())));
-  const read = (ms: number) => {
-    const signal = within(ms);
-    return pressedEvent((tool, args) => google.run(tool, args, signal), press);
-  };
-  const wanted = GOOGLE_ANSWER[answer];
-  const his = (row: GoogleRow | undefined) => himself(row)?.responseStatus;
-  /** The event with his answer to `id` on it, once Google shows it; undefined when nobody can tell. `proves`: whether finding it on the pressed event would show this answer landed. */
-  const send = async (id: string, proves: boolean): Promise<GoogleRow | undefined> => {
-    const data = await google.run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: id, rsvp_response: wanted }, within(ACCEPT_MS.write)).catch((error) => {
-      if (!unknownOutcome(error)) throw error;
-    }) as (GoogleRow & { response_data?: GoogleRow }) | undefined;
-    const written = data?.response_data ?? data;
-    if (his(written) === wanted) return written;
-    if (his(written) !== undefined) throw new Refusal("Google Calendar didn't record your answer. Try again.");
-    const row = proves ? await read(ACCEPT_MS.reread).catch(() => undefined) : undefined;
-    return his(row) === wanted ? row : undefined;
-  };
-  const scoped = (id: string) => googleEventId(`googlecalendar:${google.key}:`, id);
+  const scoped = (id: string) => googleEventId(`googlecalendar:${press.key}:`, id);
   return calendar.answerOnce(scoped(event), async () => {
+    const google = await route();
+    const within = (ms: number) => AbortSignal.timeout(Math.max(0, Math.min(ms, at + ANSWER_MS - calendar.now())));
+    const read = (ms: number) => {
+      const signal = within(ms);
+      return pressedEvent((tool, args) => google.run(tool, args, signal), press);
+    };
+    const wanted = GOOGLE_ANSWER[answer];
+    const his = (row: GoogleRow | undefined) => himself(row)?.responseStatus;
+    /** The event with his answer to `id` on it, once Google shows it; undefined when nobody can tell. `proves`: whether finding it on the pressed event would show this answer landed. */
+    const send = async (id: string, proves: boolean): Promise<GoogleRow | undefined> => {
+      const data = await google.run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: id, rsvp_response: wanted }, within(ACCEPT_MS.write)).catch((error) => {
+        if (!unknownOutcome(error)) throw error;
+      }) as (GoogleRow & { response_data?: GoogleRow }) | undefined;
+      const written = data?.response_data ?? data;
+      if (his(written) === wanted) return written;
+      if (his(written) !== undefined) throw new Refusal("Google Calendar didn't record your answer. Try again.");
+      const row = proves ? await read(ACCEPT_MS.reread).catch(() => undefined) : undefined;
+      return his(row) === wanted ? row : undefined;
+    };
     const before = await read(ACCEPT_MS.read).catch((error) => {
       console.error(JSON.stringify({ event: "invite_read_failed", ...feedFailure(error) }));
       throw new Refusal("Couldn't check that invite in Google Calendar, so nothing was sent. Try again.");
