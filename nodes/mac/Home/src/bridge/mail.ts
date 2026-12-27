@@ -159,7 +159,7 @@ export class MailDesk {
     one: () => this.one,
     checking: (key) => this.unsent.checking(key),
     sent: (key) => this.sends.has(key),
-    save: (compose, base, opened) => this.ask({ type: "mail.draft.save", compose, ...(this.one && base !== undefined && { base, ...(opened && { opened }) }) }, "mail.draft"),
+    save: (compose, base, opened) => this.ask({ type: "mail.draft.save", compose, ...(this.one && base !== undefined && { base }), ...(opened && (this.one && base !== undefined || !compose.draft && compose.thread) && { opened }) }, "mail.draft"),
     discard: (account, draft, opened) => void this.discardDraft(account, draft, opened),
     held: (account, id) => this.threads.get(mailKey({ account, id }))?.thread,
     reread: (account, id) => void this.thread(account, id, true),

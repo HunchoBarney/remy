@@ -258,7 +258,7 @@ export class MailDrafts {
         const old: string | undefined = removed && !next.files?.length && !next.draft_files ? draft : undefined
         const picked = this.desk.one() && editing?.picked && editing.picked === editing.base && plain(editing)
         const revision = old || picked ? undefined : opened
-        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, opened: revision }, old ? undefined : editing?.base, revision)
+        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, opened: revision }, old ? undefined : editing?.base, old && next.thread ? opened : revision)
         const { key } = entry
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]

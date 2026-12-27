@@ -166,7 +166,7 @@ export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial
   return proof;
 }
 
-async function sentDetail(run: MailRun, row: Raw, id: string, mail: Parameters<typeof sentProof>[1]): Promise<{ raw: Raw; full: Raw }> {
+async function sentDetail(run: MailRun, row: Raw, id: string, mail: Parameters<typeof sentProof>[1]): Promise<{ raw: Raw; full: Raw; inconsistent: boolean }> {
   const data = await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }) as Raw | undefined;
   const full = answered(data) ?? (Array.isArray(data?.messages) && data.messages.length === 1 ? answered(data.messages[0]) : undefined);
   if (!full || data?.nextPageToken || data?.next_page_token || messageId(full) !== id || !gmailLabels(full).has("SENT") ||
@@ -175,10 +175,10 @@ async function sentDetail(run: MailRun, row: Raw, id: string, mail: Parameters<t
       ((!mail.thread || mail.forward) && (typeof full.subject !== "string" || (mail.subject && !full.subject)))) throw new Error("Gmail didn't identify the sent message");
   const body = hasParts(full) || full.payload?.mimeType || full.payload?.parts || full.payload?.body ? parts(full) : undefined;
   const words = body ? body.text : full.messageText;
-  if (body?.incomplete || typeof words !== "string" || (!body && !words.trim() && mail.text?.trim()) || (body?.html && !unchanged(htmlText(body.html), words))) {
+  if (body?.incomplete || typeof words !== "string" || (!body && !words.trim() && mail.text?.trim())) {
     throw new Error("Gmail didn't return the whole message");
   }
-  return { raw: full, full: { ...full, messageText: words } };
+  return { raw: full, full: { ...full, messageText: words }, inconsistent: !!body?.html && !unchanged(htmlText(body.html), words) };
 }
 
 export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean, ...args: Parameters<typeof sentProof>): Promise<Raw | undefined> {
@@ -190,17 +190,19 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
     const at = stamp(row), id = messageId(row);
     if (!id || !at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't identify a sent message");
     if (mail.revision && id !== mail.revision) continue;
-    const { raw, full } = await sentDetail(run, row, id, mail);
+    const { raw, full, inconsistent } = await sentDetail(run, row, id, mail);
     const time = stamp(full);
     if (!time || time >= Date.now() + 86_400_000 || (time < since) !== (at < since)) throw new Error("Gmail didn't confirm when it went");
+    const to = shown([row, full], "to").map((email) => email.toLowerCase());
+    const elsewhere = mail.thread && !mail.forward && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length &&
+        shown(row, "to").length && new Set(to).size === 1 && EMAIL.test(to[0]) && to[0] !== mail.to[0].toLowerCase() &&
+        !shown([row, full], "cc").length && !shown([row, full], "bcc").length;
+    if (inconsistent && !elsewhere) throw new Error("Gmail didn't confirm the message body");
     if (!possible(full)) {
       if (typeof raw.messageText === "string" && possible(raw)) throw new Error("Gmail didn't confirm the message body");
       continue;
     }
-    const to = shown([row, full], "to").map((email) => email.toLowerCase());
-    if (mail.thread && !mail.forward && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length &&
-        shown(row, "to").length && new Set(to).size === 1 && EMAIL.test(to[0]) && to[0] !== mail.to[0].toLowerCase() &&
-        !shown([row, full], "cc").length && !shown([row, full], "bcc").length) {
+    if (elsewhere) {
       unmatched = true;
       continue;
     }

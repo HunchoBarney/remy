@@ -26,6 +26,7 @@ export const topic = (subject: string) => subject.replace(/^(?:\s*(?:re|fwd?)\s*
 
 
 export interface MailCourier {
+  pendingHome?(mail: MailCompose): Promise<{ at: number; disputed: boolean } | undefined>;
   /** Sends it, once. */
   deliver(mail: MailCompose, written: (draft: WrittenDraft) => void, approved?: ApprovedDraft): Promise<string | undefined>;
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
@@ -133,8 +134,9 @@ export class MailOutbox {
   rivals(other: Pick<MailCompose, "account" | "to" | "text"> & Partial<MailCompose>): Pending[] {
     const matches: Pending[] = [];
     if (other.forward || other.draft_files || other.files?.length) return matches;
-    for (const { key, mail } of this.rows("account = ? AND (state IN ('sending', 'unsure') OR (state = 'held' AND tried IS NOT NULL))", other.account)) {
+    for (const { key, mail, tried } of this.rows("account = ? AND (state IN ('sending', 'unsure') OR (state = 'held' AND tried IS NOT NULL))", other.account)) {
       if (!mail || key === other.key || mail.forward || mail.draft_files || mail.files?.length) continue;
+      if (tried === undefined && this.unchecked(key)) continue;
       if (mail.thread ? mail.thread !== other.thread : other.subject && other.subject.length < 200 && topic(mail.subject) !== topic(other.subject)) continue;
       if (mail.to[0].toLowerCase() !== other.to[0].toLowerCase() || !sameReceipt(other.text, mail.text)) continue;
       if (!other.key && (mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length)) continue;
@@ -303,22 +305,32 @@ export class MailOutbox {
   }
 
   private async send(mail: Pending, pressed: number, tried?: number): Promise<void> {
-    const home = tried === undefined ? this.homeSent(mail, pressed) : undefined;
+    let home = tried === undefined ? this.homeSent(mail, pressed) : undefined;
+    let disputed = false;
+    if (tried === undefined && mail.thread && !mail.forward && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files) {
+      try {
+        const pending = await this.courier.pendingHome?.(mail);
+        if (pending) {
+          disputed = pending.disputed;
+          home = { at: pending.at, asked: home?.asked ?? pressed };
+        }
+      } catch (error) {
+        return this.set(mail.key, "failed", this.courier.reason(error));
+      }
+      if (this.row(mail.key)?.state !== "held") return;
+    }
     const earlier = tried ?? home?.at;
     if (earlier !== undefined) {
       const found = await this.courier.sent(mail, earlier, home?.asked).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
-      if (home && mail.thread && found?.copy && this.unsureFromHome(mail.account, mail.thread, mail.to[0], mail.text)?.disputed) {
-        this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ?", JSON.stringify({ ...mail, disputed: true }), mail.key);
-        return this.set(mail.key, "unsure", NO_ANSWER);
-      }
-      if (!found || (tried !== undefined && this.contested(mail, tried, found.copy?.thread))) {
+      const rival = home && mail.thread && found?.copy && (disputed || this.unsureFromHome(mail.account, mail.thread, mail.to[0], mail.text)?.disputed);
+      if (!found || rival || (tried !== undefined && this.contested(mail, tried, found.copy?.thread))) {
         // Tried again, it's looked for as the same reply, however long after.
-        if (home && !this.unchecked(mail.key)) this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), mail.account, mail.thread!, mail.to[0].toLowerCase(), mail.text.trim(), home.at, mail.key, home.asked);
+        if (home && !this.unchecked(mail.key)) this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), mail.account, mail.thread!, "", "", home.at, mail.key, home.asked);
         return this.set(mail.key, "unsure", NO_ANSWER);
       }
       if (found.copy) {
-        if (home) return this.sent({ ...mail, approved: undefined }, found.copy.thread);
+        if (home) return this.set(mail.key, "sent", undefined, found.copy.thread);
         this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", earlier, mail.key);
         return this.sent(mail, found.copy.thread);
       }

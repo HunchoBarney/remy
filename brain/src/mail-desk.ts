@@ -129,6 +129,7 @@ export class MailDesk {
     this.replies = host.replies ?? new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail, written, approved) => this.deliver(mail, written, approved),
+      pendingHome: (mail) => this.pendingHome(mail),
       sent: async (mail, since, pressed, written) => {
         const route = await this.route(mail.account);
         const found = await sentCopy(this.reader(route), mail, since, pressed, written).catch(async (error) => {
@@ -243,6 +244,21 @@ export class MailDesk {
     const [sent, judged, timeZone] = await Promise.all([fresh?.read, this.host.judged?.(route.id), this.host.timeZone?.()]);
     if (!sent && this.sent.get(route.key) === fresh) this.sent.delete(route.key);
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
+  }
+
+  private async pendingHome(mail: MailCompose) {
+    if (!this.host.homeReply) return;
+    const mailbox = await sha256((await this.route(mail.account)).id);
+    let found: { at: number; disputed: boolean } | undefined;
+    for (const row of this.host.sql.exec("SELECT item, at, text, disputed FROM feed_unsure WHERE item GLOB ?", `gmail:${mailbox}:*`).toArray()) {
+      if (!sameReceipt(row.text, mail.text)) continue;
+      const source = this.host.homeReply(String(row.item));
+      if (source?.ref?.thread && source.ref.thread !== mail.thread) continue;
+      if (source?.from?.handle && source.from.handle.toLowerCase() !== mail.to[0].toLowerCase()) continue;
+      const at = Number(row.at);
+      found = { at: Math.max(found?.at ?? at, at), disputed: !!(found || row.disputed || !source?.ref?.thread || !source.from?.handle) };
+    }
+    return found;
   }
 
   private async overlapsHome(route: Route, mail: MailCompose, thread?: string) {
@@ -509,6 +525,18 @@ export class MailDesk {
     const over = this.replies.overAs(mailbox, given);
     if (over) throw new Refusal(OVER_ERROR[over]);
     const his = this.replies.find(mailbox, thread);
+    if (!given.draft && opened && base === undefined && !given.files?.length) {
+      const source = [...this.drafts.values()].find((entry) => entry.account === route.key && entry.thread === thread &&
+        entry.saved?.revision === opened && entry.files && typeof entry.files !== "boolean")?.saved;
+      if (!source) throw new Refusal("Open this draft again to check its files");
+      const body = await checkDraft(this.reader(route), source.draft, opened);
+      if (!body || body.inline || !body.files.length) {
+        throw new Refusal("Open this draft again to check its files");
+      }
+      await this.checkUploads({ ...given, files: [] }, source.draft, opened, true, body.files.length);
+      if (this.replies.find(mailbox, thread)?.version !== his?.version) throw new Refusal("Open this draft again before changing it");
+      if (his?.draft !== source.draft) return this.saveDraft(this.writer(route), given, true);
+    }
     const previous = this.drafts.get(given.key);
     if (base === undefined && !given.draft && !given.files?.length && his?.draft && previous?.files && previous.account === route.key &&
         previous.thread === thread && previous.saved && previous.saved.draft !== his.draft) {

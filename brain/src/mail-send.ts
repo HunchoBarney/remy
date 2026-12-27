@@ -140,6 +140,7 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
     const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
     const copies = all.filter((raw) => later(messageAt(raw)) && gmailLabels(raw).has("SENT"));
     const found = await sentMessage(run, possible, copies, { ...mail, revision: written?.revision }, since);
+    if (pressed !== undefined && !found && asked <= since) throw new Error("The earlier reply remains unconfirmed");
     await verifyFiles(run, mail, found, written);
     return found ? { thread: mail.thread } : undefined;
   }

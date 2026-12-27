@@ -1312,6 +1312,7 @@ describe("sending again", () => {
       await vi.advanceTimersByTimeAsync(1_500)
       const save = t.last("mail.draft.save")
       expect(save.compose).toMatchObject({ key: writer.key, thread: "a", text: "Without the file" })
+      expect(save.opened).toBe("v1")
       expect(save.compose.draft).toBeUndefined()
       expect(save.compose.files).toBeUndefined()
       expect(t.count("mail.draft.discard")).toBe(0)

@@ -477,12 +477,22 @@ for (const primary of [true, false]) for (const undo of [true, false]) for (cons
   if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
 });
 
+for (const primary of [true, false]) for (const change of ["cold", "external"]) test(`a restored file-free copy needs its original proof: primary ${primary}, ${change}`, async (t) => {
+  const { item, saved, tracked, draft, mine, inside, out, say, composio } = await lateReply(t, primary, false, change === "cold");
+  if (change === "external") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", body: "Newer", bcc: ["sam@acme.example"] });
+  const before = [...mine.drafts];
+  const next = { ...item.compose, key: "compose-restored", draft: undefined, opened: undefined, files: undefined, text: NEW };
+  const result = await say({ type: "mail.draft.save", compose: next, opened: saved.revision });
+  assert.deepEqual([result.type, [...mine.drafts], composio.of("GMAIL_DELETE_DRAFT"), out()], ["error", before, [], []]);
+  assert.equal(inside.feed.sql.exec("SELECT draft FROM feed_saved").toArray()[0]?.draft, tracked.draft);
+});
+
 for (const primary of [true, false]) for (const undo of [true, false]) for (const edit of ["to", "bcc", "cc", "autosave"]) test(`edit a late reply with an upload: ${edit}, primary ${primary}, Undo ${undo}`, async (t) => {
   const { item, saved, tracked, draft, a, mine, inside, out, say, composio } = await lateReply(t, primary, undo);
   const key = "compose-restored";
   if (edit === "autosave") {
     const next = { ...item.compose, key, draft: undefined, opened: undefined, files: undefined, text: NEW };
-    const copy = await say({ type: "mail.draft.save", compose: next });
+    const copy = await say({ type: "mail.draft.save", compose: next, opened: saved.revision });
     assert.equal(copy.type, "mail.draft");
     assert.notEqual(copy.draft, draft);
     assert.deepEqual([mine.drafts.get(copy.draft), mine.get(copy.revision)?.text, mine.get(copy.revision)?.files, out()], [copy.revision, NEW, undefined, []]);
@@ -2057,6 +2067,18 @@ for (const enabled of [false, true]) for (const view of ["hidden", "visible", "d
   restart(true);
   const replay = await press();
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, out(), replies().length], [[item], undefined, [NEW], 1]);
+});
+
+test("HTML alone cannot settle a lost Home reply", async (t) => {
+  const { mine, item, say, composio, restart, replies } = await both(t);
+  const press = () => say(fromHome(item, NEW, { key: "compose-home" }));
+  composio.fault = unclear({ status: 503 });
+  assert.equal((await press()).failed[0].maybe_sent, true);
+  mine.add({ thread: "a", from: mine.address, to: "dana@acme.example", labels: ["SENT"], text: "Other", html: `<p>${NEW}</p>`, at: Date.now() });
+  restart();
+  composio.fault = undefined;
+  const result = await press();
+  assert.deepEqual([result.sent, result.failed?.[0].maybe_sent, replies()], [[], true, [NEW]]);
 });
 
 for (const html of ["<p>Other</p>", "<p>Other, rendered differently</p>"]) test(`an unrelated multipart Sent message is not a receipt: ${html}`, async (t) => {
