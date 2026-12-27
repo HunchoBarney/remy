@@ -137,7 +137,6 @@ export abstract class MailReader {
   private history: { text: string; steps: Step[] }[] = []
   protected threads = new Map<string, OpenThread & { asked?: Promise<MailThread | undefined> }>()
   private files = new Map<string, Promise<Answer<"mail.file">>>()
-  protected appsFresh = false
   private connected: Set<string> | null = null
   private inventory?: RemyState["apps"][number]["accounts"]
   private accountsRequest = 0
@@ -227,6 +226,7 @@ export abstract class MailReader {
       const added = [...next].some((key) => (!before?.has(key) || stopped.has(key)) && this.readable(key) && !this.state.accounts?.some((account) => account.key === key))
       if (added) this.reload()
     }
+    if (!before && this.state.online) this.set({})
   }
 
   protected allows(account: string) {
@@ -240,7 +240,7 @@ export abstract class MailReader {
   writable(key: string) {
     if (!this.readable(key)) return false
     if (this.state.accounts) return this.state.accounts.some((account) => account.key === key && !account.error)
-    return this.appsFresh && this.connected?.has(key) === true && !this.interrupted.has(key)
+    return this.connected?.has(key) === true && !this.interrupted.has(key)
   }
 
   protected retire(key: string, unsent: UnsentMail) {
