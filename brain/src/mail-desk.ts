@@ -674,8 +674,13 @@ export class MailDesk {
       }
       case "mail.send": {
         const mail = composeOf(message.compose);
-        const over = this.replies.overAs(await sha256((await this.route(mail.account)).id), mail);
+        const mailbox = await sha256((await this.route(mail.account)).id);
+        const over = this.replies.overAs(mailbox, mail);
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
+        if (mail.thread && !mail.forward && mail.base === undefined) {
+          const saved = this.replies.find(mailbox, mail.thread);
+          if (saved?.composer === mail.key && (!mail.draft || mail.draft === saved.draft)) mail.base = saved.version;
+        }
         this.outbox.hold(mail, message.hold);
         return outbox([mail.key]);
       }

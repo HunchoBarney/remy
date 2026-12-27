@@ -268,7 +268,7 @@ async function precheckFeedReply(
   totalReplies: number,
   name: string,
   failed: FeedSendFailure[],
-  answered: (proof: Proof, text: string, used: SavedReply | undefined, recorded?: boolean, done?: boolean) => void,
+  answered: (proof: Proof, text: string, used: SavedReply | undefined, recorded?: boolean, done?: boolean, key?: string) => void,
 ): Promise<{ stop: true; refused: boolean; repeated?: true } | { stop: false; approvals?: Awaited<ReturnType<typeof homeApprovals>>; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
   const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
   const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
@@ -296,7 +296,8 @@ async function precheckFeedReply(
       if (replay?.confirmed && !(unsent?.confirmed && unsent.at === replay.at)) return { stop: true, refused: false, repeated: true };
       attempt?.confirm();
       const his = host.feed.savedFor(item);
-      answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text);
+      if (unsent?.at === earlier.at) host.feed.sure(item.id);
+      answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text, replay ? reply.key : undefined);
       if (earlier.text !== reply.text) {
         failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
         return { stop: true, refused: true };
@@ -349,8 +350,9 @@ async function precheckFeedReply(
     }
     if (found.proof) {
       unsure?.confirm();
-      if (used?.tried) host.feed.sure(used.tried);
-      answered(found.proof, doubt.text, used && unchanged(used.copies[0], doubt.text) ? used : undefined, false, false);
+      const original = tried?.at === doubt.at && tried.text === doubt.text ? used : undefined;
+      if (original?.tried) host.feed.sure(original.tried);
+      answered(found.proof, doubt.text, original && original.version <= doubt.at && unchanged(original.copies[0], doubt.text) ? original : undefined, false, false);
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
     }
@@ -387,14 +389,14 @@ async function sendSingleFeedReply(
     return false;
   }
   const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
-  const answered = (proof: Proof, text: string, used: SavedReply | undefined, recorded = false, done = true) => {
-    host.feed.sure(item.id);
+  const answered = (proof: Proof, text: string, used: SavedReply | undefined, recorded = false, done = true, key = went ? reply.key : undefined) => {
+    if (went) host.feed.sure(item.id);
     if (done) {
       host.feed.hide(item.id);
-      host.feed.hideWith(item, reply.seen);
+      if (went) host.feed.hideWith(item, reply.seen);
       sent.push(item.id);
     }
-    if (item.app === "gmail") host.homeCtx.waitUntil(host.mailReplied(home, item, desk, text, used, done ? reply.key : undefined));
+    if (item.app === "gmail") host.homeCtx.waitUntil(host.mailReplied(home, item, desk, text, used, done ? key : undefined));
     if (recorded && attached(ws).did) return;
     if (!recorded) host.did(rows.replied(`${messageId}:${item.id}`, item, text, "done", proof.proof?.url), { gone });
     const quoted = text.replace(/\s+/g, " ");

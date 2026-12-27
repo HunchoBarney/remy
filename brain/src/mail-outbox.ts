@@ -524,7 +524,7 @@ export class MailOutbox {
       const other = this.homeMail(row);
       if (matches ? matches(other) : this.possible(mail, other)) this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id = ? AND unsure IN (1, 3)", String(row.id));
     }
-    await this.courier.gone(mail);
+    if (independent) await this.courier.gone(mail);
     this.set(mail.key, "sent", independent && reply && !markers ? AMBIGUOUS : undefined, thread);
     if (!independent) this.sql.exec("DELETE FROM mail_from_home WHERE key = ?", mail.key);
   }

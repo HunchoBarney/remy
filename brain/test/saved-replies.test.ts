@@ -2027,6 +2027,58 @@ for (const enabled of [false, true]) test("Home recovery only hides the question
     [[item], [NEW], [NEW], true, false, OLD]);
 });
 
+for (const via of ["new key", "next question", "Mail alias"]) test("an earlier Home delivery leaves a later composer alone: " + via, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { say, item, compose, mine, composio, replies, out, asksAgain, restart, desk, said } = await both(t);
+  composio.fault = unclear("lost");
+  assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  now += 1000;
+  const question = via === "next question" ? (await asksAgain(now)).id : item;
+  const key = "compose-2";
+  const saved = await say({ type: "mail.draft.save", compose: compose(NEW, { key }) });
+  const id = mine.drafts.get(saved.draft);
+  assert.ok(id && saved.version);
+  restart();
+  if (via === "Mail alias") {
+    await say({ type: "mail.send", compose: compose(NEW, { key, draft: saved.draft, base: saved.version }), hold: 0 });
+    await desk().outbox.run();
+    assert.equal(desk().outbox.items()[0].state, "sent");
+  } else {
+    const result = await say(fromHome(question, NEW, { key, saved: saved.version }));
+    if (question === item) assert.deepEqual(result.sent, [item]);
+    else assert.match(result.failed[0].error, /did go/);
+    assert.deepEqual((await say({ type: "mail.outbox", keys: [key] })).spent ?? [], []);
+  }
+  const current = desk().replies.find(await sha256("ca_work"), "a");
+  assert.deepEqual([replies(), out(), current?.version, mine.drafts.get(saved.draft), said("mail.replied").some((one: any) => one.key === key || one.draft === saved.draft)],
+    [[NEW], [NEW], saved.version, id, false]);
+});
+
+for (const when of ["before", "after"]) test("unversioned Mail uses only the save of its composer from before Send: " + when, async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { say, compose, mine, composio, replies, out, restart, desk } = await both(t);
+  const save = () => say({ type: "mail.draft.save", compose: compose(NEW) });
+  const earlier = when === "before" ? await save() : undefined;
+  composio.fault = unclear("lost");
+  const box = desk().outbox;
+  box.recheckMs = 0;
+  await say({ type: "mail.send", compose: compose(NEW), hold: 0 });
+  await box.run();
+  assert.equal(box.items()[0].state, "unsure");
+  composio.fault = undefined;
+  const saved = earlier ?? await save();
+  const id = mine.drafts.get(saved.draft);
+  assert.ok(id && saved.version);
+  restart();
+  const checked = await say({ type: "mail.outbox", check: "compose-1" });
+  const current = desk().replies.find(await sha256("ca_work"), "a");
+  assert.deepEqual([checked.items[0].state, replies(), out(), current?.version, mine.drafts.get(saved.draft)],
+    ["sent", [NEW], [NEW], earlier ? undefined : saved.version, earlier ? undefined : id]);
+});
+
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });
