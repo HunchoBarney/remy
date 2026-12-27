@@ -75,16 +75,26 @@ test("an event about to start keeps its guests inside its card", async () => {
   }), [])
 })
 
-for (const [how, brainVars] of [["as shipped", {}], ["with request receipts on", { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }]]) test("Stop ends a request at once, " + how, async () => {
+for (const [how, brainVars] of [["as shipped", {}], ["with request receipts on", { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }]]) test("Stop ends a request at once, " + how, async (t) => {
   await stop()
   rig = await startRig({ connected: ["googlecalendar"], brainVars })
   me = await person(rig)
   await me.sees("Design review", 20_000)
   assert.equal(rig.mac.features.includes("request.receipts.v1"), "REQUEST_RECEIPTS" in brainVars)
   rig.model.thinks = 6_000
-  const answer = me.ask("Plan tomorrow")
-  await new Promise((done) => setTimeout(done, 1_500))
-  const asked = rig.mac.pageFrames.findLast(({ to, message }) => to === "mac" && message.type === "request").message.id
+  const question = "Plan tomorrow"
+  const from = rig.mac.pageFrames.length
+  const respond = rig.model.respond
+  const { promise: working, resolve: started } = Promise.withResolvers()
+  t.mock.method(rig.model, "respond", (body, ...rest) => {
+    const reply = respond(body, ...rest)
+    if (JSON.stringify(body.input)?.includes(question)) started(true)
+    return reply
+  })
+  const answer = me.ask(question)
+  assert.equal(await Promise.race([working, answer]), true, "Remy answered before Stop")
+  const asked = rig.mac.pageFrames.slice(from).find(({ to, message }) => to === "mac" && message.type === "request" && message.text === question)?.message.id
+  assert.ok(asked, "No request from the page for Plan tomorrow")
   const pressed = Date.now()
   rig.mac.receive({ type: "stop", id: "rig-stop", run: asked })
   assert.match((await answer).text, /^Okay, I stopped/)
