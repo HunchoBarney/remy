@@ -278,6 +278,7 @@ export class RemyClient {
 
   loadDevices() {
     this.cancelReads("load-devices")
+    if (this.state.devices && this.state.stale.devices === undefined) this.set({ stale: { ...this.state.stale, devices: this.session.freshAt.devices ?? Date.now() } })
     this.send({ type: "devices.list", id: "devices-list-" + nextId() }, "load-devices")
   }
 

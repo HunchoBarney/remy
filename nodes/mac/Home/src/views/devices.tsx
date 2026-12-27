@@ -11,6 +11,8 @@ import { AppLogo } from "@/components/app-logo"
 import { StuckRunActions } from "@/components/cards"
 import { CuaCursor } from "@/components/cua-cursor"
 import { InlineError } from "@/components/inline-error"
+import { ComputerNickname } from "./computer-nickname"
+import { computerLabels } from "@/lib/computer-names"
 import { DeviceShape } from "@/components/device-shape"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
 import type { Device, DeviceAction, DeviceLinkError, DeviceState, Run, TvSettings } from "@/bridge/types"
@@ -34,9 +36,9 @@ const linkErrors: Record<DeviceLinkError, string> = {
 }
 
 /** One entry in the list: the TV is the Mac's paired TV from settings, a computer that only does work brings its own detail, and the rest are installs. */
-type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; codes?: Coder }
+type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; codes?: Coder; separate?: boolean }
 /** A computer that does coding work. `part`: it is shown as part of a device that has Remy too. */
-export interface Coder { id: string; name: string; /** Not a rented machine. */ pc: boolean; status: string; online: boolean; detail: (part: boolean) => ReactNode; leave?: (device?: string) => ReactNode; remove?: () => Promise<boolean> }
+export interface Coder { id: string; name: string; nickname?: string; /** Not a rented machine. */ pc: boolean; status: string; online: boolean; detail: (part: boolean) => ReactNode; leave?: (name: string, paired: boolean) => ReactNode; remove?: () => Promise<boolean> }
 /** The computers that code, and how one is added. `ready`: the list is current. `show` opens the one that was added. */
 export interface Computers { list: Coder[]; ready: boolean; add: (show: (id: string) => void) => ReactNode }
 
@@ -67,7 +69,7 @@ function Item({ e, active, onSelect }: { e: Entry; active: boolean; onSelect: ()
     <button onClick={onSelect} aria-current={active ? "true" : undefined} className={cn("flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/50", active ? "bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--border)]" : "hover:bg-muted/70")}>
       <span className="grid w-11 shrink-0 place-items-center"><DeviceShape kind={e.kind} width={e.kind === "ios" ? 16 : e.kind === "tv" ? 42 : 36} dim={e.dim}><Screen e={e} state={deviceStates[e.id]} /></DeviceShape></span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-body font-medium">{e.name}</span>
+        <span className="block truncate text-body font-medium" title={e.name}>{e.name}</span>
         <span className={cn("block truncate text-small", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.status}</span>
       </span>
       <Cursors runs={e.runs} />
@@ -187,7 +189,7 @@ function Recent({ e }: { e: Entry }) {
 }
 
 /** Removing asks once, in place. A PC that codes as well stops that first, so nothing of it stays behind. */
-function Remove({ s, name, codes }: { s: Seen; name: string; codes?: Coder }) {
+function Remove({ s, name, codes, separate }: { s: Seen; name: string; codes?: Coder; separate?: boolean }) {
   const client = useClient()
   const [ask, setAsk] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -197,7 +199,7 @@ function Remove({ s, name, codes }: { s: Seen; name: string; codes?: Coder }) {
     setRemoving(false)
   }
   return (
-    <Row label={ask ? "Remove " + name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"} hint={ask && codes ? "It stops coding too." : undefined}>
+    <Row label={ask ? "Remove " + name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"} hint={ask && codes ? "It stops coding too." : ask && separate ? "Coding connections stay." : undefined}>
       {ask ? (
         <div className="flex gap-1.5">
           <Button size="xs" variant="ghost" disabled={removing} className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
@@ -230,21 +232,25 @@ function TvActions({ tv }: { tv: TvSettings }) {
 }
 
 function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether it is known if this PC codes. */ settled: boolean }) {
-  const { deviceStates, settings, errors } = useRemyState()
+  const { deviceStates, settings, errors, connection, devices, stale } = useRemyState()
   const client = useClient()
   const state = deviceStates[e.id]
   const tv = e.kind === "tv" && !e.s ? settings?.tv : undefined
   const unset = Boolean(tv && !tv.tv)
-  const leave = e.codes?.leave?.(e.s && e.name)
-  const removable = e.s && !e.s.d.this && e.s.known && (settled || e.kind !== "windows") ? e.s : undefined
+  const fresh = connection === "online" && devices !== null && stale.devices === undefined && !errors["load-devices"]
+  const leave = fresh && settled && e.codes?.leave?.(e.name, !!e.s)
+  const computer = e.s ? (e.s.d.kind === "mac" || e.s.d.kind === "windows" ? e.s.d : undefined) : e.codes
+  const removable = fresh && e.s && !e.s.d.this && (settled || e.kind !== "windows") ? e.s : undefined
   const width = e.kind === "ios" ? 78 : e.kind === "tv" ? 236 : 208
   return (
     <div className="space-y-0">
       <header className="mb-6 flex flex-col items-start gap-4 pt-3 @[460px]/detail:flex-row @[460px]/detail:items-end @[460px]/detail:gap-6">
         <DeviceShape kind={e.kind} width={width} dim={e.dim || unset} className="max-w-full"><Screen e={e} state={state} big /></DeviceShape>
         <div className="w-full min-w-0 flex-1 pb-1">
-          <h2 className="line-clamp-2 text-[22px] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words">{e.name}</h2>
+          <h2 title={e.name} className="text-display leading-[1.2] font-semibold tracking-[-0.015em] text-balance wrap-anywhere">{e.name}</h2>
+          {computer?.nickname && <p className="mt-1 truncate text-small text-muted-foreground" title={computer.name}>{e.s?.d.this ? "This Mac · " : ""}{computer.name}</p>}
           <p className={cn("mt-1 line-clamp-2 text-body", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.kind === "tv" && !e.dim && state?.playing ? (state.playing.paused ? "Paused" : "Playing") : e.status}</p>
+          {computer && <ComputerNickname key={computer.id} computer={computer} runner={!e.s} ready={e.s ? e.s.known : settled} />}
           {tv && <TvActions tv={tv} />}
         </div>
       </header>
@@ -256,7 +262,7 @@ function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether 
       </>}
       {e.codes?.detail(Boolean(e.s))}
       {(e.s || !e.codes) && <Recent e={e} />}
-      {(leave || removable) && <Group title="This home">{leave}{removable && <Remove key={e.id + e.codes?.id} s={removable} name={e.name} codes={e.codes} />}</Group>}
+      {(leave || removable) && <Group key={JSON.stringify([e.id, e.codes?.id, e.name, e.s?.d.nickname, e.codes?.nickname, e.separate])} title="This home">{leave}{removable && <Remove s={removable} name={e.name} codes={e.codes} separate={e.separate} />}</Group>}
     </div>
   )
 }
@@ -344,13 +350,14 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   const offline = connection === "offline"
   const coders = computers?.list ?? []
   const both = pairs(seen ?? [], coders)
+  const labels = computerLabels((seen ?? []).map(({ d }) => d), coders, both)
   const all: Entry[] = [
     ...(seen ?? []).map((s): Entry => {
       const codes = both.get(s.d.id)
-      const twice = s.d.computer && seen!.some(({ d }) => d.id !== s.d.id && d.name === s.d.name)
-      return { id: s.d.id, kind: kindOf(s.d), name: s.d.this ? "This Mac" : s.d.name + (twice ? ` (${s.d.computer})` : ""), status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
+      const separate = !codes && s.d.kind === "windows" && coders.some((c) => c.pc && c.name.toLowerCase() === s.d.computer?.toLowerCase())
+      return { id: s.d.id, separate, kind: kindOf(s.d), name: labels.get(s.d.id)!, status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
     }),
-    ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: c.name, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
+    ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: labels.get(c.id)!, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
   ]
   const entries = settings?.tv ? [...all, tvEntry(settings.tv, deviceStates.tv, offline)] : all
   const current = entries.find((e) => e.id === chosen || e.codes?.id === chosen) ?? entries[0]

@@ -101,6 +101,27 @@ export const initial: MailState = { on: false, online: false, accounts: null, li
 
 const quietly = new Set<MailChange>(["read", "unread", "star", "unstar"])
 
+class KnownMail extends Map<string, MailRow> {
+  private rows?: MailRow[]
+
+  snapshot() { return this.rows ??= [...this.values()] }
+
+  override set(key: string, row: MailRow) {
+    if (this.get(key) !== row) this.rows = undefined
+    return super.set(key, row)
+  }
+
+  override delete(key: string) {
+    this.rows = undefined
+    return super.delete(key)
+  }
+
+  override clear() {
+    this.rows = undefined
+    super.clear()
+  }
+}
+
 export abstract class MailReader {
   protected state = initial
   protected session = crypto.getRandomValues(new Uint32Array(2)).join("-")
@@ -108,7 +129,7 @@ export abstract class MailReader {
   protected pending = new Map<string, Pending>()
   private lists = new Map<string, Cached>()
   private current = listKey(INBOX)
-  private known = new Map<string, MailRow>()
+  private known = new KnownMail()
   private ops: Op[] = []
   /** Changes Gmail has made, with when, for answers that were already on their way and still show the mail as it was. */
   private settled: { seq: number; keys: Set<string>; changes: MailChange[] }[] = []
@@ -618,6 +639,7 @@ export abstract class MailReader {
 
   /** Every conversation Home has read, for finding people and for search. */
   all() { return [...this.known.values()] }
+  get recipientRows(): readonly MailRow[] { return this.known.snapshot() }
 
   /** The inbox as far as it's been read, whichever list is on screen. */
   inbox() {
@@ -721,35 +743,41 @@ export abstract class MailReader {
   /** Mail for another page, such as a contact's, without touching the list on screen. Its errors name mailboxes that couldn't be read. */
   async find(query: string, limit = 20): Promise<{ rows: MailRow[]; errors: string[] }> {
     const session = this.session
+    const since = this.seq
+    const current = (account: string) => this.readable(account) && (this.interrupted.get(account) ?? 0) <= since
     const rows: MailRow[] = []
-    const errors: string[] = []
+    const errors: { account?: string; message: string }[] = []
     let cursors: Record<string, string> | undefined
     for (let page = 0; page < 3; page++) {
       const at = ++this.seq
       const next: Record<string, string> = {}
       try {
         await this.ask({ type: "mail.list", view: { query }, ...(cursors && { accounts: Object.keys(cursors), cursors }) }, "mail.page", ({ page: part, left }) => {
-          if (part && this.readable(part.account)) {
+          if (part && current(part.account)) {
             rows.push(...this.catchUp(part.rows, at, { query }))
             if (part.next) next[part.account] = part.next
-            if (part.error) errors.push([(this.state.accounts?.length ?? 0) > 1 && this.address(part.account), part.error].filter(Boolean).join(": "))
+            if (part.error) errors.push({ account: part.account, message: [(this.state.accounts?.length ?? 0) > 1 && this.address(part.account), part.error].filter(Boolean).join(": ") })
           }
           return left <= 0
         })
       } catch (error) {
-        if ((error as MailError).kind !== "gone") errors.push((error as MailError).message)
+        if ((error as MailError).kind !== "gone") errors.push({ message: (error as MailError).message })
         break
       }
       if (session !== this.session) return { rows: [], errors: [] }
-      if (this.merge(rows).length >= limit || !Object.keys(next).length) break
+      for (const key of Object.keys(next)) if (!current(key)) delete next[key]
+      if (this.merge(rows.filter((row) => current(row.account))).length >= limit || !Object.keys(next).length) break
       cursors = next
     }
     if (session !== this.session) return { rows: [], errors: [] }
-    const found = this.merge(rows).filter((row) => this.readable(row.account)).map((row) => {
+    const size = this.known.size
+    const found = this.merge(rows).filter((row) => current(row.account)).map((row) => {
       if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
       return this.project(row)
     })
-    return { rows: found.slice(0, limit), errors: [...new Set(errors)] }
+    if (this.known.size !== size) this.set({})
+    const messages = errors.filter(({ account }) => !account || current(account)).map(({ message }) => message)
+    return { rows: found.slice(0, limit), errors: [...new Set(messages)] }
   }
 
   private merge(rows: MailRow[]) {

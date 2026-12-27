@@ -5,7 +5,7 @@ import { MAX_FILE, MAX_FILES } from "./files.ts";
 import { CoreError } from "./store.ts";
 import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
 import { deleteProject } from "./projects.ts";
-import { MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
+import { isOpen, MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
 /** The most a contact's picture may take, as a data URL. */
 const MAX_PHOTO = 120_000;
@@ -132,7 +132,7 @@ const changes = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("thread.delete"), thread: id, helpers: on.optional() }),
   send,
   z.strictObject({ op: z.literal("issue.create"), issue }),
-  z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
+  z.strictObject({ op: z.literal("issue.update"), issue: id, expect, was: when, set: patch(issue) }),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words }),
   z.strictObject({ op: z.literal("issue.delete"), issue: id, expect }),
   z.strictObject({ op: z.literal("agent.create"), agent }),
@@ -247,7 +247,13 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       return { unconfirmed: work.stopRuns(runs, "run" in command || undefined).map((run) => run.id) };
     }
     case "issue.create": return { made: work.createIssue(command.issue, undefined, from).id };
-    case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };
+    case "issue.update": {
+      if (command.was !== undefined) {
+        const issue = work.store.need("issue", command.issue);
+        if (!isOpen(issue) || issue.remind_at !== command.was) throw new CoreError("conflict", "That reminder has already changed.", { kind: "issue", object: issue });
+      }
+      return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };
+    }
     case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
     case "issue.comment.update":
       if (run || from !== "me") throw new CoreError("refused", "Only you can change your comments.");

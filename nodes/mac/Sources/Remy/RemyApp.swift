@@ -176,6 +176,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onConnected = { [weak self] up in
             if up {
                 self?.hasConnected = true
+                self?.reminderAlerts.retryAccount()
             }
             if !up { self?.buddyConfirmation.clear() }
             self?.refreshMenuStatus()
@@ -303,6 +304,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.onConnected = { [weak self] up in
             guard let self else { return }
             home.connected(up)
+            if up { reminderAlerts.retryAccount() }
             onboarding.brainConnected(up)
             guard up else {
                 talk?.listen()
@@ -508,6 +510,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if DEBUG
         if brain.frames != nil { return }
         #endif
+        if let key = home.notesIdentity()?.account { reminderAlerts.identify(key) }
         brain.start()
         connectionWatch.start()
         if appOnly { talk?.listen() } else { startVoice() }
@@ -920,6 +923,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, !self.held else { return }
             if press == .open { self.home.window.showHome() } else { self.reminderAlerts.answer(reminder, press) }
         }
+        home.onReminderAccount = { [weak self] key in self?.reminderAlerts.identify(key) }
+        reminderAlerts.resolveAccount = { [weak self] in self?.home.lookUpAccount() }
         reminderAlerts.held = { [weak self] in self?.held ?? true }
         reminderAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted, always: true) ?? false }
         reminderAlerts.send = { [weak self] message in

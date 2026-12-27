@@ -89,7 +89,7 @@ export const OPEN_WINDOW = new Set<string>([
   "task.errand", "task.help",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
-export const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "runners.invite", "runners.remove", "billing.open", "github.status", "github.connect", "github.disconnect", "github.token", "whoop.status", "whoop.connect", "whoop.disconnect", "whoop.day"]);
+export const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "device.nickname", "runners.invite", "runners.remove", "billing.open", "github.status", "github.connect", "github.disconnect", "github.token", "whoop.status", "whoop.connect", "whoop.disconnect", "whoop.day"]);
 
 export const BACKGROUND_TIER = /\bagents?\b|\bin the background\b/i;
 /** Set only by the Worker on a connection it routed: the install token to bill, and the home's name. */

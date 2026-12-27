@@ -38,7 +38,7 @@ export async function deviceList(host: DeviceHost, home: string, gone?: WebSocke
     const known = seen[install];
     const said = known?.kind ?? (kind as Kind | null) ?? undefined;
     const up = online.has(install);
-    return { id: install, ...(said ? { kind: said } : {}), name: known?.name ?? (said ? KIND[said].label : "New device"), ...(known?.computer ? { computer: known.computer } : {}), linked_at: at, online: up, ...(!up && known?.seen ? { seen_at: known.seen } : {}) };
+    return { id: install, ...(said ? { kind: said } : {}), name: known?.name ?? (said ? KIND[said].label : "New device"), ...(known?.nickname ? { nickname: known.nickname } : {}), ...(known?.computer ? { computer: known.computer } : {}), linked_at: at, online: up, ...(!up && known?.seen ? { seen_at: known.seen } : {}) };
   });
 }
 
