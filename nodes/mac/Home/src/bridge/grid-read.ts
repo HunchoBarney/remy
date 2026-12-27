@@ -38,7 +38,7 @@ interface GridHome {
 }
 
 const occurrence = (e: CalEvent) => JSON.stringify([e.calendar, e.id, e.start, e.end])
-type Confirmation = { event: CalEvent; source: CalendarSource; home: boolean }
+type Confirmation = { event: CalEvent; source: CalendarSource; home: boolean; homeAt?: number }
 type Move = { calendar: string; start: number; end: number; at: number; borrowed: boolean; account?: string; preview?: true; answer?: Confirmation | "missing"; checkedAt?: number }
 type Reply = Pick<Read, "from" | "to" | "events" | "calendars" | "checks" | "age" | "incomplete">
 
@@ -110,7 +110,8 @@ export class GridRead {
         const move = this.move(e, calendars)
         if (move?.answer === "missing") return false
         if (!waiting) return true
-        if (!move || move.answer || move.at < fresh) return false
+        if (move?.answer) return move.answer.home || move.at >= fresh
+        if (!move || move.at < fresh) return false
         move.preview = true
         return true
       })
@@ -221,14 +222,16 @@ export class GridRead {
       const checkedAt = check?.checked_at ?? (age === undefined ? undefined : clock() - age)
       const uncertain = check ? check.status !== "ok" : source.source !== "remy" && (incomplete?.length || checks?.some(c => c.slug === source.source))
       const older = move.checkedAt !== undefined && (checkedAt === undefined || checkedAt < move.checkedAt)
-      if (uncertain || older) {
+      const event = incoming.get(key)
+      if (older || (uncertain && !(event && check?.status === "partial"))) {
         if (!move.answer) move.preview = true
+        else if (!older && move.answer !== "missing" && !source.writable) move.answer.source = source
         continue
       }
-      if (move.borrowed) retired.add(key)
+      if (move.borrowed || !event) retired.add(key)
       move.borrowed = false
       move.checkedAt = checkedAt
-      const event = incoming.get(key)
+      move.at = clock()
       move.answer = event ? { event, source, home } : "missing"
     }
     if (retired.size) this.seen.events = this.seen.events.filter(e => !retired.has(occurrence(e)))
@@ -326,9 +329,12 @@ export class GridRead {
   private show(patch: Partial<NonNullable<RemyState["calendarGrid"]>>) {
     const grid = this.home.state().calendarGrid
     if (!grid) return
+    if (this.moves.size) {
+      if (this.parts.mac) this.parts.mac = this.project(this.parts.mac)
+      if (this.parts.brain) this.parts.brain = this.project(this.parts.brain)
+    }
     const parts = [this.parts.mac, this.parts.brain].filter(p => p !== undefined)
-    const shown = this.project({ calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events) })
-    const now = { ...grid, calendars: same(grid.calendars, shown.calendars), events: same(grid.events, shown.events), ...patch }
+    const now = { ...grid, calendars: same(grid.calendars, parts.flatMap(p => p.calendars)), events: same(grid.events, parts.flatMap(p => p.events)), ...patch }
     this.home.set({ calendarGrid: now })
     return now
   }
@@ -377,21 +383,36 @@ export class GridRead {
     this.parts[part] = { calendars: calendars.filter(c => events.some(e => e.calendar === c.id)), events }
   }
 
+  watchMoves(at: Partial<Record<Part, number>>, now: number, limit: number) {
+    let oldest = Infinity
+    const expired = new Set<string>()
+    for (const [key, { answer, calendar }] of this.moves) {
+      if (!answer || answer === "missing" || !answer.home) continue
+      answer.homeAt ??= at[calendar.startsWith("mac:") ? "mac" : "brain"] ?? now
+      if (answer.homeAt > now || now - answer.homeAt >= limit) expired.add(key)
+      else oldest = Math.min(oldest, answer.homeAt)
+    }
+    if (expired.size) {
+      this.retire(expired)
+      this.show({ unseen: true })
+    }
+    return oldest
+  }
+
+  private retire(keys: Set<string>) {
+    for (const key of keys) this.moves.delete(key)
+    const keep = (e: CalEvent) => !keys.has(occurrence(e))
+    this.seen.events = this.seen.events.filter(keep)
+    for (const days of Object.values(this.parts)) days.events = days.events.filter(keep)
+  }
+
   expireBorrowed(part: Part) {
     const grid = this.home.state().calendarGrid
     const expired = new Set<string>()
     for (const [key, move] of this.moves) {
-      if (move.answer && move.answer !== "missing" && move.answer.home && move.calendar.startsWith("mac:") === (part === "mac")) {
-        expired.add(key)
-        this.moves.delete(key)
-      }
+      if (move.answer && move.answer !== "missing" && move.answer.home && move.calendar.startsWith("mac:") === (part === "mac")) expired.add(key)
     }
-    if (expired.size) {
-      const keep = (e: CalEvent) => !expired.has(occurrence(e))
-      this.seen.events = this.seen.events.filter(keep)
-      const days = this.parts[part]
-      if (days) days.events = days.events.filter(keep)
-    }
+    if (expired.size) this.retire(expired)
     if (!grid || !this.borrowed.has(part) && !expired.size) return
     this.dropBorrowed(part)
     this.show({ saved: grid.saved?.filter(half => half !== part), unseen: true })

@@ -875,6 +875,87 @@ describe("an event he moves or stretches", () => {
     expect(updates(view).map(m => m.event.id)).toEqual([review.id])
   })
 
+  it("honors a newer explicit read-only row even when its provider is partial", async () => {
+    const other = { ...review, id: "other", title: "Other", start: at(36), end: at(37) }
+    const view = grid([review, other])
+    const { client, reads, push } = view
+    await move(view, at(32), at(33))
+    act(() => client.refreshCalendar())
+    const [today, week] = reads().slice(-2)
+    const event = { ...review, start: at(32), end: at(33) }
+    push({ ...today, type: "calendar", calendars: [work], events: [{ ...event, notes: "Old" }],
+      checks: [{ slug: work.source, status: "ok", checked_at: Date.now() - 1000 }] })
+    push({ ...week, type: "calendar", calendars: [{ ...work, writable: false }], events: [{ ...event, notes: "Updated" }, other],
+      incomplete: ["Google Calendar"], checks: [{ slug: work.source, status: "partial", checked_at: Date.now() }] })
+    expect(provider.props.events).toMatchObject([{ description: "Updated" }, { title: "Other" }])
+    const remove = vi.spyOn(client.deletes, "remove").mockResolvedValue(undefined)
+    for (const row of provider.props.events) {
+      act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(34)), end: new Date(at(35)) }))
+      act(() => provider.details.requestDelete(row.id))
+    }
+    await undo()
+    expect(updates(view)).toHaveLength(1)
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it("does not extend a Home confirmation's hour when a later partial read omits it", () => {
+    const { client, reads, push } = grid()
+    const start = Date.now()
+    const moved = { ...review, start: at(32), end: at(33) }
+    act(() => { client.edits.saved(review, moved); client.refreshCalendar() })
+    push({ ...reads().at(-2)!, type: "calendar", calendars: [work], events: [{ ...moved, notes: "Home only" }],
+      checks: [{ slug: work.source, status: "ok", checked_at: start }] })
+    vi.setSystemTime(start + 15 * 60_000)
+    act(() => client.refreshCalendar())
+    const [today, week] = reads().slice(-2)
+    push({ ...today, type: "calendar", calendars: [work], events: [], incomplete: ["Google Calendar"],
+      checks: [{ slug: work.source, status: "partial", checked_at: Date.now() }] })
+    push({ type: "error", id: week.id, error: "Not available" })
+    act(() => { vi.advanceTimersByTime(45 * 60_000 - 1) })
+    expect(provider.props.events).toMatchObject([{ description: "Home only" }])
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(provider.props.events).toEqual([])
+    act(() => client.browseCalendar(at(0), at(336)))
+    expect(provider.props.events).toEqual([])
+  })
+
+  it("keeps a rejected older move out when the next refresh brings Mac first", () => {
+    const view = grid()
+    const { client, reads, push } = view
+    const moved = { ...review, start: at(32), end: at(33) }
+    act(() => client.edits.saved(review, moved))
+    vi.setSystemTime(Date.now() + 6 * 60_000)
+    act(() => client.refreshCalendar())
+    const today = reads().at(-2)!
+    act(() => client.browseCalendar(at(0), at(168), true, true))
+    const [row] = provider.props.events
+    push({ ...today, type: "calendar", calendars: [work], events: [],
+      checks: [{ slug: work.source, status: "ok", checked_at: Date.now() }] })
+    push({ ...reads().at(-1)!, type: "calendar", calendars: [work], events: [moved], incomplete: ["Google Calendar"],
+      checks: [{ slug: work.source, status: "partial", checked_at: Date.now() - 1000 }] })
+    expect(provider.props.events).toEqual([])
+    act(() => client.refreshCalendar())
+    push({ ...reads().at(-1)!, type: "calendar", part: "mac", calendars: [], events: [] })
+    expect(provider.props.events).toEqual([])
+    act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(34)), end: new Date(at(35)) }))
+    expect(updates(view)).toEqual([])
+  })
+
+  it("keeps a Home-confirmed move editable when the wider read starts later and fails", () => {
+    const view = grid()
+    const { client, reads, push } = view
+    const moved = { ...review, start: at(32), end: at(33), notes: "Updated" }
+    act(() => { client.edits.saved(review, { start: moved.start, end: moved.end }); client.refreshCalendar() })
+    push({ ...reads().at(-2)!, type: "calendar", calendars: [work], events: [moved], incomplete: ["Outlook"],
+      checks: [{ slug: work.source, status: "ok", checked_at: Date.now() }, { slug: "outlook", status: "partial", checked_at: Date.now() }] })
+    act(() => client.browseCalendar(at(0), at(336), false, true))
+    push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    expect(provider.props.events).toMatchObject([{ title: "Review", description: "Updated" }])
+    const [row] = provider.props.events
+    act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(34)), end: new Date(at(35)) }))
+    expect(updates(view).map(m => m.event.id)).toEqual([review.id])
+  })
+
   it("goes back to both of its old times on ⌘Z, with everything else it had", async () => {
     const view = grid()
     await move(view, at(16), at(18))
