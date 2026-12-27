@@ -396,6 +396,56 @@ test("a file gets somewhere to go, and what's sent carries it", async () => {
   assert.equal((await ask(file)).error, "Gmail didn't answer");
 });
 
+for (const reason of ["discard", "last upload removed"]) for (const change of ["unchanged", "changed", "legacy", "unreadable", "ambiguous"]) test(`Standalone ${reason}: ${change}`, async (t) => {
+  const { ask, mine, composio, restart } = setup();
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "Attached" };
+  const { draft, revision } = await ask({ type: "mail.draft.save", compose: { ...compose, files: [{ key: "A", name: "lease.pdf", mime: "application/pdf", size: 5 }] } });
+  assert.ok(revision);
+  if (change === "changed") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, recipient_email: compose.to[0], body: compose.text, attachment: { s3key: "B", name: "lease.pdf", mimetype: "application/pdf" } });
+  if (reason === "last upload removed") {
+    const next = await ask({ type: "mail.draft.save", compose });
+    assert.ok(next.draft && next.draft !== draft);
+  }
+  restart();
+  const current = mine.drafts.get(draft)!;
+  const run = mine.run.bind(mine);
+  if (change === "ambiguous") t.mock.method(mine, "run", (tool: string, args: any) => tool === "GMAIL_LIST_DRAFTS"
+    ? { drafts: [current, "other"].map((id) => ({ id: draft, message: { id } })) } : run(tool, args));
+  if (change === "unreadable") composio.fault = (tool) => tool === "GMAIL_LIST_DRAFTS" ? { status: 400 } : undefined;
+  const result = await ask({ type: "mail.draft.discard", account: work, draft, ...(change !== "legacy" && { opened: revision }) });
+  const ok = change === "unchanged";
+  assert.deepEqual([result.type, composio.of("GMAIL_DELETE_DRAFT").length, mine.drafts.get(draft)], ok ? ["ok", 1, undefined] : ["error", 0, current]);
+  if (!ok) assert.equal(mine.get(current)?.files?.[0].id, change === "changed" ? "B" : "A");
+  assert.equal(mine.drafts.size, Number(!ok) + Number(reason === "last upload removed"));
+});
+
+for (const reason of ["refused save", "refused send", "unsure", "changed"]) test(`Restart after a file send: ${reason}`, async () => {
+  const { mine, composio, ask, send, rest, restart } = setup();
+  const draft = "r-1";
+  const opened = mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lunch", labels: ["DRAFT"], text: "Noon?", files: [{ id: "A", name: "lease.pdf", mime: "application/pdf" }] }).id;
+  mine.drafts.set(draft, opened);
+  const fail = reason === "refused save" ? "GMAIL_UPDATE_DRAFT" : "GMAIL_SEND_DRAFT";
+  composio.fault = (tool) => tool === fail ? { status: reason === "unsure" ? 500 : 400 } : undefined;
+  await send({ draft, draft_files: true, opened });
+  assert.equal((await rest())[0].state, reason === "unsure" ? "unsure" : "failed");
+  composio.fault = undefined;
+  const written = mine.drafts.get(draft);
+  if (reason === "changed") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: "Noon?", attachment: { s3key: "B", name: "lease.pdf", mimetype: "application/pdf" } });
+  const compose = restart().outbox.item("compose-1").compose!;
+  assert.equal(compose.opened, reason === "unsure" ? opened : written);
+  const calls = composio.of("GMAIL_UPDATE_DRAFT").length;
+  const result = await ask({ type: "mail.draft.save", compose: { ...compose, key: "reopened-1" } });
+  if (reason === "changed" || reason === "unsure") {
+    assert.deepEqual([result.type, composio.of("GMAIL_UPDATE_DRAFT").length, mine.get(mine.drafts.get(draft)!)?.files?.[0].id], ["error", calls, reason === "changed" ? "B" : "A"]);
+  } else {
+    assert.equal(result.draft, draft);
+    await send({ ...compose, key: "reopened-1", opened: result.revision });
+    assert.equal((await rest()).find((one) => one.key === "reopened-1")?.state, "sent");
+    assert.deepEqual(mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.files?.[0].id), ["A"]);
+  }
+});
+
+
 for (const mode of ["unchanged", "replaced", "legacy", "after update", "unreadable"]) test(`Delayed file draft dispatch: ${mode}`, async () => {
   const { mine, composio, send, rest, sql, restart } = setup();
   const draft = "r-1";

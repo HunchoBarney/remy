@@ -925,6 +925,39 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
+  for (const changed of [false, true]) it(`defers Discard with the revision from before refresh, changed: ${changed}`, async () => {
+    const t = setup(["work"])
+    const draft = { ...thread("a").messages[0], labels: ["DRAFT"], id: "v1", draft: "d9", text: "See attached", files: [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }] }
+    t.desk.resume({ ...thread("a"), messages: [draft] }, draft)
+    const [writer] = Object.values(t.desk.snapshot().composers)
+    const fresh = t.desk.thread("work", "a", true)
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), messages: [{ ...draft, id: changed ? "v2" : "v1" }] } })
+    await fresh
+    t.desk.discard(writer.key)
+    await vi.advanceTimersByTimeAsync(6_999)
+    expect(t.count("mail.draft.discard")).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d9", opened: "v1" })
+  })
+
+  it("retires the approved upload draft, not the replacement's revision", async () => {
+    const t = setup(["work"])
+    const key = "compose-1"
+    t.desk.composer(key, { key, kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "Lease", text: "Attached", files: [{ id: "f", key: "A", name: "lease.pdf", mime: "application/pdf", size: 5 }] })
+    const writer = () => t.desk.snapshot().composers[key]
+    void t.desk.saveDraft(composeOf(writer()))
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v1" })
+    await flush()
+    t.desk.unattach(key, "f")
+    void t.desk.saveDraft(composeOf(writer()))
+    expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2", revision: "v2" })
+    await flush()
+    expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v1" })
+    expect(writer()).toMatchObject({ draft: "d2", opened: "v2" })
+  })
+
+
   it("keeps the opened revision when sending a draft-only conversation without a thread", () => {
     const t = setup(["work"])
     const draft = { ...thread("a").messages[0], id: "a-2", draft: "d9", to: [{ name: "", email: "ana@example.com" }], text: "See attached", files: [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }] }
@@ -980,6 +1013,18 @@ describe("sending again", () => {
     await flush()
     return { ...t, item }
   }
+
+  for (const opened of ["v1", undefined]) it(`restores the original proof after a cold file send, opened: ${opened}`, async () => {
+    const t = await stuck("failed", { compose: compose({ draft: "d1", draft_files: true, ...(opened && { opened }), base: 47 }) })
+    const key = t.desk.reopen("k1")!
+    const restored = t.desk.snapshot().composers[key]
+    expect(restored.opened).toBe(opened)
+    expect(restored.base).toBe(47)
+    t.desk.submit(key)
+    expect(t.last("mail.send").compose.opened).toBe(opened)
+    expect(t.last("mail.send").compose.draft_files).toBe(true)
+  })
+
 
   it("sends the same message with its own key, once however often he presses", async () => {
     for (const [state, hold] of [["failed", 8_000], ["unsure", 0]] as const) {
