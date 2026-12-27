@@ -203,7 +203,7 @@ async function connectedReply() {
   const deliver = (id: string, code?: string) => receive((code
     ? { type: "error", id, error: "Try later", code }
     : { type: "core", id, revision: 1, changes: [], events: [] }) as unknown as Inbound)
-  page.client.state = { ...page.client.state, features: [CORE], connection: "online" }
+  page.push({ type: "features", types: [CORE] })
   const source = new CoreSource({
     subscribe: (listener) => { receive = listener; return () => {} },
     send: (message) => {
@@ -213,6 +213,7 @@ async function connectedReply() {
     },
   }, page.client, new WorkLocalCache({ storage: createIndexedDbStorage(null) }))
   const stop = source.start()
+  page.push({ type: "connection", state: "online" })
   const close = shut
   shut = () => { stop(); close() }
   page.run.mockImplementation(source.run)
@@ -224,10 +225,7 @@ async function connectedReply() {
   await page.type("Reply", "And the fare?")
   const timeout = () => act(async () => { await vi.advanceTimersByTimeAsync(20_001) })
   const answer = (index: number, code?: string) => act(async () => { deliver(frames[index].id, code) })
-  const disconnect = () => act(async () => {
-    page.client.state = { ...page.client.state, connection: "offline", features: [] }
-    receive({ type: "connection", state: "offline" })
-  })
+  const disconnect = () => page.push({ type: "connection", state: "offline" })
   return { ...page, frames, deliver, answer, press, timeout, disconnect }
 }
 
