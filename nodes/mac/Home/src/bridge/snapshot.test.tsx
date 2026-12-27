@@ -290,6 +290,45 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Standup")
   })
 
+  it("never reintroduces an older row from a legacy partial Undo after checking today", () => {
+    const from = today(), to = from + 3 * 86_400_000, first = from + 10 * 3_600_000
+    const checked = first + 45 * 60_000
+    vi.setSystemTime(checked)
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", items: [item("keep")] })
+    const reads = () => sent.filter(m => m.type === "calendar.get")
+    const calendar = { id: "c", name: "Work", source: "googlecalendar", shown: true }
+    const answer = { type: "calendar", from, to, checks: [{ slug: "googlecalendar", status: "partial", checked_at: checked }] }
+    const a = { calendar: "c", id: "a", title: "Standup", start: first, end: to }
+    const b = { ...a, id: "b", title: "Planning" }
+    const local = { ...a, id: "local", calendar: "remy", title: "Undone" }
+    expect(reads()[0].check_today).toBe(true)
+    push({ ...answer, id: reads()[0].id, incomplete: ["Google Calendar"], calendars: [{ ...calendar, manual: true }], events: [a, local], age: 0 })
+    client.browseCalendar(from, to)
+    expect(client.state.calendarGrid?.events).toEqual([a, local])
+    vi.advanceTimersByTime(60_000)
+    const count = reads().length
+    push({ ...answer, calendars: [calendar], events: [a, b], age: 60_000 })
+    const refresh = reads().slice(count)
+    expect(refresh).toHaveLength(2)
+    for (const { id } of refresh) push({ type: "error", id, error: "Unavailable" })
+    vi.advanceTimersByTime(14 * 60_000)
+    expect(client.state.calendar?.events).toEqual([a])
+    expect(client.state.calendarGrid?.events).toEqual([a])
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Planning")
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar.at).toBe(checked)
+    client.dispose()
+    const offline = open().client
+    expect(offline.state.calendar?.events.map(e => e.id)).toEqual(["a"])
+    offline.browseCalendar(from, to)
+    expect(offline.state.calendarGrid?.events.map(e => e.id)).toEqual(["a"])
+    vi.advanceTimersByTime(45 * 60_000)
+    expect(offline.state.calendar?.events ?? []).toEqual([])
+    expect(offline.state.calendarGrid?.events).toEqual([])
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)).not.toHaveProperty("calendar")
+  })
+
   it.each(["retained", "legacy", "empty", "replaced"])("times a partial page by the rows it kept after Undo: %s", kind => {
     const from = today(), to = from + 3 * 86_400_000, first = from + 10 * 3_600_000
     const later = first + 45 * 60_000

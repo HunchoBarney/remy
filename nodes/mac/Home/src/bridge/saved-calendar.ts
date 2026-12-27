@@ -33,7 +33,6 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
         const times = checks.map(check => check.checked_at)
         const asOf = times.length ? Math.min(now, Math.max(...times)) : now
         const cached = part === "brain" && !message.id && before && at.brain === asOf && cloud(before) === cloud(message)
-        if (checks.some(check => check.status === "partial")) times.push(at[part] ?? 0)
         at[part] = Math.min((cached ? now : asOf) - Math.max(0, age), ...times)
       }
     }
@@ -69,6 +68,17 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
 
   return {
     watch, stop,
+    known(message: Extract<Inbound, { type: "calendar" }>, before?: Saved["parts"]["brain"]) {
+      if (message.part === "mac" || message.oldest_at !== undefined || (message.id && message.incomplete) ||
+          !Array.isArray(message.events) || !Array.isArray(message.calendars) ||
+          !message.checks?.some(check => check.status === "partial")) return message
+      const [, , waitingForMac, state] = home()
+      if (state.stale.calendar !== undefined && !waitingForMac.has("calendar")) before = undefined
+      return {
+        ...message, oldest_at: before ? at.brain ?? 0 : 0, calendars: before?.calendars ?? [],
+        events: [...before?.events.filter(e => e.calendar !== "remy") ?? [], ...message.events.filter(e => e.calendar === "remy")],
+      }
+    },
     clear() {
       stop()
       at = {}

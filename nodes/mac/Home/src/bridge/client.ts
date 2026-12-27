@@ -1873,6 +1873,7 @@ export class RemyClient {
       }
     }
     const before = this.calParts.brain
+    if (message.type === "calendar") message = this.savedCalendar.known(message, before)
     this.apply(message)
     if (message.type === "error" && id) this.retireAttempt(id)
     if (this.markFresh(message) && message.type === "calendar") this.savedCalendar.watch(message, before)
