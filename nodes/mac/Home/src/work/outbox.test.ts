@@ -71,7 +71,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function open(db: ReturnType<typeof database>, keyOf: () => string | null = () => "a") {
+function open(db: ReturnType<typeof database>, keyOf: () => string | null = () => "a", beforeWork: Inbound[] = []) {
   const listeners = new Set<(message: Inbound) => void>()
   const push = (message: unknown) => listeners.forEach(listener => listener(message as Inbound))
   const changes: Change[] = []
@@ -105,6 +105,7 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   }
   const client = new RemyClient(bridge)
   client.start()
+  beforeWork.forEach(push)
   const cache = new WorkLocalCache({ storage: createIndexedDbStorage(db.factory), keyOf, debounceMs: 60_000 })
   const source = new CoreSource(bridge, client, cache)
   const stop = source.start()
@@ -132,6 +133,61 @@ function open(db: ReturnType<typeof database>, keyOf: () => string | null = () =
   }
   return { cache, mac, source, store, words, online, connect, drop, change, close, accept, push, error, changes, queries, shop, owners }
 }
+
+describe("Work connection", () => {
+  const offer: Inbound = { type: "features", types: [CORE] }
+  const online: Inbound = { type: "connection", state: "online" }
+  const connecting: Inbound = { type: "connection", state: "connecting" }
+
+  it.each([0, 1, 2])("opens once when Work starts %i frames into the Mac handshake", async count => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const frames = [offer, online]
+    const h = open(database(), undefined, frames.slice(0, count))
+    if (count < frames.length) {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.queries).toEqual([])
+    }
+    frames.slice(count).forEach(h.push)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().loading).toBeFalsy()
+    h.push(offer)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries.filter(op => op === "open")).toHaveLength(1)
+  })
+
+  it.each([
+    { name: "a drop", frames: [offer, connecting] },
+    { name: "online without a new offer", frames: [offer, connecting, online] },
+    { name: "a home change", frames: [offer, { type: "snapshot.clear" }, { type: "home.key", key: "b" }] },
+    { name: "an empty offer", frames: [offer, { type: "features", types: [] }] },
+  ] satisfies { name: string; frames: Inbound[] }[])("does not reuse an offer after $name", async ({ frames }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const h = open(database(), undefined, frames)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries).toEqual([])
+    h.push(offer)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries.filter(op => op === "open")).toHaveLength(1)
+  })
+
+  it("waits for fresh features after a drop and catches up just once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const h = open(database(), undefined, [offer])
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    h.drop()
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries).not.toContain("sync")
+    h.push(connecting)
+    h.push(offer)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.queries.filter(op => op === "open" || op === "sync")).toEqual(["open", "sync"])
+  })
+})
 
 describe("Home mutation outbox", () => {
   async function savedEdit() {

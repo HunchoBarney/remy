@@ -83,8 +83,6 @@ export class CoreSource implements WorkSource {
   /** What was last handed out, which the next keeps the unchanged parts of. */
   private was?: Work
   private said = new Map<string, Entry[] | undefined>()
-  /** This connection said it has the core. The last one's word doesn't count. */
-  private offered = false
   private ready = false
   private synced = false
   private cacheKey: string | null
@@ -130,8 +128,6 @@ export class CoreSource implements WorkSource {
 
   /** Listens until the returned call. The client says when the brain is there and whether it has the core. */
   start(): () => void {
-    const { connection, features } = this.client.state
-    this.offered = connection === "online" && features.includes(CORE)
     const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() }), onShown((shown) => { if (shown && this.late) this.changed() }), this.cache.watchLifecycle()]
     this.openCache()
     const clear = () => {
@@ -226,6 +222,7 @@ export class CoreSource implements WorkSource {
     if (again.length) this.changed()
   }
 
+  private get offered() { return this.client.state.featuresCurrent && this.client.state.features.includes(CORE) }
   private get features() { return this.ready || !this.cachedFeatures.length ? this.client.state.features : this.cachedFeatures }
   private get reminds() { return this.features.includes(REMINDERS) }
 
@@ -452,8 +449,8 @@ export class CoreSource implements WorkSource {
   private from: unknown[] = []
   /** Whether the client changed anything the work is made from. Most of what it does, like a letter he types, is not. */
   private moved() {
-    const { homeGeneration, connection, features, apps, tasks, did, activity, errors } = this.client.state
-    const now = [homeGeneration, connection, features, apps, tasks, did, activity, errors, this.cache.currentKey()]
+    const { homeGeneration, connection, features, featuresCurrent, apps, tasks, did, activity, errors } = this.client.state
+    const now = [homeGeneration, connection, features, featuresCurrent, apps, tasks, did, activity, errors, this.cache.currentKey()]
     const moved = now.some((value, i) => value !== this.from[i])
     this.from = now
     return moved
@@ -736,11 +733,6 @@ export class CoreSource implements WorkSource {
 
   private receive(raw: Inbound) {
     if (raw.type === "home.key") return this.follow()
-    if (raw.type === "connection" || raw.type === "features") {
-      if (raw.type === "features") this.offered = raw.types.includes(CORE)
-      else if (raw.state !== "online") this.offered = false
-      return this.follow()
-    }
     const message = raw as unknown as CoreOutbound | Invited | { type: "ok"; id: string }
     switch (message.type) {
       case "core.changed":

@@ -165,6 +165,7 @@ export interface RemyState {
   planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | { kind: "spending"; percent: number; key: string; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
+  featuresCurrent: boolean
   errors: Record<string, string>
   writing: Record<string, boolean>
   readonly composerDraft: string
@@ -246,6 +247,7 @@ export const initial: RemyState = {
   billing: null,
   planEvent: null,
   features: [],
+  featuresCurrent: false,
   errors: {},
   writing: {},
   composerDraft: "",
@@ -377,7 +379,7 @@ export function clearedHomePatch(state: RemyState): Partial<RemyState> {
     catchups: {}, errands: {}, travel: {}, link: null,
     turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
     feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
-    deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link"),
+    deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link"), featuresCurrent: false,
     did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
     loaded: { ...state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
   }
