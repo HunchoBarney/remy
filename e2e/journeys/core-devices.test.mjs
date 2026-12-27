@@ -101,33 +101,60 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     await fits(active(first).getByText(first, { exact: true }), 1263)
     await active(first).focus()
     await focused(active(first)).waitFor()
+    const releaseNotices = await page.evaluateHandle(() => {
+      const { setTimeout, clearTimeout } = window
+      const due = new Map()
+      let holding = true, scheduled = 0
+      window.setTimeout = (close, delay, ...args) => {
+        if (typeof close !== "function" || !Function.prototype.toString.call(close).includes(".onAutoClose")) {
+          return setTimeout(close, delay, ...args)
+        }
+        scheduled++
+        const expire = () => close(...args)
+        const timer = setTimeout(() => {
+          if (holding) due.set(timer, expire)
+          else expire()
+        }, delay)
+        return timer
+      }
+      window.clearTimeout = (timer) => { due.delete(timer); clearTimeout(timer) }
+      return () => {
+        holding = false
+        Object.assign(window, { setTimeout, clearTimeout })
+        for (const expire of due.values()) expire()
+        due.clear()
+        return scheduled
+      }
+    })
     helper.report(one.run, { type: "state", state: "failed", reason })
     const outcome = "Failed · " + reason
     const failed = group("Recent tasks").getByRole("button", { name: first + " " + outcome, exact: true })
     await failed.getByText(outcome, { exact: true }).waitFor()
     await focused(failed).waitFor()
 
+    const liveNotice = "[data-sonner-toast][data-mounted=true][data-visible=true]:not([data-removed=true])"
+    const notices = page.locator(liveNotice)
     const noticeBounds = async (title) => {
-      const notice = page.locator("[data-sonner-toast][data-mounted=true][data-visible=true]:not([data-removed=true])")
+      const notice = notices
         .filter({ has: page.getByText(title, { exact: true }) })
       await notice.getByRole("button", { name: "Open", exact: true }).click({ trial: true })
-      return notice.evaluate((el) => {
+      return notice.evaluate((el, selector) => {
         const devices = document.querySelector('[data-shell="devices"] nav[aria-label="Your devices"]').closest("aside").parentElement
-        const stack = [...el.parentElement.querySelectorAll("[data-sonner-toast][data-mounted=true][data-visible=true]:not([data-removed=true])")]
+        const stack = [...el.parentElement.querySelectorAll(selector)]
         return { width: innerWidth, height: innerHeight, devicesBottom: devices.getBoundingClientRect().bottom, noticeTop: Math.min(...stack.map((item) => item.getBoundingClientRect().top)), notices: stack.length }
-      })
+      }, liveNotice)
     }
     const wide = await noticeBounds(first)
     const pickDevices = async (stack) => {
       const list = page.getByRole("navigation", { name: "Your devices" })
       assert.ok(await page.getByRole("button", { name: "Add a device", exact: true }).isEnabled(), "exercise the online device list")
-      const measure = (row) => row.evaluate((el) => {
+      const measure = (row) => row.evaluate((el, selector) => {
         const box = el.getBoundingClientRect(), list = el.closest("nav")
         const clip = list.getBoundingClientRect()
         const visible = Math.max(0, Math.min(box.bottom, clip.top + list.clientHeight) - Math.max(box.top, clip.top))
-        const notices = document.querySelectorAll("[data-sonner-toast][data-mounted=true][data-visible=true]:not([data-removed=true])").length
+        const notices = document.querySelectorAll(selector).length
         return { width: innerWidth, listHeight: list.clientHeight, rowHeight: box.height, visible, notices }
-      })
+      }, liveNotice)
       const before = await measure(device)
       t.diagnostic("Device list before selection: " + JSON.stringify(before))
       assert.equal(before.notices, stack)
@@ -176,8 +203,12 @@ test("Devices shows queued, working and failed tasks, Chat answers mid-run, and 
     assert.ok(wide.devicesBottom <= wide.noticeTop && narrow.devicesBottom <= narrow.noticeTop,
       "Completion notices must leave both Devices panes above the stack.")
     await pickDevices(3)
+    assert.equal(await notices.count(), 3, "open the recent task under three live completion notices")
     await recent(third).click()
     await conversation().getByText("Archive checked.", { exact: true }).waitFor()
+    assert.equal(await notices.count(), 3, "all three notices stay live while the recent task opens")
+    assert.ok(await releaseNotices.evaluate((release) => release()) >= 3, "hold Sonner's auto-close callbacks")
+    await page.locator("[data-sonner-toast]").first().waitFor({ state: "detached" })
     assert.equal(pc.started.length, 0)
   } finally {
     pc?.close()
