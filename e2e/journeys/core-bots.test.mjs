@@ -1,11 +1,23 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
+import { randomUUID } from "node:crypto"
+import { connectMac } from "../lib/runner.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
-let rig, me
+let rig, me, runner
+const change = (home, command) => home.mac.ask({ type: "core.change", key: randomUUID(), command })
+const until = async (read) => {
+  for (let i = 0; i < 400; i++) {
+    const result = await read()
+    if (result) return result
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  assert.fail("The bot never answered: " + read)
+}
 before(async () => {
-  rig = await startRig({ core: true, connected: ["gmail", "googlecalendar", "github"], brainVars: { BOT_SCHEDULES: "on" } })
+  rig = await startRig({ core: true, connected: ["gmail", "googlecalendar", "github"], brainVars: { RUNNERS: "on", BOT_SCHEDULES: "on" } })
+  runner = await connectMac(rig.mac)
   me = await person(rig)
   me.page.setDefaultTimeout(8_000)
   await me.go("Bots")
@@ -21,11 +33,29 @@ test("a new bot can be given the accounts he already connected, and reads his ma
   const offered = await page.locator("body").innerText()
   for (const app of ["Gmail", "Google Calendar", "GitHub"]) assert.ok(offered.includes(app), app + " isn't offered")
   await page.getByRole("menuitem", { name: /Gmail/ }).or(page.getByRole("option", { name: /Gmail/ })).or(page.getByRole("menuitemradio", { name: /Gmail/ })).first().click()
-  await page.getByRole("button", { name: /^Create / }).click()
-  const box = page.getByPlaceholder(/^Ask (?!Remy)/).first()
-  await box.fill("Find my parking permit email")
-  await page.keyboard.press("Enter")
-  await me.sees(/permit S-20418 expires on \w+ \d+, 20\d\d/, 20_000)
+  const create = page.getByRole("button", { name: /^Create / })
+  assert.equal(await create.isDisabled(), true)
+  await page.getByRole("textbox", { name: "What should it do?" }).press("Enter")
+  await me.sees("Server bots aren’t supported.")
+  const agent = { name: "Mail check", tools: ["mail"], instructions: "Tell me what is due", connections: [{ app: "gmail", access: "read" }] }
+  assert.equal((await change(rig, { op: "agent.create", agent })).code, "refused")
+  assert.equal(runner.started.length, 0)
+  assert.equal(rig.model.requests.some((request) => JSON.stringify(request).includes(agent.instructions)), false)
+  await page.keyboard.press("Escape")
+
+  const fixture = await startRig({ core: true, connected: ["gmail"], brainVars: { RIG_SCRIPTED_WORK: "on" } })
+  try {
+    await until(() => fixture.mac.features?.includes("core.v1"))
+    const bot = await change(fixture, { op: "agent.create", agent })
+    assert.ok(bot.made, bot.error)
+    const thread = await change(fixture, { op: "thread.create", agent: bot.made, text: "Find my parking permit email" })
+    assert.ok(thread.made, thread.error)
+    const answer = await until(async () => {
+      const { events } = await fixture.mac.ask({ type: "core.get", query: { op: "read", kind: "thread", id: thread.made } })
+      return events.find(({ body }) => body.type === "message" && body.from === "agent" && body.text.includes("permit"))?.body.text
+    })
+    assert.match(answer, /permit S-20418 expires on \w+ \d+, 20\d\d/)
+  } finally { await fixture.stop() }
   assert.deepEqual(me.errors, [])
 })
 
@@ -36,7 +66,7 @@ test("from a bot's page he asks it, runs it, gives it a time, renames it and del
   const inBots = async () => assert.equal(await page.locator("[data-shell=next]").getAttribute("data-area"), "bots")
   await me.go("Bots")
   await page.getByText("New bot").first().click()
-  await page.getByRole("textbox", { name: "What should it do?" }).fill("Plan my day")
+  await page.getByRole("textbox", { name: "What should it do?" }).fill("Check the notes-api build")
   await page.getByRole("button", { name: /^Create / }).click()
   await main.getByRole("button", { name: "Run now" }).waitFor()
   const name = (await main.getByRole("heading", { level: 2 }).innerText()).trim()
@@ -45,10 +75,19 @@ test("from a bot's page he asks it, runs it, gives it a time, renames it and del
   await page.keyboard.press("Enter")
   await main.getByRole("log", { name: "Conversation" }).getByText("What is on today?", { exact: true }).waitFor()
   await inBots()
+  const first = await until(() => runner.started[0])
+  assert.equal(first.text, "What is on today?")
+  assert.equal(first.agent.name, name)
+  runner.report(first.run, { type: "state", state: "done" })
   await back.click()
   await main.getByRole("button", { name: /What is on today\?/ }).waitFor()
 
   await main.getByRole("button", { name: "Run now" }).click()
+  const second = await until(() => runner.started[1])
+  assert.equal(second.agent.id, first.agent.id)
+  assert.notEqual(second.thread, first.thread)
+  runner.report(second.run, { type: "state", state: "done" })
+  assert.equal(rig.model.requests.some((request) => /What is on today|Check the notes-api build/.test(JSON.stringify(request))), false)
   // Its own thread, named for the bot, holds the run and what it said.
   await main.getByRole("region", { name: "Work" }).getByRole("button").filter({ hasText: new RegExp("^" + name + "\\s*just now$") }).click()
   await main.getByRole("log", { name: "Conversation" }).waitFor()
@@ -61,6 +100,16 @@ test("from a bot's page he asks it, runs it, gives it a time, renames it and del
   await main.getByLabel("Time").press("Enter")
   await me.sees(/Next run (today|tomorrow) at 6:15/)
 
+  const manual = main.getByRole("button", { name: "Run now" })
+  runner.codex = "limited"
+  runner.hello()
+  await until(() => manual.isDisabled())
+  assert.equal((await change(rig, { op: "agent.run", agent: first.agent.id })).code, "refused")
+  runner.codex = "managed"
+  runner.hello()
+  await until(() => manual.isEnabled())
+  assert.equal(runner.started.length, 2)
+
   await main.getByRole("button", { name: "Edit name" }).click()
   await main.getByRole("textbox", { name: "Name" }).fill("Dayplan")
   await page.keyboard.press("Enter")
@@ -71,7 +120,7 @@ test("from a bot's page he asks it, runs it, gives it a time, renames it and del
   await main.getByRole("list", { name: "Everyone" }).waitFor()
   assert.equal(await main.getByRole("list", { name: "Everyone" }).getByText("Dayplan").count(), 0)
 
-  await me.go("Chat")
+  await me.go("Create")
   await page.getByRole("button", { name: /What is on today\?/ }).first().click()
   await me.sees("Dayplan was deleted. This chat takes no more messages.")
   assert.deepEqual(me.errors, [])

@@ -407,6 +407,8 @@ export class Runners {
   /** Why `run` may not be handed over, going by the schedules switch, its bot and his yes as they are now. */
   private barred(run: Run): { off?: true; wait: string; ask?: boolean } | undefined {
     if (run.runner && this.checking.has(run.runner)) return { wait: "Checking ChatGPT access on your Mac." };
+    const device = run.runner && this.hub.store.get("runner", run.runner);
+    if (this.hub.work.billing && device && device.kind === "mac" && !device.online) return { wait: `Waiting for ${device.name} to come online.` };
     const problem = this.hub.work.blocked(run);
     if (problem) return { off: true, wait: problem };
     if (run.scheduled && !this.hub.agents!.schedules) return { off: true, wait: "Bot schedules are off, so this didn't start." };

@@ -156,6 +156,10 @@ export async function startCloud({ dir, outbound, address, log = () => {}, brain
     const { HOME } = await mf.getBindings("brain")
     await HOME.get(HOME.idFromName(home)).aged(ms)
   }
+  const priorRun = async (home, runner, title) => {
+    const { HOME } = await mf.getBindings("brain")
+    return HOME.get(HOME.idFromName(home)).priorRun(runner, title)
+  }
   const priorPlan = async (home, project, goal, pieces) => {
     const { HOME } = await mf.getBindings("brain")
     return HOME.get(HOME.idFromName(home)).priorPlan(project, goal, pieces)
@@ -167,5 +171,5 @@ export async function startCloud({ dir, outbound, address, log = () => {}, brain
     try { json = JSON.parse(text) } catch {}
     return { status: reply.status, json, text }
   }
-  return { url: address.url, keys: via("keys"), admin: via("admin"), crash, rested, aged, priorPlan, stop: async () => { address.close(); await mf.dispose() }, require }
+  return { url: address.url, keys: via("keys"), admin: via("admin"), crash, rested, aged, priorRun, priorPlan, stop: async () => { address.close(); await mf.dispose() }, require }
 }

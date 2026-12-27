@@ -42,6 +42,16 @@ export const clocked = (Class: any) => class extends Class {
     super(ctx, env);
   }
   get workBilling() { return (env as any).RIG_SCRIPTED_WORK === "on" ? undefined : super.workBilling; }
+  async priorRun(runner: string, title: string) {
+    return this.core().change((work: any) => {
+      const thread = work.createThread({ title, runner }).id;
+      work.say(thread, title, "me");
+      const id = "run_" + crypto.randomUUID();
+      work.store.add("run", { id, thread, agent: "remy", root: id, runner, title, state: "queued", sent: true, depth: 0, access: "write" });
+      work.moveRun(id, "running");
+      return thread;
+    }).value;
+  }
   async priorPlan(project: string, goal: string, pieces: unknown[]) {
     return this.core().change((work: any) => {
       const thread = work.createThread({ title: "Plan: " + goal, project, runner: "brain", read_only: true }).id;

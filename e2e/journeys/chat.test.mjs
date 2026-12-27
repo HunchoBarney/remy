@@ -137,7 +137,7 @@ test("with receipts on, a dropped connection costs neither the answer nor a seco
   rig.model.override = () => "Board call at four."
   rig.model.thinks = 1_500
   const answer = me.ask("When is the board call?", { wait: 60_000 })
-  await settle(700)
+  for (const until = Date.now() + 20_000; !rig.model.requests.some(({ body }) => JSON.stringify(body.input).includes("When is the board call?")); await settle(50)) assert.ok(Date.now() < until, "the question never reached the model")
   rig.mac.setOnline(false)
   await settle(4_000)
   rig.mac.setOnline(true)

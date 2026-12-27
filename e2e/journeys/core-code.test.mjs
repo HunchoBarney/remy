@@ -22,7 +22,7 @@ const get = (query) => rig.mac.ask({ type: "core.get", query })
 const change = (command, key = randomUUID()) => rig.mac.ask({ type: "core.change", key, command })
 const thread = async (id) => { const { changes, events } = await get({ op: "read", kind: "thread", id }); return { ...changes.find((one) => one.kind === "thread").object, said: events.flatMap(({ body }) => body.type === "message" ? [body.from + ": " + body.text] : []) } }
 
-before(async () => { rig = await startRig({ core: true, connected: ["linear"], brainVars: { RUNNERS: "on" } }); await codes(); me = await person(rig) })
+before(async () => { rig = await startRig({ core: true, owner: true, connected: ["linear"], brainVars: { RUNNERS: "on" } }); await codes(); me = await person(rig) })
 after(async () => { await me?.close(); await rig?.stop() })
 
 const addRepository = async (typed, repo) => {
@@ -70,8 +70,20 @@ test("Chat knows about his coding tasks", async () => {
   assert.match(text, /Webhook retry fires twice when Stripe is slow: done/)
 })
 
-test("a coding task starts on the computer that has the project, or on the one he picks, with the repository he added", async () => {
+test("a coding task starts on the computer that has the project, or on the one he picks, with the repository he added", async (t) => {
   const pc = await addPc(rig, "Studio PC")
+  t.after(() => pc.close())
+  const refused = await change({ op: "thread.create", runner: pc.id, text: "Unsupported PC task" })
+  assert.equal(refused.code, "refused")
+  const studio = rig.makeMac("studio")
+  t.after(() => studio.stop())
+  await studio.signIn((await rig.invite()).code)
+  const second = studio.runner = Object.assign(new Runner(studio), { name: "Studio Mac", folders: [] })
+  await studio.start()
+  await until("Studio Mac never joined", () => studio.features?.includes("runner.v1"))
+  second.hello()
+  const status = async () => (await get({ op: "list", kind: "runner" })).changes.find(({ object }) => object.name === second.name)?.object
+  await until("Studio Mac has no plan", async () => (await status())?.codex === "managed")
   const main = me.page.getByRole("main"), box = main.getByRole("textbox").first(), option = (name) => me.page.getByRole("option", { name })
   const computer = (name) => main.getByRole("button", { name: "Runs on " + name, exact: true })
   const send = async (text) => { await box.fill(text); await me.page.keyboard.press("Enter") }
@@ -87,18 +99,24 @@ test("a coding task starts on the computer that has the project, or on the one h
   await me.go("Create")
   await alone()
   await computer("MacBook Pro").click()
-  await option("Studio PC").click()
+  await option(second.name).waitFor()
+  assert.equal(await option(pc.name).count(), 0)
+  await option(second.name).click()
   // The picker hands the focus back to its button once it has closed, which would take it from what he types next.
-  await computer("Studio PC").and(me.page.locator(":focus")).waitFor()
+  await computer(second.name).and(me.page.locator(":focus")).waitFor()
   await send("Rename the seed job")
-  assert.deepEqual((await got(pc, "Rename the seed job")).project.repos.map(({ repo }) => repo), ["acme/notes-api"])
-  assert.deepEqual([runner.started.length, pc.started.length], [2, 1])
+  assert.deepEqual((await got(second, "Rename the seed job")).project.repos.map(({ repo }) => repo), ["acme/notes-api"])
+  assert.deepEqual([runner.started.length, second.started.length, pc.started.length], [2, 1, 0])
+  assert.equal(rig.model.requests.some((request) => /Unsupported PC task|Rename the seed job|Add a test for empty notes/.test(JSON.stringify(request))), false)
 
-  pc.close()
+  studio.setOnline(false)
+  await until("Studio Mac still eligible", async () => (await status())?.online === false)
   await me.go("Create")
   await alone()
   await computer("MacBook Pro").click()
-  await option("Studio PC").getByText("Offline").waitFor()
+  await option("MacBook Pro").waitFor()
+  await option(second.name).waitFor({ state: "detached" })
+  assert.equal(await option(pc.name).count(), 0)
   await me.page.keyboard.press("Escape")
 })
 
