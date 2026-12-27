@@ -150,6 +150,7 @@ const command = z.union([
   changes,
   create.extend(beside),
   send.extend(beside),
+  z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words, post: z.strictObject({ discussion: z.number().int().nonnegative(), id: z.uuid() }) }),
   z.strictObject({ op: z.literal("file.put"), file: fileId, name: line(200).regex(/^[^/\\]+$/), type: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), size: z.number().int().min(1).max(MAX_FILE * 100), at: z.number().int().nonnegative(), data: z.base64().min(1).max(700_000) }),
   z.strictObject({ op: z.literal("file.delete"), file: fileId }),
   z.strictObject({ op: z.literal("issue.comment.update"), issue: id, comment: id, seq: z.number().int().positive(), was: z.string().min(1).max(MAX_WORDS), text: words.nullable() }),
@@ -248,7 +249,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     }
     case "issue.create": return { made: work.createIssue(command.issue, undefined, from).id };
     case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };
-    case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
+    case "issue.comment": work.comment(command.issue, command.text, from, run, command.post); return { made: command.issue };
     case "issue.comment.update":
       if (run || from !== "me") throw new CoreError("refused", "Only you can change your comments.");
       work.updateComment(command.issue, command.seq, command.comment, command.was, command.text);

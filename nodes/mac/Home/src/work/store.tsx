@@ -52,13 +52,9 @@ export interface WorkSource {
   older?(): (() => Promise<void>) | undefined
 }
 
-interface PostWatch { echoes: Set<string>; confirmed?: string; stop(): void }
-interface Pending { command: Command; at: number; post?: { id: string; target?: number; seen: Set<string>; live?: PostWatch }; /** Whether it was taken. */ done?: Promise<boolean> }
+interface PostWatch { id: string; shown(): boolean | undefined; stop(): void }
+interface Pending { command: Command; at: number; post?: { id: string; target?: number; live?: PostWatch }; /** Whether it was taken. */ done?: Promise<boolean> }
 
-function matching(work: Work, command: Extract<Command, { type: "issue.comment" }>) {
-  const comments = work.issues.find(i => i.id === command.issue)?.comments ?? []
-  return comments.filter(c => c.by === "me" && c.text === command.text).map(c => c.id)
-}
 /** The issue or bot a command puts to work, which is told what is saved of it. */
 function startsOn(command: Command, work: Work): { issue?: Issue; agent?: Agent } {
   const issue = (id?: string) => ({ issue: work.issues.find((i) => i.id === id) })
@@ -225,13 +221,10 @@ export class WorkStore {
       // Once there was something, only another home starts empty again, and nothing he typed follows.
       if (base.loading && this.filled) for (const kind of ["request:", "contact:"]) for (const [id] of this.words().all(kind)) this.words().set(kind + id, undefined)
       this.filled = !base.loading
-      const claimed = new Set<string>()
       this.shown = this.pending.reduce((work, pending) => {
         const { command, post } = pending
         if (post && command.type === "issue.comment") {
-          if (post.target !== this.source.commentTarget?.(command.issue)) return work
-          const echo = matching(base, command).find(id => (!post.live || post.live.echoes.has(id)) && !post.seen.has(id) && !claimed.has(id))
-          if (echo) { claimed.add(echo); return work }
+          if (post.target !== this.source.commentTarget?.(command.issue) || post.live?.shown()) return work
         }
         return ahead(work, pending)
       }, withEdits(base, new Map(this.edits()), this.dropped))
@@ -329,7 +322,10 @@ export class WorkStore {
 
   private send(command: Command, fail: (message: string) => void): Promise<Answer | undefined> {
     const entry: Pending = { command, at: this.now() }
-    if (command.type === "issue.comment") entry.post = { id: command.key ?? crypto.randomUUID(), target: this.source.commentTarget?.(command.issue), seen: new Set(matching(this.source.read(), command)), live: this.source.observePost?.(command) }
+    if (command.type === "issue.comment") {
+      const live = this.source.observePost?.(command)
+      entry.post = { id: live?.id ?? command.key ?? crypto.randomUUID(), target: this.source.commentTarget?.(command.issue), live }
+    }
     const kept = command.type === "request.answer" && "yes" in command && command.yes ? "request:" + command.request : undefined
     // His sign-in may change before the answer; these words stay with the home they were for.
     const home = this.words(), words = kept && home.get<Edited>(kept)
@@ -342,11 +338,6 @@ export class WorkStore {
       const answer = await this.source.run(command)
       if (kept) home.set(kept, undefined)
       const at = this.pending.indexOf(entry)
-      if (at >= 0 && entry.post && command.type === "issue.comment") {
-        const { seen, live } = entry.post
-        const echo = live ? live.confirmed : matching(this.source.read(), command).find(id => !seen.has(id))
-        if (echo) for (const pending of this.pending) pending.post?.seen.add(echo)
-      }
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
       return answer
     } catch (error) {

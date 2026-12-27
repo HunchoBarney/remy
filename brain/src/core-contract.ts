@@ -179,6 +179,7 @@ export interface Issue extends Row {
   remind_at?: number;
   /** Where it was imported from. */
   source?: { app: string; id: string; url?: string };
+  discussion?: number;
   closed_at?: number;
 }
 
@@ -381,7 +382,7 @@ export type CoreKind = keyof CoreObjects;
 export interface CoreEvent { log: string; seq: number; at: number; run?: string; body: EventBody & { edited?: number } }
 export type EventBody =
   /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. `instruction`: he told several runs at once, and this one got it. `files`: the ids of those he sent with it; one with no `file` was removed. */
-  | { type: "message"; from: "me" | "agent" | "other"; comment?: string; agent?: string; name?: string; typed?: true; instruction?: string; files?: string[]; text: string }
+  | { type: "message"; from: "me" | "agent" | "other"; comment?: string; post?: string; agent?: string; name?: string; typed?: true; instruction?: string; files?: string[]; text: string }
   /** One step comes again under its name when it ends. `exit` is a command's exit code. `full`: `core.fetch` reads what it printed, also while it runs, or what it changed. */
   | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number; exit?: number; full?: true }
   | { type: "run"; state: RunState; reason?: string }
@@ -482,7 +483,7 @@ export type CoreCommand =
   | { op: "run.stop"; all: true }
   | { op: "issue.create"; issue: IssueDraft }
   | { op: "issue.update"; issue: string; expect?: number; set: Patch<IssueDraft> }
-  | { op: "issue.comment"; issue: string; text: string }
+  | { op: "issue.comment"; issue: string; text: string; post?: { discussion: number; id: string } }
   | { op: "issue.comment.update"; issue: string; seq: number; comment: string; was: string; text: string | null }
   /** Reminds him at `at`, or not at all with null. `was` is the reminder he answered: if it has another time by now, nothing changes. Bots can't. */
   | { op: "issue.remind"; issue: string; at: number | null; was?: number }
