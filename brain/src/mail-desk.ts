@@ -282,7 +282,7 @@ export class MailDesk {
         const raw = messages.find((one) => messageId(one) === mail.opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
         if (!raw || ids.get(mail.opened) !== draft || this.replies.messageIn(draft) !== mail.opened) return false;
         const current = unsentDraft(raw);
-        if (current.unread || (over && (!this.replies.tracked(over, current) || (over.to && current.plainTo !== over.to)))) return false;
+        if (current.bodyIssue || (over && (!this.replies.tracked(over, current) || (over.to && current.plainTo !== over.to)))) return false;
       }
       await this.deleteDraft(route, draft);
       return true;
@@ -502,7 +502,7 @@ export class MailDesk {
     const raw = drafts.find((one) => messageId(one) === first?.id);
     if (!first?.id || !raw) return { changedDrafts: current };
     const observed = unsentDraft(raw);
-    if (observed.unread) throw check;
+    if (observed.bodyIssue) throw check;
     if (other.state === "native" ? !sameNative(other, current) : !this.replies.tracked(other, observed)) return { changedDrafts: current };
     const opened = given.draft && given.opened === first.id;
     const inMail = new Refusal("Review your unsent reply in Mail before replacing it.");

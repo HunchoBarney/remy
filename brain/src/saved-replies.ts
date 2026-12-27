@@ -74,11 +74,11 @@ const QUOTED = /\n *On (?=[^\n]*\d)[^\n]{1,300}wrote: *(?:\n *(?:>[^\n]*)?)*$/;
 /** Whether a draft in Gmail still says exactly what was saved, also with the email it answers quoted under it. */
 export const unchanged = (copy: unknown, text: string) => typeof copy === "string" && [copy, copy.replace(/\r/g, "").replace(/&gt;/g, ">").replace(QUOTED, "")].some((one) => words(one) === words(text));
 export function sameNative({ revisions, copies }: SavedReply, drafts: UnsentDraft[]): boolean {
-  return revisions?.length === drafts.length && drafts.every(({ id, text, draft, copied, plainTo, unread }) =>
-    id && revisions.some((one, i) => one.id === id && one.unread === unread && one.copied === copied && one.plainTo === plainTo && copies[i] === text && (!draft || draft === one.draft)));
+  return revisions?.length === drafts.length && drafts.every(({ id, text, draft, copied, plainTo, bodyIssue }) =>
+    id && revisions.some((one, i) => one.id === id && one.bodyIssue === bodyIssue && one.copied === copied && one.plainTo === plainTo && copies[i] === text && (!draft || draft === one.draft)));
 }
 export function sameBeside(one: UnsentDraft, beside: UnsentDraft): boolean {
-  return !one.unread && !beside.unread && !!beside.id && one.id === beside.id && one.text === beside.text && one.copied === beside.copied
+  return !one.bodyIssue && !beside.bodyIssue && !!beside.id && one.id === beside.id && one.text === beside.text && one.copied === beside.copied
     && one.plainTo === beside.plainTo && (!one.draft || !beside.draft || one.draft === beside.draft);
 }
 export function reviewable(row: SavedReply, to?: string): string | undefined {
@@ -87,8 +87,8 @@ export function reviewable(row: SavedReply, to?: string): string | undefined {
     && copy && copy.length <= TEXT_MAX && !unchanged(copy, "")) return copy;
 }
 /** Whether a draft with these words, and this id if Gmail gave one, is the reply that is over. */
-export const isOver = (over: OverReply, { id, draft, text, plainTo, unread }: UnsentDraft) =>
-  !unread && (!over.to || over.to === plainTo) && id === over.message && (!draft || draft === over.draft) && over.copies.some((copy) => unchanged(text, copy));
+export const isOver = (over: OverReply, { id, draft, text, plainTo, bodyIssue }: UnsentDraft) =>
+  !bodyIssue && (!over.to || over.to === plainTo) && id === over.message && (!draft || draft === over.draft) && over.copies.some((copy) => unchanged(text, copy));
 
 /**
  * The reply he has begun in a conversation and not sent, one for each, so Home offers what he wrote last instead of
@@ -133,7 +133,7 @@ export class SavedReplies {
   }
 
   tracked(row: SavedReply | OverReply, draft: UnsentDraft): boolean {
-    return !draft.unread && this.sameRevision(row, draft) && row.copies.some((copy) => unchanged(draft.text, copy));
+    return !draft.bodyIssue && this.sameRevision(row, draft) && row.copies.some((copy) => unchanged(draft.text, copy));
   }
 
   active(mailbox: string | undefined, thread: string, drafts: UnsentDraft[]): UnsentDraft[] {
@@ -145,7 +145,7 @@ export class SavedReplies {
     const row = mailbox === undefined ? undefined : this.find(mailbox, thread);
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const his = this.active(mailbox, thread, drafts);
-    if (his.some((one) => one.unread)) return his;
+    if (his.some((one) => one.bodyIssue && (row?.state !== "native" || one.bodyIssue === "unread"))) return his;
     if (row?.state === "native") return picked && his.length === 1 && sameNative(row, his) ? [] : his;
     const beside = picked && known?.revisions?.[0]?.beside && his.some((draft) => this.tracked(known, draft)) ? known.revisions[0].beside : undefined;
     return his.filter((draft) => {

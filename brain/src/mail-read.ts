@@ -198,7 +198,7 @@ function parts(raw: Raw): Body {
       if (draft) {
         if (!decoded || (part.body?.size !== undefined && part.body.size !== decoded.length)) { incomplete = true; return; }
         try {
-          body = new TextDecoder(charset || "utf-8", { fatal: true }).decode(decoded);
+          body = new TextDecoder(charset || "utf-8", { fatal: true, ignoreBOM: false }).decode(decoded);
         } catch {
           incomplete = true;
           return;
@@ -483,15 +483,15 @@ export interface HisReply {
   asked?: number;
 }
 /** An unsent draft in a conversation. Gmail gives it a new `id` whenever its words change. */
-export interface UnsentDraft { id: string; text: string; draft?: string; plainTo?: string; signature?: string; copied?: true; unread?: true }
+export interface UnsentDraft { id: string; text: string; draft?: string; plainTo?: string; signature?: string; copied?: true; bodyIssue?: "unread" | "different" }
 export function unsentDraft(raw: Raw): UnsentDraft {
   const id = messageId(raw) ?? "", copy = text(raw.messageText ?? raw.preview?.body);
   const body = message(raw, false), to = body?.to[0]?.email.toLowerCase();
   const plain = to && body?.text === copy && !body.html && !body.clipped && onlyTo(raw, to);
   const signature = plain && /\r?\n-- ?\r?\n([^\r\n]+)$/.exec(copy);
   const copied = shown(raw, "cc").length || shown(raw, "bcc").length || (body?.to.length ?? 0) > 1;
-  const unread = !body || body.more || body.clipped || body.text !== copy;
-  return { id, text: copy, ...(unread ? { unread: true } : {}), ...(copied ? { copied: true } : {}), ...(plain ? { plainTo: to } : {}), ...(signature && signature[1] === body?.from.name ? { signature: signature[0] } : {}) };
+  const bodyIssue: UnsentDraft["bodyIssue"] = !body || body.more || body.clipped ? "unread" : body.text !== copy ? "different" : undefined;
+  return { id, text: copy, ...(bodyIssue && { bodyIssue }), ...(copied ? { copied: true } : {}), ...(plain ? { plainTo: to } : {}), ...(signature && signature[1] === body?.from.name ? { signature: signature[0] } : {}) };
 }
 /** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;

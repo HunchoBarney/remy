@@ -224,6 +224,10 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
     for (const one of body.data?.messages ?? (body.data?.messageId ? [body.data] : [])) {
       const real = box.all.find((found) => found.messageId === one.messageId && found.curated)
       if (real && one.messageText) one.messageText = real.body
+      if (real?.labelIds.includes("DRAFT") && slug === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.format === "full") {
+        const full = mail(real)
+        Object.assign(one, full, { payload: { ...one.payload, ...full.payload } })
+      }
     }
     return [reply.status, body]
   }
