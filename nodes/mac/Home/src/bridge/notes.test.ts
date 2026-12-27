@@ -79,6 +79,66 @@ describe("Mac notebook", () => {
     expect(book.get().notes.find(n => n.id === "a")).toEqual(newer)
   })
 
+  it("requires a capable session, a saved Trash selection and one press per deletion", async () => {
+    const trash = { ...original, trashed: true }
+    const request = vi.fn<NotesBridge>().mockResolvedValueOnce({ notes: [trash] })
+      .mockResolvedValueOnce({ notes: [trash, { ...original, id: "b" }], canDelete: true })
+    const old = new Notebook("old", request)
+    await old.load()
+    await old.deletePermanently(trash)
+    let current = true
+    const book = new Notebook("new", request, () => current)
+    await book.load()
+    await book.deletePermanently({ ...trash })
+    await book.deletePermanently(book.get().notes[1])
+    current = false
+    await book.deletePermanently(trash)
+    current = true
+    book.edit("a", { trashed: false })
+    await book.deletePermanently(trash)
+    book.discard("a")
+    expect(request).toHaveBeenCalledTimes(2)
+    let settle!: (reply: NotesReply) => void
+    request.mockReturnValueOnce(new Promise<NotesReply>(done => { settle = done }))
+    const deletion = book.deletePermanently(trash)
+    await book.deletePermanently(trash)
+    book.edit("a", { trashed: false })
+    book.edit("b", { pinned: true })
+    expect(book.get().notes.find(n => n.id === "a")).toBe(trash)
+    expect(request).toHaveBeenCalledTimes(3)
+    settle({ deleted: "a", version: 1 })
+    await deletion
+    expect(book.get().notes).toEqual([expect.objectContaining({ id: "b", pinned: true })])
+    book.discard("b")
+  })
+
+  it("rechecks the original note after a failed or mismatched receipt without replaying deletion", async () => {
+    const trash = { ...original, trashed: true }
+    const request = vi.fn<NotesBridge>().mockResolvedValueOnce({ notes: [trash], canDelete: true })
+      .mockResolvedValueOnce({ deleted: "b", version: 1 }).mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({ error: "conflict" }).mockResolvedValueOnce({ notes: [{ ...original, version: 2 }] })
+    const book = new Notebook("owner", request)
+    await book.load()
+    expect(await book.deletePermanently(trash)).toContain("Couldn’t verify")
+    expect(book.get().notes).toEqual([trash])
+    expect(await book.deletePermanently(trash)).toContain("restored")
+    expect(book.get().notes).toEqual([{ ...original, version: 2 }])
+    expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "delete", "history", "delete", "history"])
+  })
+
+  it("saves a conflicting edit as a new note if another window deleted the original", async () => {
+    const request = vi.fn<NotesBridge>().mockResolvedValueOnce({ notes: [original] })
+      .mockResolvedValueOnce({ error: "conflict" }).mockResolvedValueOnce({ notes: [] })
+    const book = new Notebook("owner", request)
+    await book.load()
+    book.edit("a", { body: "Unsent edit" })
+    await book.flush()
+    const id = await book.recover("a")
+    expect(id).not.toBe("a")
+    expect(book.get().notes).toEqual([expect.objectContaining({ id, body: "Unsent edit", version: 0 })])
+    book.discard(id!)
+  })
+
   it("matches only the selected collection offline and exports portable Markdown without metadata", () => {
     const trash = { ...original, id: "b", trashed: true }
     const pin = { ...original, id: "c", pinned: true, links: [{ kind: "event" as const, id: "local-only", label: "Print review" }] }

@@ -1,8 +1,13 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 actor NotesStore {
-    private struct Note: Codable {
-        struct Link: Codable {
+    private struct Note: Codable, Equatable {
+        struct Link: Codable, Equatable {
             enum Kind: String, Codable { case event, task, code }
             let kind: Kind
             let id: String
@@ -27,10 +32,20 @@ actor NotesStore {
     }
 
     private struct Request: Decodable {
-        enum Operation: String, Decodable { case list, history, save }
+        enum Operation: String, Decodable { case list, history, save, delete }
         let op: Operation
         let id: String?
         let note: Note?
+    }
+
+    private struct ListReply: Encodable {
+        let notes: [Note]
+        let canDelete = true
+    }
+
+    private struct DeleteReply: Encodable {
+        let deleted: String
+        let version: Int
     }
 
     private enum Failure: String, Error {
@@ -62,6 +77,10 @@ actor NotesStore {
             let folder = root.appending(path: scope)
             try prepareDirectory(root)
             try prepareDirectory(folder)
+            let lock = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard lock >= 0 else { throw Failure.unavailable }
+            defer { close(lock) }
+            guard flock(lock, LOCK_EX) == 0 else { throw Failure.unavailable }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.withoutEscapingSlashes]
             switch request.op {
@@ -75,7 +94,13 @@ actor NotesStore {
                     }
                 }
                 notes.sort { $0.editedAt == $1.editedAt ? $0.id < $1.id : $0.editedAt > $1.editedAt }
-                return try encoder.encode(["notes": notes])
+                return try encoder.encode(ListReply(notes: notes))
+            case .delete:
+                guard let note = request.note, canonicalID(note.id) == note.id, note.version > 0, note.isValid
+                else { throw Failure.invalid }
+                let reply = try encoder.encode(DeleteReply(deleted: note.id, version: note.version))
+                try delete(note, in: folder)
+                return reply
             case .history:
                 guard let id = canonicalID(request.id) else { throw Failure.invalid }
                 let directory = folder.appending(path: id)
@@ -107,6 +132,22 @@ actor NotesStore {
         } catch {
             return Failure.unavailable.response
         }
+    }
+
+    private func delete(_ reviewed: Note, in folder: URL) throws {
+        let directory = folder.appending(path: reviewed.id)
+        guard files.fileExists(atPath: directory.path) else { throw Failure.conflict }
+        let versions = try revisions(directory)
+        guard let newest = versions.first, newest == reviewed.version,
+              reviewed.trashed, try read(directory, version: newest) == reviewed
+        else { throw Failure.conflict }
+
+        let revisions = versions.reversed().map { revisionFile(directory, $0) }
+        for file in revisions { _ = try size(file) }
+        for file in revisions {
+            guard unlink(file.path) == 0 else { throw Failure.unavailable }
+        }
+        _ = rmdir(directory.path)
     }
 
     private func canonicalID(_ value: String?) -> String? {

@@ -19,6 +19,9 @@ struct NotesStoreTests {
         let note: Document?
         let notes: [Document]?
         let error: String?
+        let canDelete: Bool?
+        let deleted: String?
+        let version: Int?
     }
 
     private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -31,6 +34,14 @@ struct NotesStoreTests {
     private func save(_ note: Document, as account: String = "A") async throws -> Reply {
         struct Request: Encodable {
             let op = "save"
+            let note: Document
+        }
+        return try await send(JSONEncoder().encode(Request(note: note)), as: account)
+    }
+
+    private func delete(_ note: Document, as account: String = "A") async throws -> Reply {
+        struct Request: Encodable {
+            let op = "delete"
             let note: Document
         }
         return try await send(JSONEncoder().encode(Request(note: note)), as: account)
@@ -89,6 +100,62 @@ struct NotesStoreTests {
         #expect(!third.trashed)
         #expect(try await history(draft.id).notes == [third, second, first])
         #expect(try await list().notes == [third])
+    }
+
+    @Test func deletesOnlyTheReviewedTrashedNoteAndItsHistory() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(try await list().canDelete == true)
+        let first = try await save(Document())
+        var keep = try #require(first.note)
+        let second = try await save(Document())
+        var remove = try #require(second.note)
+        #expect(try await delete(remove).error == "conflict")
+        keep.trashed = true
+        remove.trashed = true
+        let a = try await save(keep)
+        let b = try await save(remove)
+        let trashed = try #require(a.note)
+        var restore = trashed
+        let reviewed = try #require(b.note)
+        #expect(try await delete(reviewed, as: "B").error == "conflict")
+        var changed = reviewed
+        changed.body = "Different words"
+        #expect(try await delete(changed).error == "conflict")
+        restore.trashed = false
+        let saved = try await save(restore)
+        let restored = try #require(saved.note)
+        #expect(try await delete(trashed).error == "conflict")
+        #expect(try await history(reviewed.id).notes?.count == 2)
+        let reply = try await delete(reviewed)
+        #expect(reply.deleted == reviewed.id)
+        #expect(reply.version == reviewed.version)
+        #expect(try await delete(reviewed).error == "conflict")
+        #expect(try await list().notes == [restored])
+        #expect(try await history(restored.id).notes?.count == 3)
+        #expect(try await history(reviewed.id).notes == [])
+        #expect(try await save(reviewed).error == "conflict")
+    }
+
+    @Test func restoreAndDeleteFromDifferentStoresCannotBothWin() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = Document()
+        draft.trashed = true
+        let initial = try await save(draft)
+        let reviewed = try #require(initial.note)
+        var edit = reviewed
+        edit.trashed = false
+        let restore = edit
+        async let removal = delete(reviewed)
+        async let write = save(restore)
+        let (removed, saved) = try await (removal, write)
+        if let restored = saved.note {
+            #expect(removed.error == "conflict")
+            #expect(try await list().notes == [restored])
+        } else {
+            #expect(removed.deleted == reviewed.id)
+            #expect(saved.error == "conflict")
+            #expect(try await list().notes == [])
+        }
     }
 
     @Test func scopesByHostOnlyAndFailsClosedWithoutAnAccount() async throws {

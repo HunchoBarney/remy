@@ -6,6 +6,9 @@ import { RemyClient } from "@/bridge/client"
 import { useNotebook, type Notebook, type NotesReply, type NotesRequest } from "@/bridge/notes"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { RemyProvider } from "@/state"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { previewNotes } from "@/bridge/preview-notes"
+import { NotesView } from "./notes"
 import { Memory } from "./memory"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -154,6 +157,70 @@ it("keeps a notebook on reconnect but retires drafts, timers and in-flight saves
     expect(send.mock.calls.map(([{ request }]) => request.op)).toEqual(["list", "save", "list"])
   } finally {
     act(() => root.unmount())
+    client.dispose()
+    delete window.webkit
+    delete window.remyFlushNotes
+  }
+})
+
+it("restores one of two notes offline and deletes only the confirmed note, never its saved fact", async () => {
+  const { client, sent, receive } = setup()
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  let book!: Notebook
+  function Reader() {
+    book = useNotebook().book
+    return <NotesView />
+  }
+  const bridge = previewNotes()
+  const send = vi.fn(({ request }: { request: NotesRequest }) => bridge(request))
+  const deletes = () => send.mock.calls.filter(([{ request }]) => request.op === "delete")
+  const button = (name: string) => [...document.querySelectorAll("button")].find(b => b.textContent === name)!
+  const click = async (name: string) => act(async () => button(name).click())
+  const title = "👩🏽‍💻 王秀英 · https://example.com/workspaces/acme/projects/q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved"
+  window.webkit = { messageHandlers: { remy: { postMessage() {} }, remyNotes: { postMessage: send } } }
+  try {
+    receive({ type: "settings", settings: { epoch: "a", account_key: "a", notes_session: "session", hotkey: "", apps: [] } })
+    receive({ type: "connection", state: "offline" })
+    const facts = client.state.facts
+    expect(facts).toHaveLength(1)
+    await act(async () => root.render(<RemyProvider client={client}><TooltipProvider><Reader /></TooltipProvider></RemyProvider>))
+    let keep!: string, remove!: string
+    await act(async () => {
+      keep = book.create("Keep this")
+      remove = book.create("Preserve the order ID")
+      book.edit(remove, { title })
+      await book.flush()
+      book.edit(keep, { trashed: true, pinned: true })
+      book.edit(remove, { trashed: true })
+      await book.flush()
+    })
+    await click("Trash")
+    await click("Delete permanently…")
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Keep this")
+    await act(async () => { [...host.querySelectorAll("button")].find(b => b.textContent.includes(title))!.click() })
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await act(async () => { [...host.querySelectorAll("button")].find(b => b.textContent.includes("Keep this"))!.click() })
+    await click("Restore")
+    await act(async () => { await book.flush() })
+    await click("Delete permanently…")
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(title)
+    await click("Cancel")
+    expect(deletes()).toHaveLength(0)
+    expect(book.get().notes.find(n => n.id === remove)?.trashed).toBe(true)
+    await click("Delete permanently…")
+    await click("Delete permanently")
+    expect(deletes()).toHaveLength(1)
+    expect(host.textContent).toContain("Trash is empty")
+    expect(await bridge({ op: "history", id: remove })).toEqual({ notes: [] })
+    await click("All notes")
+    expect(host.textContent).toContain("Keep this")
+    expect(book.get().notes.find(n => n.id === keep)?.trashed).toBe(false)
+    expect(client.state.facts).toEqual(facts)
+    expect(sent.some(m => m.type === "memory.update" || m.type === "memory.forget")).toBe(false)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
     client.dispose()
     delete window.webkit
     delete window.remyFlushNotes

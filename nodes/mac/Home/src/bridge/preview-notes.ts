@@ -100,7 +100,13 @@ export function previewNotes(): NotesBridge {
   }
   return async request => {
     switch (request.op) {
-      case "list": return { notes: [...versions.values()].map(list => list[0]) }
+      case "list": return { notes: [...versions.values()].map(list => list[0]), canDelete: true }
+      case "delete": {
+        const current = versions.get(request.note.id)?.[0]
+        if (!current?.trashed || current !== request.note) return { error: "conflict" }
+        versions.delete(current.id)
+        return { deleted: current.id, version: current.version }
+      }
       case "history": return { notes: versions.get(request.id) ?? [] }
       case "save": {
         const old = versions.get(request.note.id) ?? []
