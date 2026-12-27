@@ -370,8 +370,9 @@ test("saving while he types keeps one draft, survives it being deleted elsewhere
   mine.drafts.clear();
   const third = await save("abc", { draft: first.draft });
   assert.deepEqual(mine.messages.map((one) => one.text), ["abc"]);
-  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: third.draft })).type, "ok");
-  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: third.draft })).type, "ok");
+  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: third.draft, opened: third.revision })).type, "ok");
+  assert.equal((await ask({ type: "mail.draft.discard", account: work, draft: third.draft, opened: third.revision })).type, "ok");
+  assert.equal(composio.of("GMAIL_DELETE_DRAFT").length, 1);
   assert.equal(mine.messages.length, 0);
   await send({}, 300);
   assert.equal((await save("late")).error, "It's already on its way");
@@ -396,7 +397,7 @@ test("a file gets somewhere to go, and what's sent carries it", async () => {
   assert.equal((await ask(file)).error, "Gmail didn't answer");
 });
 
-for (const reason of ["discard", "last upload removed"]) for (const change of ["unchanged", "changed", "legacy", "unreadable", "ambiguous"]) test(`Standalone ${reason}: ${change}`, async (t) => {
+for (const reason of ["discard", "last upload removed"]) for (const change of ["unchanged", "changed", "legacy", "unreadable", "ambiguous", "conflicting id"]) test(`Standalone ${reason}: ${change}`, async (t) => {
   const { ask, mine, composio, restart } = setup();
   const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "Attached" };
   const { draft, revision } = await ask({ type: "mail.draft.save", compose: { ...compose, files: [{ key: "A", name: "lease.pdf", mime: "application/pdf", size: 5 }] } });
@@ -411,6 +412,8 @@ for (const reason of ["discard", "last upload removed"]) for (const change of ["
   const run = mine.run.bind(mine);
   if (change === "ambiguous") t.mock.method(mine, "run", (tool: string, args: any) => tool === "GMAIL_LIST_DRAFTS"
     ? { drafts: [current, "other"].map((id) => ({ id: draft, message: { id } })) } : run(tool, args));
+  if (change === "conflicting id") t.mock.method(mine, "run", (tool: string, args: any) => tool === "GMAIL_LIST_DRAFTS"
+    ? { drafts: ["other", draft].map((id) => ({ id, message: { id: current } })) } : run(tool, args));
   if (change === "unreadable") composio.fault = (tool) => tool === "GMAIL_LIST_DRAFTS" ? { status: 400 } : undefined;
   const result = await ask({ type: "mail.draft.discard", account: work, draft, ...(change !== "legacy" && { opened: revision }) });
   const ok = change === "unchanged";
@@ -433,12 +436,13 @@ for (const reason of ["refused save", "refused send", "unsure", "changed"]) test
   if (reason === "changed") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: "Noon?", attachment: { s3key: "B", name: "lease.pdf", mimetype: "application/pdf" } });
   const compose = restart().outbox.item("compose-1").compose!;
   assert.equal(compose.opened, reason === "unsure" ? opened : written);
+  await ask({ type: "mail.outbox.clear", key: compose.key });
   const calls = composio.of("GMAIL_UPDATE_DRAFT").length;
   const result = await ask({ type: "mail.draft.save", compose: { ...compose, key: "reopened-1" } });
   if (reason === "changed" || reason === "unsure") {
     assert.deepEqual([result.type, composio.of("GMAIL_UPDATE_DRAFT").length, mine.get(mine.drafts.get(draft)!)?.files?.[0].id], ["error", calls, reason === "changed" ? "B" : "A"]);
   } else {
-    assert.equal(result.draft, draft);
+    assert.equal(result.draft, draft, result.error);
     await send({ ...compose, key: "reopened-1", opened: result.revision });
     assert.equal((await rest()).find((one) => one.key === "reopened-1")?.state, "sent");
     assert.deepEqual(mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.files?.[0].id), ["A"]);

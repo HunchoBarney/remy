@@ -485,10 +485,10 @@ test("a draft he wrote or changed in Gmail is pointed to once the email is opene
 });
 
 test("a reply he discards or sends in Mail, or whose mailbox he removes, is forgotten", async (t) => {
-  const { save, say, row, inside, compose, sent } = await both(t);
+  const { save, say, row, inside, compose, sent, mine } = await both(t);
   const rows = () => inside.feed.sql.exec("SELECT * FROM feed_saved").toArray();
   const draft = await save(NEW);
-  await say({ type: "mail.draft.discard", account: work, draft });
+  await say({ type: "mail.draft.discard", opened: mine.drafts.get(draft), account: work, draft });
   assert.deepEqual([rows(), (await row()).draft], [[], OLD]);
   await save(NEW, { key: "compose-2" });
   await say({ type: "mail.send", compose: compose(NEW, { key: "compose-2" }), hold: 0 });
@@ -698,7 +698,7 @@ test("when Gmail refuses a save or a discard, Home doesn't act as if it happened
   const { save, row, say, reply, mine, composio, replies } = await both(t);
   const draft = await save(NEW);
   composio.fault = (tool) => /_DRAFT$/.test(tool) ? { status: 400 } : undefined;
-  assert.equal((await say({ type: "mail.draft.discard", draft, account: work })).type, "error");
+  assert.equal((await say({ type: "mail.draft.discard", opened: mine.drafts.get(draft), draft, account: work })).type, "error");
   assert.equal((await row()).draft, NEW);
   assert.deepEqual((await reply(OLD)).sent, []);
   await save("Call me first.", { draft });
@@ -720,9 +720,10 @@ test("a send Gmail answers without naming the message counts only once it's in S
 test("a reply saved without its last file is a new draft, so discarding the old one keeps it", async (t) => {
   const { save, say, row, mine } = await both(t);
   const draft = await save(OLD, { files: [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 1 }] });
+  const opened = mine.drafts.get(draft);
   const plain = await save(NEW);
   assert.notEqual(plain, draft);
-  await say({ type: "mail.draft.discard", draft, account: work });
+  await say({ type: "mail.draft.discard", opened: opened, draft, account: work });
   assert.deepEqual([[...mine.drafts.keys()], (await row()).draft], [[plain], NEW]);
 });
 
@@ -893,7 +894,7 @@ test("what another window saves in a draft that is going stays", async (t) => {
   assert.deepEqual([...mine.drafts.keys()], [second]);
   const hold = Promise.withResolvers<void>();
   composio.delay = (tool) => tool === "GMAIL_DELETE_DRAFT" ? hold.promise : undefined;
-  const discarding = say({ type: "mail.draft.discard", account: work, draft: second });
+  const discarding = say({ type: "mail.draft.discard", opened: mine.drafts.get(second), account: work, draft: second });
   await until(() => composio.of("GMAIL_DELETE_DRAFT").length === 2);
   const saving = save("One more thing", { draft: second, key: "compose-3" });
   await until(() => mine.messages.some((one) => one.text === "One more thing"));
@@ -1050,10 +1051,23 @@ test("a late press from Mail that couldn't be checked is checked again when he r
   }
 });
 
+test("an old discard doesn't close another window's saved reply", async (t) => {
+  const { save, say, said, mine, composio, row } = await both(t);
+  const draft = await save(NEW);
+  const opened = mine.drafts.get(draft);
+  const other = await save(OLD, { draft });
+  assert.equal(other, draft);
+  assert.notEqual(mine.drafts.get(draft), opened);
+  assert.equal((await say({ type: "mail.draft.discard", account: work, draft, opened })).type, "error");
+  assert.equal(composio.of("GMAIL_DELETE_DRAFT").length, 0);
+  assert.equal(said("mail.replied").length, 0);
+  assert.equal((await row()).draft, OLD);
+});
+
 test("a draft he discards in one window goes from the others", async (t) => {
-  const { save, say, said, compose } = await both(t);
+  const { save, say, said, compose, mine } = await both(t);
   const draft = await save(OLD);
-  await say({ type: "mail.draft.discard", draft, account: work });
+  await say({ type: "mail.draft.discard", opened: mine.drafts.get(draft), draft, account: work });
   assert.deepEqual(said("mail.replied").at(-1), { type: "mail.replied", account: work, thread: "a", draft, key: "compose-1" });
   assert.equal((await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2" }), base: 0 })).type, "mail.draft");
 });
@@ -1356,7 +1370,7 @@ test("the reply he turned down goes from Gmail although saving the one he kept f
 test("a draft he discarded can't be sent or saved from a window that was away", async (t) => {
   const { save, say, compose, mine } = await both(t);
   const draft = await save(NEW);
-  await say({ type: "mail.draft.discard", account: work, draft });
+  await say({ type: "mail.draft.discard", opened: mine.drafts.get(draft), account: work, draft });
   assert.deepEqual((await say({ type: "mail.outbox", writing: ["compose-1", draft] })).over, ["compose-1", draft]);
   for (const type of ["mail.send", "mail.draft.save"]) assert.match((await say({ type, compose: compose(NEW, { draft }), hold: 0 })).error, /You discarded this draft/);
   assert.equal((await say({ type: "mail.draft.save", compose: compose("Something else", { draft }) })).type, "mail.draft");
@@ -1364,12 +1378,13 @@ test("a draft he discarded can't be sent or saved from a window that was away", 
 });
 
 test("a message on its way can be sent again although the draft it was saved in was thrown away", async (t) => {
-  const { save, say, compose, composio, sent, out, mailed } = await both(t);
+  const { save, say, compose, composio, sent, out, mailed, mine } = await both(t);
   const draft = await save(NEW);
+  const opened = mine.drafts.get(draft);
   composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
   await say({ type: "mail.send", compose: compose(NEW), hold: 0 });
   await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((it: any) => it.state === "failed")));
-  await say({ type: "mail.draft.discard", account: work, draft });
+  await say({ type: "mail.draft.discard", opened: opened, account: work, draft });
   composio.fault = undefined;
   await say({ type: "mail.send", compose: compose(NEW), hold: 0 });
   await mailed();
@@ -1545,7 +1560,7 @@ test("a draft of his own he discarded can't be sent from a window that was away,
     if (thread) mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
     const mail = compose(NEW, { thread });
     const draft = thread ? [...mine.drafts.keys()][0] : (await say({ type: "mail.draft.save", compose: mail })).draft;
-    await say({ type: "mail.draft.discard", account: work, draft });
+    await say({ type: "mail.draft.discard", opened: mine.drafts.get(draft), account: work, draft });
     assert.equal(said("mail.replied").at(-1).draft, draft);
     for (const type of ["mail.send", "mail.draft.save"]) assert.match((await say({ type, compose: { ...mail, draft }, hold: 0 })).error, /You discarded this draft/);
     assert.deepEqual(draftsOf(mine), []);

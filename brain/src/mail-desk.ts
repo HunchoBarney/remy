@@ -126,7 +126,7 @@ export class MailDesk {
   constructor(private readonly host: MailHost) {
     this.replies = host.replies ?? new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
-      deliver: (mail) => this.deliver(mail),
+      deliver: (mail, written) => this.deliver(mail, written),
       sent: async (mail, since, pressed) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed),
       gone: async (mail, approved) => {
         if (mail.thread && !mail.forward) this.host.replied?.();
@@ -234,7 +234,7 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
-  private async deliver(mail: MailCompose): Promise<string | undefined> {
+  private async deliver(mail: MailCompose, written: (revision: string) => void): Promise<string | undefined> {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
     if (thread && seen) {
@@ -251,7 +251,7 @@ export class MailDesk {
         throw new Refusal("You changed this draft somewhere else. Open it again to check its files, then send");
       }
     }
-    return deliver(this.writer(route), mail, timeZone, this.reader(route)).finally(() => this.sent.delete(mail.account));
+    return deliver(this.writer(route), mail, timeZone, this.reader(route), written).finally(() => this.sent.delete(mail.account));
   }
 
   private later(work: Promise<unknown>): void {
@@ -296,13 +296,6 @@ export class MailDesk {
       this.replies.went(mailbox, mail, draft);
       this.host.over?.(account, thread, { draft });
     }
-  }
-
-  /** The words of a draft nothing is kept of here. */
-  private async wordsIn(route: Route, draft: string): Promise<string | undefined> {
-    const run = this.reader(route);
-    const message = [...await draftIds(run)].find(([, id]) => id === draft)?.[0];
-    return message && (await mailBody(run, message)).text;
   }
 
   private saveDraft(run: MailRun, mail: MailCompose, checked = false): Promise<string> {
@@ -682,13 +675,16 @@ export class MailDesk {
         return send({ type: "mail.draft", id, draft, revision: this.replies.messageIn(draft) });
       }
       case "mail.draft.discard": {
-        if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");
-        const route = await this.route(message.account);
-        const { draft } = message, mailbox = await sha256(route.id);
+        const { draft, opened } = message;
+        if (!gmailId(draft)) throw new Refusal("That draft is gone");
+        if (!gmailId(opened)) throw new Refusal("Open this draft again before discarding it");
+        const route = await this.route(message.account), mailbox = await sha256(route.id);
+        if (this.replies.discarded(mailbox, draft, opened)) return send({ type: "ok", id });
+        const run = this.reader(route);
+        const text = this.replies.threadOf(mailbox, draft) ? undefined : await mailBody(run, opened).then((body) => body.text, () => undefined);
+        await checkDraft(run, draft, opened);
         const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {
-          // A window that was away may still have it open, and is told by its words.
-          const text = this.replies.threadOf(mailbox, draft) ? undefined : await this.wordsIn(route, draft).catch(() => undefined);
           await this.deleteDraft(route, draft);
           const its = settle(true, text);
           if (its) this.host.over?.(route.key, its.thread, { draft, ...(its.key ? { key: its.key } : {}) });

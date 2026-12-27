@@ -284,6 +284,11 @@ export class SavedReplies {
     return row && String(row.thread);
   }
 
+  discarded(mailbox: string, draft: string, opened: string): boolean {
+    return this.messageIn(draft) === opened && !this.threadOf(mailbox, draft) &&
+      this.sql.exec("SELECT 1 FROM feed_over WHERE mailbox = ? AND draft = ? AND refused = ? LIMIT 1", mailbox, draft, WHY.indexOf("discarded")).toArray().length > 0;
+  }
+
   /** Whether this draft, or the reply this message in Mail was saved as, is over, and he has saved nothing in it since. */
   ended(id: string): boolean {
     return this.sql.exec("SELECT 1 FROM feed_over WHERE (draft = ? OR composer = ?) AND NOT EXISTS (SELECT 1 FROM feed_saved WHERE draft = ? OR composer = ?) LIMIT 1", id, id, id, id).toArray().length > 0;

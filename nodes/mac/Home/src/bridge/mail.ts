@@ -160,7 +160,7 @@ export class MailDesk {
     checking: (key) => this.unsent.checking(key),
     sent: (key) => this.sends.has(key),
     save: (compose, base, opened) => this.ask({ type: "mail.draft.save", compose, ...(this.one && base !== undefined && { base, ...(opened && { opened }) }) }, "mail.draft"),
-    discard: (account, draft) => void this.discardDraft(account, draft),
+    discard: (account, draft, opened) => void this.discardDraft(account, draft, opened),
     held: (account, id) => this.threads.get(mailKey({ account, id }))?.thread,
     reread: (account, id) => void this.thread(account, id, true),
     closed: ({ key, account, thread }) => {
@@ -1351,7 +1351,7 @@ export class MailDesk {
   private restore(compose: MailCompose, key: string) {
     const from = this.sentFrom.get(compose.key)
     this.sentFrom.delete(compose.key)
-    const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
+    const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened, base: from.base ?? compose.base, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })
@@ -1433,8 +1433,8 @@ export class MailDesk {
     if (!composer || composer.account === account) return
     const saving = this.writing.saving(key)
     if (saving) Object.assign(saving, { account, next: undefined })
-    else if (composer.draft && !theirs(composer)) void this.discardDraft(composer.account, composer.draft)
-    this.composer(key, { account, draft: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
+    else if (composer.draft && !theirs(composer)) void this.discardDraft(composer.account, composer.draft, composer.opened)
+    this.composer(key, { account, draft: undefined, opened: undefined, base: undefined, saved: undefined, touched: true, ...(theirs(composer) && { other: undefined }) })
   }
 
   // Writing
@@ -1609,7 +1609,7 @@ export class MailDesk {
     if (composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
       this.composer(key, null)
-      return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.draft && this.discardDraft(composer.account, composer.draft))
+      return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.draft && this.discardDraft(composer.account, composer.draft, composer.opened))
     }
     if (uploading(composer)) return this.composer(key, { shut: true })
     const lost = composer.files?.filter((file) => !file.key) ?? []
@@ -1631,15 +1631,18 @@ export class MailDesk {
     this.composer(key, null)
     if (!composer) return
     composer.files?.forEach((file) => this.stop(file))
-    const { account, thread, draft } = composer, stays = theirs(composer)
+    const { account, thread, draft, opened } = composer, stays = theirs(composer)
     if (saving) saving.next = undefined
-    if (stays) void (thread && this.thread(account, thread, true))
-    else if (saving) void saving.running.then((draft) => { if (draft) void this.discardDraft(account, draft) })
-    else if (draft && !composer.kept) void this.discardDraft(account, draft)
-    if (draft && thread && !stays) this.dropDraft(account, thread, draft)
-    if (draft && composer.kept && !stays) {
-      this.discarding.set(draft, setTimeout(() => { this.discarding.delete(draft); void this.discardDraft(account, draft) }, 7_000))
+    const remove = async () => {
+      const id = saving ? await saving.running : draft
+      if (!id || session !== this.session) return
+      const revision = saving ? saving.revision : opened
+      if (await this.discardDraft(account, id, revision) && thread && session === this.session) this.dropDraft(account, thread, id)
     }
+    if (stays) void (thread && this.thread(account, thread, true))
+    else if (draft && composer.kept) {
+      this.discarding.set(draft, setTimeout(() => { this.discarding.delete(draft); void remove() }, 7_000))
+    } else void remove()
     if (!written(composer)) return
     this.draftNotes.add("mail-draft-" + key)
     toast("Draft discarded", { id: "mail-draft-" + key, action: { label: "Undo", onClick: () => { if (session !== this.session) return; const next = newKey(); const waiting = composer.draft && this.discarding.get(composer.draft); if (composer.kept && !waiting && !stays) return; clearTimeout(waiting || undefined); this.discarding.delete(composer.draft ?? ""); this.composer(next, { ...composer, key: next, draft: composer.kept || stays ? composer.draft : undefined, saved: undefined, touched: true, pressed: undefined }); for (const file of composer.files ?? []) if (!file.key) void this.upload(file.id); composer.thread && !composer.card ? openMail({ account: composer.account, thread: composer.thread }) : showMail() } } })
@@ -1687,7 +1690,13 @@ export class MailDesk {
     void this.sendMail(this.withShown(compose, composer.shown), undefined, was.pressed === "same")
   }
 
-  discardDraft(account: string, draft: string) {
-    return this.writing.leave(this.ask({ type: "mail.draft.discard", account, draft }, "ok").then(() => true, () => false))
+  discardDraft(account: string, draft: string, opened?: string) {
+    const session = this.session
+    const kept = () => {
+      if (session === this.session && this.allows(account)) toast.error("Couldn’t discard the Gmail draft", { description: "Open it again to check what’s there." })
+      return false
+    }
+    if (!opened) return Promise.resolve(kept())
+    return this.writing.leave(this.ask({ type: "mail.draft.discard", account, draft, opened }, "ok").then(() => true, kept))
   }
 }

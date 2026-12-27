@@ -528,9 +528,14 @@ export async function sentWords(run: MailRun, max: number, to?: string, signal?:
 /** Gmail's draft id for each draft message, which its message id can't stand in for. */
 export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<string, string>> {
   const data = await run("GMAIL_LIST_DRAFTS", { max_results: 100, verbose: false }, signal) as Raw | null;
-  return new Map(list(data?.drafts).flatMap((draft) => {
-    const message = [draft.message?.id, draft.message?.messageId, draft.messageId, draft.message_id].find(gmailId);
-    return message && typeof draft.id === "string" ? [[message, draft.id] as [string, string]] : [];
+  const rows = list(data?.drafts).map((draft) => ({
+    id: draft.id,
+    messages: new Set([draft.message?.id, draft.message?.messageId, draft.messageId, draft.message_id].filter(gmailId)),
+  }));
+  return new Map(rows.flatMap(({ id, messages }) => {
+    const [message] = messages;
+    if (typeof id !== "string" || !message || messages.size !== 1 || rows.filter((one) => one.id === id || one.messages.has(message)).length !== 1) return [];
+    return [[message, id] as [string, string]];
   }));
 }
 

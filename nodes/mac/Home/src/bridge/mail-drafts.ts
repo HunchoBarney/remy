@@ -4,7 +4,7 @@ import type { Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; next?: MailCompose; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; next?: MailCompose; revision?: string; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -18,7 +18,7 @@ interface Desk {
   /** He has pressed Send on this one here. */
   sent(key: string): boolean
   save(compose: MailCompose, base?: number, opened?: string): Promise<Saved>
-  discard(account: string, draft: string): void
+  discard(account: string, draft: string, opened?: string): void
   held(account: string, thread: string): MailThread | undefined
   reread(account: string, thread: string): void
   /** Gmail has a message he closed. */
@@ -132,7 +132,7 @@ export class MailDrafts {
   }
 
   private async run(compose: MailCompose, entry: Saving) {
-    let draft = compose.draft
+    let { draft, opened } = compose
     let next: MailCompose | undefined = compose
     while (next && !this.desk.sent(entry.key)) {
       entry.next = undefined
@@ -141,7 +141,7 @@ export class MailDrafts {
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
         const editing = old ? undefined : this.desk.composers()[entry.key]
-        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, editing?.base, editing?.opened)
+        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, opened: old ? undefined : opened }, editing?.base, old ? undefined : opened)
         const { key } = entry
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
@@ -150,17 +150,18 @@ export class MailDrafts {
           return
         }
         draft = answer.draft || (old ? undefined : draft)
-        if (old && old !== draft) this.desk.discard(next.account, old)
+        if (old && draft && old !== draft) this.desk.discard(next.account, old, opened)
+        opened = entry.revision = answer.revision
         if (next.account !== entry.account) {
-          if (draft) this.desk.discard(next.account, draft)
-          draft = undefined
+          if (draft) this.desk.discard(next.account, draft, opened)
+          draft = opened = undefined
         } else {
           if (draft) this.files.set(draft, next.files ?? [])
           this.failed.delete(key)
           this.desk.composer(key, { draft, opened: answer.revision, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
         }
       } catch (error) {
-        if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
+        if (draft && next.account !== entry.account) this.desk.discard(next.account, draft, opened)
         this.saves.delete(entry.key)
         this.missed(entry.key, next.text, error as Error & { kind?: string })
         throw error

@@ -74,15 +74,16 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
   return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
 };
 
-export async function checkDraft(run: MailRun, draft: string, opened?: string): Promise<void> {
+export async function checkDraft(run: MailRun, draft: string, opened?: string): Promise<string> {
   const ids = opened && await draftIds(run).catch(() => undefined);
-  if (!opened || !ids || ids.get(opened) !== draft || [...ids.values()].filter((one) => one === draft).length !== 1) {
-    throw new Refusal("You changed this draft somewhere else or Gmail couldn't verify it. Open it again to check its files, then send");
+  if (!opened || !ids || ids.get(opened) !== draft) {
+    throw new Refusal("You changed this draft somewhere else or Gmail couldn't verify it. Open it again to check its files");
   }
+  return opened;
 }
 
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
-export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, read = run): Promise<string | undefined> {
+export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, read = run, written?: (revision: string) => void): Promise<string | undefined> {
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
     await checkDraft(read, mail.draft, mail.opened);
@@ -92,7 +93,8 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
       updated = draftMade(data);
       return data;
     }, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
-    await checkDraft(read, mail.draft, updated?.draft === mail.draft ? updated.message : undefined);
+    const revision = await checkDraft(read, mail.draft, updated?.draft === mail.draft ? updated.message : undefined);
+    written?.(revision);
     const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
     return gmailId(thread) ? thread : undefined;
   }

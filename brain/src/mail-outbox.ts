@@ -25,7 +25,7 @@ type Pending = MailCompose & { approved?: ApprovedDraft; repeat?: boolean };
 
 export interface MailCourier {
   /** Sends it, once. */
-  deliver(mail: MailCompose): Promise<string | undefined>;
+  deliver(mail: MailCompose, written: (revision: string) => void): Promise<string | undefined>;
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   sent(mail: MailCompose, since: number, asked?: number): Promise<{ thread?: string } | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
@@ -282,11 +282,15 @@ export class MailOutbox {
     const started = this.now();
     this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", started, mail.key);
     this.courier.changed();
-    let thread: string | undefined;
+    let thread: string | undefined, written: string | undefined;
     try {
-      thread = await this.courier.deliver(mail);
+      thread = await this.courier.deliver(mail, (revision) => { written = revision; });
     } catch (error) {
-      return this.courier.unclear(error) ? this.settle(mail, started) : this.set(mail.key, "failed", this.courier.reason(error));
+      if (this.courier.unclear(error)) return this.settle(mail, started);
+      if (written && !mail.thread && mail.draft_files && mail.opened) {
+        this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ? AND state = 'sending'", JSON.stringify({ ...mail, opened: written }), mail.key);
+      }
+      return this.set(mail.key, "failed", this.courier.reason(error));
     }
     await this.sent(mail, thread);
   }

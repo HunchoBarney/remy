@@ -554,9 +554,9 @@ it("moves a draft still being saved to the mailbox he picks, and leaves none beh
   const first = t.last("mail.draft.save").id
   t.desk.from("k1", "home")
   void t.desk.saveDraft(composeOf(t.desk.snapshot().composers.k1))
-  t.say({ type: "mail.draft", id: first, draft: "d1" })
+  t.say({ type: "mail.draft", id: first, draft: "d1", revision: "v1" })
   await flush()
-  expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1" })
+  expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1", opened: "v1" })
   expect(t.last("mail.draft.save").compose).toMatchObject({ account: "home" })
   expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
   t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2" })
@@ -896,7 +896,7 @@ describe("files", () => {
     t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
     await flush()
     void t.desk.saveDraft(composeOf(t.writer()))
-    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v1" })
     await flush()
     t.desk.unattach(t.key, t.writer().files![0].id)
     t.desk.composer(t.key, { text: "Without it" })
@@ -905,7 +905,7 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
     t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2" })
     await flush()
-    expect(t.last("mail.draft.discard").draft).toBe("d1")
+    expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v1" })
     expect(t.writer().draft).toBe("d2")
   })
 
@@ -938,6 +938,26 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
     await vi.advanceTimersByTimeAsync(1)
     expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d9", opened: "v1" })
+    const id = t.last("mail.draft.discard").id
+    t.say(changed ? { type: "error", id, error: "Changed" } : { type: "ok", id })
+    await flush()
+    expect(t.desk.threadOf({ account: "work", id: "a" }).thread?.messages[0]?.id).toBe(changed ? "v2" : undefined)
+  })
+
+  for (const undo of [true, false]) it(`waits to discard the revision still saving, undo: ${undo}`, async () => {
+    const t = setup(["work"])
+    const key = "compose-1"
+    t.desk.composer(key, { key, kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "Lease", text: "Attached", draft: "d1", opened: "v1", kept: [] })
+    void t.desk.saveDraft(composeOf(t.desk.snapshot().composers[key]))
+    t.desk.discard(key)
+    const action = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v2" })
+    await flush()
+    expect(t.count("mail.draft.discard")).toBe(0)
+    if (undo) action.onClick()
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(t.count("mail.draft.discard")).toBe(undo ? 0 : 1)
+    if (!undo) expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v2" })
   })
 
   it("retires the approved upload draft, not the replacement's revision", async () => {
