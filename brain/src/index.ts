@@ -5867,7 +5867,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (ws.readyState >= 2) return;
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
-        if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS || !this.calendarCurrent()
+        if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
             || (cloud && cloud.requester !== ws)) {
           return expired();
         }
