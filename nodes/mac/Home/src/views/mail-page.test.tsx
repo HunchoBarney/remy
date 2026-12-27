@@ -49,6 +49,34 @@ async function open(change = (message: Inbound) => message, scene: Parameters<ty
 const see = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)) }); check() }, 5_000)
 const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === name || one.getAttribute("aria-label") === name || one.getAttribute("title") === name)
 
+test.each([["Gmail didn't answer", "Retry"], ["Gmail signed Remy out", "Reconnect"]])("offers the right mailbox repair for %s", async (error, action) => {
+  let fail = true
+  const { client, of } = await open((message) => message.type === "mail.accounts" && fail ? {
+    ...message, accounts: message.accounts.map((box, i) => i ? { key: box.key, labels: [], error } : box),
+  } : message)
+  const repair = () => document.querySelector<HTMLButtonElement>(`nav[aria-label="Mail"] button[title="${error}"]`)
+  await see(() => expect(repair()?.textContent).toBe(action))
+  const desk = client.mail.desk!
+  const [first, second] = desk.snapshot().accounts!
+  expect(desk.address(second.key)).toBeTruthy()
+  act(() => desk.pick(first.key))
+  const reads = of("mail.accounts").length
+  const lists = of("mail.list").length
+  fail = false
+  act(() => repair()!.click())
+  if (action === "Retry") {
+    await see(() => expect(repair()).toBeNull())
+    expect(of("mail.accounts")).toHaveLength(reads + 1)
+    expect(of("apps.connect")).toHaveLength(0)
+    expect(of("mail.list").slice(lists).some((m) => m.accounts?.includes(second.key))).toBe(false)
+    expect(desk.snapshot().mailbox).toBe(first.key)
+  } else {
+    expect(of("apps.connect")).toMatchObject([{ slug: "gmail" }])
+    expect(of("mail.accounts")).toHaveLength(reads)
+  }
+  act(() => client.dispose())
+})
+
 test("⌘Enter sends to the address still being typed, and never without one that isn't finished", async () => {
   const { client, of } = await open()
   await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())
