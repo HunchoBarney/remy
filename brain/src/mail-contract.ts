@@ -139,6 +139,7 @@ export interface MailCompose {
   opened_cc?: string[] | string;
   opened_people?: { to: string[]; bcc: string[] } | string;
   opened_files?: number;
+  opened_uploads?: MailUpload[] | string;
   /** On mail.send, the version of the conversation's reply these words build on. A later one from another window stays. */
   base?: number;
   /** Sends the files that draft already has in Gmail, as they are there. Not together with `files`, which would replace them. */

@@ -60,6 +60,11 @@ export function composeOf(value: unknown, draft = false): MailCompose {
   const count = from.opened_files;
   if (count !== undefined && (!from.thread || from.forward || !from.draft || !gmailId(from.opened) || from.draft_files || !from.files
     || !Number.isSafeInteger(count) || count < 1 || count > FILES_MAX)) throw new Refusal("Check the files on this draft");
+  let opened_uploads: MailCompose["opened_uploads"];
+  if (from.opened_uploads !== undefined) {
+    opened_uploads = typeof from.opened_uploads === "string" ? from.opened_uploads : uploads(from.opened_uploads);
+    if (!from.shown || !count || (typeof opened_uploads === "string" ? !/^[a-f0-9]{64}$/.test(opened_uploads) : opened_uploads.length !== count)) throw new Refusal("Check the files on this draft");
+  }
   let opened_people: MailCompose["opened_people"];
   if (from.opened_people !== undefined) {
     const people = from.opened_people;
@@ -88,7 +93,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
-    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length || count !== undefined ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...((draft || from.draft_files || (from.thread && !from.forward)) && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(opened_cc !== undefined ? { opened_cc } : {}), ...(opened_people !== undefined ? { opened_people } : {}), ...(count !== undefined ? { opened_files: count } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
+    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length || count !== undefined ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...((draft || from.draft_files || (from.thread && !from.forward)) && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(opened_cc !== undefined ? { opened_cc } : {}), ...(opened_people !== undefined ? { opened_people } : {}), ...(count !== undefined ? { opened_files: count, ...(opened_uploads && { opened_uploads }) } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
 const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};
@@ -159,7 +164,7 @@ export class MissingDraftReceipt extends Error {}
 
 const FILES_GONE = "The draft with these files was sent or deleted. Add the files again.";
 
-export class DraftSaves extends Map<string, { id: Promise<string>; files: boolean; version?: number; uncertain?: string; uploads?: { scope: string; files: string[]; source: string } }> {
+export class DraftSaves extends Map<string, { id: Promise<string>; files: boolean; version?: number; uncertain?: string; uploads?: { scope: string; files: string[]; keys: string[]; original: string; source: string } }> {
   constructor(private free: (mail: MailCompose, draft?: string) => string | undefined) { super(); }
 
   uploadScope(mail: MailCompose, draft: string, revision: string) {
@@ -168,18 +173,27 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
 
   private async fileProof(mail: MailCompose, draft: string, revision: string) {
     const scope = await this.uploadScope(mail, draft, revision);
-    const files = await Promise.all((mail.files ?? []).map((file) => sha256(JSON.stringify([scope, file]))));
-    return { scope, files };
+    const list = mail.files ?? [];
+    const [files, keys] = await Promise.all([
+      Promise.all(list.map((file) => sha256(JSON.stringify([scope, file])))),
+      Promise.all(list.map(({ key }) => sha256(JSON.stringify([scope, key])))),
+    ]);
+    return { scope, files, keys };
   }
 
   async uploadProof(mail: MailCompose, draft: string, revision: string) {
-    const [proof, source] = await Promise.all([this.fileProof(mail, draft, revision), savedContent(mail.text, mail)]);
-    return { ...proof, source };
+    const [proof, source, original] = await Promise.all([this.fileProof(mail, draft, revision), savedContent(mail.text, mail), this.original(mail, mail.files ?? [], draft, revision)]);
+    return { ...proof, source, original };
+  }
+
+  original(mail: MailCompose, files: MailUpload[], draft: string, revision: string) {
+    return sha256(JSON.stringify([mail.account, mail.thread, draft, revision, files]));
   }
 
   async uploaded(mail: MailCompose, revision: string) {
     if (!mail.draft || (mail.opened && mail.opened !== revision)) return;
-    const { scope, files: next } = await this.fileProof(mail, mail.draft, revision);
+    const original = Array.isArray(mail.opened_uploads) ? await this.original(mail, mail.opened_uploads, mail.draft, revision) : mail.opened_uploads;
+    const { scope, files: next, keys } = await this.fileProof(mail, mail.draft, revision);
     if ([...this.values()].some((entry) => entry.uncertain === scope)) throw new Refusal(DRAFT_CHANGED);
     if (mail.draft_files) return;
     const distinct = new Set((mail.files ?? []).map((file) => file.key)).size === next.length;
@@ -189,6 +203,17 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
       if (!saved.length) return mail.opened === revision && mail.opened_files === undefined;
       if (mail.opened_files === undefined) return saved.length === next.length && saved.every((id, i) => next[i] === id);
       if (!distinct || mail.opened !== revision || mail.opened_files !== saved.length) return false;
+      if (original !== undefined) {
+        if (original !== uploads.original || new Set(uploads.keys).size !== saved.length) return false;
+        let at = 0;
+        for (let i = 0; i < keys.length; i++) {
+          const old = uploads.keys.indexOf(keys[i]);
+          if (old < 0) at = saved.length;
+          else if (old < at || next[i] !== saved[old]) return false;
+          else at = old + 1;
+        }
+        return true;
+      }
       if (saved.length < next.length) return saved.every((id, i) => next[i] === id);
       let kept = 0;
       for (const id of saved) if (next[kept] === id) kept++;

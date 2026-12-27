@@ -128,7 +128,7 @@ export class MailDrafts {
     const held = this.saves.get(compose.key)
     if (held) {
       const current = this.desk.composers()[compose.key]
-      held.next = compose.thread && compose.draft && current?.draft === compose.draft && current.files?.length === 0
+      held.next = compose.thread && current?.thread === compose.thread && current.account === compose.account && current.draft === compose.draft && current.files?.length === 0
         ? { ...compose, files: [] } : compose
       return held.running
     }
@@ -160,10 +160,10 @@ export class MailDrafts {
         const removed = old && current?.draft === old && current.account === next.account && current.thread === next.thread
           ? queued ? entry.opened : current.discardRevision
           : undefined
-        const source = queued ? { opened: current?.base === undefined ? entry.opened : undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, ...recipientEdit(entry.sourceRecipients, next), ...fileEdit(entry.sourceFiles, next.files) } : {}
+        const source = queued ? { opened: current?.base === undefined ? entry.opened : undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined, ...recipientEdit(entry.sourceRecipients, next), ...fileEdit(entry.sourceFiles, next.files) } : {}
         const receipt = queued ? entry.opened : current?.draft === draft ? current?.sourceRecipients?.id : undefined
         const request = { ...next, ...source, ...(shown && draft && { shown }),
-          ...(shown && receipt && !next.files?.length && !next.draft_files && (queued || !next.opened) && { opened: receipt }), ...(old && { opened: undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined }), draft: old ? undefined : draft }
+          ...(shown && receipt && !next.files?.length && !next.draft_files && (queued || !next.opened) && { opened: receipt }), ...(old && { opened: undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined }), draft: old ? undefined : draft }
         const base = old ? undefined : current?.base
         entry.pending = shown && request.draft && request.thread ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
         const answer = await this.desk.save(request, base)
@@ -184,7 +184,7 @@ export class MailDrafts {
         }
         entry.version = answer.version
         entry.opened = answer.opened
-        entry.sourceFiles = answer.opened && next.files?.length ? { id: answer.opened, count: next.files.length } : undefined
+        entry.sourceFiles = answer.opened && next.files?.length ? { id: answer.opened, count: next.files.length, original: next.files } : undefined
         entry.sourceRecipients = answer.opened ? { id: answer.opened, cc: next.cc ?? [], ...(!next.files?.length && { people: { to: next.to, bcc: next.bcc ?? [] } }) } : undefined
         draft = answer.draft || (old ? undefined : draft)
         const cleanup = active() && !this.desk.sent(key)

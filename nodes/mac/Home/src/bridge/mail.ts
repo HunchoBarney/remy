@@ -468,7 +468,7 @@ export class MailDesk extends MailReader {
       if (!sameSave && (review || !from || from.draft !== compose.draft || (from.base ?? 0) <= (compose.base ?? 0))) {
         composer.reviewed = undefined
         composer.opened = compose.opened
-        if (composer.sourceFiles?.id !== compose.opened) composer.sourceFiles = compose.opened && compose.opened_files ? { id: compose.opened, count: compose.opened_files } : undefined
+        if (composer.sourceFiles?.id !== compose.opened) composer.sourceFiles = compose.opened && compose.opened_files ? { id: compose.opened, count: compose.opened_files, ...(compose.opened_uploads && { original: compose.opened_uploads }) } : undefined
         if (composer.sourceRecipients?.id !== compose.opened) composer.sourceRecipients = compose.opened && (compose.opened_cc !== undefined || compose.opened_people !== undefined) ? { id: compose.opened, cc: compose.opened_cc, people: compose.opened_people } : undefined
         composer.base = compose.base
       }
@@ -684,7 +684,7 @@ export class MailDesk extends MailReader {
     this.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
       bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: alone ? message.id : shownRevision(message), ...(!alone && !message.html && shownRevision(message) && { sourceRecipients: sourceRecipients(message) }), ...(!alone && !shownRevision(message) && { other: { version: 0 } }), discardRevision: shownRevision(message), saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
-      ...(message.files.length && (files?.length === message.files.length ? { files: filesOf(files), ...(!alone && shownRevision(message) && { sourceFiles: { id: message.id, count: files.length } }) } : { kept: message.files })),
+      ...(message.files.length && (files?.length === message.files.length ? { files: filesOf(files), ...(!alone && shownRevision(message) && { sourceFiles: { id: message.id, count: files.length, original: files } }) } : { kept: message.files })),
     })
   }
 

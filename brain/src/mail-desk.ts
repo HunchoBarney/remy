@@ -569,9 +569,13 @@ export class MailDesk {
       return { draft, ...(receipt?.draft === draft && receipt.message === this.replies.messageIn(draft) && { opened: receipt.message }) };
     }
     const before = base === undefined ? undefined : his;
-    const confirmed = before?.state === "saved" && before.version === base && before.composer === given.key && given.shown
-      && given.draft && given.draft === before.draft && given.opened && given.opened === before.revisions?.[0]?.id;
-    const prior = confirmed ? this.drafts.get(given.key) : undefined;
+    const prior = this.drafts.get(given.key);
+    const reviewed = before?.state === "saved" && before.version === base && before.composer === given.key && given.shown
+      && given.draft && given.draft === before.draft && before.revisions?.[0]?.id;
+    if (reviewed && !given.opened && given.files?.length && prior?.version === base && prior?.uploads
+      && this.replies.messageIn(given.draft) === reviewed && await this.drafts.uploaded(given, reviewed) === prior.uploads) given = { ...given, opened: reviewed };
+    if (revision !== this.revision) throw new Refusal(DRAFT_CHANGED);
+    const confirmed = reviewed && reviewed === given.opened;
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && (before.composer === given.key
       ? before.state === "saved" && before.version !== base
@@ -582,7 +586,7 @@ export class MailDesk {
     if (his && (other?.state === "native" || ((his.state === "saved" || his.state === "failed") && (his.draft || his.revisions?.[0]?.id) && (other || his.composer === given.key || (given.draft && given.draft === his.draft))))) {
       const { changedDrafts, beside } = await this.checkDraft(route, mailbox, thread, his, given, base);
       retained = beside;
-      if (this.replies.find(mailbox, thread)?.version !== his.version) throw new Refusal("Your draft changed. Open the conversation again before saving.");
+      if (revision !== this.revision || this.replies.find(mailbox, thread)?.version !== his.version) throw new Refusal("Your draft changed. Open the conversation again before saving.");
       if (changedDrafts) {
         this.replies.seen(mailbox, thread, changedDrafts, Date.now());
         const changed = this.replies.find(mailbox, thread);
@@ -906,8 +910,14 @@ export class MailDesk {
             mail.opened = revision;
           }
         }
-        if (mail.thread && !mail.forward && mail.draft && mail.opened && mail.files?.length && mail.opened_files === undefined
-          && (await this.drafts.uploaded(mail, mail.opened))?.files.length) mail.opened_files = mail.files.length;
+        if (mail.draft && mail.opened && Array.isArray(mail.opened_uploads)) mail.opened_uploads = await this.drafts.original(mail, mail.opened_uploads, mail.draft, mail.opened);
+        if (mail.thread && !mail.forward && mail.draft && mail.opened && mail.files?.length && mail.opened_files === undefined) {
+          const saved = await this.drafts.uploaded(mail, mail.opened);
+          if (saved?.files.length) {
+            mail.opened_files = saved.files.length;
+            mail.opened_uploads = saved.original;
+          }
+        }
         if (Array.isArray(mail.opened_cc)) mail.opened_cc = await ccProof(mail, mail.opened_cc);
         if (typeof mail.opened_people === "object") mail.opened_people = await peopleProof(mail, mail.opened_people);
         if (connected !== this.revision) throw new Refusal("Check your mailbox before sending");

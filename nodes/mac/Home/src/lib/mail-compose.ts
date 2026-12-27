@@ -85,8 +85,15 @@ export const recipientEdit = (source: Composer["sourceRecipients"], { to, cc = [
   return { ...((copies || people) && { opened: source.id }), ...(copies && { opened_cc: source.cc }), ...(people && { opened_people: source.people }) }
 }
 
-export const fileEdit = (source: Composer["sourceFiles"], files?: MailUpload[]) =>
-  source && files && files.length !== source.count ? { opened: source.id, opened_files: source.count, files } : {}
+export const fileEdit = (source: Composer["sourceFiles"], files?: MailUpload[]) => {
+  if (!source || !files) return {}
+  const { id, count, original } = source
+  const changed = typeof original === "string" || original?.some((one, i) => {
+    const file = files[i]
+    return !file || one.key !== file.key || one.name !== file.name || one.size !== file.size || one.mime !== file.mime
+  })
+  return changed || files.length !== count ? { opened: id, opened_files: count, ...(original && { opened_uploads: original }), files } : {}
+}
 
 export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,

@@ -43,7 +43,7 @@ export interface Composer {
   discardRevision?: string
   reviewed?: string | null
   sourceRecipients?: { id: string; cc?: MailCompose["opened_cc"]; people?: MailCompose["opened_people"] }
-  sourceFiles?: { id: string; count: number }
+  sourceFiles?: { id: string; count: number; original?: MailCompose["opened_uploads"] }
   cleared?: boolean
   files?: ComposerFile[]
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
