@@ -63,8 +63,12 @@ export class MailDrafts {
   private files = new Map<string, { account: string; revision: string; files: MailUpload[] }>()
 
   private paused = new Map<string, { stopped: string } | { replacement: string }>()
+  private writable = new Set<string>()
 
-  inventory(accounts: ConnectionAccount[], before: Set<string> | null) {
+  inventory(accounts: ConnectionAccount[] | undefined, before: Set<string> | null) {
+    this.writable.clear()
+    if (!accounts) return this.follow()
+    for (const box of accounts) if (!box.removal && box.status === "connected") this.writable.add(box.key)
     const previous = this.paused
     this.paused = new Map()
     for (const { kind, account } of Object.values(this.desk.composers())) {
@@ -80,7 +84,7 @@ export class MailDrafts {
         ? one.key === lost.replacement : !before?.has(one.key) && one.account === lost.stopped))
       if (matches.length === 1) this.paused.set(account, { replacement: matches[0].key })
     }
-    if (previous.size || this.paused.size) this.follow()
+    this.follow()
   }
 
   retire(account: string, inventory: boolean) {
@@ -91,7 +95,7 @@ export class MailDrafts {
     return Object.fromEntries(Object.entries(this.desk.composers()).filter(([, one]) => one.account !== account || (keep && one.kind === "new")))
   }
 
-  stopped(account: string) { return this.paused.has(account) }
+  stopped(account: string) { return !this.writable.has(account) }
 
   uploads(account: string, draft: string, revision?: string) {
     const cached = this.files.get(draft)
@@ -111,6 +115,7 @@ export class MailDrafts {
     for (const timer of this.discarding) clearTimeout(timer)
     this.discarding.clear()
     for (const map of [this.timers, this.saves, this.failed, this.asked, this.files, this.paused]) map.clear()
+    this.writable.clear()
     this.items = []
   }
 

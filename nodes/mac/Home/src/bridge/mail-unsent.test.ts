@@ -331,7 +331,7 @@ for (const reply of [false, true]) for (const keep of [true, false]) it(`waits f
   expect(next.of("mail.draft.save")).toEqual([])
   if (!reply) {
     const asked = next.of("mail.list").find((message) => message.view.label === "DRAFT")!
-    next.desk.receive({ id: asked.id, type: "mail.page", left: 0, page: { account: "work", rows: [{ id: "t1", subject: "Dinner", draft: true }] } } as unknown as Inbound)
+    next.desk.receive({ id: asked.id, type: "mail.page", left: 0, page: { account: "work", next: "more", rows: [{ id: "t1", account: "work", subject: "Dinner", draft: true }] } } as unknown as Inbound)
     await flush()
   }
   await next.say("mail.thread", inGmail({ text: "In Gmail" }))
@@ -388,7 +388,19 @@ for (const outcome of ["stopped", "connected", "removed"]) it(`a cached connecti
   else expect(next.composers().k1.text).toBe(words.text)
 })
 
-for (const response of ["absent", "another mailbox", "empty", "removed"]) it(`only a complete Drafts page or confirmed removal can retire parked words: ${response}`, async () => {
+it("cancels a pending autosave when Apps goes stale, until the same mailbox is fresh", async () => {
+  const home = open()
+  home.desk.composer("k1", { ...words, touched: true })
+  await vi.advanceTimersByTimeAsync(1_000)
+  home.sync(["work", "home"], true)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(home.of("mail.draft.save")).toEqual([])
+  home.sync(["work", "home"])
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(home.of("mail.draft.save").map((one) => one.compose.account)).toEqual(["work"])
+})
+
+for (const response of ["absent", "another mailbox", "partial", "error", "empty", "removed"]) it(`only a complete Drafts page or confirmed removal can retire parked words: ${response}`, async () => {
   const first = open()
   first.desk.composer("k1", { ...words, draft: "d1", saved: "saved", touched: false })
   first.desk.dispose()
@@ -403,7 +415,7 @@ for (const response of ["absent", "another mailbox", "empty", "removed"]) it(`on
     for (const i of [0, 1]) {
       const asked = drafts()[i]
       if (!asked) break
-      const page = response === "absent" ? undefined : { account: response === "empty" ? "work" : "home", rows: [] }
+      const page = response === "absent" ? undefined : { account: response === "another mailbox" ? "home" : "work", rows: [], ...(response === "partial" && { next: "more" }), ...(response === "error" && { error: "Later" }) }
       next.desk.receive({ id: asked.id, type: "mail.page", left: 0, page } as unknown as Inbound)
       await vi.advanceTimersByTimeAsync(3_500)
     }

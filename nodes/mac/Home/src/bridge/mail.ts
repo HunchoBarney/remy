@@ -225,22 +225,20 @@ export class MailDesk {
 
   /** Where in Drafts a new message may be. */
   private async draftPlaces({ account, subject }: Composer) {
-    const places: string[] = []
-    await this.ask({ type: "mail.list", accounts: [account], view: DRAFTS }, "mail.page", ({ page, left }) => {
-      if (page?.error) throw new MailError(page.error, "answer")
-      for (const row of page?.rows ?? []) if (row.draft && row.subject.trim() === subject.trim()) places.push(row.id)
-      return left <= 0
-    })
-    return places.slice(0, 5)
+    const { page, left } = await this.ask({ type: "mail.list", accounts: [account], view: DRAFTS }, "mail.page")
+    if (left !== 0 || !page || page.account !== account || page.error || !Array.isArray(page.rows) || page.rows.some((row) => row.account !== account)) throw new MailError(page?.error || "Couldn't read Drafts", "answer")
+    const places = page.rows.filter((row) => row.draft && row.subject.trim() === subject.trim()).map((row) => row.id)
+    return { places: places.slice(0, 5), more: !!page.next || places.length > 5 }
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
-  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { stale?: RemyState["stale"]; mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
     if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
     this.one = home.features.includes(ONE_DRAFT)
-    if (home.loaded.apps) this.follow(home.apps)
+    if (home.loaded.apps && home.stale?.apps === undefined) this.follow(home.apps)
+    else this.writing.inventory(undefined, this.connected)
     if (online !== this.state.online || on !== this.state.on) {
       const dropped = this.state.online && !online
       this.set({ on, online })
@@ -273,8 +271,8 @@ export class MailDesk {
     }
     const before = this.connected
     this.connected = next
+    this.writing.inventory(next ? accounts ?? [] : undefined, before)
     if (!next) return
-    this.writing.inventory(accounts ?? [], before)
     const seen = new Set([...(this.state.accounts ?? []).map((account) => account.key), ...(before ?? []), ...[...this.known.values(), ...this.unsent.parked.values()].map((row) => row.account), ...Object.values(this.state.composers).map((composer) => composer.account)])
     for (const key of seen) if (!next.has(key)) this.retire(key, true)
     if (this.state.accounts && [...next].some((key) => !before?.has(key) && !this.state.accounts!.some((account) => account.key === key))) this.reload()
@@ -1686,7 +1684,7 @@ export class MailDesk {
       if (session === this.session && this.allows(account)) toast.error("Open the Gmail draft again to discard it")
       return false
     }
-    if (!opened) return kept()
+    if (!opened || this.writing.stopped(account)) return kept()
     return this.writing.leave(this.ask({ type: "mail.draft.discard", account, draft, opened }, "ok").then(() => true, kept))
   }
 }

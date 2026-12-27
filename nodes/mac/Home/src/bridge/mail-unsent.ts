@@ -83,7 +83,7 @@ interface Desk {
   thread(account: string, id: string, fresh: boolean): Promise<MailThread | undefined>
   body(account: string, id: string): Promise<MailMessage>
   /** Conversations in Drafts a new message may be. */
-  places(composer: Composer): Promise<string[]>
+  places(composer: Composer): Promise<{ places: string[]; more: boolean }>
 }
 
 /** The messages he hasn't sent, kept with his other unsent words and brought back when Mail opens. */
@@ -213,12 +213,14 @@ export class UnsentMail {
     for (const last of [false, true]) {
       // Gmail can take a moment to list one he has just saved.
       if (last) await new Promise((resolve) => setTimeout(resolve, 3_000))
-      for (const place of composer.thread ? [composer.thread] : await this.desk.places(composer)) {
+      const { places, more } = composer.thread ? { places: [composer.thread], more: false } : await this.desk.places(composer)
+      for (const place of places) {
         const thread = await this.desk.thread(composer.account, place, last)
         const message = thread?.messages.find((one) => one.draft === composer.draft)
         if (message) return { now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && savedDraft(thread!) === composer.draft && { base: thread!.saved }) } }
         if (!thread || thread.messages.some((one) => one.draft === "")) throw new Error("Gmail didn't say")
       }
+      if (more) throw new Error("Gmail didn't list all drafts")
     }
     return {}
   }
