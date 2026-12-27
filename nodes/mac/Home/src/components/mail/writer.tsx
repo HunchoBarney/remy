@@ -69,7 +69,7 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
   const paused = useMail((_, mail) => !mail.writable(composer.account))
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
-  const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
+  const half = (field: "to" | "cc" | "bcc") => ({ keepQuery: composer.kind === "reply" || composer.kind === "all", text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
   const seen = thread && thread.account === composer.account && thread.id === composer.thread ? thread.seen : undefined

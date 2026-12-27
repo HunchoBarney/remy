@@ -572,7 +572,10 @@ export class MailDesk extends MailReader {
         const fragment = was.fragment ?? (!was.touched && was.pressed !== "changed" ? "clean" : undefined)
         change = { ...change, touched: true, fragment }
       } else if (was.fragment) {
-        if (was.fragment === "sent" && !was.other) return this.set({ composers: rest })
+        if (was.fragment === "sent" && !was.other) {
+          const note = this.writing.remainingNote(was)
+          return this.set({ composers: note ? { ...rest, [key]: note } : rest })
+        }
         change = { ...change, touched: false, fragment: undefined, ...(was.pressed && { pressed: "same" }) }
       }
     }
@@ -814,6 +817,7 @@ export class MailDesk extends MailReader {
     // He hasn't picked between the two, so both wait here.
     if (composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
+      if (!composer.draft && (composer.note || composer.drafting)) return this.composer(key, { shut: true })
       if (composer.kind === "reply" || composer.kind === "all") return composer.cleared ? this.discard(key) : this.composer(key, null)
       this.composer(key, null)
       return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.draft && this.discardDraft(composer.account, composer.draft))

@@ -950,6 +950,133 @@ it.each([
   }
 })
 
+it.each([
+  ["broadcast", "note"], ["restart", "note"], ["broadcast", "prior"], ["broadcast", "pending"],
+  ["broadcast", "body"], ["broadcast", "pick"], ["restart", "pick"], ["broadcast", "escape"],
+  ["restart", "reopen"],
+])("keeps new work separate from cancelled recipient input after %s: %s", async (order, action) => {
+  const signedIn = (items: FeedItem[]) => {
+    const t = open({ items, mail: false })
+    t.push({ type: "home.key", key: "a" })
+    t.client.mail.start(MailDesk)
+    const email = "bob@example.com"
+    vi.spyOn(t.client.mail.desk!, "recipientRows", "get").mockReturnValue([{ people: [{ email }] }] as never)
+    return t
+  }
+  const first = signedIn([ana])
+  await flush()
+  const desk = first.client.mail.desk!
+  const key = desk.answer(thread(), "reply")!
+  desk.composer(key, { text: "Noon works", touched: true })
+  await first.saved({ draft: "d1", version: 1, opened: "r1" })
+  const sending = order === "restart" && first.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const note = "Ask about parking"
+  const input = (box: HTMLInputElement, text: string) => act(() => {
+    box.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, text)
+    box.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const bcc = (el: HTMLElement) => el.querySelectorAll<HTMLInputElement>("input[role=combobox]")[2]
+  const line = (el: HTMLElement) => el.querySelector<HTMLInputElement>('input[placeholder="Draft with Remy"]')!
+  const start = mountWriter(first)
+  try {
+    act(() => Array.from(start.el.querySelectorAll("button")).find((one) => one.textContent === "Cc Bcc")!.click())
+    input(bcc(start.el), "b,")
+    expect(bcc(start.el).value).toBe("b")
+    if (action === "prior" || action === "pending") input(line(start.el), note)
+    if (action === "pending") input(bcc(start.el), "")
+    if (action === "body") act(() => desk.composer(key, { text: "Later", touched: true }))
+    await act(async () => {
+      if (sending) {
+        first.push({ type: "feed", id: first.last("feed.send").id, sent: [ana.id], items: [] } as never)
+        await sending
+      } else first.push({ type: "mail.replied", account: "work", thread: "t1", draft: "d1", key: "elsewhere" } as never)
+    })
+  } finally {
+    start.unmount()
+  }
+  const pages = [first]
+  let t = first
+  const count = (type: string) => pages.reduce((all, page) => all + page.count(type), 0)
+  const left = first.composers()[0].key
+  const place = "mail:" + left
+  const stamp = () => JSON.parse(localStorage.getItem("remy.words")!).places[place].at
+  const restart = async () => {
+    const at = stamp()
+    t.client.mail.desk!.dispose()
+    await vi.advanceTimersByTimeAsync(2_000)
+    t = signedIn([])
+    pages.push(t)
+    await flush()
+    expect(stamp()).toBe(at)
+  }
+  expect(left).not.toBe(key)
+  expect(first.client.words.get("mail:" + key)).toBeUndefined()
+  if (sending) await restart()
+  const pick = action === "pick" || action === "reopen"
+  const query = "bob@example.co"
+  const press = (box: HTMLInputElement, key: string) => {
+    act(() => box.focus())
+    act(() => { box.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })) })
+  }
+  const { el, unmount } = mountWriter(t)
+  try {
+    const box = bcc(el)
+    if (pick || action === "escape") {
+      input(box, query)
+      const at = stamp()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      press(box, "ArrowDown")
+      expect(bcc(el)).toBe(box)
+      expect(box.value).toBe(query)
+      expect(el.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain("bob@example.com")
+      act(() => box.blur())
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      expect(t.composers()[0]).toMatchObject({ key: left, bcc: [], typing: { bcc: query } })
+      expect(stamp()).toBe(at)
+      expect(count("mail.draft.save")).toBe(1)
+      if (action !== "reopen") press(box, pick ? "Enter" : "Escape")
+    } else {
+      if (action === "note" || action === "body") input(line(el), note)
+      if (action !== "pending") input(box, "")
+      expect(line(el).value).toBe(note)
+      expect(t.composers()[0]).toMatchObject({ key: left, text: action === "body" ? "Later" : "", note })
+      if (action !== "body") act(() => el.querySelector<HTMLButtonElement>('[aria-label="Close reply"]')!.click())
+    }
+  } finally {
+    unmount()
+  }
+  if (action === "reopen" || (!pick && action !== "body" && action !== "escape")) {
+    await restart()
+    const again = mountWriter(t)
+    try {
+      if (pick) {
+        const box = bcc(again.el)
+        act(() => box.focus())
+        act(() => box.blur())
+        expect(t.composers()[0]).toMatchObject({ bcc: [], typing: { bcc: query } })
+        press(box, "ArrowDown")
+        press(box, "Enter")
+      } else {
+        expect(line(again.el).value).toBe(note)
+        expect(t.client.words.get(place)).toMatchObject({ note, text: "" })
+      }
+    } finally {
+      again.unmount()
+    }
+  }
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(count("mail.send") + count("mail.draft.discard")).toBe(0)
+  expect(count("feed.send")).toBe(sending ? 1 : 0)
+  expect(count("mail.draft.save")).toBe(pick || action === "body" ? 2 : 1)
+  if (pick || action === "body") expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: pick ? { bcc: ["bob@example.com"], text: "Noon works" } : { text: "Later" } })
+  if (action === "escape") {
+    expect(t.composers()).toEqual([])
+    expect(t.client.words.get(place)).toBeUndefined()
+  }
+})
+
 it.each(["sent", "early", "refused"])("keeps focused Bcc text uncommitted through Home settlement: %s", async (outcome) => {
   const t = open()
   await flush()

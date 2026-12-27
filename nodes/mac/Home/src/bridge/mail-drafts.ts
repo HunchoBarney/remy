@@ -431,17 +431,28 @@ export class MailDrafts {
     }
   }
 
+  remainingNote(composer: Composer, rekey = false): Composer | undefined {
+    const { account, kind, thread, shown, subject, to, cc, bcc, base, note } = composer
+    const drafting = rekey ? undefined : composer.drafting
+    if (!note && !drafting) return
+    return { key: rekey ? newKey() : composer.key, account, kind, thread, shown, subject, to, cc, bcc, text: "", touched: true, note, drafting, ...(base !== undefined && { base: 0 }) }
+  }
+
   /** It's over. What he has written since, and what he typed on the card and hasn't picked against it, is a new message: this one's key is used up. */
   private end(composer: Composer, newer: boolean) {
     const { key, base, other } = composer
     if (other?.version === 0) return
     const card = other?.version === undefined ? other : undefined
     this.desk.composer(key, null)
-    if (!newer && card?.text === undefined) return
+    if (!newer && card?.text === undefined) {
+      const note = this.remainingNote(composer, true)
+      if (note) this.desk.composer(note.key, note)
+      return
+    }
     const onlyTyping = composer.fragment && this.typing(composer) && !this.saves.has(key) && !composer.files?.some((file) => !file.key)
       && (composer.pressed === "changed" || composer.saved === "saved")
     const left: Composer = {
-      ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true,
+      ...composer, key: newKey(), draft: undefined, saved: undefined, drafting: undefined, touched: true,
       fragment: onlyTyping ? "sent" : undefined, pressed: undefined, pressedTo: undefined, ...(base !== undefined && { base: 0 }),
       opened: undefined, reviewed: undefined, discardRevision: undefined, sourceRecipients: undefined, sourceFiles: undefined, keptProof: undefined,
       ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
