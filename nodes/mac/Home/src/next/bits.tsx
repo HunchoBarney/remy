@@ -127,7 +127,7 @@ export function Pick({ label, value, choices, onPick, open, onOpenChange, childr
             <CommandEmpty>No matches</CommandEmpty>
             {choices.map((c) => (
               <CommandItem key={c.value} value={c.label + " " + c.value} data-checked={value === c.value} className={cn(value === undefined && "[&>svg:last-child]:hidden")} onSelect={() => { change(false); onPick(c.value) }}>
-                {c.icon}<span className="min-w-0 flex-1 truncate">{c.label}</span>
+                {c.icon}<span className="min-w-0 flex-1 truncate" title={c.label}>{c.label}</span>
                 {c.hint && <span className="shrink-0 text-small text-muted-foreground">{c.hint}</span>}
               </CommandItem>
             ))}

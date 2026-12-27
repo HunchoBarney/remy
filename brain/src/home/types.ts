@@ -257,6 +257,7 @@ export type Inbound =
   | { type: "devices.link"; id: string; pc_sign_in?: boolean }
   | { type: "devices.list"; id: string }
   | { type: "device.remove"; id: string; device: string }
+  | { type: "device.nickname"; id: string; target: "device" | "runner"; device: string; nickname: string | null; was: string | null }
   | { type: "runners.invite"; id: string }
   | { type: "runners.remove"; id: string; runner: string }
   | { type: "devices.join.answer"; id: string; join: string; fingerprint: string; allow: boolean; source?: unknown; endorse?: { nonce?: unknown; signature?: unknown } }
@@ -343,11 +344,11 @@ export interface Local {
 
 export type RunnerPlace = { repo: string; branch: string; base: string };
 /** What the home remembers of an install that connected: its name and kind, when it first joined, and when it was last online. */
-export type Seen = { name: string; kind?: Kind; computer?: string; at: number; seen?: number };
+export type Seen = { name: string; nickname?: string; kind?: Kind; computer?: string; at: number; seen?: number };
 /** A join as the minting device is asked it, with what it signs to endorse the new install's approval key when there's one (D-1). */
 export type JoinOffer = JoinAsk & { approval?: { nonce: string; expires: number; key_sha256: string; fingerprint: string } };
 /** One of a home's devices as the window lists it (docs/node-protocol.md): `id` is its install token's SHA-256. */
-export type HomeDevice = { id: string; kind?: Kind; name: string; computer?: string; linked_at: number; online: boolean; seen_at?: number; this?: true };
+export type HomeDevice = { id: string; nickname?: string; kind?: Kind; name: string; computer?: string; linked_at: number; online: boolean; seen_at?: number; this?: true };
 
 export type SavedCleanup = {
   node: string;
