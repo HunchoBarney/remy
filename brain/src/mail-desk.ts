@@ -247,15 +247,20 @@ export class MailDesk {
   private async overlapsHome(route: Route, mail: MailCompose, thread?: string) {
     if (mail.thread || mail.forward || mail.files?.length || mail.draft_files || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length) return false;
     const mailbox = await sha256(route.id);
-    const matches = this.host.sql.exec("SELECT item, text FROM feed_unsure WHERE item GLOB ?", `gmail:${mailbox}:*`).toArray().filter((row) => {
-      if (!sameReceipt(row.text, mail.text)) return false;
+    const targets = new Set<string>(thread ? [thread] : []);
+    let disputed = false;
+    for (const row of this.host.sql.exec("SELECT item, text FROM feed_unsure WHERE item GLOB ?", `gmail:${mailbox}:*`).toArray()) {
+      if (!sameReceipt(row.text, mail.text)) continue;
       const source = this.host.homeReply?.(String(row.item));
-      if (source?.from?.handle && source.from.handle.toLowerCase() !== mail.to[0].toLowerCase()) return false;
-      if (thread && source?.ref?.thread) return thread === source.ref.thread;
-      return !source || source.title.length >= 200 || topic(source.title) === topic(mail.subject);
-    });
-    for (const row of matches) this.host.sql.exec("UPDATE feed_unsure SET disputed = 1 WHERE item = ?", String(row.item));
-    return matches.length > 0;
+      if (source?.from?.handle && source.from.handle.toLowerCase() !== mail.to[0].toLowerCase()) continue;
+      const conversation = source?.ref?.thread;
+      if (thread && conversation ? thread !== conversation : source && source.title.length < 200 && topic(source.title) !== topic(mail.subject)) continue;
+      if (conversation) targets.add(conversation);
+      this.host.sql.exec("UPDATE feed_unsure SET disputed = 1 WHERE item = ?", String(row.item));
+      disputed = true;
+    }
+    for (const target of targets) this.outbox.unsureFromHome(mail.account, target, mail.to[0], mail.text)?.dispute();
+    return disputed;
   }
 
   private async deliver(mail: MailCompose, written: (draft: WrittenDraft) => void, approved?: ApprovedDraft): Promise<string | undefined> {

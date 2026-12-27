@@ -313,7 +313,7 @@ for (const primary of [true, false]) it(`waits for the submitted reply's own sav
   expect(of("mail.draft.discard")).toEqual([])
 })
 
-for (const action of ["undo", "again", "conflict", "stopped"]) it(`submitting a standalone draft while its second save is pending: ${action}`, async () => {
+for (const action of ["undo", "again", "conflict", "stopped", "unverified"]) it(`submitting a standalone draft while its second save is pending: ${action}`, async () => {
   const { desk, say, of, composers, sync } = open("home-a", ["work"])
   desk.composer("k1", { ...words, touched: true })
   await vi.advanceTimersByTimeAsync(2_000)
@@ -325,7 +325,7 @@ for (const action of ["undo", "again", "conflict", "stopped"]) it(`submitting a 
   const back = action === "undo" && desk.takeBack("k1")
   if (action === "stopped") sync(["work"], true)
   expect(of("mail.send")).toEqual([])
-  await say("mail.draft.save", action === "conflict" ? { type: "error", error: "Changed" } : { type: "mail.draft", draft: "d1", revision: "v2" })
+  await say("mail.draft.save", action === "conflict" ? { type: "error", error: "Changed" } : { type: "mail.draft", draft: "d1", revision: action === "unverified" ? undefined : "v2" })
   if (back) {
     await back
     expect(Object.values(composers())).toMatchObject([{ text: "Saturday", draft: "d1", opened: "v2" }])

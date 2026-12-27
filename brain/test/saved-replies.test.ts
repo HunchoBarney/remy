@@ -1785,10 +1785,10 @@ for (const second of ["lost", "refused"]) test(`replaying the first Home approva
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies().length], second === "lost" ? [[], true, 2] : [[item], undefined, 2], JSON.stringify({ counts, replay: [replay.type, replay.sent, replay.failed] }));
 });
 
-for (const lookup of ["hidden", "seconds", "offline"]) test(`dismissing an uncertain Mail copy keeps Home's attempt unresolved: ${lookup}`, async (t) => {
+for (const lookup of ["hidden", "seconds", "offline", "both"]) test(`dismissing an uncertain Mail copy keeps Home's attempt unresolved: ${lookup}`, async (t) => {
   let now = Math.floor(Date.now() / 1000) * 1000;
   t.mock.method(Date, "now", () => now);
-  const { mine, inside, item, say, compose, composio, restart } = await both(t, false);
+  const { mine, inside, item, say, compose, composio, restart } = await both(t, lookup === "both");
   const home = () => say(fromHome(item, "Noon?", { key: "compose-home" }));
   composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
   assert.equal((await home()).failed[0].maybe_sent, true);
@@ -1807,8 +1807,8 @@ for (const lookup of ["hidden", "seconds", "offline"]) test(`dismissing an uncer
   };
   composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : lookup === "offline" && tool.startsWith("GMAIL_FETCH_") ? { status: 503 } : undefined;
   const mail = compose("Noon?", { key: "compose-mail", thread: undefined });
-  const send = async (host: any, key: string) => {
-    await say({ type: "mail.send", compose: { ...mail, key }, hold: 10_000 });
+  const send = async (host: any, key: string, thread?: string) => {
+    await say({ type: "mail.send", compose: { ...mail, key, thread }, hold: 10_000 });
     const box = host.mailDesk.desk.outbox;
     box.recheckMs = 1;
     inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
@@ -1824,6 +1824,10 @@ for (const lookup of ["hidden", "seconds", "offline"]) test(`dismissing an uncer
   composio.fault = undefined;
   const replay = await home();
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, composio.of("GMAIL_REPLY_TO_THREAD").length, composio.of("GMAIL_SEND_EMAIL").length], [[], true, 1, 1]);
+  if (lookup === "both") {
+    assert.equal(await send(again, "compose-reply", "a"), "unsure");
+    assert.equal(composio.of("GMAIL_REPLY_TO_THREAD").length, 1);
+  }
   assert.equal(await send(again, "compose-fresh"), "sent");
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
 });

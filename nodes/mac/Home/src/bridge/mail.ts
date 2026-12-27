@@ -3,7 +3,7 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { composeOf, composerOf, edited, reviewed, FILES_MAX, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
+import { composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits, subscribeMailFallback } from "@/lib/mail-fallback"
@@ -1273,15 +1273,9 @@ export class MailDesk {
     const session = this.session
     try {
       if (saving) {
-        const draft = await saving.running, saved = saving.saved
+        const current = this.writing.acknowledged(compose, saving, await saving.running)
         if (session !== this.session || this.local.get(compose.key) !== out) return
-        const current = !!draft && !!saved && saved.draft === draft && !!saved.revision && saving.account === compose.account
-        if (current) {
-          const pin = { draft, opened: saved.revision, base: saved.version }
-          compose = out.compose = { ...compose, ...pin }
-          const from = this.sentFrom.get(compose.key)
-          if (from) this.sentFrom.set(compose.key, { ...from, ...pin })
-        }
+        if (current) compose = out.compose = current
         if (this.takingBack.has(compose.key)) return
         if (!current || this.writing.stopped(compose.account)) return this.hold({ ...out, state: lost, due: undefined, error: "Check the draft before sending" })
       }
@@ -1437,7 +1431,7 @@ export class MailDesk {
     if (!change) return this.set({ composers: rest })
     // A save still going when he pressed Send: Undo brings the message back on top of it.
     const sent = this.sentFrom.get(key)
-    if (!was && !("kind" in change)) return void (sent && change.base !== undefined && this.sentFrom.set(key, { ...sent, base: change.base }))
+    if (!was && !("kind" in change)) return void (sent && change.draft && change.opened && this.sentFrom.set(key, { ...sent, draft: change.draft, opened: change.opened, base: change.base }))
     this.set({ composers: { ...this.state.composers, [key]: edited(was, change) } })
   }
 
@@ -1517,16 +1511,7 @@ export class MailDesk {
     const open = Object.values(this.state.composers).find((composer) => composer.account === thread.account && composer.draft === message.draft)
     if (message.draft && open) return this.unsent.resume(open, message, thread)
     if (!message.draft || !reviewed(message) || this.state.outbox.some((out) => out.account === thread.account && out.compose?.draft === message.draft)) return
-    const key = newKey()
-    const alone = thread.messages.every((one) => one.draft !== undefined)
-    const his = alone ? undefined : this.writing.find(thread.account, thread.id)
-    if (his) return this.composer(his.key, { shut: undefined })
-    const files = this.writing.uploads(thread.account, message.draft, message.id)
-    this.composer(key, {
-      key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: message.id, saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
-      ...(message.files.length && (files?.length === message.files.length ? { files: filesOf(files) } : { kept: message.files })),
-    })
+    this.writing.resume(thread, message, text)
   }
 
   // Files

@@ -1,5 +1,5 @@
-import { written, composeOf, newKey, replySubject, sameAddress, savedDraft, theirs, uploading } from "@/lib/mail-compose"
-import { OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
+import { written, composeOf, newKey, filesOf, replySubject, sameAddress, savedDraft, theirs, uploading } from "@/lib/mail-compose"
+import { OVER_ERROR, type MailAnswer, type MailCompose, type MailMessage, type MailThread, type MailUpload } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
 import type { ConnectionAccount, FeedItem, KeptBase } from "./types"
 import type { RemyState } from "./client"
@@ -120,6 +120,26 @@ export class MailDrafts {
   }
 
   saving(key: string) { return this.saves.get(key) }
+
+  acknowledged(compose: MailCompose, saving: Saving, draft?: string): MailCompose | undefined {
+    const { saved } = saving
+    if (!draft || !saved || saved.draft !== draft || !saved.revision || saving.key !== compose.key || saving.account !== compose.account) return
+    return { ...compose, draft, opened: saved.revision, base: saved.version }
+  }
+
+  resume(thread: MailThread, message: MailMessage, text: string) {
+    if (!message.draft) return
+    const key = newKey()
+    const alone = thread.messages.every((one) => one.draft !== undefined)
+    const his = alone ? undefined : this.find(thread.account, thread.id)
+    if (his) return this.desk.composer(his.key, { shut: undefined })
+    const files = this.uploads(thread.account, message.draft, message.id)
+    this.desk.composer(key, {
+      key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
+      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: message.id, saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
+      ...(message.files.length && (files?.length === message.files.length ? { files: filesOf(files) } : { kept: message.files })),
+    })
+  }
 
   /** The reply to a conversation, also one still on its way to Gmail after he closed it. */
   find(account?: string, thread?: string) { return replyFor(this.desk.composers(), account, thread) }
@@ -285,7 +305,8 @@ export class MailDrafts {
     if (saving) saving.next = undefined
     const restore = (draft?: string, opened?: string) => {
       const next = draft && saving && this.saves.get(key) === saving ? key : newKey()
-      this.desk.composer(next, { ...composer, key: next, draft, opened, saved: undefined, touched: true, pressed: undefined })
+      const unchanged = draft && !saving && !composer.touched && composer.saved === "saved"
+      this.desk.composer(next, { ...composer, key: next, draft, opened, ...(!unchanged && { saved: undefined, touched: true }), pressed: undefined })
       return true
     }
     if (theirs(composer)) {

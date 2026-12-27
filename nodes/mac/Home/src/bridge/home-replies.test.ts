@@ -595,7 +595,11 @@ it("goes on from the save that was still running when he takes a Send back", asy
   await vi.advanceTimersByTimeAsync(1_600)
   desk.submit("mail-key-1")
   await flush()
-  t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 2 } as never)
+  expect(t.count("mail.send")).toBe(0)
+  t.push({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v2", version: 2 } as never)
+  await flush()
+  expect(t.count("mail.send")).toBe(1)
+  expect(t.last("mail.send").compose).toMatchObject({ text: "One two", draft: "d1", opened: "v2", base: 2 })
   const { id, compose } = t.last("mail.send")
   t.push({ type: "mail.outbox", id, items: [{ key: "mail-key-1", account: "work", state: "held", to: ["ana@example.com"], subject: "Re: Lunch?", at: Date.now(), due: Date.now() + 9_000, thread: "t1", compose }], spent: [] } as never)
   await flush()
@@ -603,7 +607,7 @@ it("goes on from the save that was still running when he takes a Send back", asy
   await flush()
   t.push({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] } as never)
   await flush()
-  expect(t.composers()).toMatchObject([{ text: "One two", draft: "d1", base: 2 }])
+  expect(t.composers()).toMatchObject([{ text: "One two", draft: "d1", opened: "v2", base: 2 }])
 })
 
 it("saves his next reply at once when the connection cut off a discard", async () => {
