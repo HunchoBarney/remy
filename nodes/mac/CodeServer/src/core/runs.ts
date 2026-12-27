@@ -206,6 +206,7 @@ export class CoreRuns {
     this.runs.set(runId, run);
     this.link.sent.set(runId, saved.seen);
     if (!journal.ended) this.look(run);
+    else if (saved.state === "done" && journal.live) run.held = this.look(run)?.held === true;
     return run;
   }
 
@@ -923,6 +924,7 @@ export class CoreRuns {
     if (publish?.state === "came") this.came(run, publish, reason);
     else if (publish?.state === "yes" && publish.sent) this.came(run, { state: "came", seq: publish.seq, why: UNSURE });
     if (counted) run.journal.save({ counted: true });
+    if (state === "done") run.held = this.look(run)?.held === true;
     run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }), ...(state === "failed" && run.journal.saved.pinRefused && { pinRefused: true }), ...(checkout && { checkout: { ...checkout, workspace: run.work } }) });
     this.link.report(run);
     this.settle(run);

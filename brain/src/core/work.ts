@@ -495,10 +495,21 @@ export class Work {
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
-  moveRun(name: string, state: RunState, { reason, runner, usage, cut, back }: { reason?: string; runner?: string; usage?: Usage; cut?: true; back?: true } = {}): Run | undefined {
+  moveRun(name: string, state: RunState, { reason, runner, usage, cut, back, held }: { reason?: string; runner?: string; usage?: Usage; cut?: true; back?: true; held?: true } = {}): Run | undefined {
     const { store } = this;
     const run = store.get("run", name);
     if (!run || !NEXT[run.state].includes(state)) return undefined;
+    if (this.billing && run.sent && !run.merge && (state === "failed" || (state === "done" && held)) && run.runner && store.get("runner", run.runner)?.kind === "mac") {
+      const detail = "Check the task, plan and model in Create, then send this message again.";
+      for (const order of store.ordersFor(name)) {
+        if (order.op !== "message" || order.instruction) continue;
+        store.accepted(run.runner, order.command);
+        store.append(run.thread, { type: "step", step: order.command, title: "That message couldn't start.", state: "failed", detail: reason ?? detail }, name);
+      }
+      for (const next of this.activeRuns(run.thread)) {
+        if (next.state === "queued" && !next.sent) this.moveRun(next.id, "stopped", { reason: "This didn't start. " + detail });
+      }
+    }
     const ended = !NEXT[state].length;
     const next = ended && state === "stopped" ? store.body(nextOf(name)) : "", yes = store.body(yesTo(name)), took = back || Boolean(store.body(backOf(name)));
     if (next) reason = AGAIN;

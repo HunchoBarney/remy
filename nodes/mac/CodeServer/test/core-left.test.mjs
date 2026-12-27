@@ -1061,7 +1061,7 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
 
 for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh model lost", "fresh allowed", "fresh delayed model", "fresh delayed provider", "fresh delayed allowed", "two at final model", "two at final provider", "Stop",
   "later model", "later initial", "later provider", "later limit", "later allowed",
-  ...(via === "ordinary" ? ["When done model", "When done initial", "When done provider", "When done limit", "When done withdrawn", "When done allowed"] : [])]) {
+  ...(via === "ordinary" ? ["When done model", "When done initial", "When done provider", "When done limit", "When done Stop", "When done restart initial", "When done withdrawn", "When done allowed"] : [])]) {
   test(via + " steering over the Brain link during route loss: " + order, () =>
     trial({ task: undefined }, async (mac, again) => {
       const brain = await coreBrain(brainPath, "mac", true);
@@ -1304,11 +1304,42 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
             assert.equal(brain.orders()[0].command.command, key);
             assert.equal(mac.saved(run).said.length, 0);
           }
+          const restart = order === "When done restart initial";
+          const stop = order === "When done Stop";
+          if (stop) {
+            brain.change({ op: "run.stop", thread });
+            await until(() => mac.saved(run).stopping);
+            assert.equal(next().state, "stopped");
+          }
+          if (restart) mac.core.disconnect();
           if (limited) await otherLimit();
           gate.config = undefined;
           gate.pending = undefined;
           release({ providers: allowed || limited ? [PROVIDER] : provider ? [] : [{ ...PROVIDER, models: [{ slug: "other" }] }] });
+          if (stop) {
+            assert.equal((await brain.ended(run)).state, "stopped");
+            assert.equal(await mac.waits(), undefined);
+            assert.equal(actual.length, 1);
+            assert.ok(!next().sent);
+            return;
+          }
           await until(() => ["done", "failed"].includes(mac.saved(run).state));
+          const replace = async () => {
+            mac.core.shut();
+            const hear = socket.onmessage;
+            socket.close();
+            await until(() => !brain.get("runner", runner).online);
+            await brain.restart();
+            const later = await again();
+            const replay = checkedMac(later);
+            socket = new WebSocket(brain.url);
+            socket.onmessage = hear;
+            await until(() => socket.readyState === WebSocket.OPEN);
+            await connect(later);
+            return { later, replay };
+          };
+          if (restart) assert.equal(next().state, "queued");
+          const restored = restart ? await replace() : undefined;
           if (!when) {
             if (!provider && !limited) await brain.ended(run);
             const delayed = backlog;
@@ -1335,22 +1366,15 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
             assert.ok(!next().sent && !next().started_at);
             assert.ok(next().reason);
           } else if (!group) assert.ok(brain.log(thread).some((one) => one.type === "step" && one.step === key && one.state === "failed"));
-          assert.deepEqual(await mac.waits(), [local.text]);
-          if (provider || limited) await reconnect();
-          mac.adapter.connected();
-          mac.core.kickAll();
-          await until(() => brain.get("runner", runner).codex === "managed" && !mac.adapter.asks.size);
-          assert.equal(actual.length, 1);
-          mac.core.shut();
-          const hear = socket.onmessage;
-          socket.close();
-          await until(() => !brain.get("runner", runner).online);
-          await brain.restart();
-          const later = await again();
-          const replay = checkedMac(later);
-          socket = new WebSocket(brain.url);
-          socket.onmessage = hear;
-          await connect(later);
+          if (!restored) {
+            assert.deepEqual(await mac.waits(), [local.text]);
+            if (provider || limited) await reconnect();
+            mac.adapter.connected();
+            mac.core.kickAll();
+            await until(() => brain.get("runner", runner).codex === "managed" && !mac.adapter.asks.size);
+            assert.equal(actual.length, 1);
+          }
+          const { later, replay } = restored ?? await replace();
           if (!when) later.core.receive(JSON.stringify(message), false);
           assert.equal((await later.ask("turn.message", local)).result.turnId, queued.turnId);
           await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);

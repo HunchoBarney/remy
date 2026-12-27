@@ -107,10 +107,11 @@ export class RunLink {
     const deliver = (order: RunnerCommand) => {
       if (order.op !== "message") return true;
       const { run, command } = order;
-      const journal = this.context.runs.get(run)?.journal;
+      const owner = this.context.runs.get(run);
+      const journal = owner?.journal;
       const spec = journal?.saved.spec;
       const newFolder = spec && !spec.workspace;
-      if (this.missed.has(command) || (journal?.saved.state === "failed" && !journal.launched)) {
+      if (this.missed.has(command) || journal?.saved.state === "failed" || owner?.held) {
         receipts.push({ run, command });
         return false;
       }
@@ -228,6 +229,9 @@ export class RunLink {
     const flush = () => batch && this.send({ type: "runner.report", run: runId, seq: batch.seq, reports: batch.reports });
     for (const event of events) {
       for (const { reports } of this.wire.up({ type: "event", event })) {
+        if (run.held && event.kind === "state" && event.data.state === "done") {
+          for (const report of reports as Record<string, unknown>[]) report.held = true;
+        }
         const size = JSON.stringify(reports).length;
         if (batch && (batch.reports.length >= REPORTS || batch.size + size > REPORTS_CHARS)) {
           flush();

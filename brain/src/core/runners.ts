@@ -19,7 +19,7 @@ const count = z.number().nonnegative();
 const on = z.literal(true);
 const reports = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional(), pin_refused: on.optional(),
+    type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional(), pin_refused: on.optional(), held: on.optional(),
     checkout: z.object({ folder: line, workspace: name, head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).nullable() }).optional().catch(undefined),
   }),
   z.object({ type: z.literal("waiting"), reason: line.optional() }),
@@ -372,13 +372,6 @@ export class Runners {
     if (!isActive(run) && !["result", "workspace", "usage"].includes(report.type)) return;
     switch (report.type) {
       case "state":
-        if (work.billing && report.state === "failed" && run.state === "queued" && run.runner && store.get("runner", run.runner)?.kind === "mac") {
-          for (const order of store.ordersFor(run.id)) {
-            if (order.op !== "message" || order.instruction) continue;
-            store.accepted(run.runner, order.command);
-            store.append(run.thread, { type: "step", step: order.command, title: "That message couldn't start.", state: "failed", detail: report.reason ?? "Check your plan and model in Create, then send it again." }, run.id);
-          }
-        }
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
         if (report.state === "failed" && report.pin_refused && !run.merge && store.need("thread", run.thread).pin?.runner === run.runner) {
           store.set("run", store.need("run", run.id), { pin_refused: true });
@@ -392,7 +385,7 @@ export class Runners {
         }
         // He stopped it on that device, so what he queued behind it doesn't start either.
         if (report.state === "stopped" && !run.stopping && !report.cut && !run.merge) work.stopRuns(work.activeRuns(run.thread).flatMap((next) => (next.state === "queued" && !next.sent ? [next.id] : [])));
-        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason, cut: report.state === "stopped" && !run.stopping ? report.cut : undefined });
+        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason, held: report.held, cut: report.state === "stopped" && !run.stopping ? report.cut : undefined });
         return;
       case "waiting":
         if (run.state === "queued" && run.reason !== report.reason) store.set("run", run, { reason: report.reason });

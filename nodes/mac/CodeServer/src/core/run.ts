@@ -55,6 +55,7 @@ export class Run {
   recheck?: boolean;
   /** Its turn ended, or its helper did, and nobody has looked how yet. */
   fresh = false;
+  held = false;
   /** Why its folder couldn't be made. */
   why?: string;
   /** What the agent is being told ahead of his words. */
