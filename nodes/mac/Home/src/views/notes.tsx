@@ -78,7 +78,7 @@ function Workspace({ entry, target, openCode }: Props) {
   const id = note?.id
   useLayoutEffect(() => {
     if (!entry || !position) return
-    if (tab !== "notes" || trash || !id) return void positions.delete(entry)
+    if (tab !== "notes" || trash || !id) return void positions.set(entry, {})
     position.id = id
     position.expanded = expanded
     positions.set(entry, position)

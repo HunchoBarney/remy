@@ -98,8 +98,9 @@ function useEditorHandle(ref: Props["ref"], editor: RefObject<EditorView | null>
     },
     resume(selection) {
       const view = editor.current
-      if (!view || Math.max(selection.anchor, selection.head) > view.state.doc.length) return
-      view.dispatch({ selection })
+      if (!view) return
+      const end = view.state.doc.length
+      view.dispatch({ selection: { anchor: Math.min(selection.anchor, end), head: Math.min(selection.head, end) } })
       view.focus()
     },
     start() {

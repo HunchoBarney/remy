@@ -179,7 +179,7 @@ function useNotePosition(position: NotePosition | undefined, id: string, { text,
     }
     return () => {
       position.view = {
-        id, top: el.scrollTop, cursor: editor.cursor(),
+        id, top: el.scrollTop, cursor: text.current?.cursor(),
         title: document.activeElement === input ? [input.selectionStart ?? 0, input.selectionEnd ?? 0] : undefined,
       }
     }
