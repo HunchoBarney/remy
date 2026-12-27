@@ -1,12 +1,13 @@
 // What becomes of his words where a task is both the Brain's and his: Remy closed on a run there, or its helper died. Driven
 // with the real adapter, runs and state on a stand-in engine that has read nothing.
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { bundle } from "../build.mjs";
 import { Journal } from "../src/core/journal.ts";
+import { existsSync, linkSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { SentFiles } from "../src/core/files.ts";
 
 const outfile = join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), `remy-core-left-${process.pid}.mjs`);
