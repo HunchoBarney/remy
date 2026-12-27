@@ -2,6 +2,8 @@ import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, o
 import { basename, dirname, join } from "node:path";
 import type { Saved } from "./journal.ts";
 
+export class StaleJournal extends Error {}
+
 const blocked = () => new Error("The task record is unavailable.");
 const safe = constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const single = (info: BigIntStats) => info.isFile() && info.nlink === 1n && Number(info.uid) === process.getuid?.();
@@ -49,7 +51,7 @@ function current(bytes: Buffer | undefined, before: string | undefined) {
 
 export function writeJournal(folder: string, before: string | undefined, saved: Saved, flush: boolean) {
   const original = readJournal(folder);
-  if (!current(original, before)) throw blocked();
+  if (!current(original, before)) throw new StaleJournal("The task record has changed.");
   const data = Buffer.from(JSON.stringify(saved));
   const path = join(folder, "run.json.next");
   const existing = lstatSync(path, { bigint: true, throwIfNoEntry: false });

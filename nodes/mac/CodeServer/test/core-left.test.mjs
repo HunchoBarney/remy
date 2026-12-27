@@ -340,3 +340,17 @@ for (const kind of ["unrelated", "hardlink", "symlink", "foreign", "interrupted"
     }
   });
 }
+
+test("an older helper shuts down without changing the next helper's record", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "remy-cut-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const mac = await open(root, { task: {} });
+  mac.core.host.look = () => ({ threadId: "task", active: true, sent: true });
+  const runs = join(root, "base", "harness", "runs");
+  Journal.all(runs)[0].save({ app: "opening-2" });
+  const record = join(runs, "run_x", "run.json");
+  const before = readFileSync(record);
+  mac.core.shut();
+  assert.ok(readFileSync(record).equals(before));
+  assert.equal(existsSync(record + ".next"), false);
+});
