@@ -9,24 +9,45 @@ extension TaskFileCopies {
         try Folder(directory.path)?.names().compactMap { UUID(uuidString: $0) } ?? []
     }
 
-    func mark() throws {
-        guard let files else { throw CocoaError(.fileWriteUnknown) }
-        let fd = openat(files.fd, Self.marker, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        if fd >= 0 {
-            close(fd)
-        } else if errno != EEXIST {
-            throw CocoaError(.fileWriteUnknown)
+    struct Marker: Equatable {
+        private let file: FileHandle
+        private let info: stat
+
+        fileprivate init(_ fd: Int32) throws {
+            guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
+            file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            var opened = stat()
+            guard fstat(fd, &opened) == 0, opened.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                  opened.st_nlink == 1, opened.st_size == 0, opened.st_uid == geteuid(),
+                  opened.st_mode & 0o7777 == 0o600 else { throw CocoaError(.fileReadUnknown) }
+            info = opened
         }
-        guard try pending() != nil else { throw CocoaError(.fileWriteUnknown) }
+
+        fileprivate func matches(_ other: stat) -> Bool {
+            info.st_dev == other.st_dev && info.st_ino == other.st_ino
+                && info.st_ctimespec.tv_sec == other.st_ctimespec.tv_sec
+                && info.st_ctimespec.tv_nsec == other.st_ctimespec.tv_nsec
+        }
+
+        static func == (lhs: Marker, rhs: Marker) -> Bool { lhs.matches(rhs.info) }
     }
 
-    func pending() throws -> stat? {
-        guard let info = try files?.attributes(Self.marker) else { return nil }
-        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), info.st_nlink == 1,
-              info.st_size == 0, info.st_uid == geteuid(), info.st_mode & 0o7777 == 0o600 else {
-            throw CocoaError(.fileReadUnknown)
-        }
-        return info
+    @discardableResult
+    func mark() throws -> Marker? {
+        guard let files else { throw CocoaError(.fileWriteUnknown) }
+        let fd = openat(files.fd, Self.marker, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if fd >= 0 { return try Marker(fd) }
+        guard errno == EEXIST else { return nil }
+        guard let existing = try pending() else { throw CocoaError(.fileWriteUnknown) }
+        return existing
+    }
+
+    func pending() throws -> Marker? {
+        guard let files, let info = try files.attributes(Self.marker) else { return nil }
+        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw CocoaError(.fileReadUnknown) }
+        let marker = try Marker(openat(files.fd, Self.marker, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC))
+        guard marker.matches(info) else { throw CocoaError(.fileReadUnknown) }
+        return marker
     }
 
     func finish(retry: Retry? = nil) throws -> Bool {
@@ -49,16 +70,12 @@ extension TaskFileCopies {
         let before = try pending()
         guard before != nil || retry != nil else { throw CocoaError(.fileWriteUnknown) }
         if let before, let retry {
-            guard let marker = retry.marker, before.st_dev == marker.st_dev, before.st_ino == marker.st_ino else {
-                throw CocoaError(.fileWriteUnknown)
-            }
+            guard before == retry.marker else { throw CocoaError(.fileWriteUnknown) }
         }
         let uncertain = try retireRecordedCopies(retry: retry)
         let preserved = try uncertain || hasUnverifiedCopies()
         if let before, let files {
-            guard let after = try pending(), before.st_dev == after.st_dev, before.st_ino == after.st_ino else {
-                throw CocoaError(.fileWriteUnknown)
-            }
+            guard try pending() == before else { throw CocoaError(.fileWriteUnknown) }
             try files.unlink(Self.marker)
         } else if try pending() != nil {
             throw CocoaError(.fileWriteUnknown)

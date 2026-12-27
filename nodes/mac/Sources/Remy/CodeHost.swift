@@ -43,10 +43,10 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 if cleanupRequests.removeValue(forKey: owner) != nil { warnAboutTaskCleanup() }
                 return true
             }
-            if confirmed, copies.files != nil {
-                do { try copies.mark() } catch { warnAboutTaskCleanup() }
-            }
-            let marked = try copies.pending() != nil
+            let creating = confirmed && copies.files != nil
+            let marker = try creating ? copies.mark() : copies.pending()
+            let marked = marker != nil
+            if creating && !marked { warnAboutTaskCleanup() }
             guard confirmed || marked || cleanupRequests[owner] != nil else { return true }
             canRejoin = !confirmed && !marked && (signedInOwner() == owner || brain?.serving == owner)
             if let request = cleanupRequests[owner] {
@@ -57,13 +57,13 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                     return !marked
                 }
             } else {
-                cleanupRequests[owner] = try copies.retryScope(list: taskRunNames)
+                cleanupRequests[owner] = try copies.retryScope(marker: marker, list: taskRunNames)
             }
             guard account != owner || sessions == nil else {
                 if !marked { warnAboutTaskCleanup() }
                 return canRejoin
             }
-            if confirmed, !marked, copies.files != nil {
+            if creating && !marked {
                 retryTaskCleanup()
                 return false
             }

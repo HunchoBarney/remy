@@ -68,7 +68,7 @@ extension TaskFileCopies {
     struct Retry {
         let harness: Folder
         let files: Folder?
-        let marker: stat?
+        let marker: Marker?
         var runs: [String: (workspace: String, proofs: [String: Proof])] = [:]
     }
 
@@ -109,15 +109,23 @@ extension TaskFileCopies {
         }
     }
 
-    func retryScope(list: (Folder) throws -> [String]) throws -> Retry {
-        var retry = Retry(harness: harness, files: files, marker: try pending())
-        guard let runs = try harness.child("runs") else { return retry }
-        for run in try list(runs) {
-            guard let record = try Record(run, in: runs) else { continue }
-            var proofs: [String: Proof] = [:]
-            for input in record.journal.inputs { proofs[input.id] = record.proof(input.id) }
-            if !proofs.isEmpty { retry.runs[run] = (record.workspace, proofs) }
+    func retryScope(marker: Marker?, list: (Folder) throws -> [String]) throws -> Retry {
+        var retry = Retry(harness: harness, files: files, marker: marker)
+        if let runs = try harness.child("runs") {
+            for run in try list(runs) {
+                guard let record = try Record(run, in: runs) else { continue }
+                var proofs: [String: Proof] = [:]
+                for input in record.journal.inputs { proofs[input.id] = record.proof(input.id) }
+                if !proofs.isEmpty { retry.runs[run] = (record.workspace, proofs) }
+            }
         }
+        let current = try harness.child("files")
+        if let files {
+            guard let current, try files.sameDirectory(as: current) else { throw CocoaError(.fileReadUnknown) }
+        } else if current != nil {
+            throw CocoaError(.fileReadUnknown)
+        }
+        guard try pending() == marker else { throw CocoaError(.fileReadUnknown) }
         return retry
     }
 
