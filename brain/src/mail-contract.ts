@@ -175,7 +175,7 @@ export type MailRequest =
   | { type: "mail.outbox.clear"; id: string; key: string }
   /** `base`: the version of the conversation's reply these words build on, 0 when there was none. With another there by now, nothing is saved. */
   | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number }
-  | { type: "mail.draft.discard"; id: string; account: string; draft: string }
+  | { type: "mail.draft.discard"; id: string; account: string; draft: string; opened?: string }
   | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number }
   | { type: "mail.help"; id: string; account: string; thread: string; kind: MailHelp["kind"]; /** What he wants the reply to say, in his words. */ note?: string };
 
@@ -197,7 +197,7 @@ export type MailAnswer =
   /** Pushed, never an answer: a reply he sent from Home is in this conversation now, or, with no `thread`, a new email of his went or was thrown away. `draft` is the one that is over with it, which it was saved as or took the place of, and `key` the message in Mail that was. */
   | { type: "mail.replied"; id?: undefined; account: string; thread: string; draft?: string; key?: string }
   /** `version`: what it is now, for the next `base`. `changed`: nothing was saved, because he has since saved this one somewhere else; no `text` when only Gmail can show it. */
-  | { type: "mail.draft"; id: string; draft: string; version?: number; changed?: { version: number; text?: string } }
+  | { type: "mail.draft"; id: string; draft: string; opened?: string; version?: number; changed?: { version: number; text?: string } }
   | { type: "mail.upload"; id: string; key: string; url: string; headers?: Record<string, string> }
   | ({ type: "mail.help"; id: string } & MailHelp);
 

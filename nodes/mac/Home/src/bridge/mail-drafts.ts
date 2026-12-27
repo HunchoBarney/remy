@@ -4,7 +4,7 @@ import type { Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; next?: MailCompose; running: Promise<string | undefined> }
+interface Saving { key: string; account: string; opened?: string; next?: MailCompose; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -148,6 +148,7 @@ export class MailDrafts {
           this.desk.composer(key, { other: { version, ...(text !== undefined && now && plain(now) && { text }), ...(answer.draft && { draft: answer.draft }) }, saved: undefined, touched: true, shut: undefined })
           return
         }
+        entry.opened = answer.opened
         draft = answer.draft || (old ? undefined : draft)
         if (old && old !== draft) this.desk.discard(next.account, old)
         if (next.account !== entry.account) {
@@ -156,7 +157,7 @@ export class MailDrafts {
         } else {
           if (draft) this.files.set(draft, next.files ?? [])
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
+          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version, discardRevision: answer.opened }) })
         }
       } catch (error) {
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
@@ -206,6 +207,7 @@ export class MailDrafts {
     const composer = this.find(account, thread)
     if (!composer) return this.reread(account, thread, version)
     if (composer.base === undefined || composer.base >= version || composer.pressed || composer.other?.version === version || this.saves.has(composer.key)) return
+    if (key === composer.key && saved.unconfirmed) return
     if (key === composer.key || draft?.trim() === composer.text.trim()) return this.desk.composer(composer.key, { base: version })
     const fits = draft && forItem(composer, item)
     // What he typed on the card waits for his pick. Saving the one he keeps asks about this one then.

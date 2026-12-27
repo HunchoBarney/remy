@@ -1080,7 +1080,7 @@ for (const changed of [false, true]) test(`Mail sends a final edit against its o
   assert.deepEqual([out(), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], changed ? revision : undefined, changed ? 0 : 1]);
 });
 
-for (const undo of [false, true]) for (const edited of [false, true]) test(`a first autosave pending at Send stays (Undo: ${undo}, Gmail edit: ${edited})`, async (t) => {
+for (const undo of [false, true]) for (const edited of [false, true]) for (const refresh of [false, true]) test(`a first autosave pending at Send stays (Undo: ${undo}, Gmail edit: ${edited}, refresh: ${refresh})`, async (t) => {
   const { say, compose, mine, composio, inside, mailed, settle, replies, out } = await both(t);
   const hold = Promise.withResolvers<void>();
   composio.delay = (tool) => tool === "GMAIL_CREATE_EMAIL_DRAFT" ? hold.promise : undefined;
@@ -1093,6 +1093,19 @@ for (const undo of [false, true]) for (const edited of [false, true]) test(`a fi
   if (edited) mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
   const revision = mine.drafts.get(draft);
   assert.ok(revision);
+  const current = () => inside.feed.sql.exec("SELECT version, state, draft, composer, revisions FROM feed_saved").toArray()[0];
+  if (refresh) {
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    assert.equal(thread.saved_draft, draft);
+    assert.equal(thread.saved, current().version);
+  }
+  const before = current();
+  if (refresh && edited) {
+    assert.ok(before.version > version);
+    assert.deepEqual([before.state, before.draft, before.composer], ["native", null, ""]);
+    assert.deepEqual(JSON.parse(before.revisions).map((one: { id: string; draft: string }) => [one.id, one.draft]), [[revision, draft]]);
+  } else assert.equal(before.version, version);
+  if (refresh && edited) assert.equal((await say({ type: "mail.draft.discard", account: work, draft, opened: revision })).type, "error");
   const discard = () => say({ type: "mail.draft.discard", account: work, draft });
   assert.equal((await discard()).type, "error");
   if (undo) await say({ type: "mail.unsend", key: "compose-1" });
@@ -1105,7 +1118,46 @@ for (const undo of [false, true]) for (const edited of [false, true]) test(`a fi
   if (edited) assert.equal((await discard()).type, "error");
   assert.deepEqual([replies(), out()], undo ? [[], []] : [[OLD], [OLD]]);
   assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [revision, 0]);
-  assert.equal(inside.feed.sql.exec("SELECT version FROM feed_saved").toArray()[0]?.version, version);
+  assert.deepEqual(current(), before);
+});
+
+test("a Gmail edit stays when only the older draft mapping survives", async (t) => {
+  const { say, save, mine, composio } = await both(t);
+  const draft = await save(OLD, { files: [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 1 }] });
+  const plain = await save(NEW);
+  const { message } = mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  assert.notEqual(plain, draft);
+  assert.equal((await say({ type: "mail.draft.discard", account: work, draft })).type, "error");
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [message.id, 0]);
+});
+
+test("a refreshed Gmail reply needs its newly opened revision even without the original save mapping", async (t) => {
+  const { say, save, mine, composio, inside } = await both(t);
+  const draft = await save(OLD);
+  const old = mine.drafts.get(draft);
+  const { message } = mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: { draft?: string }) => one.draft === draft).id;
+  assert.equal(opened, message.id);
+  inside.feed.sql.exec("DELETE FROM feed_made WHERE draft = ?", draft);
+  const discard = (opened?: string) => say({ type: "mail.draft.discard", account: work, draft, opened });
+  for (const stale of [undefined, old]) assert.equal((await discard(stale)).type, "error");
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [opened, 0]);
+  assert.equal((await discard(opened)).type, "ok");
+  assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [false, 1]);
+});
+
+test("a replacement saved in Mail cannot be discarded with the first acknowledgment or ID alone", async (t) => {
+  const { say, compose, mine, composio } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const { draft, opened } = await say({ type: "mail.draft.save", compose: compose(OLD, { draft: first.draft, key: "compose-2" }), base: first.version });
+  assert.equal(draft, first.draft);
+  assert.ok(first.opened && opened && opened !== first.opened);
+  const discard = (revision?: string) => say({ type: "mail.draft.discard", account: work, draft, opened: revision });
+  for (const stale of [undefined, first.opened]) assert.equal((await discard(stale)).type, "error");
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [opened, 0]);
+  assert.equal((await discard(opened)).type, "ok");
+  assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [false, 1]);
 });
 
 test("Mail Send without a reviewed draft does not adopt a later save or an older base with matching words", async (t) => {
@@ -1181,7 +1233,7 @@ test("Keep cannot use an old draft handle to edit a longer Gmail reply Home did 
 });
 
 for (const kind of ["copies", "long"]) test(`only the prior confirmed composer can retry a rejected ${kind} update`, async (t) => {
-  const { say, compose, mine, composio, inside, restart } = await both(t);
+  const { say, compose, mine, composio, inside, restart, row } = await both(t);
   const extra = kind === "copies" ? { cc: ["lee@acme.example"], bcc: ["pat@acme.example"] } : {};
   const text = kind === "long" ? "x".repeat(10_001) : OLD;
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(text, extra), base: 0 });
@@ -1189,17 +1241,25 @@ for (const kind of ["copies", "long"]) test(`only the prior confirmed composer c
   assert.ok(original);
   const retry = (base = version, more = {}) => say({ type: "mail.draft.save", compose: compose(text + "!", { draft, ...extra, ...more }), base });
   composio.fault = (tool) => tool === "GMAIL_UPDATE_DRAFT" ? { status: 400 } : undefined;
-  assert.equal((await retry()).type, "error");
-  assert.equal((await retry()).type, "error");
+  let last = version;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal((await retry()).type, "error");
+    const { draft: shown, saved_reply } = await row();
+    assert.equal(shown, undefined);
+    assert.ok(saved_reply.version > last);
+    last = saved_reply.version;
+    assert.deepEqual(saved_reply, { key: "compose-1", thread: "a", version: last, unconfirmed: true });
+  }
   composio.fault = undefined;
   restart();
   const failed = inside.feed.sql.exec("SELECT version FROM feed_saved WHERE state = 'failed'").toArray()[0].version;
-  assert.ok(failed > version);
+  assert.equal(failed, last);
   assert.match((await retry(failed, { key: "compose-2", opened: original })).error, /review/i);
   assert.match((await retry(failed)).error, /review/i);
   assert.match((await retry(version, { bcc: ["other@acme.example"] })).error, /review/i);
   assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, mine.drafts.get(draft)], [2, original]);
   const saved = await retry();
+  assert.deepEqual((await row()).saved_reply, { key: "compose-1", thread: "a", version: saved.version });
   assert.deepEqual([saved.draft, draftsOf(mine), composio.of("GMAIL_UPDATE_DRAFT").length], [draft, [text + "!"], 3]);
   assert.notEqual(mine.drafts.get(draft), original);
   assert.equal(composio.of("GMAIL_DELETE_DRAFT").length, 0);

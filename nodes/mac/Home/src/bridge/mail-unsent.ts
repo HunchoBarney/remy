@@ -32,6 +32,7 @@ export interface Composer {
   forward?: string
   draft?: string
   opened?: string
+  discardRevision?: string
   files?: ComposerFile[]
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
   kept?: MailFile[]

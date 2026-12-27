@@ -664,11 +664,11 @@ export class MailDesk extends MailReader {
     const { account, thread, draft } = composer, stays = theirs(composer)
     if (saving) saving.next = undefined
     if (stays) void (thread && this.thread(account, thread, true))
-    else if (saving) void saving.running.then((draft) => { if (draft) void this.discardDraft(account, draft) })
-    else if (draft && !composer.kept) void this.discardDraft(account, draft)
+    else if (saving) void saving.running.then((draft) => { if (draft) void this.discardDraft(account, draft, saving.opened) })
+    else if (draft && !composer.kept) void this.discardDraft(account, draft, composer.discardRevision ?? composer.opened)
     if (draft && thread && !stays) this.dropDraft(account, thread, draft)
     if (draft && composer.kept && !stays) {
-      this.discarding.set(draft, setTimeout(() => { this.discarding.delete(draft); void this.discardDraft(account, draft) }, 7_000))
+      this.discarding.set(draft, setTimeout(() => { this.discarding.delete(draft); void this.discardDraft(account, draft, composer.discardRevision ?? composer.opened) }, 7_000))
     }
     if (!written(composer)) return
     this.draftNotes.add("mail-draft-" + key)
@@ -697,7 +697,7 @@ export class MailDesk extends MailReader {
     void this.sendMail(this.withShown(compose, composer.shown), undefined, was.pressed === "same")
   }
 
-  discardDraft(account: string, draft: string) {
-    return this.writing.leave(this.ask({ type: "mail.draft.discard", account, draft }, "ok").then(() => true, () => false))
+  discardDraft(account: string, draft: string, opened?: string) {
+    return this.writing.leave(this.ask({ type: "mail.draft.discard", account, draft, ...(opened && { opened }) }, "ok").then(() => true, () => false))
   }
 }

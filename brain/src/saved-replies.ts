@@ -33,7 +33,7 @@ export interface SavedReply {
   triedHere?: true;
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
-  revisions?: (Omit<UnsentDraft, "text"> & { beside?: UnsentDraft; savedVersion?: number })[];
+  revisions?: (Omit<UnsentDraft, "text"> & { beside?: UnsentDraft; savedVersion?: number; updated?: boolean })[];
   /** The message in Mail it was saved from. */
   composer?: string;
 }
@@ -198,10 +198,10 @@ export class SavedReplies {
   }
 
   /** Gmail answered that save with the draft it's in, or didn't take it. */
-  saved(mailbox: string, thread: string, version: number, draft?: string, text?: string, beside?: UnsentDraft): void {
+  saved(mailbox: string, thread: string, version: number, draft?: string, text?: string, beside?: UnsentDraft, updated = false): void {
     const id = this.messageIn(draft);
     this.sql.exec("UPDATE feed_saved SET state = ?, draft = COALESCE(?, draft), copies = COALESCE(?, copies), revisions = CASE WHEN ? IS NULL THEN revisions ELSE ? END WHERE mailbox = ? AND thread = ? AND version = ?",
-      draft ? "saved" : "failed", draft ?? null, draft && text !== undefined ? JSON.stringify([text]) : null, draft ?? null, id ? JSON.stringify([{ id, draft, beside }]) : null, mailbox, thread, version);
+      draft ? "saved" : "failed", draft ?? null, draft && text !== undefined ? JSON.stringify([text]) : null, draft ?? null, id ? JSON.stringify([{ id, draft, beside, updated }]) : null, mailbox, thread, version);
   }
 
   /** What a fresh read of the conversation says of his drafts in it: one he wrote or changed in Gmail is only pointed to, and one that's gone is forgotten. */
@@ -294,6 +294,14 @@ export class SavedReplies {
   /** The conversation whose saved reply is in this draft. */
   threadOf(mailbox: string, draft: string): string | undefined {
     const row = this.sql.exec("SELECT thread FROM feed_saved WHERE mailbox = ? AND draft = ?", mailbox, draft).toArray()[0];
+    return row && String(row.thread);
+  }
+
+  revisionThread(mailbox: string, draft: string, message: string): string | undefined {
+    const row = this.sql.exec(`SELECT thread FROM feed_saved, json_each(feed_saved.revisions) AS revision
+      WHERE mailbox = ? AND (json_extract(revision.value, '$.draft') = ? OR json_extract(revision.value, '$.id') = ?
+      OR json_extract(revision.value, '$.beside.draft') = ? OR json_extract(revision.value, '$.beside.id') = ?) LIMIT 1`,
+      mailbox, draft, message, draft, message).toArray()[0];
     return row && String(row.thread);
   }
 

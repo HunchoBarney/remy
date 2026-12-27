@@ -576,6 +576,50 @@ describe("writing", () => {
   }
   const out = (key: string, state: MailOut["state"], change: Partial<MailOut> = {}): MailOut => ({ key, account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, ...change })
 
+  for (const pending of [false, true]) it(`discards only the reply revision acknowledged for this composer (pending: ${pending})`, async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Mine" })
+    void t.desk.saveDraft(composeOf(t.writer()!))
+    if (pending) t.desk.discard(t.key)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 1, opened: "m1" })
+    await flush()
+    if (!pending) t.desk.discard(t.key)
+    expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "m1" })
+  })
+
+  for (const copies of [true, false]) it(`retries against the confirmed save after Home reports two failures (copied: ${copies})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    const refresh = (version: number, unconfirmed?: true) => t.sync({ mail: [{
+      app: "gmail", connection_key: "work", id: "gmail:box:a-1", conversation: "a", at: NOW, title: "Subject a", kind: "reply", mail_kind: "person", matters: true,
+      saved_reply: { version, key: t.key, thread: "a", unconfirmed },
+    }] })
+    const text = copies ? "Hello" : "x".repeat(10_001)
+    const extra = copies ? { cc: ["jo@example.com"], bcc: ["lee@example.com"] } : {}
+    t.desk.composer(t.key, { text, ...extra, touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const request = () => t.last("mail.draft.save")
+    t.say({ type: "mail.draft", id: request().id, draft: "d1", version: 1 })
+    await flush()
+    t.desk.composer(t.key, { text: text + "!", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    for (const [version, delay] of [[2, 5_000], [3, 30_000]]) {
+      t.say({ type: "error", id: request().id, error: "Gmail refused this update" })
+      await flush()
+      expect(t.writer()).toMatchObject({ saved: "failed", base: 1 })
+      refresh(version, true)
+      expect(t.writer()).toMatchObject({ base: 1, touched: true })
+      await vi.advanceTimersByTimeAsync(delay)
+      expect(t.count("mail.draft.save")).toBe(version + 1)
+      expect(request()).toMatchObject({ base: 1, compose: { key: t.key, draft: "d1", text: text + "!", ...extra } })
+    }
+    t.say({ type: "mail.draft", id: request().id, draft: "d1", version: 4 })
+    await flush()
+    expect(t.writer()).toMatchObject({ saved: "saved", base: 4 })
+    refresh(5)
+    expect(t.writer()!.base).toBe(5)
+  })
+
   it("keeps what he typed when Remy's draft arrives, and what he types while it's coming", async () => {
     const t = await reply()
     expect(t.writer()).toMatchObject({ to: ["ana@example.com"], subject: "Re: Subject a", text: "" })

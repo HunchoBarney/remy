@@ -289,13 +289,6 @@ export class MailDesk {
     }
   }
 
-  /** The words of a draft nothing is kept of here. */
-  private async wordsIn(route: Route, draft: string): Promise<string | undefined> {
-    const run = this.reader(route);
-    const message = [...await draftIds(run)].find(([, id]) => id === draft)?.[0];
-    return message && (await mailBody(run, message)).text;
-  }
-
   private async rewritten(route: Route, mail: MailCompose): Promise<boolean> {
     const { thread, draft, base, opened } = mail;
     if (!thread) return false;
@@ -464,7 +457,7 @@ export class MailDesk {
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
       if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
-      else this.replies.saved(mailbox, thread, version, draft, mail.text, beside);
+      else this.replies.saved(mailbox, thread, version, draft, mail.text, beside, draft === mail.draft || draft === his?.draft);
       this.host.saved?.();
     }
     if (other && other.draft !== draft && !(other.state === "native" && given.draft) && (other.state === "native" || !other.copies.some((copy) => unchanged(copy, mail.text)))) {
@@ -472,7 +465,9 @@ export class MailDesk {
       if (mail.to.length === 1 && reviewable(other, mail.to[0])) this.later(this.removeReplaced(route, thread, other, mail.to[0]));
       else if (other.state !== "native") this.later(this.bury(route.key, thread));
     }
-    return { draft, version };
+    const saved = this.replies.find(mailbox, thread);
+    const opened = saved?.version === version && saved.draft === draft ? saved.revisions?.[0]?.id : undefined;
+    return { draft, version, ...(opened && { opened }) };
   }
 
   private async checkDraft(route: Route, mailbox: string, thread: string, other: SavedReply, given: MailCompose, base?: number): Promise<{ changedDrafts?: UnsentDraft[]; beside?: UnsentDraft }> {
@@ -730,23 +725,32 @@ export class MailDesk {
         if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");
         const route = await this.route(message.account);
         const { draft } = message, mailbox = await sha256(route.id);
+        const check = new Refusal("Open the conversation again and check your draft before discarding it.");
         const thread = this.replies.threadOf(mailbox, draft);
+        const run = this.reader(route);
+        let text: string | undefined;
         if (thread) {
           const saved = this.replies.find(mailbox, thread);
-          const revision = saved?.revisions?.[0]?.id;
-          const check = new Refusal("Open the conversation again and check your draft before discarding it.");
-          if (!saved || saved.state === "saving" || !revision) throw check;
-          const run = this.reader(route);
+          const first = saved?.revisions?.[0];
+          if (!saved || saved.state === "saving" || !first?.id || ((message.opened !== undefined || first.updated) && message.opened !== first.id)) throw check;
           const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw check; });
-          const raw = messages.find((one) => messageId(one) === revision && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
-          if (!raw || ids.get(revision) !== draft || !this.replies.tracked(saved, unsentDraft(raw))
+          const raw = messages.find((one) => messageId(one) === first.id && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
+          if (!raw || ids.get(first.id) !== draft || !this.replies.tracked(saved, unsentDraft(raw))
             || this.replies.find(mailbox, thread)?.version !== saved.version
             || this.outbox.items().some((one) => one.key === saved.composer && (one.state === "held" || one.state === "sending"))) throw check;
+        } else {
+          const ids = await draftIds(run).catch(() => { throw check; });
+          const revision = [...ids].find(([, id]) => id === draft)?.[0];
+          if (!revision && this.replies.ended(draft)) return send({ type: "ok", id });
+          if (!revision || (message.opened !== undefined && message.opened !== revision)) throw check;
+          text = (await mailBody(run, revision).catch(() => { throw check; })).text;
+          const linked = this.replies.revisionThread(mailbox, draft, revision);
+          const made = this.replies.messageIn(draft);
+          if (this.replies.threadOf(mailbox, draft) || (!message.opened && (linked || (made && made !== revision)))
+            || (linked && this.outbox.items().some((one) => one.account === route.key && one.thread === linked && (one.state === "held" || one.state === "sending")))) throw check;
         }
         const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {
-          // A window that was away may still have it open, and is told by its words.
-          const text = this.replies.threadOf(mailbox, draft) ? undefined : await this.wordsIn(route, draft).catch(() => undefined);
           await this.deleteDraft(route, draft);
           const its = settle(true, text);
           if (its) this.host.over?.(route.key, its.thread, { draft, ...(its.key ? { key: its.key } : {}) });

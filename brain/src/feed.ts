@@ -735,7 +735,7 @@ export class Feed {
     const saved = this.savedFor(item);
     const draft = !saved ? this.draft(item) : saved.text && saved.to === item.from?.handle?.toLowerCase() && item.at <= saved.version ? saved.text : undefined;
     const gmail = saved && reviewable(saved, item.from?.handle);
-    return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread, ...(saved.composer ? { key: saved.composer } : {}), ...(gmail && { gmail }) } } : {}) };
+    return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread, ...((saved.state === "failed" || saved.state === "saving") && { unconfirmed: true as const }), ...(saved.composer ? { key: saved.composer } : {}), ...(gmail && { gmail }) } } : {}) };
   }
 
   /** The drafts his `reply` to `item` waits for: those he began himself, but for the one it is, or was picked over. */
