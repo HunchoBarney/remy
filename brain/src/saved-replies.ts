@@ -277,13 +277,14 @@ export class SavedReplies {
     return row && WHY[Number(row.refused)];
   }
 
-  sentAs(mailbox: string, mail: MailCompose): boolean {
-    if (!mail.thread || !mail.draft) return false;
+  draftHistory(mailbox: string, mail: MailCompose): "retired" | "active" | undefined {
+    if (!mail.thread) return;
     const current = this.find(mailbox, mail.thread);
-    if (current && (current.composer === mail.key || current.draft === mail.draft)) return false;
-    const row = this.sql.exec("SELECT copies, refused FROM feed_over WHERE mailbox = ? AND thread = ? AND draft = ? AND composer = ? AND person = ? ORDER BY id DESC LIMIT 1",
-      mailbox, mail.thread, mail.draft, mail.key, mail.to[0].toLowerCase()).toArray()[0];
-    return !!row && WHY[Number(row.refused)] === "sent" && JSON.parse(String(row.copies))[0] === mail.text;
+    if (current && (current.composer === mail.key || (mail.draft && current.draft === mail.draft))) return "active";
+    const rows = this.sql.exec("SELECT copies, refused FROM feed_over WHERE mailbox = ? AND thread = ? AND (? IS NULL OR draft = ?) AND composer = ? AND person = ? ORDER BY id DESC LIMIT 2",
+      mailbox, mail.thread, mail.draft ?? null, mail.draft ?? null, mail.key, mail.to[0].toLowerCase()).toArray();
+    if (rows.length === 1 && WHY[Number(rows[0].refused)] === "sent" && JSON.parse(String(rows[0].copies))[0] === mail.text) return "retired";
+    return current ? "active" : undefined;
   }
 
   /** Home sent this version for `item` and nobody said whether it went. */

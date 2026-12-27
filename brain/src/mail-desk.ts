@@ -131,13 +131,17 @@ export class MailDesk {
       evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
       mailbox: async (account) => (await this.route(account)).id,
       firstReply: async (mail) => {
-        const run = this.reader(await this.route(mail.account));
+        const route = await this.route(mail.account), run = this.reader(route);
         const rows = await sentRows(run, { thread: mail.thread! });
         const incoming = rows.filter((row) => !gmailLabels(row).has("DRAFT") && !gmailLabels(row).has("SENT"));
-        if (incoming.length !== 1 || !messageId(incoming[0])) return false;
+        const id = incoming.length === 1 && messageId(incoming[0]);
+        if (!id) return false;
+        const item = "gmail:" + await sha256(route.id) + ":" + id;
+        if (host.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_hidden'").toArray().length
+          && host.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", item, Date.now()).toArray().length) return false;
         return !await uniqueSent(rows.filter((row) => gmailLabels(row).has("SENT")), mail, 0, run);
       },
-      retired: async (mail) => this.replies.sentAs(await sha256((await this.route(mail.account)).id), mail),
+      draftHistory: async (mail) => this.replies.draftHistory(await sha256((await this.route(mail.account)).id), mail),
       held: async (mail) => {
         if (!mail.thread) return;
         const mailbox = await sha256((await this.route(mail.account)).id);

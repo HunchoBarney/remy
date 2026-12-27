@@ -30,7 +30,7 @@ export interface MailCourier {
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   mailbox?(account: string): Promise<string>;
   firstReply?(mail: MailCompose): Promise<boolean>;
-  retired?(mail: MailCompose): Promise<boolean>;
+  draftHistory?(mail: MailCompose): Promise<"retired" | "active" | undefined>;
   held?(mail: MailCompose): Promise<{ at: number; same: boolean } | undefined>;
   sent(mail: MailCompose, since: number, asked?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<Receipt | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
@@ -159,7 +159,7 @@ export class MailOutbox {
   replying(account: string, thread: string, asked: number): MailOut["state"] | "home" | undefined {
     if (this.fromHome.has(`${account}:${thread}`)) return "home";
     const states = this.rows().flatMap((row) => row.account === account && row.mail?.thread === thread && !row.mail.forward && row.state !== "gone"
-      && row.error !== REVIEW && (row.state !== "sent" || row.at > Math.max(asked, this.now() - JUST_SENT_MS)) ? [row.state] : []);
+      && row.error !== REVIEW && (row.state !== "sent" || (row.tried !== undefined && row.at > Math.max(asked, this.now() - JUST_SENT_MS))) ? [row.state] : []);
     return states.find((state) => state !== "sent") ?? states[0];
   }
 
@@ -252,7 +252,7 @@ export class MailOutbox {
 
   /** Whether another message he pressed Send on will take this draft with it. */
   claims(account: string, draft: string, key: string): boolean {
-    return this.rows().some((row) => row.account === account && row.key !== key && row.mail?.draft === draft && row.state !== "sent");
+    return this.rows().some((row) => row.account === account && row.key !== key && row.mail?.draft === draft && row.state !== "sent" && row.error !== REVIEW);
   }
 
   private whole(): MailOut[] {
@@ -473,22 +473,24 @@ export class MailOutbox {
 
   private async send(mail: MailCompose, pressed: number): Promise<void> {
     let markers: (() => HomeApproval[]) | undefined;
-    const unreviewed = mail.thread && mail.draft && !mail.shown && !mail.seen && this.couldBeHome(mail);
-    let retired = false;
+    const unreviewed = mail.thread && !mail.shown && !mail.seen && this.couldBeHome(mail);
+    let history: "retired" | "active" | undefined;
     let held: { at: number; same: boolean } | undefined;
     if (mail.thread && this.couldBeHome(mail)) {
       try {
         markers = await this.markers(homeReply(mail), mail.thread, true);
         held = await this.courier.held?.(homeReply(mail));
-        if (unreviewed) retired = await this.courier.retired?.(mail) ?? false;
+        if (unreviewed) history = await this.courier.draftHistory?.(mail);
       } catch (error) {
         return this.set(mail.key, "failed", this.courier.reason(error));
       }
       if (this.row(mail.key)?.state !== "held") return;
     }
     const home = this.homeSent(mail, pressed, markers?.()) ?? (held && { at: held.at, asked: pressed, unsaved: false });
+    const retired = history === "retired";
     const original = unreviewed && home && (retired || (held?.same && held.at === home.at));
-    if (unreviewed && !original && !(home?.unsaved && !held)) {
+    const saved = mail.draft || mail.base !== undefined || held || history || home?.unsaved === false;
+    if (unreviewed && saved && !original && !(home?.unsaved && !held)) {
       const first = !home && !retired && await this.courier.firstReply?.(homeReply(mail)).catch(() => false);
       if (this.row(mail.key)?.state !== "held") return;
       if (!first) return this.set(mail.key, "failed", REVIEW);
