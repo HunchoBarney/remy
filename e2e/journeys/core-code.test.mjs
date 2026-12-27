@@ -567,7 +567,7 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
   } finally { runner.write = write; await who.close() }
 })
 
-test("Devices shows why work waits or fails and keeps keyboard focus as tasks finish in a wide and narrow window", async () => {
+test("Devices shows queued, working and failed tasks, Chat answers mid-run, and focus follows tasks in both window sizes", async () => {
   const name = "開発室" + "NorthwestBuildHost".repeat(3)
   const folder = "長い名前" + "UnbrokenWorkspace".repeat(8)
   const first = "確認" + "UnbrokenTaskTitle".repeat(9)
@@ -610,6 +610,24 @@ test("Devices shows why work waits or fails and keeps keyboard focus as tasks fi
     const three = await begin(third)
     const waiting = active(third).getByText("Waiting for other work on " + name + " to finish.", { exact: true })
     await waiting.waitFor()
+    const working = (title) => active(title).getByText("Working", { exact: true })
+    await working(first).waitFor()
+    await working(second).waitFor()
+    assert.equal(helper.started.length, 2)
+
+    await who.go("Chat")
+    const main = page.getByRole("main")
+    await main.getByRole("textbox", { name: "Ask Remy", exact: true }).fill("Thanks for the update.")
+    await main.getByRole("button", { name: "Send", exact: true }).click()
+    const conversation = () => main.getByRole("log", { name: "Conversation" })
+    await conversation().getByText("You're welcome.", { exact: true }).waitFor()
+
+    await who.go("Devices")
+    await device.click()
+    await working(first).waitFor()
+    await working(second).waitFor()
+    await waiting.waitFor()
+    assert.equal(helper.started.length, 2, "the queued task must not start before a slot opens")
 
     const fits = async (label, width) => {
       await label.waitFor()
@@ -644,6 +662,7 @@ test("Devices shows why work waits or fails and keeps keyboard focus as tasks fi
     await focused(failed).waitFor()
 
     const last = await started(three)
+    await working(third).waitFor()
     await page.setViewportSize({ width: 392, height: 686 })
     await fits(heading, 392)
     await fits(folderLabel, 392)
@@ -658,10 +677,12 @@ test("Devices shows why work waits or fails and keeps keyboard focus as tasks fi
 
     await device.focus()
     await focused(device).waitFor()
-    helper.report(last.run, { type: "state", state: "done" })
-    await recent(third).waitFor()
+    helper.report(last.run, { type: "message", text: "Archive checked." }, { type: "state", state: "done" })
+    await recent(third).getByText("Done", { exact: true }).waitFor()
     await focused(device).waitFor()
     await group("Active tasks").waitFor({ state: "hidden" })
+    await recent(third).click()
+    await conversation().getByText("Archive checked.", { exact: true }).waitFor()
   } finally {
     await deviceMac.stop()
     await who.close()

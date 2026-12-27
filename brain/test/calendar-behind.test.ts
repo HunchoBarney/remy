@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Calendar, type GoogleCalendarRoute, Undos } from "../src/calendar.ts";
 import { deletePressed } from "../src/calendar-delete.ts";
-import type { Check } from "../src/calendar-behind.ts";
+import { CalendarReadFailure, calendarReadFailure, type Check } from "../src/calendar-behind.ts";
+import { Refusal } from "../src/calendar-store.ts";
 import { memorySql } from "./sqlite.ts";
 
 const PACIFIC = "America/Los_Angeles";
@@ -38,6 +39,27 @@ function open(rows: Row[], extra: object = {}) {
   };
   return { sql, google, at, calendar, run, patches, move, get, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
 }
+
+test("a strict failure only carries scoped, complete, dated list permissions after ordinary event failures", () => {
+  const key = "account", source = "googlecalendar";
+  const calendars = [{ id: "googlecalendar:account:primary", source, writable: false, name: "Test", shown: true, color: "" }];
+  const checks = [{ slug: source, key, status: "failed" as const, checked_at: NOW + 1 }];
+  const list = { checked_at: NOW };
+  const cause = new Error("Events unavailable");
+  const events = [{ check: { error: cause, checked_at: NOW + 1 } }];
+  const failure = calendarReadFailure(cause, checks, key, list, calendars, events);
+  assert.ok(failure instanceof CalendarReadFailure);
+  assert.equal(failure.cause, cause);
+  assert.equal(failure.checks, checks);
+  assert.deepEqual(failure.permissions, [{ id: calendars[0].id, source, connection_key: key, writable: false, list_at: NOW }]);
+
+  for (const bad of [undefined, {}, { checked_at: NaN }, { ...list, incomplete: true }, { ...list, error: cause }]) {
+    assert.ok(!(calendarReadFailure(cause, checks, key, bad, calendars, events) instanceof CalendarReadFailure));
+  }
+  assert.ok(!(calendarReadFailure(cause, checks, undefined, list, calendars, events) instanceof CalendarReadFailure));
+  const refusal = new Refusal("Your apps changed. Refresh and try again.");
+  assert.ok(!(calendarReadFailure(cause, checks, key, list, calendars, [...events, { check: { error: refusal, checked_at: NOW + 1 } }]) instanceof CalendarReadFailure));
+});
 
 function invitation() {
   const row = (title: string) => ({ ...event("invite", NOW + 3 * HOUR, title), attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" }] });
@@ -443,6 +465,57 @@ test("a cached push keeps the oldest list and event check even after a newer rea
   const mixed = await week();
   assert.equal(mixed.checks?.[0].checked_at, at.now);
   assert.equal(mixed.oldest_at, NOW);
+});
+
+test("a disjoint list refresh leaves a cached occurrence's page evidence unchanged", async () => {
+  const { at, google, get, week } = open([event("standup", NOW + 2 * HOUR)]);
+  const id = "googlecalendar:me@example.com";
+  const original = await week();
+  assert.deepEqual(original.calendar_evidence?.[id], { list_at: NOW, events_from: NOW, events_at: NOW });
+
+  const moved = NOW + 6 * DAY;
+  google.rows = [event("standup", moved)];
+  at.now += 60_000;
+  const placement = await get(...NEXT, false);
+  assert.equal(placement.events[0].start, moved);
+  assert.deepEqual(placement.calendar_evidence?.[id], { list_at: NOW, events_from: at.now, events_at: at.now });
+
+  at.now += 60_000;
+  await get(NOW + 15 * DAY, NOW + 18 * DAY, true);
+  const mixed = await week();
+  assert.equal(mixed.events[0].start, NOW + 2 * HOUR);
+  assert.equal(mixed.checks?.[0].checked_at, at.now);
+  assert.equal(mixed.oldest_at, NOW);
+  assert.deepEqual(mixed.calendar_evidence?.[id], { list_at: at.now, events_from: NOW, events_at: NOW });
+});
+
+test("a mixed page leaves the oldest event deadline separate from placement and the list", async () => {
+  const { at, google, get, sql, calendar } = open([event("retained", NOW + 7 * DAY)]);
+  const id = "googlecalendar:me@example.com";
+  await get(...NEXT, false);
+  at.now += 2 * 60_000;
+  google.rows = [event("moved", NOW + 6 * DAY)];
+  google.cut = "events";
+  const fresh = await get(...NEXT, true);
+  assert.deepEqual(fresh.events.map(e => e.title), ["moved"]);
+  assert.deepEqual(fresh.calendar_evidence?.[id], { list_at: at.now, events_from: at.now, events_at: at.now });
+  const mixed = await get(...NEXT, false);
+  assert.deepEqual(mixed.events.map(e => e.title), ["moved", "retained"]);
+  assert.deepEqual(mixed.calendar_evidence?.[id], { list_at: at.now, events_from: NOW, events_at: at.now });
+  assert.equal(mixed.oldest_at, NOW);
+
+  const kept = () => calendar.cache.entries<{ rows: { title: string }[] }>("cal:googlecalendar:events:me@example.com:")
+    .map(([, page]) => page.rows.map(row => row.title));
+  at.now = NOW + HOUR - 1;
+  assert.equal((await get(...NEXT, false)).oldest_at, NOW);
+  assert.deepEqual(kept(), [["retained"], ["moved"]]);
+  assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE key GLOB 'cal:*:events:*'").toArray(), []);
+  at.now++;
+  assert.deepEqual(kept(), [["moved"]]);
+  at.now += 2 * 60_000 - 1;
+  assert.deepEqual(kept(), [["moved"]]);
+  at.now++;
+  assert.deepEqual(kept(), []);
 });
 
 test("a partial recheck dates only rows it actually kept from the saved week", async () => {

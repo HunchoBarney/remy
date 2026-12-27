@@ -1,4 +1,6 @@
-import type { PlanCache } from "./calendar.ts";
+import type { CalendarSource } from "./calendar.ts";
+import { type PlanCache, Refusal } from "./calendar-store.ts";
+import { type ReadCheck, ReadFailure } from "./feed-core.ts";
 
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
@@ -7,6 +9,38 @@ type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_a
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
+
+type EvidenceRead = Pick<Timed<unknown>, "checked_at" | "oldest_at" | "read_at"> & { error?: unknown };
+
+type CalendarPermission = { id: string; source: "googlecalendar"; connection_key: string; writable: boolean; list_at: number };
+
+export class CalendarReadFailure extends ReadFailure {
+  constructor(cause: unknown, checks: ReadCheck[], readonly permissions: CalendarPermission[]) {
+    super(cause, checks);
+  }
+}
+
+export function calendarReadFailure(cause: unknown, checks: ReadCheck[], key: string | undefined,
+  list: (EvidenceRead & { incomplete?: boolean }) | undefined, calendars: CalendarSource[], results: { check: EvidenceRead }[]) {
+  const at = list?.oldest_at ?? list?.checked_at;
+  if (!key || !list || "error" in list || list.incomplete || at === undefined || !Number.isFinite(at) ||
+    cause instanceof Refusal || results.some(({ check }) => check.error instanceof Refusal) ||
+    !checks.some(c => c.slug === "googlecalendar" && c.key === key && c.status === "failed")) return new ReadFailure(cause, checks);
+  const permissions = calendars.flatMap(({ id, source, writable }): CalendarPermission[] =>
+    source === "googlecalendar" ? [{ id, source, connection_key: key, writable, list_at: at }] : []);
+  return new CalendarReadFailure(cause, checks, permissions);
+}
+
+export function googleCalendarEvidence(list: EvidenceRead | undefined, calendars: { id: string; source: string }[],
+  read: { id: string }[], results: { check: EvidenceRead }[]) {
+  if (!list || "error" in list) return {};
+  const pages = new Map(read.map((calendar, i) => [calendar.id, results[i].check]));
+  return { calendar_evidence: Object.fromEntries(calendars.filter(c => c.source === "googlecalendar").map(c => {
+    const page = pages.get(c.id);
+    return [c.id, { list_at: list.oldest_at ?? list.checked_at,
+      ...(page && !("error" in page) ? { events_from: page.oldest_at ?? page.read_at ?? page.checked_at, events_at: page.checked_at } : {}) }];
+  })) };
+}
 
 /** Where a check of a range or of the list is kept, next to what the window was shown, which later saves are compared with. */
 const checkOf = (key: string) => key.endsWith(":calendars") ? `${key}:today` : key.replace(/(\d+):(\d+)$/, "today:$1-$2");

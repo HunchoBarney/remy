@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { toast } from "sonner"
 import { Dialog } from "@/components/ui/dialog"
 import { PanelLeftOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -157,9 +158,9 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   const saved = state.calendarGrid?.saved
   /** Its row from the saved Home lacks its notes, guests and repeats, so nothing can be changed by it until the real one comes. */
   const refreshing = useCallback((id: string) => {
-    const calendar = byId.get(id)?.calendar
-    return calendar !== undefined && saved?.includes(calendar.startsWith("mac:") ? "mac" : "brain") === true
-  }, [byId, saved])
+    const event = byId.get(id)
+    return !!event && client.grid.held(event, calendars, saved)
+  }, [byId, calendars, client, saved])
   const infos: CalendarInfo[] = useMemo(() => calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account })), [calendars])
   const mapped: DetailedCalendarEvent[] = useMemo(() => {
     const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
@@ -196,6 +197,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     const event = byId.get(id)
     if (!event) return
     if (refreshing(id)) return client.sayHeld()
+    if (calendars.some(c => c.id === event.calendar && !c.writable)) return toast("This calendar is read-only.")
     // A question is asked where he pressed; a plain event of his own just goes, with Undo
     if (isShared(event) || offline({ calendarId: event.calendar })) return setOpen({ event, deleting: true })
     void client.deletes.remove(event, inWindow(event.calendar), takenBack(`Deleting “${event.title}”`))
@@ -234,6 +236,11 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onEventUpdate={(e) => {
           const was = byId.get(e.id)
           if (!was) return
+          if (refreshing(e.id)) return client.sayHeld()
+          if (!calendars.some(c => c.id === was.calendar && c.writable)) {
+            toast("This calendar is read-only.")
+            return
+          }
           if (!inWindow(was.calendar) || !isShared(was)) return change(e)
           // Other people or other dates hang on it, so a drag only fills in the new time for him to save
           const words = client.words.get<EventWords>(wordsPlace(was.id)), { start, end } = calendarTimes(e)
