@@ -3517,3 +3517,70 @@ test("an uncertain Gmail attachment and its newer edit survive a separate text d
   assert.equal(composio.of("GMAIL_UPDATE_DRAFT")[0].args.draft_id, saved.draft);
   assert.deepEqual([mine.drafts.get(draft), mine.get(version.id)?.text, mine.get(version.id)?.files, out()], [version.id, "I changed this in Gmail.", [file], []]);
 });
+
+for (const view of ["Home", "Mail", "Gmail files"]) for (const change of ["none", "closed", "replaced", "expired", "refresh", "after dispatch"]) {
+  test(view + " reply at the final metered write: " + change, async (t) => {
+    let now = Date.now(), refills = 0;
+    t.mock.method(Date, "now", () => now);
+    const tool = view === "Gmail files" ? "GMAIL_SEND_DRAFT" : "GMAIL_REPLY_TO_THREAD";
+    const metered = Home.prototype.metered;
+    let waiting = false;
+    t.mock.method(Home.prototype, "metered", function (this: any, ...args: Parameters<typeof metered>) {
+      const request = metered.apply(this, args);
+      return (...call: Parameters<typeof request>) => {
+        const [input, init] = call;
+        if (String(input).endsWith("/execute") && typeof init?.body === "string" && JSON.parse(init.body).tool_slug === tool) {
+          this.allowances.delete("composio");
+          waiting = true;
+        }
+        return request(...call);
+      };
+    });
+    const files = view === "Gmail files" ? await keptReply(t) : undefined;
+    const { inside, replace, item, open, wire, composio, compose, desk, out } = files ?? await both(t);
+    const directory = inside.env.DIRECTORY, service = directory.get("directory");
+    t.mock.method(directory, "get", () => ({ ...service, callsTake: async (...args: any[]) => {
+      const grant = await service.callsTake(...args);
+      if (waiting) {
+        waiting = false;
+        refills++;
+        if (change === "closed") inside.ctx.getWebSockets()[0].readyState = 3;
+        if (change === "replaced") replace();
+        if (change === "expired") now += 300_000;
+        if (change === "refresh") {
+          if (refills === 1) composio.expire();
+          else replace();
+        }
+      }
+      return grant;
+    } }));
+    if (change === "after dispatch") composio.fault = (name) => {
+      if (name !== tool) return;
+      replace();
+      return { status: 503 };
+    };
+    const expected = change === "none" ? "sent" : change === "after dispatch" ? "unsure" : "failed";
+    let state: string;
+    if (view === "Home") {
+      await open();
+      const reply = { item, text: NEW, seen: ["a1"] };
+      const { review } = await wire({ type: "feed.review", reply });
+      const result = await wire({ type: "feed.submit", replies: [{ ...reply, ticket: review.ticket }] });
+      state = result?.sent?.includes(item) ? "sent" : inside.feed.unsent(item) ? "unsure" : "failed";
+    } else {
+      const mail = files?.mail ?? compose(NEW, { shown: ["a1"] });
+      const { review } = await wire({ type: "mail.review", compose: mail, draftHeaders: true });
+      const box = desk().outbox;
+      box.recheckMs = 0;
+      await wire({ type: "mail.submit", compose: mail, ticket: review.ticket, hold: 0 });
+      await box.run();
+      state = box.items().find((one: any) => one.key === mail.key).state;
+    }
+    assert.equal(refills, change === "refresh" ? 2 : 1);
+    assert.deepEqual(["GMAIL_REPLY_TO_THREAD", "GMAIL_SEND_DRAFT", "GMAIL_SEND_EMAIL", "GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT"].map((name) => composio.of(name).length),
+      [Number(!files && expected !== "failed"), Number(!!files && expected !== "failed"), 0, 0, 0, 0]);
+    assert.deepEqual([state, out()], [expected, expected === "sent" ? [NEW] : []]);
+    if (files && expected !== "sent") assert.equal(files.mine.drafts.get(files.draft), files.version.id);
+    if (view === "Home" && expected === "failed") assert.deepEqual(inside.ctx.storage.sql.exec("SELECT 1 FROM mail_from_home").toArray(), []);
+  });
+}
