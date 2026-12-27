@@ -338,7 +338,10 @@ export class MailDrafts {
     // What he typed on the card waits for his pick. Saving the one he keeps asks about this one then.
     const card = composer.other && composer.other.version === undefined ? composer.other.text : undefined
     if (card !== undefined && composer.touched) return
-    if (composer.touched) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }), ...(!fits && composer.draft && { review: null }) } })
+    if (composer.touched) {
+      const text = forItem(composer, item) ? draft ?? (!composer.draft ? saved.alternative : undefined) : undefined
+      return this.desk.composer(composer.key, { other: { version, ...(text && { text }), ...(!text && composer.draft && { review: null }) } })
+    }
     if (fits) return this.desk.composer(composer.key, { text: draft, base: version })
     if (card !== undefined) return this.desk.composer(composer.key, { text: card, touched: true, other: { version } })
     this.desk.composer(composer.key, null)

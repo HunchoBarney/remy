@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
-import type { MailAnswer, MailOut, MailRequest } from "@/lib/mail"
+import { ONE_DRAFT, type MailAnswer, type MailOut, type MailRequest, type MailThread } from "@/lib/mail"
 import { type Composer, MailDesk } from "./mail"
 import type { ConnectedApp, Inbound } from "./types"
 import { forgetWords, Words } from "./words"
@@ -18,11 +18,11 @@ beforeEach(() => { vi.useFakeTimers().setSystemTime(NOW) })
 afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 
 /** Mail as a page opens it: nothing but what this Mac kept. */
-function open(key = "home-a", mailboxes = ["work", "home"], stale = false) {
+function open(key = "home-a", mailboxes = ["work", "home"], stale = false, one = false) {
   const sent: Sent[] = []
   let kept = new Words(key)
   const desk = new MailDesk((message) => { sent.push(message as Sent) }, () => kept)
-  const sync = (keys: string[], cached = false) => desk.sync({ ...(cached && { stale: { apps: NOW - 60_000 } }), connection: "online", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
+  const sync = (keys: string[], cached = false) => desk.sync({ ...(cached && { stale: { apps: NOW - 60_000 } }), connection: "online", features: one ? ["mail.v1", ONE_DRAFT] : ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
   sync(mailboxes, stale)
   return {
     desk, sent, sync, composers: () => desk.snapshot().composers,
@@ -287,6 +287,34 @@ for (const files of [false, true]) it(`submits the reviewed phone revision from 
   next.desk.submit("k1")
   await flush()
   expect(next.of("mail.send").at(-1)).toMatchObject({ compose: { text: "Saturday", draft: "d1", opened: "m2", base: 2, ...(files && { draft_files: true }) } })
+})
+
+for (const primary of [true, false]) it(`keeps an attached upload on its acknowledged reply through another save and Send, primary: ${primary}`, async () => {
+  const { desk, of, say, composers } = open("home-a", ["work"], false, true)
+  const { thread } = inGmail({ text: "Friday" })
+  if (!primary) thread.messages.push({ ...thread.messages[1], draft: "d2", id: "other" } as never)
+  const copy = { ...thread, saved: 1, saved_draft: primary ? "d1" : "d2" } as MailThread
+  desk.resume(copy, copy.messages[1])
+  const [key] = Object.keys(composers())
+  desk.attach(key, [new File(["local"], "terms.pdf", { type: "application/pdf" })])
+  await vi.waitFor(() => expect(of("mail.attach")).toHaveLength(1))
+  await say("mail.attach", { type: "mail.attached", key: "upload" })
+  const files = [{ key: "upload", name: "terms.pdf", mime: "application/pdf", size: 5 }]
+  for (const step of [0, 1]) {
+    if (step) desk.composer(key, { text: "Saturday", touched: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(of("mail.draft.save")).toHaveLength(step + 1)
+    const { compose, base } = of("mail.draft.save")[step]
+    expect(compose).toMatchObject({ draft: "d1", opened: "m" + (2 + step), text: step ? "Saturday" : "Friday", files })
+    expect([base, compose.draft_files]).toEqual([primary ? 1 + step : undefined, undefined])
+    await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m" + (3 + step), ...(primary && { version: 2 + step }) })
+  }
+  desk.submit(key)
+  await flush()
+  expect(of("mail.send")).toHaveLength(1)
+  const { compose } = of("mail.send")[0]
+  expect(compose).toMatchObject({ draft: "d1", opened: "m4", text: "Saturday", files })
+  expect([compose.base, compose.draft_files]).toEqual([primary ? 3 : undefined, undefined])
 })
 
 it("does not detach and silently lose a missing secondary's Gmail files", async () => {

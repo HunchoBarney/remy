@@ -340,6 +340,61 @@ test("a native conflict version cannot replace the words until Mail opens the ac
   assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, draftsOf(mine)], [1, [NEW]]);
 });
 
+for (const primary of [true, false]) for (const external of [false, true]) test(`editing a reply with a local upload after Gmail saves it: primary ${primary}, external ${external}`, async (t) => {
+  const { say, compose, mine, composio, mailed, said, settle, replies } = await both(t);
+  const args = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD };
+  if (!primary) mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+  const tracked = await say({ type: "mail.draft.save", compose: compose(primary ? OLD : "Other reply"), base: 0 });
+  const [draft] = mine.drafts.keys();
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === draft);
+  assert.deepEqual([opened.text, opened.files, thread.saved_draft === draft], [OLD, [], primary]);
+  const key = "compose-2", files = [{ key: "local", name: "terms.pdf", mime: "application/pdf", size: 10 }];
+  const save = (text: string, revision: string, base?: number) => say({ type: "mail.draft.save", compose: compose(text, { key, draft, files, opened: revision }), base });
+  const attached = await save(OLD, opened.id, primary ? tracked.version : undefined);
+  assert.deepEqual([attached.draft, attached.revision, mine.get(attached.revision)?.files?.[0].id], [draft, mine.drafts.get(draft), "local"]);
+  assert.notEqual(attached.revision, opened.id);
+  if (external) mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft, bcc: ["other@acme.example"], attachment: [{ s3key: "phone", name: "terms.pdf", mimetype: "application/pdf" }] });
+  const previous = mine.drafts.get(draft)!;
+  const edited = await save(NEW, attached.revision, attached.version);
+  if (external) assert.equal(edited.type, "error");
+  else {
+    assert.deepEqual([edited.draft, edited.revision, mine.get(edited.revision)?.text, mine.get(edited.revision)?.files?.[0].id], [draft, mine.drafts.get(draft), NEW, "local"]);
+    assert.notEqual(edited.revision, previous);
+  }
+  const approved = external ? attached : edited;
+  await say({ type: "mail.send", compose: compose(NEW, { key, draft, files, opened: approved.revision, base: approved.version }), hold: 0 });
+  if (external) {
+    await until(() => said("mail.outbox").some((one) => one.items?.some((it: any) => it.key === key && it.state === "failed")));
+    assert.deepEqual([replies(), mine.drafts.get(draft), mine.get(previous)?.files?.[0].id, mine.get(previous)?.bcc, composio.of("GMAIL_DELETE_DRAFT")], [[], previous, "phone", "other@acme.example", []]);
+  } else {
+    await mailed(key);
+    await settle();
+    assert.deepEqual([replies(), mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.files?.map((file) => file.id))], [[NEW], [["local"]]]);
+  }
+  assert.equal(composio.of("GMAIL_UPDATE_DRAFT").length, external ? 1 : 2);
+  if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
+});
+
+for (const add of [true, false]) for (const autosave of [false, true]) test(`a visible Cc edit on a native reply: add ${add}, autosave ${autosave}`, async (t) => {
+  const { say, compose, mine, mailed, composio } = await both(t);
+  const before = add ? [] : ["lee@acme.example"], cc = ["sam@acme.example"];
+  const { id: draft } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", cc: before, body: OLD }) as { id: string };
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === draft);
+  assert.deepEqual(opened.cc.map((one: any) => one.email), before);
+  const edit = (revision: string, base: number) => compose(OLD, { draft, opened: revision, base, cc });
+  let outgoing = edit(opened.id, thread.saved);
+  if (autosave) {
+    const ack = await say({ type: "mail.draft.save", compose: outgoing, base: thread.saved, opened: opened.id });
+    assert.deepEqual([ack.draft, ack.revision, mine.get(ack.revision)?.cc], [draft, mine.drafts.get(draft), cc[0]]);
+    outgoing = edit(ack.revision, ack.version);
+  }
+  await say({ type: "mail.send", compose: outgoing, hold: 0 });
+  await mailed();
+  assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, mine.messages.filter((one) => one.labels.includes("SENT")).map(({ to, cc, bcc }) => [to, cc, bcc])], [Number(autosave), [["dana@acme.example", cc[0], undefined]]]);
+});
+
 for (const files of [false, true]) test(`ordinary Send uses a fully reopened Gmail edit, files: ${files}`, async (t) => {
   const { say, compose, mine, later, mailed, out } = await both(t);
   const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD }) as { id: string };
