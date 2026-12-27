@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
@@ -1282,6 +1282,54 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.ok(!existsSync(paths[0]));
     core.change({ op: "thread.delete", thread });
     await core.wait("the rest to go", () => mac.copies().flat().length === 0);
+  });
+
+  test("removing pictures, now and on reconnect, takes only their copies and hard links", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const shots = [picture(), picture()];
+    const files = shots.map((shot, i) => mac.put(`shot${i}.png`, shot));
+    const thread = mac.thread(SIMPLE, { files });
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const paths = pathsIn(mac.given()[0]);
+    const shown = join(mac.base, "userdata", "attachments");
+    const links = mac.copies()[1];
+    const pictures = files.map((id, i) => {
+      const suffix = `-${id.slice(4)}.png`;
+      const link = join(shown, links.find((name) => name.endsWith(suffix)));
+      const other = join(shown, "else" + suffix);
+      writeFileSync(other, shots[i], { flag: "wx" });
+      const extra = join(shown, "second" + suffix);
+      linkSync(paths[i], extra);
+      return { link, other, extra };
+    });
+    const partial = join(paths[0], "..", "..", files[0] + ".15.2");
+    const note = join(paths[0], "..", "..", files[0] + ".notes");
+    writeFileSync(partial, "part");
+    writeFileSync(note, "keep");
+
+    mac.swift.lose = ({ type }) => type === "runner.accept";
+    core.change({ op: "file.delete", file: files[0] });
+    await core.wait("the first copy to go", () => !existsSync(paths[0]) && !existsSync(partial));
+    assert.ok(!existsSync(pictures[0].link) && !existsSync(pictures[0].extra));
+    assert.equal(readFileSync(note, "utf8"), "keep");
+    assert.deepEqual(readFileSync(pictures[0].other), shots[0]);
+    assert.deepEqual(readFileSync(pictures[1].link), shots[1]);
+
+    await core.down();
+    core.change({ op: "file.delete", file: files[1] });
+    mac.swift.lose = () => false;
+    await core.listen();
+    const orders = await core.wait("both removals on reconnect", () => mac.swift.down.find(({ type, commands }) => type === "runner.ready" && commands.filter(({ op }) => op === "forget").length === 2));
+    for (const { command, op } of orders.commands) {
+      if (op !== "forget") continue;
+      const reply = await core.wait("the Mac confirms removal", () => core.heard.find((frame) => frame.type === "runner.accept" && frame.command === command));
+      assert.equal(reply.error, undefined);
+    }
+    for (const [i, { link, other, extra }] of pictures.entries()) {
+      assert.ok(!existsSync(paths[i]) && !existsSync(link) && !existsSync(extra));
+      assert.deepEqual(readFileSync(other), shots[i]);
+    }
   });
 
   test("a run waits for a file through a lost link and a killed helper, and his Stop doesn't wait for it", async () => {

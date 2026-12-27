@@ -1,4 +1,4 @@
-import { linkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import { FileStore } from "../../../../../runner/src/files.ts";
@@ -8,12 +8,16 @@ const ENDS: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg"
 /** T3 takes only its own kind of name, so of the Brain's id for a file this much stays. */
 const uuidOf = (id: string) => /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.exec(id)?.[0];
 
+const entries = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(path, { withFileTypes: true }) : [];
+
 /** The files he sent to this computer's tasks. T3 shows a model only pictures in a folder of its own, so each is there too, under a name that leads back to it. */
 export class SentFiles extends FileStore {
+  private readonly copies: string;
   private readonly shown: string;
 
   constructor({ root, shown, ask }: { root: string; shown: string; ask: ConstructorParameters<typeof FileStore>[1] }) {
     super(root, ask);
+    this.copies = root;
     this.shown = shown;
   }
 
@@ -34,15 +38,33 @@ export class SentFiles extends FileStore {
   }
 
   override forget(ids: readonly string[]): void {
-    super.forget(ids);
-    const gone = ids.flatMap((id) => uuidOf(id) ?? []);
-    let names: string[] = [];
-    try {
-      names = readdirSync(this.shown);
-    } catch {
-      // T3 was never given one.
+    const links = entries(this.shown).filter((entry) => entry.isFile() && Object.values(ENDS).includes(extname(entry.name)));
+    for (const work of entries(this.copies)) {
+      if (!work.isDirectory() || !/^run_[0-9a-f-]{36}$/.test(work.name)) continue;
+      const folder = join(this.copies, work.name);
+      const files = entries(folder);
+      for (const entry of files) {
+        const path = join(folder, entry.name);
+        const partial = /^(fil_[0-9a-f-]{36})\.\d+\.\d+$/.exec(entry.name);
+        if (entry.isFile() && partial && ids.includes(partial[1]!)) unlinkSync(path);
+        if (!entry.isDirectory() || !ids.includes(entry.name)) continue;
+        const contents = entries(path);
+        if (contents.length === 1 && contents[0]!.isFile()) {
+          const copy = join(path, contents[0]!.name);
+          const uuid = uuidOf(entry.name);
+          const source = lstatSync(copy, { bigint: true });
+          for (const { name } of links) {
+            if (!uuid || !basename(name, extname(name)).endsWith("-" + uuid)) continue;
+            const link = join(this.shown, name);
+            const image = lstatSync(link, { bigint: true, throwIfNoEntry: false });
+            if (image?.isFile() && image.dev === source.dev && image.ino === source.ino) unlinkSync(link);
+          }
+          unlinkSync(copy);
+        }
+        if (!readdirSync(path).length) rmdirSync(path);
+      }
+      if (files.length && !readdirSync(folder).length) rmdirSync(folder);
     }
-    for (const name of names) if (gone.some((uuid) => basename(name, extname(name)).endsWith(`-${uuid}`))) rmSync(join(this.shown, name), { force: true });
   }
 }
 
