@@ -994,6 +994,50 @@ it.each(["before", "after", "refused before", "refused after"])("only assigns a 
   expect(h.error).toHaveBeenCalledTimes(Number(refused))
 })
 
+it.each(["after dispatch", "during a title save"])("refuses Start when the blocker’s move to Done is confirmed %s", async (order) => {
+  const h = await sharedBot()
+  const project = h.elsewhere({ op: "project.create", project: { name: "Prices", prefix: "PRC", repos: [] } }).made!
+  const blocker = h.elsewhere({ op: "issue.create", issue: { project, title: "Pick a route" } }).made!
+  const issue = h.elsewhere({ op: "issue.create", issue: { project, title: "Check prices", blocked_by: [blocker] } }).made!
+  await settle()
+  const words = new Words(), place = "bot:" + h.id + ":instructions"
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const draft = { text: "Ask first.", was: h.bot().instructions }
+  sendDraft(words, place, draft, Promise.resolve(false))
+  await words.get<Draft>(place)!.sending
+  h.hold()
+  const moving = store.run({ type: "issue.update", issue: blocker, patch: { state: "done" } })
+  const [confirm] = h.take()
+  expect(store.read().issues.find(i => i.id === blocker)?.state).toBe("done")
+  expect(h.source.read().issues.find(i => i.id === blocker)?.state).toBe("todo")
+  const delayed = order === "during a title save"
+  if (delayed) words.set("issue:" + issue + ":title", { text: "Check fares", was: "Check prices" })
+  else h.release()
+  const press = { type: "issue.update", issue, patch: { assignee: h.id, state: "doing" } } as const
+  const sent = store.run(press)
+  if (delayed) {
+    await settle()
+    expect(h.mac.sent.at(-1)).toMatchObject({ type: "core.get", query: { op: "read", kind: "issue", id: issue } })
+  } else expect(await sent).toBeUndefined()
+  confirm()
+  expect(await moving).toBeDefined()
+  if (delayed) h.release()
+  expect(await sent).toBeUndefined()
+  expect(store.failure(press)).toBe("unsent")
+  expect(h.error).toHaveBeenCalledWith("This issue wasn’t ready to start. Check its status and try again.")
+  expect(h.core.store.need("issue", issue)).toMatchObject({ state: "todo", title: delayed ? "Check fares" : "Check prices" })
+  expect(h.core.store.need("issue", issue).assignee).toBeUndefined()
+  expect(h.core.store.all("run", { issue })).toHaveLength(0)
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Watch prices.")
+  expect(words.get(place)).toEqual(draft)
+  const changes = () => h.mac.sent.flatMap(m => m.type === "core.change" ? [m.command.op] : [])
+  expect(changes()).toEqual(delayed ? ["issue.update", "issue.update"] : ["issue.update"])
+  expect((await store.run({ ...press }))?.id).toBeTruthy()
+  expect(changes().slice(-2)).toEqual(["agent.update", "thread.create"])
+  expect(h.core.store.need("agent", h.id).instructions).toBe("Ask first.")
+  expect(h.core.store.all("run", { issue })).toHaveLength(1)
+})
+
 it.each(["done", "todo"])("saves the chosen bot’s instructions when starting a %s issue", async (state) => {
   const h = await sharedBot()
   const issue = h.elsewhere({ op: "issue.create", issue: { title: "Check prices", state } }).made!

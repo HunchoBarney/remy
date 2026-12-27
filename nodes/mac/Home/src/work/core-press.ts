@@ -401,7 +401,9 @@ export class CorePress {
     let started: string | undefined
     const left = { ...patch }
     // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
-    if (!this.host.assignOnly && assignee && startsIssue(copy, issue, patch)) {
+    const start = !this.host.assignOnly && startsIssue(copy, issue, patch)
+    if (assignee && patch.state === "doing" && !start) throw new Refused("This issue wasn’t ready to start. Check its status and try again.", "unsent")
+    if (assignee && start) {
       this.saved(issue.project, id, assignee)
       const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
       if (!who) throw new Refused("That bot is gone.", "not_found")
