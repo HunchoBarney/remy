@@ -312,3 +312,16 @@ test("old replies cannot turn an edited PC copy into a confirmation", { skip }, 
   await core.wait("confirmed absence", () => !core.orders().length);
   assert.equal(replies().at(-1)?.error, undefined);
 });
+
+test("deleting a thread still leaves its edited PC copy unconfirmed", { skip }, async (t) => {
+  const { core, file, target, disconnect, again } = await sentPair(t);
+  await disconnect();
+  writeFileSync(target, "edits");
+  core.change({ op: "thread.delete", thread: core.all("run")[0]!.thread });
+  const order = core.orders().find(({ command }) => command.op === "forget" && command.files.includes(file));
+  assert.ok(order);
+  await again();
+  assert.ok(core.orders().some(({ n }) => n === order.n));
+  assert.ok(core.heard.some((m) => m.type === "runner.accept" && m.command === order.command.command && m.error));
+  assert.equal(readFileSync(target, "utf8"), "edits");
+});

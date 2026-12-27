@@ -91,7 +91,7 @@ export class Journal {
     if (proof) copies[id] = proof;
     else delete copies[id];
     const localCopies = Object.keys(copies).length ? copies : undefined;
-    replace(join(this.dir, "run.json"), JSON.stringify({ ...this.saved, localCopies }));
+    replace(join(this.dir, "run.json"), JSON.stringify({ ...this.saved, localCopies }), true);
     this.saved.localCopies = localCopies;
   }
 
@@ -127,7 +127,7 @@ export class Journal {
 }
 
 /** Never leaves half a file behind. */
-export function replace(file: string, text: string): void {
-  writeFileSync(`${file}.next`, text, { mode: 0o600 });
+export function replace(file: string, text: string, flush = false): void {
+  writeFileSync(`${file}.next`, text, { mode: 0o600, flush });
   renameSync(`${file}.next`, file);
 }

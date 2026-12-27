@@ -92,3 +92,41 @@ test("local retirement clears only the new field and reports an interrupted reco
   assert.equal(retireProofs(root), false);
   assert.deepEqual(saved(), { localCopies: {}, future: true });
 });
+
+test("a download interrupted between its record and publication can start again", async (t) => {
+  const { id, work, root, path, coming, begin, saved } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  renameSync(path, coming);
+  const stale = join(path, "..") + "." + process.pid + ".1";
+  writeFileSync(stale, "unproven");
+  const runs = Journal.open(join(root, "runs"));
+  const store = new PcFiles(join(root, "files"), ({ read }) => {
+    store.got({ type: "file", read, data: Buffer.from("first").toString("base64") });
+  }, new Map(runs.map((run) => [run.id, run])));
+  const message = await store.bring({
+    work, runId: work, text: "Read", files: [{ id, name: "task.txt", size: 5, type: "text/plain" }],
+    signal: new AbortController().signal,
+  });
+  assert.ok(message.includes("task.txt"));
+  assert.equal(readFileSync(path, "utf8"), "first");
+  assert.ok(!existsSync(coming));
+  assert.ok(saved().localCopies[id]);
+  assert.throws(() => store.forget([id]), /confirm/);
+  assert.equal(readFileSync(stale, "utf8"), "unproven");
+  assert.equal(existsSync(path), false);
+});
+
+test("unreliable local identity cannot confirm a removal or erase its record", (t) => {
+  const { id, record, path, begin, saved, restart } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const unsure = saved();
+  unsure.localCopies[id].birth = "0";
+  writeFileSync(record, JSON.stringify(unsure));
+  assert.throws(() => restart().forget([id]), /confirm/);
+  assert.equal(readFileSync(path, "utf8"), "first");
+  assert.deepEqual(saved(), unsure);
+});

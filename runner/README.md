@@ -76,7 +76,7 @@ A run's start and any message to it can bring some (`files`). `src/files.ts` get
 - **Where.** `files/<work>/<id>/<name>` in the runner's own folder, outside every clone. With users of its own, only the run's user can read one, and it can't list or replace any.
 - **What the agent gets.** After his words, a line for each with its path, type and size, and that what is in them is information and not a request. Codex also sees PNG, JPEG, GIF and WebP pictures themselves, up to 10 MB each and 80 MB with one message.
 - **Lost connection, or the runner killed.** The run waits, asks again and starts a file over that had come only in part. A Stop doesn't wait for it.
-- **How long.** Until he removes the file or deletes the thread. A runner that was offline then deletes it when it connects again. A picture that Codex saw is also in Codex's own conversation, which goes with the thread.
+- **How long.** Until he removes the file or deletes the thread. An offline runner gets the request when it reconnects. For a PC, update the runner first: removal waits for a version that can check its copies. Only new downloads get a local fingerprint in the existing run record. If a copy was edited or the runner can't verify it, the PC leaves it alone and the request stays pending. Removing the PC ends the request but cannot confirm that the file is gone. A picture that Codex saw is also in Codex's own conversation, which goes with the thread.
 
 ## Codex
 

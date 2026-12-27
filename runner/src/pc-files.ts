@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { lstatSync, readdirSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { FileStore } from "./files.ts";
@@ -54,6 +54,7 @@ export class PcFiles extends FileStore {
     const folder = dirname(path);
     if (this.active.has(folder)) throw unconfirmed();
     if (run.saved.localCopies?.[id]) this.reconcile(place(run), id, false);
+    if (lstatSync(coming, { throwIfNoEntry: false })) coming = coming.slice(0, coming.lastIndexOf(".") + 1) + randomInt(2 ** 40);
     const copy = download(run, id, coming, path, as);
     this.active.set(folder, copy.close);
     return {
@@ -79,22 +80,24 @@ export class PcFiles extends FileStore {
     let outstanding = false;
     for (const path of paths) {
       if (proof && inspect(path, proof) === "same") {
-        if (!remove) throw unconfirmed();
+        if (!remove && dirname(path) === dir) throw unconfirmed();
         unlinkSync(path);
       } else outstanding = true;
     }
     if (proof) owner!.setCopy(id, undefined);
     if (remove && names.includes(id) && !entries(dir).length) rmdirSync(dir);
-    if (outstanding) throw unconfirmed();
+    if (remove && outstanding) throw unconfirmed();
   }
 
   protected override forgetCopies = (ids: readonly string[]) => {
     for (const read of this.reading) if (ids.includes(read.id)) this.reading.delete(read);
     for (const path of this.checked.keys()) if (ids.includes(basename(dirname(path)))) this.checked.delete(path);
-    for (const [path, close] of this.active) if (ids.includes(basename(path))) close();
-    const works = new Set(entries(this.root));
-    for (const run of this.runs.values()) if (run.saved.localCopies) works.add(place(run));
-    for (const id of ids) for (const work of works) this.reconcile(work, id, true);
+    try {
+      for (const [path, close] of this.active) if (ids.includes(basename(path))) close();
+      const works = new Set(entries(this.root));
+      for (const run of this.runs.values()) if (run.saved.localCopies) works.add(place(run));
+      for (const id of ids) for (const work of works) this.reconcile(work, id, true);
+    } catch { throw unconfirmed(); }
   };
 
   override clear(work = ""): void {
