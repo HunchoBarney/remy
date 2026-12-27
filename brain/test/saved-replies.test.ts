@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { connectionKey } from "../src/apps.ts";
+import { sha256 } from "../src/homes.ts";
 import { FakeComposio, FakeMailbox, type Fault } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -68,7 +69,7 @@ async function both(t: TestContext, mail = true) {
   const compose = (text: string, more: Record<string, unknown> = {}) => ({ key: "compose-1", account: work, to: ["dana@acme.example"], subject: "Re: Contract", text, thread: "a", ...more });
   return {
     composio, mine, inside, item, sent, row, say, settle, compose,
-    restart: () => { homes.push(instance = new Home(inside.ctx, inside.env)); },
+    restart: (enabled = mail) => { homes.push(instance = new Home(inside.ctx, { ...inside.env, MAIL_VIEW: enabled ? "on" : undefined })); },
     /** Another email from Dana in the same conversation, on Home. */
     asksAgain: async (at: number) => {
       mine.add({ id: "a2", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Still sure?", at, labels: ["INBOX", "UNREAD"] });
@@ -1006,6 +1007,68 @@ for (const mail of [false, true]) for (const seconds of [false, true]) for (cons
         if (bothUnsure || key === "B") assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], later ? [[item], undefined] : [[], true]);
         else if (!later) assert.deepEqual(answer.sent, [item]);
         assert.deepEqual([replies(), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW, NEW], 0]);
+      }
+    });
+  }
+}
+
+for (const enabled of [false, true]) for (const question of [false, true]) test("Home Mail change: " + JSON.stringify({ enabled, question }), async (t) => {
+  const { item, say, composio, restart, replies, out, open, asksAgain } = await both(t, !enabled);
+  await open();
+  const send = fromHome(item, NEW);
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  assert.equal((await say(send)).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  restart(enabled);
+  const reply = await say(question ? fromHome((await asksAgain(Date.now())).id, NEW) : send);
+  if (question) assert.equal(reply.sent.length, 1);
+  else assert.equal(reply.failed[0].maybe_sent, true);
+  assert.deepEqual([replies(), out()], question ? [[NEW, NEW], [NEW]] : [[NEW], []]);
+});
+
+for (const mode of ["on", "off", "enable", "disable", "legacy"]) for (const first of ["A", "B"]) {
+  for (const scenario of ["both unsure", "A confirmed", "later B", "different"]) {
+    test("Home evidence after restart: " + JSON.stringify({ mode, first, scenario }), async (t) => {
+      let now = Math.floor(Date.now() / 1000) * 1000;
+      t.mock.method(Date, "now", () => now);
+      const start = mode === "on" || mode === "disable", end = mode !== "disable" && mode !== "off";
+      const { item, say, mine, composio, restart, replies, out, open, inside } = await both(t, start);
+      await open();
+      const run = mine.run.bind(mine);
+      let hidden = true;
+      t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+        const data = run(tool, args) as any;
+        if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && hidden) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+        for (const one of data?.messages ?? [data]) {
+          if (one?.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+        }
+        return data;
+      });
+      const unsure = scenario === "both unsure", later = scenario === "later B", different = scenario === "different";
+      const a = "Yes\nThanks", b = different ? "Yes Thanks" : mode === "on" || mode === "off" || mode === "legacy" ? "Yes\r\nThanks" : a;
+      const press = (key: string) => say(fromHome(item, key === "A" ? a : b, { key: "compose-" + key }));
+      const fail = () => { composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined; };
+      if (unsure) fail();
+      const sent = await press("A");
+      assert.deepEqual([sent.sent, sent.failed?.[0]?.maybe_sent], unsure ? [[], true] : [[item], undefined]);
+      if (mode === "legacy") inside.feed.sql.exec("UPDATE feed_unsure SET text = ? WHERE item GLOB 'approval:*'", await sha256(a));
+      restart(end);
+      now += 500;
+      if (unsure || later || different) composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+      else fail();
+      assert.equal((await press("B")).failed[0].maybe_sent, true);
+      assert.deepEqual([replies(), out()], [[a, b], unsure ? [b] : later || different ? [a, b] : [a]]);
+      if (later) {
+        now += 1500;
+        mine.messages.filter((one) => one.labels.includes("SENT")).at(-1)!.at = now;
+      }
+      restart(end);
+      composio.fault = undefined;
+      hidden = false;
+      for (const key of [first, first === "A" ? "B" : "A"]) {
+        const answer = await press(key);
+        if (unsure || key === "B") assert.deepEqual([answer.sent, answer.failed?.[0]?.maybe_sent], later || different ? [[item], undefined] : [[], true]);
+        assert.deepEqual([replies(), composio.of("GMAIL_DELETE_DRAFT").length], [[a, b], 0]);
       }
     });
   }
