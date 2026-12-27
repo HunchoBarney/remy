@@ -426,7 +426,7 @@ test("a send found in Sent, now or after a restart, leaves no draft behind", asy
   }
 });
 
-for (const view of ["paged", "missing id", "two", "truncated", "partial", "one"]) test(`a standalone retry needs one complete Sent result: ${view}`, async () => {
+for (const view of ["paged", "missing id", "two", "truncated", "partial", "missing to", "missing MIME", "newline", "truncated words", "other", "one"]) test(`a standalone retry needs one complete Sent result: ${view}`, async () => {
   const { mine, ask, send, composio, restart, rest } = setup();
   const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
   const { draft, revision } = await ask({ type: "mail.draft.save", compose });
@@ -436,20 +436,32 @@ for (const view of ["paged", "missing id", "two", "truncated", "partial", "one"]
   const first = mine.messages.find((one) => one.labels.includes("SENT"))!;
   const add = (text: string, offset: number) => mine.add({ from: mine.address, to: compose.to[0], subject: compose.subject, text, labels: ["SENT"], at: first.at + offset });
   if (view === "paged") for (let i = 1; i <= 19; i++) add("Another message", i);
-  if (view !== "one") add(compose.text, 20);
+  if (view !== "one") add(view === "other" ? "Different plan" : compose.text, 20);
   const run = mine.run.bind(mine);
   mine.run = (tool, args) => {
     const result = run(tool, args) as any;
     if (view === "missing id" && tool === "GMAIL_FETCH_EMAILS") delete result.messages[1].messageId;
     if (view === "truncated" && tool === "GMAIL_FETCH_EMAILS") result.messages.pop();
     if (view === "partial" && tool === "GMAIL_FETCH_EMAILS") delete result.messages[1].messageText;
+    if (tool === "GMAIL_FETCH_EMAILS") {
+      if (view === "newline") result.messages[1].messageText += "\r\n";
+      if (view === "truncated words") result.messages[1].messageText = "No";
+      if (view === "other") delete result.messages[0].messageText;
+    }
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === first.id) {
+      if (view === "missing to") {
+        delete result.to;
+        result.payload.headers = result.payload.headers.filter((one: any) => one.name !== "To");
+      }
+      if (view === "missing MIME") delete result.payload.parts[0].parts[0].body.data;
+    }
     return result;
   };
   composio.fault = undefined;
   restart();
   await send({ draft, opened: revision });
   assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_DELETE_DRAFT").length, mine.drafts.get(draft)],
-    view === "one" ? ["sent", 1, 1, undefined] : ["unsure", 1, 0, revision]);
+    view === "one" || view === "other" ? ["sent", 1, 1, undefined] : ["unsure", 1, 0, revision]);
 });
 
 test("Finding an earlier send after restart never consumes a draft saved for the retry", async () => {

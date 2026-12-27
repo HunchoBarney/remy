@@ -176,6 +176,7 @@ export async function sentMessage(run: MailRun, ...args: Parameters<typeof sentP
     if (!at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't date a sent message");
     const id = messageId(row);
     if (!id) throw new Error("Gmail didn't identify a sent message");
+    if (mail.revision && id !== mail.revision) continue;
     const missing = mail.thread && !mail.forward && typeof row.messageText !== "string";
     const full = !missing && header(row, "to") ? row : answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
     const lower = current.length ? since : at;
@@ -187,6 +188,7 @@ export async function sentMessage(run: MailRun, ...args: Parameters<typeof sentP
     if (match && messageId(match) !== id) conflict = true;
     match = full;
   }
+  if (near.length && !match) throw new Error("Gmail didn't confirm the written message");
   if (conflict || (match && !current.length)) throw new DisputedSent("Gmail couldn't tie the matching mail to this send.");
   return match;
 }

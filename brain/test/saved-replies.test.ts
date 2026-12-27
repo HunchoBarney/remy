@@ -1891,6 +1891,40 @@ for (const missing of ["summary", "full", "third"]) test(`a Sent preview with no
   }
 });
 
+for (const view of ["newline", "truncated", "different", "missing to", "missing MIME", "unrelated", "unrelated omitted"]) test(`Home checks full Sent evidence behind a ${view} summary`, async (t) => {
+  const { mine, item, say, composio, restart, replies } = await both(t);
+  const press = (key: string, text = NEW) => say(fromHome(item, text, { key }));
+  const unrelated = view.startsWith("unrelated");
+  composio.fault = unclear(unrelated ? { status: 503 } : "lost");
+  assert.equal((await press("compose-1")).failed?.[0].maybe_sent, true);
+  if (unrelated) mine.add({ thread: "a", from: mine.address, to: "sam@acme.example", text: "A separate errand", labels: ["SENT"], at: Date.now() });
+  restart();
+  composio.fault = undefined;
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const one of data.messages) if (one.labelIds.includes("SENT")) {
+      if (view === "newline") one.messageText += "\r\n";
+      if (view === "truncated") one.messageText = NEW.slice(0, 5);
+      if (view === "different") one.messageText = "An abbreviated summary";
+      if (view === "unrelated omitted") delete one.messageText;
+      if (view === "unrelated") one.messageText = NEW;
+    }
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && data.labelIds.includes("SENT")) {
+      if (view === "missing to") {
+        delete data.to;
+        data.payload.headers = data.payload.headers.filter((one: any) => one.name !== "To");
+      }
+      if (view === "missing MIME") delete data.payload.parts[0].parts[0].body.data;
+    }
+    return data;
+  };
+  const response = unrelated ? await press("compose-later", "Later") : await press("compose-2");
+  const held = view.startsWith("missing");
+  assert.deepEqual([response.sent, response.failed?.[0].maybe_sent, replies()], [held ? [] : [item], held ? true : undefined, unrelated ? [NEW, "Later"] : [NEW]]);
+  if (held) assert.equal((await press("compose-later", "Later")).failed?.[0].maybe_sent, true);
+});
+
 for (const second of ["lost", "refused"]) test(`replaying the first Home approval cannot claim a different one: ${second}`, async (t) => {
   const { mine, item, say, composio, restart, inside, replies, out } = await both(t);
   const press = (key: string) => say(fromHome(item, NEW, { key }));
