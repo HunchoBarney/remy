@@ -216,6 +216,12 @@ export class MailDesk {
     };
   }
 
+  private async reviewedDraft(read: MailRun, draft: string, opened?: string) {
+    const current = opened ? await mailBody(read, opened).catch(() => undefined) : undefined;
+    if (!opened || current?.draft === undefined || current.clipped || current.labels.includes("TRASH") || (await draftIds(read)).get(opened) !== draft) throw new Refusal("Open the draft again to check it.");
+    return current;
+  }
+
   /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
   private writer(route: Route, agent = false, composing?: MailCompose): MailRun {
     return async (tool, args) => {
@@ -224,7 +230,10 @@ export class MailDesk {
       const update = composing && tool === "GMAIL_UPDATE_DRAFT" && typeof args.draft_id === "string" ? args.draft_id : undefined;
       const read = this.reader(route);
       const files = update && composing?.draft_files ? await draftFiles(read, update, composing.opened) : undefined;
-      if (update && composing && (composing.draft_files ? !files : !composing.opened || (await draftIds(read)).get(composing.opened) !== update)) throw new Refusal("This draft changed. Open it again to check it.");
+      if (update && composing) {
+        if (!composing.draft_files) await this.reviewedDraft(read, update, composing.opened);
+        else if (!files) throw new Refusal("This draft changed. Open it again to check it.");
+      }
       if (tool === "GMAIL_SEND_DRAFT" && composing?.draft_files) {
         if (!composing.opened || !composing.draft || args.draft_id !== composing.draft || (await draftIds(read)).get(composing.opened) !== composing.draft) throw new Refusal("Open the draft to check its files again.");
         this.outbox.sendingDraft(composing);
@@ -681,12 +690,8 @@ export class MailDesk {
         try {
           // A window that was away may still have it open, and is told by its words.
           let text: string | undefined;
-          if (typeof target !== "string") {
-            const read = this.reader(route);
-            const current = await mailBody(read, target.opened).catch(() => undefined);
-            if (current?.draft === undefined || current.more || current.clipped || current.labels.includes("TRASH") || (await draftIds(read)).get(target.opened) !== draft) throw new Refusal("Open the draft again to check it.");
-            text = current.text;
-          } else if (!this.replies.threadOf(mailbox, draft)) text = await this.wordsIn(route, draft).catch(() => undefined);
+          if (typeof target !== "string") text = (await this.reviewedDraft(this.reader(route), draft, target.opened)).text;
+          else if (!this.replies.threadOf(mailbox, draft)) text = await this.wordsIn(route, draft).catch(() => undefined);
           await this.deleteDraft(route, draft);
           const its = settle(true, text);
           if (its) this.host.over?.(route.key, its.thread, { draft, ...(its.key ? { key: its.key } : {}) });

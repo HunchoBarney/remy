@@ -602,6 +602,59 @@ for (const changed of ["before", "after"]) test("moving From preserves an extern
   assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [changed === "after" ? 1 : 0, 0]);
 });
 
+for (const body of ["empty summary", "bad base64", "bad UTF-8", "missing part", "empty part"]) test("standalone mutation needs a readable body: " + body, async (t) => {
+  const { ask, mine, composio } = setup();
+  const draft = mine.add({ from: mine.address, labels: ["DRAFT"], cc: "priya@acme.example", to: "", text: "" });
+  mine.drafts.set("d1", draft.id);
+  const run = mine.run.bind(mine);
+  const data = body === "bad base64" ? "!" : body === "bad UTF-8" ? "_w" : body === "missing part" ? undefined : "";
+  const message = { messageId: draft.id, threadId: draft.thread, labelIds: draft.labels, sender: mine.address, cc: draft.cc, messageText: "",
+    ...(body !== "empty summary" && { payload: { mimeType: "text/plain", body: { data } } }) };
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return { messages: [message] };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === draft.id) return message;
+    return run(tool, args);
+  });
+  const { thread } = await ask({ type: "mail.thread", thread: draft.thread, account: work });
+  const apply = body === "empty part";
+  assert.deepEqual([thread.messages[0].more, thread.messages[0].text], apply ? [undefined, ""] : [true, undefined]);
+  const save = await ask({ type: "mail.draft.save", compose: { key: "compose-A", account: work, draft: "d1", opened: draft.id,
+    to: [], cc: [draft.cc], subject: "", text: "First line" } });
+  const discard = await ask({ type: "mail.draft.discard", account: work, draft: { id: "d1", opened: save.opened ?? draft.id } });
+  assert.deepEqual([save.type, discard.type, composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length],
+    apply ? ["mail.draft", "ok", 1, 1] : ["error", "error", 0, 0]);
+});
+
+for (const body of ["empty summary", "bad base64", "empty part"]) test("a subject-only send needs proof of the empty Sent body: " + body, async (t) => {
+  const { mine, send, rest, composio } = setup();
+  const run = mine.run.bind(mine);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    const raw = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") {
+      if (body === "empty summary") raw.payload.parts = [{ mimeType: "multipart/alternative", parts: [] }];
+      if (body === "bad base64") raw.payload.parts[0].parts[0].body.data = "!";
+    }
+    return raw;
+  });
+  await send({ text: "" });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_SEND_EMAIL").length], [body === "empty part" ? "sent" : "unsure", 1]);
+});
+
+test("Gmail-owned files do not let corrupt draft text be overwritten and sent", async (t) => {
+  const { mine, send, rest, composio } = setup();
+  const opened = mine.add({ from: mine.address, labels: ["DRAFT"], text: "", files: [{ id: "a", name: "menu.pdf", mime: "application/pdf" }] }).id;
+  mine.drafts.set("d1", opened);
+  const run = mine.run.bind(mine);
+  t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => {
+    const raw = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") raw.payload.parts[0].parts[0].body.data = "!";
+    return raw;
+  });
+  await send({ opened, draft: "d1", draft_files: true });
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_SEND_DRAFT").length], ["failed", 0, 0]);
+});
+
 test("a full read can supply the draft body as messageText without MIME parts", async (t) => {
   const { ask, mine, composio } = setup();
   const draft = mine.add({ from: mine.address, labels: ["DRAFT"], text: "Slide 7 is fixed." });

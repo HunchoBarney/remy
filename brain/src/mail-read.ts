@@ -174,13 +174,13 @@ const attached = (raw: Raw): MailFile[] => list(raw.attachmentList).filter((file
 const PART = /^part:(\d{1,4}(?:\.\d{1,4}){0,12})$/;
 const partAt = (raw: Raw, path: string): Raw | undefined => path.split(".").slice(1).reduce<Raw | undefined>((part, n) => list(part?.parts)[Number(n)], raw.payload);
 
-interface Body { html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
+interface Body { unreadable?: boolean; html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
 
 /** The parts a mail app shows: the richest body, the files beside it, and the pictures its HTML points at. */
-function parts(raw: Raw): Body {
+function parts(raw: Raw, strict: boolean): Body {
   const found: Body = { files: [], inline: {} };
   const walk = (part: Raw, depth: number, path: string) => {
-    if (depth > 12) return;
+    if (depth > 12) { found.unreadable = true; return; }
     const mime = text(part.mimeType).toLowerCase();
     const of = (name: string) => text(list(part.headers).find((one) => text(one.name).toLowerCase() === name)?.value);
     const name = headerText(part.filename);
@@ -193,10 +193,22 @@ function parts(raw: Raw): Body {
       else found.files.push(file);
       return;
     }
-    const data = text(part.body?.data);
-    if ((mime === "text/html" || mime === "text/plain") && data) {
+    if (mime === "text/html" || mime === "text/plain") {
+      const data = part.body?.data;
+      const decoded = typeof data === "string" ? bytes(data) : undefined;
+      if (!decoded || (!decoded.length && data !== "") || (part.body?.size !== undefined && Number(part.body.size) !== decoded.length)) {
+        found.unreadable = true;
+        return;
+      }
       const key = mime === "text/html" ? "html" : "text";
-      const body = decode(bytes(data), /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
+      const charset = /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1];
+      let body: string;
+      try {
+        body = strict ? new TextDecoder(charset || "utf-8", { fatal: true }).decode(decoded) : decode(decoded, charset);
+      } catch {
+        found.unreadable = true;
+        return;
+      }
       found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
     }
     list(part.parts).forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
@@ -216,14 +228,19 @@ function parts(raw: Raw): Body {
   return found;
 }
 
-const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length));
+const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length || (typeof raw.payload.body?.data === "string" && ["text/plain", "text/html"].includes(text(raw.payload.mimeType).toLowerCase()))));
 
 function message(raw: Raw, whole: boolean): MailMessage | undefined {
   const id = messageId(raw);
   if (!id) return;
   const labels = [...gmailLabels(raw)];
-  const body: Body = hasParts(raw) ? parts(raw) : { files: attached(raw), inline: {} };
-  if (whole && body.html === undefined && body.text === undefined) {
+  const draft = labels.includes("DRAFT");
+  const strict = draft || (!whole && labels.includes("SENT"));
+  const mime = hasParts(raw);
+  const body: Body = mime ? parts(raw, strict) : { files: attached(raw), inline: {} };
+  if (strict && (body.unreadable || (mime && !body.text && !body.html && text(raw.messageText).trim()))) {
+    body.text = body.html = undefined;
+  } else if (whole && body.html === undefined && body.text === undefined && (!draft || (!mime && !raw.payload?.body && text(raw.messageText).trim()))) {
     const said = text(raw.messageText);
     body[HTML.test(said) ? "html" : "text"] = said;
   }
@@ -371,7 +388,7 @@ export async function mailSubject(run: MailRun, id: string): Promise<string> {
 export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }, signal));
   const found = raw && message(raw, true);
-  if (!raw || !found || found.id !== id || (found.draft !== undefined && typeof raw.messageText !== "string" && !hasParts(raw) && typeof raw.payload?.body?.data !== "string")) throw new NoWords();
+  if (!found || found.id !== id || found.more) throw new NoWords();
   if (jsonBytes(found) <= FRAME_BYTES) return found;
   if (found.html !== undefined && found.text !== undefined) delete found.text;
   const key = found.html !== undefined ? "html" : "text";
@@ -541,8 +558,8 @@ export async function sentEvidence(run: MailRun, id: string) {
 }
 
 function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sent?: Raw): boolean | undefined {
-  const current = raw && message(raw, true);
-  if (!raw || !current || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
+  const current = raw && message(raw, false);
+  if (!raw || !current || current.more || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
     || !hasParts(raw) || current.clipped || current.html !== undefined || current.inline || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return;
   if (sent && messageAt(raw) !== messageAt(sent)) return false;
   if (mail.draft_files) {
@@ -573,8 +590,8 @@ export async function sameDraft(run: MailRun, draft: string, mail: MailCompose):
 export async function draftFiles(run: MailRun, draft: string, opened?: string): Promise<string | undefined> {
   if (!opened) return;
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: opened, format: "full" }));
-  const current = raw && message(raw, true);
-  if (!raw || !current || current.id !== opened || !current.labels.includes("DRAFT") || current.labels.includes("TRASH") || !hasParts(raw)
+  const current = raw && message(raw, false);
+  if (!raw || !current || current.more || current.clipped || current.id !== opened || !current.labels.includes("DRAFT") || current.labels.includes("TRASH") || !hasParts(raw)
     || current.inline || !current.files.length || !agrees(raw, current.files) || current.files.some((file) => !file.id || file.id.startsWith("part:"))) return;
   if ((await draftIds(run)).get(opened) === draft) return JSON.stringify(current.files);
 }
