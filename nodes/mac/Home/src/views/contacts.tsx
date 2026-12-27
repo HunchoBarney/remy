@@ -196,15 +196,12 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
   const scope: Scope = outside ? "all" : known
   const items = useMemo(() => listed(people, scope, query, pinned, held, status === "denied"), [people, scope, query, pinned, held, status])
   const rows = useMemo(() => items.flatMap(item => item.person ?? []), [items])
-  const at = useRef(0)
   const chosen = useMemo(() => {
-    const person = people.byId.get((query ? hit : selected) ?? "")
-    if (person && rows.includes(person)) return person
-    if (status === "denied" || (!query && selected?.startsWith("mac:") && !person)) return undefined
-    // Whoever took the place of someone who is gone.
-    return rows[!query && selected && !person ? Math.min(at.current, rows.length - 1) : 0]
+    const id = query ? hit : selected
+    if (!id) return status === "denied" ? undefined : rows[0]
+    const person = people.byId.get(id)
+    return person && rows.includes(person) ? person : undefined
   }, [people, rows, query, hit, selected, status])
-  useEffect(() => { if (!query && chosen) at.current = rows.indexOf(chosen) }, [query, rows, chosen])
   // The person on screen stays there when the list takes its order.
   if (held && !selected && !query && chosen) setSelected(chosen.mac ? chosen.ids[0] : chosen.id)
   // The list he was shown someone in stays when they go.
@@ -213,7 +210,7 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
   const waits = Boolean(chosen && pending?.has(chosen))
   const current = useMemo(() => ({ shown: chosen, unread: waits }), [chosen, waits])
   const deferred = useDeferredValue(current)
-  const { shown, unread } = status === "denied" ? current : deferred
+  const { shown, unread } = !chosen || status === "denied" ? current : deferred
   const own = shown && (peopleIn(data.people).byId.get(shown.id) ?? shown)
 
   const go = (next: Scope) => {

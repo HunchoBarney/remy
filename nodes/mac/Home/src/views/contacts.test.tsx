@@ -139,6 +139,75 @@ it("waits for a choice when the selected Mac card disappears, even if an app kno
   expect(requests()).toHaveLength(1)
 })
 
+const recent = { ...work, id: "3", name: "Cy", handle: "cy@example.com", title: "Lunch", at: 2 }
+
+function joined() {
+  vi.useFakeTimers()
+  const { push, sent, feed, click, requests, container } = open()
+  const cards = (entries: MacContact[]) => push({ type: "contacts.mac", id: requests().at(-1)!.id, status: "ready", entries })
+  const details = () => container.querySelector("[aria-label='Contact details'] h2")?.textContent
+  const messages = () => sent.filter(m => m.type === "contacts.messages")
+  const pick = (name: string) => act(() => { container.querySelector<HTMLElement>(`[data-index][aria-label^="${name}"]`)!.click() })
+  const tick = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+  push(permission("ready"))
+  push({ ...feed, contacts: [work, recent] })
+  cards([address])
+  return { push, click, requests, container, cards, details, messages, pick, tick }
+}
+
+it("keeps a selected Gmail contact through reorder but clears details when a shared address takes the card out of Gmail", () => {
+  const { push, click, container, cards, details, messages, pick, tick } = joined()
+  act(() => { container.querySelector<HTMLElement>("nav [title='gmail']")!.click() })
+  expect(details()).toBe(recent.name)
+  pick(address.name)
+  push({ type: "feed", items: [], contacts: [{ ...work, at: 3 }, recent] })
+  expect(container.querySelector("[data-index]")?.textContent).toContain(address.name)
+  expect(details()).toBe(address.name)
+  push({ type: "feed", items: [], contacts: [work, recent] })
+  expect(details()).toBe(address.name)
+  tick(119)
+  click("Refresh Mac Contacts")
+  cards([address, { ...address, id: "b", name: "Ben", phones: [] }])
+  expect(container.querySelector("[data-index]")?.textContent).toContain(recent.name)
+  expect(details()).toBeUndefined()
+  tick(500)
+  expect(messages()).toEqual([])
+  pick(recent.name)
+  expect(details()).toBe(recent.name)
+  tick(119)
+  expect(messages()).toEqual([])
+  tick(1)
+  expect(messages()).toMatchObject([{ handle: recent.handle }])
+})
+
+it("does not substitute another search hit on refresh or while Mac access is restored", () => {
+  const { push, click, requests, container, cards, details, messages, pick, tick } = joined()
+  act(() => {
+    const input = container.querySelector<HTMLInputElement>("[aria-label='Find a contact']")!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "example")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  pick(address.name)
+  expect(details()).toBe(address.name)
+  click("Refresh Mac Contacts")
+  cards([])
+  expect(container.textContent).toContain("Choose a contact")
+  tick(120)
+  expect(messages()).toEqual([])
+  push(permission("denied"))
+  push(permission("ready"))
+  expect(requests().at(-1)).toMatchObject({ requestAccess: false })
+  tick(120)
+  expect(details()).toBeUndefined()
+  cards([])
+  tick(120)
+  expect(details()).toBeUndefined()
+  expect(messages()).toEqual([])
+  pick(work.name)
+  tick(120)
+  expect(messages()).toMatchObject([{ handle: work.handle }])
+})
+
 it("asks only on demand, opens a command result in Contacts and never sends its fields back", () => {
   const { push, sent, feed, click, render, requests, opened, container } = open()
   push(feed)
