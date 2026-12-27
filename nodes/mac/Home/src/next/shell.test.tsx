@@ -82,6 +82,70 @@ it("starts coding from Home and keeps it going while he is somewhere else", asyn
   expect(route.read()).toEqual(place)
 })
 
+it.each(["Today", "New chat"])("keeps the next draft on %s when an earlier Home question starts", async (where) => {
+  const { el, source, route, pass, button } = await open()
+  const box = () => el.querySelector<HTMLTextAreaElement>("main textarea")!
+  await type(box(), "When is the workshop?")
+  await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  if (where === "New chat") await act(async () => button("New chat").click())
+  await type(box(), "Who is bringing the materials?")
+  await pass(500)
+  expect(source.read().threads.filter((t) => t.title === "When is the workshop?")).toHaveLength(1)
+  expect(route.read()).toEqual(where === "New chat" ? newChat : { area: "home" })
+  expect(box().value).toBe("Who is bringing the materials?")
+})
+
+it("opens only the second chat when he leaves New chat and starts another before the first arrives", async () => {
+  const { el, client, source, route, pass, button } = await open()
+  const start = async (text: string) => {
+    await act(async () => button("New chat").click())
+    const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+    await type(box, text)
+    await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  }
+  source.delay = 500
+  await start("When is the workshop?")
+  await act(async () => button("Today").click())
+  await pass(250)
+  await start("Where is the library?")
+  await pass(300)
+  expect(source.read().threads[0].title).toBe("When is the workshop?")
+  expect(route.read()).toEqual(newChat)
+  expect(client.words.get("ask:new")).toMatchObject({ going: { text: "Where is the library?" } })
+  await pass(300)
+  const latest = source.read().threads[0]
+  expect(latest.title).toBe("Where is the library?")
+  expect(route.read()).toEqual(threadPlace(latest))
+})
+
+it("keeps a mention-only draft focused when the previous question starts", async () => {
+  const { el, route, pass, button } = await open()
+  const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+  const enter = () => act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  await type(box, "When is the workshop?")
+  await enter()
+  await type(box, "@Renew")
+  await enter()
+  expect(box.value).toBe("")
+  await pass(500)
+  expect(route.read()).toEqual({ area: "home" })
+  expect(button("Remove Renew car registration")).toBeDefined()
+  expect(document.activeElement).toBe(box)
+  await type(box, "What is the deadline?")
+  expect(box.value).toBe("What is the deadline?")
+})
+
+it("doesn't leave Devices when a question from New chat starts", async () => {
+  const { el, route, pass, press } = await open()
+  await press("n")
+  const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+  await type(box, "When is the workshop?")
+  await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  await press("8")
+  await pass(500)
+  expect(route.read()).toEqual({ area: "devices" })
+})
+
 it("goes on with his latest chat from Ask Remy, and adds no second box where one is in front of him", async () => {
   const { el, source, route, pass, button, press } = await open()
   const latest = latestChat(source.read())!

@@ -350,7 +350,7 @@ describe("⌘K search", () => {
     expect(document.body.textContent).toContain("Checkout chat 7")
   })
 
-  it("opens a thread by its message text without sending anything", () => {
+  it("opens a thread by its message text without sending anything", async () => {
     const { el, push, sent } = mount(<Shell native={false} />)
     push({ type: "feed", items: [{ id: "i", title: "Review", app: "slack", kind: "mention", at: 4, thread: [
       { app: "slack", at: 3, from: { name: "A" }, text: "Check the order" },
@@ -358,7 +358,35 @@ describe("⌘K search", () => {
     const [item] = palette("Check the order")
     expect(item.textContent).toContain("Review")
     act(() => item.click())
+    await act(async () => { await vi.dynamicImportSettled() })
     expect(el.querySelector('[role="dialog"]')?.textContent).toContain("Check the order")
+    expect(sent.some((m) => m.type === "request" || m.type === "feed.send")).toBe(false)
+  })
+
+  it("opens the selected thread on Enter and returns focus on Escape", async () => {
+    const { el, push, sent } = mount(<Shell native={false} />)
+    push({ type: "feed", items: ["Packing", "Delivery"].map((title, i) => ({
+      id: `i${i}`, title, app: "slack", kind: "mention" as const, at: 4 - i,
+      thread: [{ app: "slack", at: 2, from: { name: "A" }, text: `Order update: ${title}` }],
+    })) })
+    const trigger = [...el.querySelectorAll("button")].find((b) => b.textContent?.includes("Search"))!
+    act(() => trigger.focus())
+    const [first, second] = palette("Order update")
+    expect(first.getAttribute("aria-selected")).toBe("true")
+    key("ArrowDown")
+    expect(second.getAttribute("aria-selected")).toBe("true")
+    expect(second.textContent).toContain("Delivery")
+    key("Enter")
+    await act(async () => { await vi.dynamicImportSettled() })
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(document.querySelector("[cmdk-input]")).toBeNull()
+    const dialog = el.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain("Order update: Delivery")
+    expect(dialog?.textContent).not.toContain("Order update: Packing")
+    expect(document.activeElement).toBe(dialog)
+    key("Escape")
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(document.activeElement).toBe(trigger)
     expect(sent.some((m) => m.type === "request" || m.type === "feed.send")).toBe(false)
   })
 

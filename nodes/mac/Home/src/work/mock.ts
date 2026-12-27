@@ -337,8 +337,16 @@ export class MockWork implements WorkSource {
       case "issue.delete":
         if (!await command.undone) this.set({ issues: this.work.issues.filter((i) => i.id !== command.issue) })
         return {}
+      case "issue.comment.update": {
+        const issue = this.work.issues.find((i) => i.id === command.issue)
+        const comment = issue?.comments?.find((c) => c.seq === command.seq)
+        if (!issue || comment?.by !== "me" || comment.id !== command.comment || comment.text !== command.was) throw new Error("That comment changed. Check it and try again.")
+        const comments = issue.comments!.flatMap((c) => c !== comment ? [c] : command.text === null ? [] : [{ ...c, text: command.text }])
+        this.set({ issues: this.work.issues.map((i) => i === issue ? { ...i, comments } : i) })
+        return {}
+      }
       case "issue.comment":
-        this.set({ issues: this.work.issues.map((i) => (i.id === command.issue ? { ...i, comments: [...(i.comments ?? []), { id: this.id("c"), by: "me", at: now, text: command.text }] } : i)) })
+        this.set({ issues: this.work.issues.map((i) => (i.id === command.issue ? { ...i, comments: [...(i.comments ?? []), { id: this.id("c"), seq: this.n, by: "me", at: now, text: command.text }] } : i)) })
         return {}
       case "agent.create": {
         const id = this.id("agent")

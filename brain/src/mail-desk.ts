@@ -653,16 +653,30 @@ export class MailDesk {
         if (this.outbox.items().some((item) => item.key === mail.key && item.state !== "failed" && item.state !== "unsure")) throw new Refusal("It's already on its way");
         const over = !mail.thread && this.replies.overAs(await sha256(route.id), mail);
         if (over) throw new Refusal(OVER_ERROR[over]);
-        return send({ type: "mail.draft", id, ...(mail.thread ? await this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined) : { draft: await this.saveDraft(this.writer(route, false, mail), mail), opened: mail.opened }) });
+        if (mail.thread) return send({ type: "mail.draft", id, ...await this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined) });
+        const draft = await this.saveDraft(this.writer(route, false, mail), mail);
+        const old = message.replaces;
+        if (old && gmailId(old.draft) && gmailId(old.opened) && !mail.draft && !mail.files?.length && !mail.draft_files && mail.opened && old.draft !== draft) {
+          const read = this.reader(route);
+          try {
+            if (await sameDraft(read, draft, { ...mail, draft }) && await draftFiles(read, old.draft, old.opened) && !this.outbox.claims(mail.account, old.draft, mail.key)) await this.deleteDraft(route, old.draft);
+          } catch (error) {
+            await this.failed("mail.draft.discard", error);
+          }
+        }
+        return send({ type: "mail.draft", id, draft, opened: mail.opened });
       }
       case "mail.draft.discard": {
-        if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");
+        const target = message.draft;
+        const draft = typeof target === "string" ? target : target?.id;
+        if (!gmailId(draft) || (typeof target !== "string" && !gmailId(target?.opened))) throw new Refusal("That draft is gone");
         const route = await this.route(message.account);
-        const { draft } = message, mailbox = await sha256(route.id);
+        const mailbox = await sha256(route.id);
         const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {
           // A window that was away may still have it open, and is told by its words.
           const text = this.replies.threadOf(mailbox, draft) ? undefined : await this.wordsIn(route, draft).catch(() => undefined);
+          if (typeof target !== "string" && (await draftIds(this.reader(route))).get(target.opened) !== draft) throw new Refusal("Open the draft again to check it.");
           await this.deleteDraft(route, draft);
           const its = settle(true, text);
           if (its) this.host.over?.(route.key, its.thread, { draft, ...(its.key ? { key: its.key } : {}) });

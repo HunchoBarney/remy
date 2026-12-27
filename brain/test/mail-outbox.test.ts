@@ -519,6 +519,34 @@ for (const clear of [false, true]) test(`a confirmed standalone delivery cannot 
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
 });
 
+test("manual discard only removes the revision open in the composer", async () => {
+  const { ask, mine, composio, restart } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  const second = await ask({ type: "mail.draft.save", compose: { ...compose, key: "compose-B", draft, opened } });
+  assert.ok(second.opened && opened && second.opened !== opened && second.draft === draft);
+  restart();
+  const discard = (revision?: string) => ask({ type: "mail.draft.discard", account: work, draft: { id: draft, opened: revision } });
+  assert.equal((await discard()).type, "error");
+  assert.equal((await discard(opened)).type, "error");
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [second.opened, 0]);
+  assert.equal((await discard(second.opened)).type, "ok");
+  assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [false, 1]);
+});
+
+test("a failed standalone outbox item keeps its opened revision after restart", async () => {
+  const { ask, send, rest, composio, restart } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  assert.ok(opened);
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 400 } : undefined;
+  await send({ ...compose, draft, opened });
+  assert.equal((await rest())[0].state, "failed");
+  restart();
+  assert.equal((await ask({ type: "mail.outbox" })).items[0].compose.opened, opened);
+  assert.equal((await ask({ type: "mail.outbox.item", key: compose.key })).item.compose.opened, opened);
+});
+
 test("last-file autosave can retire only the exact draft the first window edited", async () => {
   for (const changed of [false, true]) {
     const { ask, mine, composio } = setup();
@@ -538,6 +566,23 @@ test("last-file autosave can retire only the exact draft the first window edited
     assert.equal(mine.get(mine.drafts.get(result.draft)!)?.files?.length ?? 0, 0);
     assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [changed ? current : undefined, changed ? 0 : 1]);
   }
+});
+
+test("a different standalone delivery cannot hide the only copy matching an earlier approval", async (t) => {
+  const { ask, send, rest, mine, composio, restart } = setup();
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send({ key: "compose-A" });
+  assert.equal((await rest())[0].state, "unsure");
+  hidden.mock.restore();
+  composio.fault = undefined;
+  await send({ key: "compose-B", text: "One?" });
+  assert.equal((await rest()).find((item) => item.key === "compose-B")?.state, "sent");
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: "compose-A" });
+  assert.deepEqual(checked.items.map((item: MailOut) => item.state), ["sent", "sent"]);
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, mine.messages.filter((one) => one.labels.includes("SENT")).length], [2, 2]);
 });
 
 test("Check Sent looks up only an uncertain key, never delivering it or a refused message", async () => {

@@ -174,8 +174,8 @@ export type MailRequest =
   | { type: "mail.outbox.item"; id: string; key: string }
   | { type: "mail.outbox.clear"; id: string; key: string }
   /** `base`: the version of the conversation's reply these words build on, 0 when there was none. With another there by now, nothing is saved. */
-  | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number }
-  | { type: "mail.draft.discard"; id: string; account: string; draft: string }
+  | { type: "mail.draft.save"; id: string; compose: MailCompose; base?: number; replaces?: { draft: string; opened: string } }
+  | { type: "mail.draft.discard"; id: string; account: string; draft: string | { id: string; opened: string } }
   | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number }
   | { type: "mail.help"; id: string; account: string; thread: string; kind: MailHelp["kind"]; /** What he wants the reply to say, in his words. */ note?: string };
 

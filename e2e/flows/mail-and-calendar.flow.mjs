@@ -58,6 +58,9 @@ export async function run({ createSession, checkState }) {
   await page.getByText("Yes, count both of us in for Saturday at 7!", { exact: true }).waitFor()
   await page.getByRole("button", { name: "Reply", exact: true }).waitFor()
   await sent.waitFor({ state: "detached" })
+  assert.equal(session.services.outbox.length, 1)
+  const deliveries = session.services.calls.filter(({ tool }) => ["GMAIL_REPLY_TO_THREAD", "GMAIL_SEND_EMAIL", "GMAIL_SEND_DRAFT", "GMAIL_FORWARD_MESSAGE"].includes(tool))
+  assert.deepEqual(deliveries.map(({ tool }) => tool), ["GMAIL_REPLY_TO_THREAD"])
   await checkState(session, "mail-reply-sent", { expectArea: "mail" })
 
   // 2. Open Calendar and navigate across Week -> Day -> Month -> Year -> Week

@@ -47,7 +47,7 @@ import {
   type Write,
 } from "./client-state"
 import { clearConnectionTracking, handleRemoveFailed, updateConnectAttempt } from "./client-connections"
-import { applyTargetFailure, beginConnectionWait, dropActiveSnoozes, snoozeFeedItem } from "./client-lifecycle"
+import { applyTargetFailure, beginConnectionWait, dropActiveSnoozes, snoozeFeedItem, watchCalendar } from "./client-lifecycle"
 import { routeInboundFrame } from "./client-receive"
 
 export { DRAFT_BATCH, feedDetailTarget, type RemyState }
@@ -110,7 +110,12 @@ export class RemyClient {
   constructor(private bridge: Bridge) {
     const restored = restoreSnapshotState(this.key, this.session.freshAt)
     if (restored.taskParts) this.session.taskParts = restored.taskParts
-    if (restored.calParts) this.session.calParts = restored.calParts
+    if (restored.calParts) {
+      this.session.calParts = restored.calParts
+      for (const part of ["mac", "brain"] as const) {
+        if (restored.calParts[part]) this.session.calendarAt[part] = restored.patch.stale?.calendar
+      }
+    }
     this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...restored.patch, ...this.typed() }
     this.files.begin(this.added())
     if (this.key) {
@@ -202,6 +207,8 @@ export class RemyClient {
     clearTimeout(this.session.saveTimer)
     this.session.saveTimer = undefined
     clearTimeout(this.session.feedTimer)
+    clearTimeout(this.session.calendarTimer)
+    this.session.calendarAt = {}
     this.session.freshAt = {}
     this.session.waitingForMac.clear()
     this.session.taskParts = {}
@@ -249,6 +256,7 @@ export class RemyClient {
     this.session.unsubscribe()
     this.session.unsubscribe = this.bridge.subscribe((message) => this.receive(message))
     this.session.awaitingHello = true
+    watchCalendar(this.host)
     if (this.state.connection === "connecting") this.waitForConnection()
     this.send({ type: "hello" })
   }
@@ -462,6 +470,7 @@ export class RemyClient {
     this.whoop.clear()
     this.session.unsubscribe()
     clearTimeout(this.session.connectionTimer)
+    clearTimeout(this.session.calendarTimer)
   }
 
   subscribe = (listener: () => void) => {
@@ -836,6 +845,10 @@ export class RemyClient {
   snooze(item: string, until: number, said: string): boolean { return snoozeFeedItem(this.host, item, until, said) }
   private dropSnoozes() { dropActiveSnoozes(this.host) }
 
+  updateTaskDate(task: Extract<Outbound, { type: "tasks.update" }>["task"]) {
+    this.once({ type: "tasks.update", task }, `task-date-${task.id}`)
+  }
+
   completeTask(task: string, done: boolean) {
     const target = `task-complete-${task}`
     if (Array.from(this.session.pending.values()).includes(target)) return
@@ -848,10 +861,17 @@ export class RemyClient {
     if (!refresh && c && c.from <= from && c.to >= to && !this.state.errors["load-calendar"]) return
     const changed = !c || c.from !== from || c.to !== to
     if (changed) {
+      if (c) {
+        this.grid.expireBorrowed("mac")
+        this.grid.expireBorrowed("brain")
+      }
       this.session.calParts = {}
+      this.session.calendarAt = {}
+      clearTimeout(this.session.calendarTimer)
+      delete this.session.freshAt.calendar
       this.session.waitingForMac.delete("calendar")
     }
-    if (!quiet) this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
+    if (!quiet || changed) this.set({ calendar: { from, to, calendars: changed ? [] : c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
     this.cancelReads("load-calendar")
     const id = "calendar-load-" + nextId()
     this.session.todayRead = new TodayRead(id, !!quiet, this.session.todayRead?.gap)

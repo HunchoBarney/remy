@@ -156,6 +156,7 @@ export class Mac {
   get codeAccount() { return this.saved.accountID ? uuidOf(sha("remy-code-" + this.accountKey)) : undefined }
 
   async start() {
+    this.stopping = undefined
     this.server = createServer((request, response) => this.serve(request, response).catch((error) => { this.log("shell " + error.stack); response.writeHead(500).end() }))
     await new Promise((done) => this.server.listen(this.port, "127.0.0.1", done))
     this.port = this.server.address().port
@@ -195,12 +196,16 @@ export class Mac {
     if (code) this.codeClosed = await code.close()
   }
 
-  async stop() {
+  stop() { return this.stopping ??= this.shutdown() }
+
+  async shutdown() {
     this.running = false
     clearTimeout(this.reminding)
+    const pages = [...this.pages.values()]
+    this.pages.clear()
     this.socket?.terminate()
     this.wake?.()
-    for (const page of this.pages.values()) page.end()
+    for (const page of pages) page.end()
     this.server?.closeAllConnections()
     await new Promise((done) => this.server ? this.server.close(done) : done())
     await this.stopCode()

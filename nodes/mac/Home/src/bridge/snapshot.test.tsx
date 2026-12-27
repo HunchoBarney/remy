@@ -190,7 +190,192 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(client.state.feed.length).toBe(2)
   })
 
+  it("expires the saved calendar on an offline restart at one hour without losing other rows", () => {
+    const start = Date.now()
+    firstOpen()
+    vi.setSystemTime(start + 3_600_000)
+    const { client } = open()
+    expect(client.state.calendar).toBeNull()
+    expect(client.state.feed).toHaveLength(2)
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Standup")
+  })
+
+  it("retires borrowed calendar rows at the original deadline while offline", () => {
+    const start = Date.now()
+    firstOpen()
+    vi.setSystemTime(start + 3_600_000 - 1)
+    const { client, push } = open()
+    push({ type: "connection", state: "offline" })
+    client.browseCalendar(today(), today() + 7 * 86_400_000)
+    expect(client.state.calendarGrid?.events.map(e => e.title)).toEqual(["Standup"])
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar?.events ?? []).toEqual([])
+    expect(client.state.calendarGrid?.events).toEqual([])
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Standup")
+    push({ type: "feed", items: [item("new")] })
+    vi.advanceTimersByTime(1000)
+    expect(open().client.state.calendar).toBeNull()
+  })
+
+  it.each([true, false])("does not turn borrowed days into saved grid reads on a partial answer (split: %s)", split => {
+    const start = Date.now()
+    firstOpen()
+    vi.setSystemTime(start + 3_599_000)
+    const { client, sent, push } = open()
+    push({ type: "connection", state: "online" })
+    const from = today(), to = from + 7 * 86_400_000
+    client.browseCalendar(from, to, true, true)
+    const titles = () => client.state.calendarGrid?.events.map(e => e.title)
+    expect(titles()).toEqual(["Standup"])
+    const read = sent.filter(m => m.type === "calendar.get").at(-1)!
+    if (split) push({ ...read, type: "calendar", part: "mac", events: [], calendars: [] })
+    push({ ...read, type: "calendar", part: split ? "brain" : undefined, incomplete: ["Google Calendar"],
+      calendars: [{ id: "other", source: "remy", name: "Other", shown: true }],
+      events: [{ id: "new", calendar: "other", title: "New result", start: from, end: to }] })
+    vi.advanceTimersByTime(1000)
+    expect(titles()).toEqual(["New result"])
+    client.closeCalendarGrid()
+    push({ type: "connection", state: "offline" })
+    client.browseCalendar(from, to)
+    expect(titles()).toEqual(["New result"])
+  })
+
+  it.each([0, 45_000])("uses the earlier of the source check and reported age (%i ms) on restart", age => {
+    const checked = today() + 10 * 3_600_000
+    vi.setSystemTime(checked + 20_000)
+    const { client, push } = open()
+    const from = today(), to = from + 3 * 86_400_000
+    push({ type: "feed", items: [item("keep")] })
+    push({ type: "calendar", from, to, age, calendars: [], checks: [{ slug: "googlecalendar", status: "ok", checked_at: checked }],
+      events: [{ id: "e", calendar: "c", title: "Delayed", start: from, end: to }] })
+    vi.advanceTimersByTime(1000)
+    client.dispose()
+    const raw = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)
+    expect(raw.calendar.at).toBe(checked - age)
+    vi.setSystemTime(checked + 3_610_000)
+    expect(open().client.state.calendar).toBeNull()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Delayed")
+  })
+
+  it("includes the spread of two Google reads and the delivery delay in the oldest read's hour", () => {
+    const from = today(), to = from + 3 * 86_400_000, first = from + 10 * 3_600_000
+    vi.setSystemTime(first + 7000)
+    const { client, push } = open()
+    const answer = {
+      type: "calendar", from, to,
+      calendars: ["early", "late"].map(id => ({ id, name: id, source: "googlecalendar", shown: true })),
+      events: ["early", "late"].map(id => ({ id, calendar: id, title: id, start: from, end: to })),
+    }
+    const checks = (checked_at: number) => [{ slug: "googlecalendar", status: "ok", checked_at }]
+    push({ type: "feed", items: [item("keep")] })
+    push({ ...answer, age: 5000, checks: checks(first + 5000) })
+    vi.advanceTimersByTime(1000)
+    client.dispose()
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar.at).toBe(first)
+    vi.setSystemTime(first + 3_599_999)
+    const prior = open()
+    expect(prior.client.state.calendar?.events).toHaveLength(2)
+    prior.client.dispose()
+    vi.setSystemTime(first + 3_601_000)
+    const next = open()
+    expect(next.client.state.calendar).toBeNull()
+    expect(next.client.state.feed).toHaveLength(1)
+    next.push({ type: "connection", state: "online" })
+    next.push({ ...answer, age: 0, checks: checks(Date.now()) })
+    expect(next.client.state.calendar?.events).toHaveLength(2)
+    vi.advanceTimersByTime(1000)
+    next.client.dispose()
+    expect(open().client.state.calendar?.events).toHaveLength(2)
+  })
+
+  it("ignores a v2 calendar's shared receipt time without losing other Home rows", () => {
+    const from = today(), hour = 3_600_000
+    vi.setSystemTime(from + 10 * hour)
+    firstOpen()
+    const old = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)
+    old.v = 2
+    old.calendar.parts.mac = { calendars: [], events: [{ id: "mac:e", calendar: "mac:c", title: "Read at 09:30", start: from, end: from + hour }] }
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(old))
+    vi.setSystemTime(from + 10 * hour + 31 * 60_000)
+    const { client } = open()
+    expect(client.state.calendar).toBeNull()
+    expect(client.state.feed).toHaveLength(2)
+    expect(client.state.tasks?.tasks).toHaveLength(2)
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)).not.toHaveProperty("calendar")
+  })
+
+  it("uses the original check time if an older calendar answer has no age", () => {
+    const { client, push } = open()
+    const from = today(), to = from + 3 * 86_400_000
+    push({ type: "calendar", from, to, calendars: [], checks: [{ slug: "googlecalendar", status: "ok", checked_at: Date.now() - 3_599_000 }],
+      events: [{ id: "old", calendar: "c", title: "Early read", start: from, end: to }] })
+    vi.advanceTimersByTime(999)
+    expect(client.state.calendar?.events).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar).toBeNull()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Early read")
+  })
+
+  it("uses the age the calendar reported, including on a refresh and a later save", () => {
+    const { client, push } = open()
+    const range = { type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [] }
+    const event = { id: "e", calendar: "c", title: "Early read", start: today(), end: today() + 86_400_000 }
+    push({ type: "feed", items: [item("keep")] })
+    push({ ...range, events: [event], age: 3_598_000 })
+    vi.advanceTimersByTime(1000)
+    push({ ...range, events: [event], age: 3_599_000 })
+    vi.advanceTimersByTime(999)
+    expect(client.state.calendar?.events).toHaveLength(1)
+    push({ type: "feed", items: [item("later")] })
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar).toBeNull()
+    vi.advanceTimersByTime(1000)
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Early read")
+    expect(open().client.state.feed.map(f => f.id)).toEqual(["later"])
+  })
+
+  it.each(["mac", "brain"])("keeps the newer %s half when the other half expires", part => {
+    const first = open()
+    const range = { type: "calendar", from: today(), to: today() + 3 * 86_400_000, calendars: [] }
+    const event = (id: string, title: string) => ({ id, calendar: id, title, start: today(), end: today() + 86_400_000 })
+    first.push({ ...range, part: "mac", events: [event("mac:c", "Old local")] })
+    first.push({ ...range, part: "brain", events: [event("c", "Old remote")] })
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    vi.advanceTimersByTime(3_597_000)
+    const { client, push } = open()
+    push({ ...range, part, events: [event(part === "mac" ? "mac:c" : "c", "Just read")] })
+    vi.advanceTimersByTime(1999)
+    expect(client.state.calendar?.events).toHaveLength(2)
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar?.events.map(e => e.title)).toEqual(["Just read"])
+    expect(client.state.stale.calendar).toBeUndefined()
+    expect(open().client.state.calendar?.events.map(e => e.title)).toEqual(["Just read"])
+  })
+
+  it.each([30, 60, 20 * 60])("checks the original deadline across midnight after %i minutes", minutes => {
+    const tomorrow = today() + 86_400_000
+    const start = tomorrow - 15 * 60_000
+    vi.setSystemTime(start)
+    const first = open()
+    first.push({ type: "feed", items: [item("keep")] })
+    first.push({ type: "calendar", part: "brain", from: today(), to: today() + 3 * 86_400_000, calendars: [],
+      events: [{ id: "e", calendar: "c", title: "Tomorrow", start: tomorrow + 3_600_000, end: tomorrow + 7_200_000 }] })
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    vi.setSystemTime(start + minutes * 60_000)
+    const { client } = open()
+    if (minutes < 60) {
+      expect(client.state.calendar?.events.map(e => e.title)).toEqual(["Tomorrow"])
+      vi.advanceTimersByTime((60 - minutes) * 60_000)
+    }
+    expect(client.state.calendar).toBeNull()
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Tomorrow")
+    expect(client.state.feed).toHaveLength(1)
+  })
+
   it("shows what yesterday's calendar knew of today for one opening, marked as old, and keeps it on disk no longer", () => {
+    vi.setSystemTime(today() + 86_400_000 - 15 * 60_000)
     const tomorrow = today() + 86_400_000
     const first = open()
     first.push({ type: "connection", state: "online" })
@@ -199,7 +384,7 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     first.push({ type: "feed", items: [item("a")] })
     vi.advanceTimersByTime(1000)
     first.client.dispose()
-    vi.setSystemTime(tomorrow + 8 * 3_600_000)
+    vi.setSystemTime(tomorrow + 15 * 60_000)
     const second = open()
     expect(second.client.state.calendar).toMatchObject({ from: tomorrow, events: [{ title: "Dentist" }] })
     expect(second.client.state.stale.calendar).toBeLessThan(tomorrow)
@@ -350,6 +535,23 @@ describe("the saved Home belongs to the signed-in home on this Mac (KAR-525, Sec
     expect(client.state.feed).toEqual([])
     expect(client.state.tasks).toBeNull()
     expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+  })
+
+  it.each([{ type: "snapshot.clear" }, { type: "home.key", key: "home-b" }])("retires the offline calendar on $type even with a save pending", change => {
+    native("home-a")
+    firstOpen()
+    const { client, push } = open()
+    push({ type: "connection", state: "offline" })
+    client.browseCalendar(today(), today() + 7 * 86_400_000)
+    push({ type: "home.key", key: "home-a" })
+    expect(client.state.calendarGrid?.events.map(e => e.title)).toEqual(["Standup"])
+    push(change)
+    expect(client.state.calendar).toBeNull()
+    expect(client.state.calendarGrid).toBeNull()
+    vi.advanceTimersByTime(3_600_000)
+    expect(localStorage.getItem(SNAPSHOT_KEY)).toBeNull()
+    native("home-a")
+    expect(open().client.state.calendar).toBeNull()
   })
 
   it("never restores account A's Home under account B", () => {

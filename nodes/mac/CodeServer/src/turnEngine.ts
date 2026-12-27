@@ -17,7 +17,7 @@ import { findTools } from "./harness/tools.ts";
 import { answersFrom, optionalString, promptAndMode } from "./params.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, isUnanswered, isUnknownThread, messageOf, tagOf } from "./t3results.ts";
+import { authFrom, isUnanswered, isUnknownThread, messageOf, tagOf, usedBy } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
 import { within } from "./within.ts";
@@ -468,13 +468,29 @@ export abstract class TurnEngine {
     }, "Could not read the conversation.");
   }
 
-  /** T3 may count a turn a moment after it said that the turn ended. None when it takes too long. */
-  protected async countedTurns(threadId: string) {
-    for (const until = Date.now() + COUNT_WAIT_MS; ; await new Promise((resolve) => setTimeout(resolve, 200))) {
-      const read = this.call((client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["providerTurns"] })), "Could not read what the conversation used.");
-      const { providerTurns } = (await within(read, Math.max(0, until - Date.now()))) ?? { providerTurns: [] };
-      if (Date.now() > until || !providerTurns.some(({ status, turnTokenUsage }) => !turnTokenUsage && (status === "pending" || status === "running"))) return providerTurns;
+  protected usage(harness: Harness, threadId: string) {
+    const until = Date.now() + COUNT_WAIT_MS;
+    return usedBy(
+      threadId,
+      (id) => this.countedTurns(id, until),
+      () => harness.state.children(threadId).map(([id]) => id),
+      async () => {
+        if (Date.now() >= until) return undefined;
+        const read = this.call((client) => client.call(client.rpc["orchestration.getThreadFamily"]({ threadId: ThreadId.make(threadId) })), "Could not check the conversation's helpers.");
+        return (await within(read, Math.max(0, until - Date.now())))?.threads;
+      },
+    );
+  }
+
+  /** T3 may count a turn a moment after it said that the turn ended. All threads share the same deadline. */
+  private async countedTurns(threadId: string, until: number) {
+    while (Date.now() < until) {
+      const read = this.call((client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["providerTurns", "providerThreads", "subagents"] })), "Could not read what the conversation used.");
+      const projection = await within(read, Math.max(0, until - Date.now()));
+      if (!projection || !projection.providerTurns.some(({ status }) => status === "pending" || status === "running")) return projection;
+      await new Promise((resolve) => setTimeout(resolve, 200));
     }
+    return undefined;
   }
 
   protected async cancelWaiting(threadId: string, runId: RunId) {
