@@ -1,6 +1,7 @@
 import type { CoreFile, Plan, PlanDraftPiece, PlanPiece, Run, Thread } from "../core-contract.ts";
 import { untrusted } from "../untrusted.ts";
 import { may } from "./grants.ts";
+import { planInput, unavailable } from "./plan-checkout.ts";
 import { CoreError } from "./store.ts";
 import { firstLine } from "./line.ts";
 import { BRAIN_RUNNER } from "./states.ts";
@@ -101,7 +102,9 @@ export class Plans {
     if (piece.state !== "blocked") return plan;
     const why = this.held(plan, piece);
     if (why) throw new CoreError("refused", why);
-    return this.again(plan, id, this.begin(plan, piece));
+    const next = this.begin(plan, piece);
+    if (next.state === "blocked") throw new CoreError("refused", next.reason!);
+    return this.again(plan, id, next);
   }
 
   /** He goes on in `thread` with work that was cut off, so its piece goes on too, and what waits for it waits again. */
@@ -168,11 +171,13 @@ export class Plans {
   }
 
   /** `run` ended. A piece is over once nothing else is going in its thread, such as what he added while it finished. */
-  ended(run: Run, { state, reason }: Pick<Run, "state" | "reason">): void {
+  ended(run: Run, { id, state, reason }: Pick<Run, "id" | "state" | "reason">): void {
     const { store, work } = this;
-    if (work.activeRuns(run.thread).some((other) => !other.merge)) return;
-    const { plan: name } = store.need("thread", run.thread);
+    const thread = store.need("thread", run.thread);
+    const { plan: name, pin, workspace } = thread;
+    const busy = work.activeRuns(run.thread).some((other) => !other.merge);
     if (!name) {
+      if (busy) return;
       const plan = this.writtenIn(run.thread);
       if (plan?.state !== "drafting") return;
       return void store.set("plan", plan, plan.pieces.length ? { state: "ready", reason: state === "failed" ? reason : state === "done" ? UNCHANGED : undefined }
@@ -182,8 +187,12 @@ export class Plans {
     const piece = plan?.pieces.find((piece) => piece.thread === run.thread);
     if (!plan || piece?.state !== "going") return;
     // It may finish after he pressed Stop, and then nothing goes on from there by itself.
-    const how = run.stopping ? "stopped" : state as "done" | "failed" | "stopped";
-    this.advance(plan, plan.pieces.map((other) => (other === piece ? { ...piece, state: how, reason: how === "done" ? undefined : reason } : other)));
+    const blocked = pin && state === "failed" && (!workspace || store.get("run", id)?.pin_refused || unavailable(store, pin, run.runner, plan.project));
+    if (blocked) store.set("thread", thread, { pin: { ...pin!, refused: true } });
+    else if (busy) return;
+    const how = run.stopping ? "stopped" : blocked ? "blocked" : state as "done" | "failed" | "stopped";
+    if (how === "blocked") reason = `${reason ?? "This couldn't start."} Check the original folder and commit ${pin!.head.slice(0, 12)}, then try again.`;
+    this.advance(plan, plan.pieces.map((other) => (other === piece ? { ...piece, state: how, reason: how === "done" ? undefined : reason, finished: how === "done" ? id : undefined } : other)));
   }
 
   /** Starts each piece whose earlier ones are done, and blocks each that waits for one that won't be. */
@@ -207,7 +216,14 @@ export class Plans {
   private begin(plan: Plan, piece: PlanPiece): PlanPiece {
     const { work } = this;
     const { title, text, agent, runner } = piece;
-    const thread = work.createThread({ title, agent, runner, project: plan.project, plan: plan.id }).id;
+    const pin = planInput(this.store, plan, piece);
+    const reason = typeof pin === "string" ? pin : pin && unavailable(this.store, pin, runner, plan.project);
+    if (reason) return { ...piece, state: "blocked", reason };
+    const old = piece.thread && this.store.get("thread", piece.thread);
+    if (old && old.plan === plan.id) this.store.set("thread", old, { plan: undefined });
+    const made = work.createThread({ title, agent, runner, project: plan.project, plan: plan.id });
+    if (pin && typeof pin !== "string") this.store.set("thread", made, { pin, base: pin.head });
+    const thread = made.id;
     work.startRun(thread, { title, text, said: work.say(thread, text, "me", undefined, undefined, false, undefined, work.files.all(piece.files)) });
     return { ...piece, state: "going", reason: undefined, thread };
   }
@@ -263,6 +279,7 @@ export class Plans {
     const before = piece.after.flatMap((id) => plan.pieces.find((other) => other.id === id && other.state === "done") ?? []);
     return [
       `This work is one piece of a plan. The goal of the whole plan:\n${plan.goal}`,
+      thread.pin ? `Your own copy starts at the earlier work's commit ${thread.pin.head}. Use that revision, not a branch from the notes. Automatic package installation was skipped.` : "",
       others.length ? `Other agents do the other pieces, so do only yours:\n${others.map(({ title }) => `- ${title}`).join("\n")}` : "",
       ...before.map((earlier) => this.outcome(earlier)),
     ].filter(Boolean).join("\n\n");

@@ -192,11 +192,12 @@ export const applyUncommitted = async (git: Git, path: string, tree: string, com
  */
 export const createWorktree = async (
   git: Git,
-  input: Place & { threadId: string; root: string; commonDir: string; commit: string; lfs: boolean; signal?: AbortSignal },
+  input: Place & { threadId: string; root: string; commonDir: string; commit: string; pinned?: true; lfs: boolean; signal?: AbortSignal },
 ): Promise<string | undefined> => {
   input.signal?.throwIfAborted();
   mkdirSync(dirname(input.path), { recursive: true, mode: 0o700 });
-  await git.run(input.root, ["--git-dir", input.commonDir, "worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000 });
+  const from = input.pinned ? `${input.commit}^{commit}` : input.commit;
+  await git.run(input.root, ["--git-dir", input.commonDir, "worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, from], { timeoutMs: 600_000 });
   claimWorktree(input);
   input.signal?.throwIfAborted();
   return fill(git, input);

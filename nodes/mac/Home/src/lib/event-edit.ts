@@ -70,7 +70,18 @@ export function timesOf({ from, to, all_day }: Pick<EventWords, "from" | "to" | 
   return { start: at([from?.[0] ?? "", "00:00"]), end: Number.isFinite(end) ? startOfDay(new Date(end).setDate(new Date(end).getDate() + 1)).getTime() : NaN }
 }
 
+const displayedDuration = (start: number, end: number) => (Math.floor(end / 60_000) - Math.floor(start / 60_000)) * 60_000
+
+function clockProblem(at: number, [day, time]: [string, string], field: string) {
+  if (!Number.isFinite(at)) return
+  const matches = (value: number) => dayOf(value) === day && format(value, "HH:mm") === time.slice(0, 5)
+  if (!matches(at)) return `The clock skips that ${field} time. Choose another time.`
+  const shift = new Date(at + 86_400_000).getTimezoneOffset() - new Date(at).getTimezoneOffset()
+  if (shift > 0 && matches(at + shift * 60_000)) return `That ${field} time happens twice. Choose another time.`
+}
+
 export interface EventPlan {
+  duration: number;
   title: string; from: [string, string]; to: [string, string]; all_day: boolean; place: string; notes: string;
   guests: EventGuest[]; repeat: Repeat | null; /** The day the repeat is said from: moving one date leaves the others where they are. */ on: string; scope: Scope; scopes: Scope[]; change: EventChange;
   /** Everyone Google would email, with whoever is being taken off. */
@@ -81,7 +92,7 @@ export interface EventPlan {
 }
 
 /** The event with his changes on it, and what Save would send: only what still differs from Google's. */
-export function planOf(words: EventWords, details: EventDetails): EventPlan {
+export function planOf(words: EventWords, details: EventDetails, lastDuration = displayedDuration(details.start, details.end)): EventPlan {
   const was = fieldsOf(details.start, details.end, details.all_day)
   const opened = dayOf(details.start), own = details.day ?? opened, kept = details.repeat ?? null
   let chosen = words.repeat !== undefined && !sameRepeat(words.repeat, kept, own) ? words.repeat : undefined
@@ -96,7 +107,11 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
   }
   const all_day = words.all_day ?? Boolean(details.all_day)
   const retimed = words.from || words.to || words.all_day !== undefined || from[0] !== was.from![0]
-  const { start, end } = retimed ? timesOf({ from, to, all_day }) : details
+  const times = retimed ? timesOf({ from, to, all_day }) : details
+  const keepStart = !all_day && !details.all_day && from === was.from
+  const keepEnd = !all_day && !details.all_day && to === was.to
+  const start = keepStart ? details.start : times.start, end = keepEnd ? details.end : times.end
+  const problem = !all_day && ((!keepStart && clockProblem(start, from, "start")) || (!keepEnd && clockProblem(end, to, "end")))
   const moved = start !== details.start || end !== details.end || all_day !== Boolean(details.all_day)
   const title = words.title ?? details.title, place = words.place ?? details.place ?? "", notes = words.notes ?? details.notes ?? ""
   const add = (words.add ?? []).filter(({ email }) => !has(details.guests, email))
@@ -109,6 +124,7 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
   const left = details.guests.filter(({ email }) => !email || !has(remove.map((one) => ({ email: one })), email))
   return {
     title, from, to, all_day, place, notes, on, repeat, scope, scopes: offered,
+    duration: !all_day && (problem || !Number.isFinite(end - start) || end < start) ? lastDuration : displayedDuration(start, end),
     guests: [...left, ...add.map(({ email, name }) => ({ name: name ?? email, email }))],
     change: {
       ...(title.trim() !== details.title && { title: title.trim() }), ...(moved && { start, end, all_day }),
@@ -117,7 +133,7 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
     },
     told: [...pool.filter((one) => !one.you && !gone(one)), ...add.filter(({ email }) => !has(pool, email)).map(({ email, name }) => ({ name: name ?? email, email })), ...pool.filter(gone).map((one) => ({ ...one, gone: true as const }))],
     reset: scope === "all" && (moved || chosen) ? details.apart ?? 0 : 0,
-    wrong: !title.trim() ? "Add a title." : !Number.isFinite(start) || !Number.isFinite(end) ? "Choose a date and time." : end < start || (all_day && end === start) ? "It ends before it starts."
+    wrong: !title.trim() ? "Add a title." : !Number.isFinite(start) || !Number.isFinite(end) ? "Choose a date and time." : problem ? problem : end < start || (all_day && end === start) ? "It ends before it starts."
       : chosen?.until && chosen.until < on ? "It stops repeating before it starts."
       : scope === "all" && details.day && from[0] !== opened ? "This date was moved on its own, so it can’t move the others. Open another date to move them all." : undefined,
   }
@@ -125,8 +141,8 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
 
 /** A new start keeps the event as long as it was, and a repeat he chose goes with it. */
 export function startAt(words: EventWords, plan: EventPlan, from: [string, string]): EventWords {
-  const was = timesOf(plan), now = timesOf({ ...plan, from })
-  const next = { ...words, from, ...(Number.isFinite(was.end - was.start) && Number.isFinite(now.start) && { to: fieldsOf(now.start, now.start + was.end - was.start, plan.all_day).to }) }
+  const now = timesOf({ ...plan, from })
+  const next = { ...words, from, ...(Number.isFinite(plan.duration) && Number.isFinite(now.start) && { to: fieldsOf(now.start, now.start + plan.duration, plan.all_day).to }) }
   if (plan.all_day && [from[0], plan.from[0], plan.to[0]].every(isDay)) next.to = [addDays(from[0], daysBetween(plan.from[0], plan.to[0])), plan.to[1]]
   return words.repeat && from[0] ? { ...next, repeat: follow(words.repeat, plan.from[0], from[0]) } : next
 }

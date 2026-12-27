@@ -23,6 +23,7 @@ export class RunnerStandIn {
   mute = false;
   /** He may merge from there. */
   merges = false;
+  pins = false;
   /** Its agents can be given files. */
   files = false;
   /** What it was answered when it read a file. */
@@ -32,6 +33,7 @@ export class RunnerStandIn {
 
   hello() {
     this.link?.({ type: "runner.hello", name: this.name, engines: ["codex"], parallel: this.parallel, folders: [{ folder: "f1", name: "remy", repo: "HunchoBarney/remy" }],
+      ...(this.pins && { pins: true }),
       ...(this.merges ? { merges: true } : {}), ...(this.files ? { files: true } : {}), runs: [...this.runs].filter(([, held]) => held.active || held.unacked.length).map(([run, { active, begun }]) => ({ run, active, ...(begun ? { begun: begun.thread } : {}) })) });
   }
 

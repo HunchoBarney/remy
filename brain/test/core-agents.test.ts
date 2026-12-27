@@ -57,6 +57,34 @@ test("a bot can't use an app, an account or a change he didn't give it", async (
   assert.match(it.asks[1].all, /may only read there[\s\S]*isn't allowed to use that app[\s\S]*isn't one Bills may use/);
 });
 
+test("Core sends generic Gmail draft writes to the dedicated draft tool before asking or running", async (t) => {
+  const tries = [
+    use("apps", { action: "run", tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { recipient_email: "a@example.test" } }),
+    use("apps", { action: "run", tool: "GMAIL_UPDATE_DRAFT", account: "me@work.com", arguments: { draft_id: "r-1" } }),
+    use("apps", { action: "bulk", tool: "GMAIL_UPDATE_DRAFT", ids: ["r-1", "r-2"], id_arg: "draft_id", arguments: { body: "Hello" } }),
+  ];
+  const it = lab(t, (ask) => ask.input.some((item) => item.type === "function_call_output") ? say("Paused.") : tries, { MAIL_VIEW: "on" });
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Draft a note" })).made;
+  await it.ended(thread);
+  assert.deepEqual([it.ran, it.list("request")], [[], []]);
+  assert.equal(it.asks[1].all.match(/Gmail tool's draft action/g)?.length, 3);
+});
+
+test("a draft Gmail didn't name may have gone through after approval", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("He said yes") ? say("Check Drafts.") : ask.all.includes("He has been asked") ? say("Waiting.")
+    : use("gmail", { action: "draft", to: "alex@example.test", body: "Hi" }), { MAIL_VIEW: "on" });
+  it.onApp(async (tool) => Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : {}, successful: true } }));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write a note to Alex" })).made;
+  const [request] = await it.asked();
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.equal(it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT").length, 1);
+  assert.match(it.asks.at(-1)!.all, /it may have gone through[\s\S]*Check Drafts/);
+  assert.doesNotMatch(it.asks.at(-1)!.all, /nothing changed/);
+});
+
 test("taking an account away stops even what he already saw and said yes to", async (t) => {
   const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("It couldn't be sent.") : ask.all.includes("He has been asked") ? say("Waiting.") : use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "a@b.c" } }));
   await it.open();
@@ -1089,8 +1117,9 @@ test("an email an agent sent after his yes, or left as a draft, is recorded as t
   const ws = await it.open();
   const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
   const thread = (await it.change({ op: "thread.create", agent, text: "Email Ana and Bo marzipan" })).made;
-  const [request] = await it.asked();
-  await it.change({ op: "request.answer", request: request.id, yes: true });
+  const approvals = await it.asked(2);
+  assert.deepEqual(approvals.map(({ yes }) => yes).sort(), ["Save draft", "Send"]);
+  for (const request of approvals) await it.change({ op: "request.answer", request: request.id, yes: true });
   await it.ended(thread);
   const whose = [agent, "Mailer", thread, "You asked Remy to."];
   const expected = [["Drafted an email to bo@b.c", "Plan", ...whose], ["Sent an email to ana@b.c", "Friday", ...whose]];
@@ -1346,10 +1375,14 @@ test("an email linked to the issue is his to read too, once each, and a bot that
 test("one piece of work leaves at most ten drafts in his Gmail, however many calls it makes", async (t) => {
   const work = await connectionKey("gmail", "ca_work");
   const it = lab(t, (ask) => ask.all.includes("10 drafts already") ? say("Ten drafts.") : [1, 2, 3, 4].map((n) => use("gmail", { action: "draft", to: `p${n}@acme.example`, subject: "Hi", body: "Hello" })), { MAIL_VIEW: "on" });
-  it.onApp(() => Promise.resolve(Response.json({ result_type: "completed", data: { data: { id: "r-1" }, successful: true } })));
+  it.onApp((tool) => Promise.resolve(Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "writer@example.test" } : { id: "r-1" }, successful: true } })));
   await it.open();
   const agent = (await it.change({ op: "agent.create", agent: { name: "Writer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
   const thread = (await it.change({ op: "thread.create", agent, text: "Write to them" })).made;
+  const approvals = await it.asked(10);
+  assert.equal(approvals.length, 10);
+  assert.equal(it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT").length, 0);
+  for (const request of approvals) await it.change({ op: "request.answer", request: request.id, yes: true });
   await it.ended(thread);
   assert.equal(it.said(thread).at(-1), "Ten drafts.");
   assert.equal(it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT").length, 10);

@@ -24,6 +24,7 @@ export interface Task {
   readonly branch: string;
   readonly base: string;
   readonly baseCommit: string;
+  readonly pinned?: true;
   readonly title: string;
   readonly createdAt: string;
   readonly commandId?: string;
@@ -56,6 +57,7 @@ export interface Task {
   readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
+  readonly refused?: readonly Pick<Queued, "turnId" | "text">[];
   /** Messages given to the engine, until the turn they are for has ended. One its agent never got still has to run. */
   readonly sent?: readonly Sent[];
   /** What T3 called messages that Codex never took and that were given to it again under another name. */
@@ -65,6 +67,8 @@ export interface Task {
 }
 
 export interface Sent {
+  readonly checkPin?: true;
+  readonly messageEnds?: readonly number[];
   /** What T3 calls it. */
   readonly messageId: string;
   readonly turnId: string;
@@ -79,12 +83,23 @@ export interface Sent {
 export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
 
 export interface Queued {
+  readonly checkPin?: true;
+  readonly messageEnds?: readonly number[];
   readonly turnId: string;
   readonly text: string;
   /** What T3 already calls it, when it was first meant for an earlier turn. */
   readonly messageId?: string;
   /** The turns it had before, any of which he may have been told of. */
   readonly from?: readonly string[];
+}
+
+export function messageTexts({ text, messageEnds = [] }: Queued): string[] {
+  let start = 0;
+  return [...messageEnds, text.length].map((end) => {
+    const part = text.slice(start, end);
+    start = end + 2;
+    return part;
+  });
 }
 
 /** An agent that a task's agent started. */
@@ -148,6 +163,12 @@ export class State {
       const read = JSON.parse(text) as Partial<Saved>;
       if (read.version !== 1) throw new Error("unknown version");
       Object.assign(this.saved, read);
+      for (const task of this.tasks) {
+        const old = task.refused as Task["refused"] | Pick<Queued, "turnId" | "text">;
+        if (old && "turnId" in old) {
+          this.saved.tasks[task.threadId] = { ...task, refused: [old, ...(task.queue ?? [])], queue: [] };
+        }
+      }
     } catch {
       // Worktrees and branches are still in the person's repository; keep the file for a look.
       renameSync(file, `${file}.unreadable`);

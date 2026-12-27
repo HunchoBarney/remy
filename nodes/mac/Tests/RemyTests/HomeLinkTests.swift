@@ -279,6 +279,67 @@ struct HomeLinkTests {
         #expect(HomeWindow.savedHomeKeyScript(home.savedHomeKey()).source == "window.remyHomeKey = null;")
     }
 
+    @Test func activityReplayFollowsTheSavedHomeKey() {
+        let home = home()
+        let a = home.savedHomeKey()
+        home.rememberActivity(["id": "mac-a", "at": 1, "app": "Calendar"])
+        let replay = home.activityFrame()
+        #expect(replay["home"] as? String == a)
+        #expect((replay["items"] as? [[String: Any]])?.count == 1)
+        #expect(home.savedHomeKey() == a)
+        #expect(home.activity.count == 1)
+
+        home.localSignIn = { "other-sign-in" }
+        let b = home.savedHomeKey()
+        #expect(b != nil && b != a)
+        #expect(home.activity.isEmpty)
+        let item: [String: Any] = ["id": "mac-b", "at": 2, "app": "Reminders"]
+        home.rememberActivity(item)
+        #expect(home.activityFrame(item)["home"] as? String == b)
+        let next = home.activityFrame()
+        #expect(next["home"] as? String == b)
+        #expect((next["items"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["mac-b"])
+    }
+
+    @Test(arguments: [false, true])
+    func suspendedReminderOnlyWritesForItsOriginalHome(rotate: Bool) async throws {
+        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: defaults,
+                            eventKit: HomeEventKit(defaults: defaults, access: false))
+        home.localSignIn = { "install-token-a" }
+        let owner = try #require(home.savedHomeKey())
+        let epoch = home.homeEpoch
+        var writes = 0
+        await home.addReminder("request", epoch: epoch, key: "card", owner: owner, load: {
+            await Task { @MainActor in
+                if rotate { home.localSignIn = { "install-token-b" } }
+                _ = home.savedHomeKey()
+            }.value
+            return []
+        }) { _ in
+            writes += 1
+            return HomeEventKit.Made(text: "Synthetic reminder", id: "mac:synthetic", existing: false, verified: true)
+        }
+
+        #expect(home.homeEpoch == epoch)
+        let frame = home.activityFrame()
+        let current = try #require(frame["home"] as? String)
+        let items = try #require(frame["items"] as? [[String: Any]])
+        if rotate {
+            #expect(current != owner)
+            #expect(writes == 0)
+            #expect(home.receipt("card") == nil)
+            #expect(home.activity.isEmpty && items.isEmpty)
+        } else {
+            #expect(current == owner)
+            #expect(writes == 1)
+            let receipt = try #require(home.receipt("card"))
+            #expect(receipt["id"] as? String == "mac:synthetic")
+            let activity = try #require(receipt["activity"] as? String)
+            #expect(items.count == 1)
+            #expect(items.first?["id"] as? String == activity)
+        }
+    }
+
     @Test func anotherLocalSignInNeverGetsTheOldKey() {
         let home = home()
         let a = home.savedHomeKey()

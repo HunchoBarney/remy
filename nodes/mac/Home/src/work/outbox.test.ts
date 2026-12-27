@@ -182,6 +182,9 @@ describe("Work connection", () => {
     expect(h.queries.filter(op => op === "open")).toHaveLength(1)
   })
 
+  const calendar = { id: "mac-a", app: "Calendar", at: 1, text: "Added a meeting", undoable: false }
+  const reminder = { id: "mac-b", app: "Reminders", at: 2, text: "Added a reminder", undoable: false }
+
   async function openedHome(cache: boolean) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     vi.stubGlobal("window", { remyHomeKey: "a", webkit: { messageHandlers: { remy: {} } } })
@@ -192,8 +195,35 @@ describe("Work connection", () => {
     await vi.advanceTimersByTimeAsync(0)
     h.shop()
     expect(h.store.read().threads).toMatchObject([{ title: "Shelves" }])
+    h.push({ type: "activity", home: "a", item: calendar })
+    expect(h.store.read().did).toMatchObject([{ id: calendar.id, text: calendar.text }])
+    if (cache) await h.cache.flush()
     return h
   }
+
+  function checkReceipts(h: Awaited<ReturnType<typeof openedHome>>) {
+    expect(h.store.read().did).toEqual([])
+    h.push({ type: "activity", home: "b", item: reminder })
+    expect(h.store.read().did.map(row => row.id)).toEqual([reminder.id])
+    h.push({ type: "activity", home: "a", items: [calendar] })
+    h.push({ type: "activity", home: "a", item: calendar })
+    h.push({ type: "activity", items: [calendar] })
+    expect(h.store.read().did).toMatchObject([{ id: reminder.id, text: reminder.text }])
+    h.push({ type: "activity", home: "b", items: [] })
+    expect(h.store.read().did).toEqual([])
+  }
+
+  it("keeps local receipts on a same-key reconnect and accepts the current replay", async () => {
+    const h = await openedHome(true)
+    h.drop()
+    h.push({ type: "home.key", key: "a" })
+    h.push(offer)
+    h.push(online)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.store.read().did.map(row => row.id)).toEqual([calendar.id])
+    h.push({ type: "activity", home: "a", items: [reminder, calendar] })
+    expect(h.store.read().did.map(row => row.id)).toEqual([reminder.id, calendar.id])
+  })
 
   it.each([
     { name: "a live replacement", cache: true, key: "b", types: [CORE] },
@@ -211,6 +241,7 @@ describe("Work connection", () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(h.store.read().threads).toEqual([])
     if (types?.includes(CORE)) {
+      checkReceipts(h)
       expect(h.openOwners).toEqual(["a", "b"])
       expect(h.store.read().loading).toBeFalsy()
       expect(h.store.read().issues).toHaveLength(1)
@@ -237,6 +268,7 @@ describe("Work connection", () => {
     }
     await vi.advanceTimersByTimeAsync(0)
     expect(h.openOwners).toEqual(["a", "b"])
+    checkReceipts(h)
     expect(h.store.read().threads).toEqual([])
     expect(h.store.read().issues).toHaveLength(1)
     expect(h.store.read().loading).toBeFalsy()
@@ -338,6 +370,35 @@ describe("Home mutation outbox", () => {
     expect(h.store.read().threads).toEqual([])
     await h.cache.flush()
     expect(JSON.stringify(await h.cache.read())).not.toContain("Only A")
+  })
+
+  it("does not queue an old description against an import while its new body is loading", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const h = open(database())
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    h.source.open("REM-1")
+    await vi.advanceTimersByTimeAsync(0)
+    let old: unknown
+    h.mac.reply = reply => { old = reply }
+    const write = h.store.run({ type: "issue.update", issue: "REM-1", patch: { body: "Old edit" }, was: { body: "" } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(old).toMatchObject({ revision: 1 })
+    const row = (old as { changes: { object: Issue }[] }).changes[0].object
+    const replacement = { ...row, revision: 3, body_at: 3, source: { app: "tracker", id: "1" }, title: "Replacement" }
+    h.mac.reply = reply => {
+      if ((reply as { changes: unknown[] }).changes.length) return
+      h.push({ ...reply as object, revision: 3, changes: [{ kind: "issue", object: replacement }] })
+    }
+    h.source.reload()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.source.read().issues[0].title).toBe("Replacement")
+    h.push({ ...old as object, body: "" })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await write).toBeUndefined()
+    expect(h.changes).toEqual([])
+    expect(h.store.read().pendingCount).toBeFalsy()
+    expect(h.error).toHaveBeenCalledWith("That issue changed. Check it and try again.")
   })
 
   it("ignores an issue read completed just before switching to a cached profile", async () => {

@@ -11,7 +11,7 @@ import { MEMORY_GUIDE } from "../tools/memory.ts";
 import { WORK_GUIDE } from "../tools/work.ts";
 import { UNTRUSTED_GUIDE } from "../untrusted.ts";
 import type { Ask, Body, Done, Job, Reply, ToolCall } from "./agents.ts";
-import { may } from "./grants.ts";
+import { draftRedirect, may } from "./grants.ts";
 import { REMY_AGENT } from "./work.ts";
 
 /** What the home gives: its model client, its tools and its own actions. */
@@ -77,8 +77,9 @@ function actionTitle({ tool, arguments: args }: AppAction): string {
 }
 
 const YES: [RegExp, string][] = [[/SEND|REPLY|FORWARD/, "Send"], [/DELETE|TRASH|REMOVE/, "Delete"], [/MERGE/, "Merge"], [/ARCHIVE/, "Archive"], [/CREATE|INSERT|ADD/, "Create"], [/UPDATE|PATCH|EDIT|MODIFY|MOVE/, "Change"]];
+const actionTool = (action: AppAction) => String(isBulk(action) ? action.arguments.tool : action.tool);
 /** The word on the yes button; "Approve" when none fits. */
-const yes = (action: AppAction) => { const tool = String(isBulk(action) ? action.arguments.tool : action.tool); return YES.find(([test]) => test.test(tool))?.[1]; };
+const yes = (action: AppAction) => YES.find(([test]) => test.test(actionTool(action)))?.[1];
 
 const LABELS: Record<string, string> = { recipient_email: "To", extra_recipients: "Also to", cc: "Cc", bcc: "Bcc", body: "Message", message_body: "Message", summary: "Title", start_datetime: "Starts", end_datetime: "Ends", attendees: "Guests" };
 const labelOf = (key: string) => LABELS[key] ?? capital(words(key));
@@ -119,7 +120,7 @@ function callTitle({ name, args }: ToolCall): string {
     if (given.action === "scan") return `Read all of ${appName(String(given.tool ?? "an app"))}: ${words(String(given.tool ?? "").split("_").slice(1).join("_"))}`;
     return given.tool ? actionTitle({ tool: String(given.tool), arguments: {} }) : "Used an app";
   }
-  if (name === "gmail") return { search: given.query ? `Searched Gmail: ${String(given.query).slice(0, 120)}` : "Read the inbox", read: "Read an email", draft: "Saved a draft in Gmail", send: "Asked to send an email" }[String(given.action)] ?? "Used Gmail";
+  if (name === "gmail") return { search: given.query ? `Searched Gmail: ${String(given.query).slice(0, 120)}` : "Read the inbox", read: "Read an email", draft: "Prepared a Gmail draft", send: "Asked to send an email" }[String(given.action)] ?? "Used Gmail";
   if (name === "start_work") { const work = [given.work ?? []].flat(); return `Started ${work.length === 1 ? "a helper" : `${work.length} helpers`}: ${work.map((part) => part?.title).join(", ")}`; }
   if (name === "tell_work") return "Wrote to a helper";
   if (name === "stop_work") return "Stopped a helper";
@@ -204,6 +205,8 @@ export function body(home: Home, billing: Body["billing"]): Body {
         throw error;
       });
       const action = turn.consentAction;
+      const redirect = action && draftRedirect(actionTool(action));
+      if (redirect) return { text: `Failed: ${redirect}`, failed: true };
       if (action && isBulk(action) && action.arguments.tool === "GMAIL_REPLY_TO_THREAD") return { text: "Failed: he has to see each reply. Ask for them one at a time.", failed: true };
       if (action) {
         asked = { title: isBulk(action) ? (turn.consent ?? "Change all of these?") : actionTitle(action), details: details(action), yes: yes(action), action };
@@ -219,7 +222,7 @@ export function body(home: Home, billing: Body["billing"]): Body {
       }
       if (asked) return { text: "", ask: asked };
       const text = typeof said === "string" ? said : JSON.stringify(said);
-      return { text: turn.uncertain ? `${text}\nIt may have gone through. Check before doing it again.` : text, ...(/^(Failed|Not done)/.test(text) ? { failed: true as const } : {}) };
+      return { text: turn.uncertain ? `${text}\nIt may have gone through. Check before doing it again.` : text, ...(/^(Failed|Not done|Unconfirmed:)/.test(text) ? { failed: true as const } : {}) };
     },
 
     repeatable({ name, args }: ToolCall) {
@@ -231,7 +234,11 @@ export function body(home: Home, billing: Body["billing"]): Body {
 
     title: callTitle,
 
-    act: (job, action, signal) => settle(home.act(job, action, signal)),
+    act: async (job, action, signal) => {
+      const redirect = draftRedirect(actionTool(action));
+      if (redirect) return { ok: false, text: redirect };
+      return settle(home.act(job, action, signal));
+    },
 
     guide(job) {
       const { agent, run, readOnly } = job;

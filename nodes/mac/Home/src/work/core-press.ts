@@ -11,6 +11,7 @@ import { Refused, UNSURE } from "./refused"
 import { transient } from "./outbox"
 
 type Reply = Extract<CoreOutbound, { type: "core" }>
+export const discussion = (issue?: Issue) => issue?.source ? issue.discussion ?? issue.revision : issue && 0
 export const bodyRead = ({ body_at, body_revision, excerpt }: Issue, text: string) => ({ body_at, body_revision, excerpt, text })
 
 interface PressHost {
@@ -136,7 +137,8 @@ export class CorePress {
       }
       case "issue.update": {
         const { issue, patch, was } = command
-        return was ? this.inTurn(issue, () => this.reword(issue, patch, was)) : this.updateIssue(issue, patch)
+        const seen = discussion(copy.get("issue", issue))
+        return was ? this.inTurn(issue, () => this.reword(issue, patch, was, seen)) : this.updateIssue(issue, patch)
       }
       // What he saw when he pressed it: an issue someone added to since then stays.
       case "issue.delete": return this.remove({ op: "issue.delete", issue: command.issue, expect: copy.get("issue", command.issue)?.revision }, command.undone)
@@ -433,7 +435,7 @@ export class CorePress {
   }
 
   /** New words over the ones he started from. If another device got there first, nothing is written over. */
-  private async reword(id: string, { title, body }: IssuePatch, was: IssuePatch, again = true): Promise<Answer> {
+  private async reword(id: string, { title, body }: IssuePatch, was: IssuePatch, seen: number | undefined, again = true): Promise<Answer> {
     const found = (reply: Reply) => reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === id ? [c.object as Issue] : [])).at(0)
     if (!this.host.current()) throw new Refused("That was for another home.", "unsent")
     const read = await this.host.get({ op: "read", kind: "issue", id }).catch(error => {
@@ -443,6 +445,10 @@ export class CorePress {
     if (!this.host.current()) throw new Refused("That was for another home.", "unsent")
     const issue = read ? found(read) : this.host.copy.get("issue", id)
     if (!issue) throw new Refused("That issue is gone.")
+    const latest = this.host.copy.get("issue", id)
+    if ((seen || issue.source || latest?.source) && (!latest || discussion(issue) !== seen || discussion(latest) !== seen || issue.revision < latest.revision)) {
+      throw new Refused("That issue changed. Check it and try again.", "conflict")
+    }
     const moved = (now: string, from?: string, to?: string) => from !== undefined && now !== from && now !== to
     const current = read ? read.body ?? "" : this.host.bodies.get(id)?.text
     if (moved(issue.title, was.title, title) || (current !== undefined && moved(current, was.body, body))) {
@@ -454,11 +460,11 @@ export class CorePress {
     try {
       const made = found(await this.host.change({ op: "issue.update", issue: id, expect: issue.revision, set: { title, body } }))
       if (!this.host.current()) throw new Refused("That was for another home.")
-      if (made && body !== undefined) this.host.bodies.set(id, bodyRead(made, body))
+      if (made && body !== undefined && this.host.copy.get("issue", id)?.revision === made.revision) this.host.bodies.set(id, bodyRead(made, body))
       this.host.changed()
       return {}
     } catch (error) {
-      if (again && error instanceof Refused && error.code === "conflict") return this.reword(id, { title, body }, was, false)
+      if (again && error instanceof Refused && error.code === "conflict") return this.reword(id, { title, body }, was, seen, false)
       throw error
     }
   }

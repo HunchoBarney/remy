@@ -34,6 +34,62 @@ const refusal = async (promise) => {
   return error.extra;
 };
 
+test("a dependent task checks out the finished worktree's commit even if the branch moves", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const [{ repository, folder: offered }] = await harness.offered([projectId]);
+  const main = git(folder, "rev-parse", "HEAD");
+  const builder = await startTask(harness, projectId, { workspace: { repository } });
+  const { path } = builder.plan;
+  write(path, { "src/a.txt": "fixed\n" });
+  assert.equal((await harness.checkout(builder.threadId)).head, null);
+  git(path, "add", "src/a.txt");
+  assert.equal((await harness.checkout(builder.threadId)).head, null);
+  git(path, "commit", "-qm", "Fix");
+  const base = git(path, "rev-parse", "HEAD");
+  assert.deepEqual(await harness.checkout(builder.threadId), { folder: offered.folder, head: base });
+  write(path, { "new.txt": "not part of the commit" });
+  assert.equal((await harness.checkout(builder.threadId)).head, null);
+  git(path, "commit", "-qm", "Moved", "--allow-empty");
+  assert.notEqual(git(path, "rev-parse", "HEAD"), base);
+  git(folder, "update-ref", `refs/heads/${base}`, main);
+  const workspace = { repository, pinned: true, base };
+  const tester = await startTask(harness, projectId, { workspace });
+  const { turnId } = harness.task(tester.threadId);
+  harness.sending(tester.threadId, { turnId, messageId: "test", text: "Test" }, true);
+  await harness.verifyPin(tester.threadId, turnId);
+  assert.equal(harness.task(tester.threadId).installs, false);
+  assert.equal(git(tester.plan.path, "rev-parse", "HEAD"), base);
+  assert.equal(readFileSync(join(tester.plan.path, "src/a.txt"), "utf8").trim(), "fixed");
+  assert.equal(existsSync(join(tester.plan.path, "new.txt")), false);
+  assert.equal(git(folder, "rev-parse", "HEAD"), main);
+  git(tester.plan.path, "commit", "-qm", "Wrong commit", "--allow-empty");
+  await assert.rejects(harness.verifyPin(tester.threadId, turnId), /doesn't match/);
+  const restarted = makeHarness(root);
+  const { threadId } = tester;
+  for (const retry of ["replay", "replay-again"]) {
+    const [sent] = restarted.task(threadId).sent;
+    const next = { turnId: retry, text: sent.text, messageId: sent.messageId, from: [...(sent.from ?? []), sent.turnId] };
+    assert.equal(restarted.settle(threadId, [{ ...sent, next }], false), true);
+    restarted.resumed(threadId, { ...next, prompt: next.text, mode: "workspaceWrite", model: "m" });
+    restarted.sending(threadId, { turnId: retry, messageId: next.messageId, text: next.text }, true);
+    await assert.rejects(restarted.verifyPin(threadId, retry), /doesn't match/);
+    if (retry === "replay") {
+      git(tester.plan.path, "update-ref", "HEAD", base);
+      await restarted.verifyPin(threadId, retry);
+      write(tester.plan.path, { "src/a.txt": "edited\n" });
+    }
+  }
+  restarted.settle(threadId, restarted.task(threadId).sent, false);
+  restarted.sending(threadId, { turnId: "later", messageId: "follow-up", text: "Continue" }, true);
+  await restarted.verifyPin(threadId, "later");
+  for (const change of [{ base: "f".repeat(40) }, { base: builder.plan.branch }, { repository: "another" }, { includeUncommitted: true }]) {
+    await assert.rejects(harness.plan({ projectId, ...workspace, ...change }, "Test"), /earlier task/);
+  }
+});
+
 describe("a task starts from every kind of repository and leaves the person's own copy alone", { concurrency: 4 }, () => {
   for (const [name, make] of Object.entries(shapes)) {
     test(name, async () => {

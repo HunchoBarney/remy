@@ -6854,6 +6854,30 @@ test("an invite is answered in the Google account it came to, also when another 
   assert.equal(writes.length, 2);
 });
 
+test("a second series answer cannot overtake the first while its account is being looked up", async (t) => {
+  const { instance, ws, work, events: [event], shown, press, sent, sentTo } = await answering(t, { rows: weekly });
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  const apps = instance.apps.bind(instance);
+  t.mock.method(instance, "apps", async (...args: Parameters<typeof apps>) => {
+    await release.promise;
+    return apps(...args);
+  }, { times: 1 });
+
+  const request = { type: "event.rsvp", id: "first", event: event.id, answer: "yes", scope: "all", shown: shown(event) };
+  await instance.webSocketMessage(ws as never, JSON.stringify(request));
+  const first = work.shift();
+  const again = await press("yes", { scope: "all" });
+  release.resolve();
+  await first;
+
+  assert.deepEqual(sentTo(), [["weekly", "accepted"]]);
+  assert.match(again.error, /already being answered/);
+  assert.equal(sent.find((frame) => frame.id === "first").type, "event.answered");
+  const receipts = sent.filter((frame) => frame.type === "activity" && frame.item.app === "googlecalendar");
+  assert.deepEqual(receipts.map(({ item }) => [item.text, item.verified]), [['Accepted every "Standup"', true]]);
+});
+
 test("two quick presses send one answer, also on two events of one series", async (t) => {
   const { events, press, google, writes, second, shown } = await answering(t, { rows: weekly });
   const release = Promise.withResolvers<void>();

@@ -16,7 +16,7 @@ import type { Agent as CoreAgent, CoreCommand, Run as CoreRun } from "../core-co
 import type { CallRecord } from "../phone/record.ts";
 import { ASKED_MS } from "../phone/store.ts";
 import { VOICE_NOTE } from "../app-voice.ts";
-import type { MailOut } from "../mail-contract.ts";
+import type { MailCompose, MailOut } from "../mail-contract.ts";
 import { addresses, gmailId, mailWords } from "../mail-read.ts";
 import { RANK } from "../line.ts";
 import { keysClient } from "../keys.ts";
@@ -25,7 +25,7 @@ import { Tasks } from "../tasks.ts";
 import { appsTool } from "../tools/apps.ts";
 import { askHimTool } from "../tools/ask-him.ts";
 import { asksForResult, calledAs, callTools } from "../tools/calls.ts";
-import { answersMail, gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "../tools/gmail.ts";
+import { answersMail, gmailTool, MAIL_DRAFT, MAIL_SEND, type MailGiven, saveApprovedDraft, sendApproved } from "../tools/gmail.ts";
 import { forgetTool, memoryTools, REMY_FORGET } from "../tools/memory.ts";
 import { actOnCore, REMY_CORE, remindTools, workTools } from "../tools/work.ts";
 import { draftTool, planGuide } from "../tools/plan.ts";
@@ -86,6 +86,9 @@ export function agentHome(host: AgentHost, state: AgentState): AgentHome {
     return keysClient(host.homeEnv, install, undefined, undefined, host.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
       { ...host.inLine(install, () => (his || watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
   };
+  const draftedBy = (by: rows.By) => ({ account, to, subject }: MailCompose) =>
+    host.did(rows.acted(crypto.randomUUID(), { tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { to, subject } }, undefined, { ok: true }),
+      { ...by, from: [account], key: undefined });
   return {
     model: host.homeEnv.MODEL,
     timeZone: () => state.seat()?.timeZone ?? "America/Los_Angeles",
@@ -120,7 +123,7 @@ export function agentHome(host: AgentHost, state: AgentState): AgentHome {
       };
       const desk = may(agent, "mail") ? host.mailDeskFor(home) : undefined;
       const mail = desk && gmailTool(desk, agent.connections, { given: handedMail(host, job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts,
-        drafted: ({ account, to, subject }) => host.did(rows.acted(crypto.randomUUID(), { tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { to, subject } }, undefined, { ok: true }), { ...by, from: [account], key: undefined }) });
+        drafted: draftedBy(by) });
       return [
         askHimTool(ask),
         ...(may(agent, "memory") ? memoryTools(host.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
@@ -135,6 +138,11 @@ export function agentHome(host: AgentHost, state: AgentState): AgentHome {
     },
     act: async (job, action, signal) => {
       const { home, timeZone } = await state.coreSeat();
+      if (action.tool === MAIL_DRAFT) {
+        const desk = !job.readOnly && may(job.agent, "mail") && host.mailDeskFor(home);
+        if (!desk) return { ok: false, text: "Saving drafts isn't allowed any more." };
+        return saveApprovedDraft(desk, job.agent.connections, action.arguments, signal, draftedBy({ ...rows.coreBy(job.agent, job.run, host.core().store), gone: host.gone() }));
+      }
       const desk = action.tool === MAIL_SEND ? await host.homeMailDesk() : undefined;
       if (action.tool === REMY_EVENT) return eventByAgent(host, state, job, action.arguments as unknown as EventEdit, signal);
       const apps = [REMY_FORGET, REMY_CORE, MAIL_SEND].includes(action.tool) ? undefined : await appsFor(job);
