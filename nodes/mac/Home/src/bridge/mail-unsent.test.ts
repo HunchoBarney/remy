@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
-import { ONE_DRAFT, type MailAnswer, type MailOut, type MailRequest, type MailThread } from "@/lib/mail"
+import { CHECK_REPLY, ONE_DRAFT, type MailAnswer, type MailOut, type MailRequest, type MailThread } from "@/lib/mail"
 import { type Composer, MailDesk } from "./mail"
 import type { ConnectedApp, Inbound } from "./types"
 import { forgetWords, Words } from "./words"
@@ -276,6 +276,88 @@ for (const field of ["to", "cc", "bcc"] as const) for (const source of ["kept", 
   const reopened = start().composers().k1
   expect(reopened).toMatchObject({ [field]: ["lee@example.com"], ...files, other: { review: null } })
   expect(reopened.opened).toBeUndefined()
+})
+
+for (const field of ["to", "cc", "bcc"] as const) it(`pins review to the edit of ${field}, not a later refresh`, async () => {
+  const { desk, of, say, composers } = open("home-a", ["work"], false, true)
+  const pdf = { id: "pdf", name: "A.pdf", mime: "application/pdf", size: 10, key: "A" }
+  desk.composer("k1", { ...saved, opened: "m2", base: 1, files: [pdf] })
+  const edit = () => desk.composer("k1", { [field]: ["lee@example.com"], touched: true })
+  const read = async (seen: string[]) => {
+    const { thread } = inGmail({ text: "Friday", files: [pdf] })
+    await say("mail.thread", { type: "mail.thread", thread: { ...thread, seen } })
+  }
+  const place = { id: "t1", account: "work" }
+  desk.go(place, undefined, true)
+  await read(["m1"])
+  edit()
+  await vi.advanceTimersByTimeAsync(1_500)
+  expect(of("mail.draft.save")[0].compose.shown).toEqual([])
+  await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
+  await read(["m1"])
+  desk.touch()
+  edit()
+  void desk.thread("work", "t1", true)
+  await read(["m1", "m3"])
+  await vi.advanceTimersByTimeAsync(1_500)
+  expect(of("mail.draft.save")[1].compose.shown).toEqual(["m1"])
+  await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
+  await read(["m1", "m3"])
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(of("mail.draft.save")).toHaveLength(2)
+  expect(composers().k1).toMatchObject({ trouble: CHECK_REPLY, [field]: ["lee@example.com"] })
+  edit()
+  await vi.advanceTimersByTimeAsync(1_500)
+  expect(of("mail.draft.save")[2].compose).toMatchObject({ shown: ["m1", "m3"], opened: "m2", draft: "d1", files: [{ key: "A" }] })
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", version: 2 })
+  expect(composers().k1).toMatchObject({ saved: "saved", opened: "m4" })
+  expect(composers().k1.trouble).toBeUndefined()
+  expect(of("mail.send")).toEqual([])
+})
+
+for (const action of ["add", "swap", "remove"]) for (const source of ["same", "changed", "other", "cold"]) it(`reviews an unsaved upload after restart: ${action}, ${source}`, async () => {
+  const start = () => open("home-a", ["work"], false, true)
+  const first = start()
+  const a = { id: "local", key: "A", name: "A.pdf", mime: "application/pdf", size: 10 }
+  const b = { ...a, id: "added", key: "B", name: "B.pdf" }
+  const files = action === "add" ? [a, b] : action === "swap" ? [b] : []
+  first.desk.composer("k1", { ...saved, opened: "m2", base: 1, files: [a] })
+  first.desk.composer("k1", { files, touched: true })
+  first.desk.dispose()
+  const next = start()
+  const { thread } = inGmail({ text: "Friday", id: source === "changed" ? "m3" : "m2",
+    files: [{ id: "gmail", name: a.name, mime: a.mime, size: 10 }], upload_key: source === "same" ? "k1" : source === "other" ? "k2" : undefined })
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", { type: "mail.thread", thread: { ...thread, seen: ["m1"], saved_draft: "d1", saved: source === "changed" ? 2 : 1 } })
+  next.desk.go({ account: "work", id: "t1" })
+  await vi.advanceTimersByTimeAsync(2_000)
+  const local = next.composers().k1
+  expect(local).toMatchObject({ draft: "d1", files, other: { review: { kept: [{ name: a.name }] } } })
+  expect(next.desk.writing.canKeep(local)).toBe(source === "same")
+  expect(next.of("mail.draft.save")).toEqual([])
+  next.desk.writing.settle("k1", true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.send")).toEqual([])
+  expect(next.of("mail.draft.discard")).toEqual([])
+  if (source !== "same") {
+    expect(next.of("mail.draft.save")).toEqual([])
+    next.desk.dispose()
+    const back = start().composers().k1
+    expect(back).toMatchObject({ files, draft: "d1", other: { review: null } })
+    expect(back.opened).toBeUndefined()
+    return
+  }
+  const [save] = next.of("mail.draft.save")
+  expect(save).toMatchObject({ opened: "m2", compose: { shown: ["m1"] } })
+  if (action === "remove") {
+    expect(save.compose.draft).toBeUndefined()
+    await next.say("mail.draft.save", { type: "mail.draft", draft: "d2" })
+    expect(next.composers().k1).toMatchObject({ draft: "d1", files, other: { review: null } })
+    expect(next.of("mail.draft.discard")).toEqual([])
+  } else {
+    expect(save.compose.draft).toBe("d1")
+    expect(save.compose.files.map((file: { key: string }) => file.key)).toEqual(files.map((file) => file.key))
+  }
 })
 
 for (const whole of [true, false]) it(`rejoins a parked upload only as the current Gmail file, whole: ${whole}`, async () => {
