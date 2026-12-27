@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { keysClient, limitReply } from "../src/keys.ts";
-import { RANK, type Rank } from "../src/line.ts";
+import { ModelLine, RANK, type Rank } from "../src/line.ts";
 import { lab } from "./agent-lab.ts";
 
 async function setup(t: TestContext) {
@@ -136,3 +136,43 @@ test("the separate phone worker cannot open a new voice session or send a summar
   await assert.rejects(report({ who: "Example" }, []), { code: "hosted_paused" });
   assert.deepEqual(calls, []);
 });
+
+for (const state of ["queued", "requeued", "retrying"] as const) {
+  test(`resume counts only sent admissions when paused while ${state}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-21T10:00:00Z") });
+    const line = new ModelLine();
+    line.learn(new Headers({ "x-remy-places": "4", "x-remy-per-minute": "20" }));
+    const enter = () => line.enter(line.turn(RANK.first));
+    for (let i = 0; i < 15; i++) (await enter())();
+    const [finish] = await Promise.all([enter(), enter(), enter(), enter()]);
+    const waiting = Promise.withResolvers<void>();
+    let paused = false, sent = 0;
+    const client = keysClient({ KEYS_URL: "https://keys.test", KEYS_TOKEN: "test" }, undefined, undefined, undefined, undefined, undefined, {
+      line, rank: RANK.first, paused: () => paused,
+      queued: (on) => {
+        if (on && sent) t.mock.timers.setTime(Date.now() + 1_000);
+        if (on) waiting.resolve();
+      },
+      send: async () => {
+        sent++;
+        paused = true;
+        return Response.json({ error: { code: state === "requeued" ? "rate_limited" : "busy" } },
+          { status: state === "requeued" ? 429 : 503, headers: { "retry-after": state === "requeued" ? "1" : "0.01" } });
+      },
+    });
+    const blocked = assert.rejects(client.responses.create({ model: "example", input: "Test" }), { code: "hosted_paused" });
+    await waiting.promise;
+    if (state === "queued") paused = true;
+    finish();
+    await blocked;
+    assert.equal(sent, state === "queued" ? 0 : 1);
+    paused = false;
+    const resumed = Date.now();
+    const next = enter().then((leave) => { leave(); return Date.now(); });
+    await Promise.resolve();
+    t.mock.timers.setTime(resumed + 60_000);
+    line.look();
+    if (state === "retrying") assert.ok(await next > resumed, "the first send still counts");
+    else assert.equal(await next, resumed, "an unsent admission must not cost the final slot");
+  });
+}
