@@ -10,6 +10,7 @@ extension TaskFileCopies {
     }
 
     func mark() throws {
+        guard let files else { throw CocoaError(.fileWriteUnknown) }
         let fd = openat(files.fd, Self.marker, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
         if fd >= 0 {
             close(fd)
@@ -20,7 +21,7 @@ extension TaskFileCopies {
     }
 
     func pending() throws -> stat? {
-        guard let info = try files.attributes(Self.marker) else { return nil }
+        guard let info = try files?.attributes(Self.marker) else { return nil }
         guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), info.st_nlink == 1,
               info.st_size == 0, info.st_uid == geteuid(), info.st_mode & 0o7777 == 0o600 else {
             throw CocoaError(.fileReadUnknown)
@@ -28,10 +29,10 @@ extension TaskFileCopies {
         return info
     }
 
-    func finish() throws -> Bool {
-        guard try pending() != nil else { return false }
-        guard flock(files.fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { flock(files.fd, LOCK_UN) }
+    func finish(allowMissingCache: Bool = false) throws -> Bool {
+        let lockFolder = files ?? harness
+        guard flock(lockFolder.fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { flock(lockFolder.fd, LOCK_UN) }
         var database: OpaquePointer?
         defer { if let database { sqlite3_close(database) } }
         let lock = "helper-owner.sqlite"
@@ -45,13 +46,20 @@ extension TaskFileCopies {
                 throw CocoaError(.fileWriteUnknown)
             }
         }
-        guard let before = try pending() else { return false }
+        let before = try pending()
+        if before == nil {
+            guard allowMissingCache, files == nil, try harness.attributes("files") == nil else { throw CocoaError(.fileWriteUnknown) }
+        }
         try retireRecordedCopies()
         let preserved = try hasUnverifiedCopies()
-        guard let after = try pending(), before.st_dev == after.st_dev, before.st_ino == after.st_ino else {
+        if let before, let files {
+            guard let after = try pending(), before.st_dev == after.st_dev, before.st_ino == after.st_ino else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try files.unlink(Self.marker)
+        } else if try harness.attributes("files") != nil {
             throw CocoaError(.fileWriteUnknown)
         }
-        try files.unlink(Self.marker)
         return preserved
     }
 }

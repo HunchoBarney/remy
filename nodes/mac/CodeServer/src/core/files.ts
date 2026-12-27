@@ -37,6 +37,9 @@ export class SentFiles extends FileStore {
   protected override readonly currentFiles = {
     prepare: (runId: string, id: string, path: string) => {
       this.checked.delete(path);
+      this.currentFiles.recheck(runId, id);
+    },
+    recheck: (runId: string, id: string) => {
       const run = this.journal(runId);
       if (run?.saved.localCopies?.[id]) this.reconcile(run, [id]);
     },

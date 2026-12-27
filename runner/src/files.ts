@@ -52,6 +52,7 @@ export class FileStore {
   protected checkAccess?: () => void;
   protected readonly currentFiles?: {
     prepare(runId: string, id: string, path: string): void;
+    recheck(runId: string, id: string): void;
     checked(runId: string, path: string, info: BigIntStats, sha256: string): void;
     has(path: string, bytes?: Buffer): boolean;
   };
@@ -83,7 +84,10 @@ export class FileStore {
       try {
         this.currentFiles?.prepare(runId, file.id, path);
         if (!existsSync(path)) await this.fetch(runId, file, path, as, signal);
-        else if (this.currentFiles && !(await this.available(runId, file, path, signal))) missed.add(file);
+        else if (this.currentFiles && !(await this.available(runId, file, path, signal))) {
+          this.currentFiles.recheck(runId, file.id);
+          missed.add(file);
+        }
       } catch (error) {
         if (!late || signal.aborted) throw error;
         this.checkAccess?.();
@@ -161,8 +165,8 @@ export class FileStore {
         if (part.next === undefined) break;
         if (!bytes.length || part.next !== offset) return false;
       }
-      const now = statSync(path, { bigint: true });
-      if (offset !== file.size || stored.dev !== now.dev || stored.ino !== now.ino || stored.ctimeNs !== now.ctimeNs) return false;
+      const now = statSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!now || offset !== file.size || stored.dev !== now.dev || stored.ino !== now.ino || stored.ctimeNs !== now.ctimeNs) return false;
       this.currentFiles?.checked(runId, path, stored, hash.digest("hex"));
       return true;
     } finally {

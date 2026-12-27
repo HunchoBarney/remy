@@ -75,7 +75,7 @@ extension TaskFileCopies {
             let workspace = journal.spec.workspace ?? run
             guard workspace.utf8.count == 40, workspace.hasPrefix("run_"),
                   UUID(uuidString: String(workspace.dropFirst(4))) != nil else { continue }
-            let work = try files.child(workspace, entry: true)
+            let work = try files?.child(workspace, entry: true)
             let count = copies.count
             for input in journal.inputs {
                 guard let value = copies[input.id] as? [String: String],
@@ -91,6 +91,19 @@ extension TaskFileCopies {
 }
 
 extension TaskFileCopies.Folder {
+    private func retiredSubset(_ stage: Data, of original: Data) throws -> Bool {
+        guard let staged = try? JSONSerialization.jsonObject(with: stage) as? [String: Any],
+              var saved = try JSONSerialization.jsonObject(with: original) as? [String: Any],
+              let copies = saved["localCopies"] as? [String: Any] else { return false }
+        if let remaining = staged["localCopies"] as? [String: Any] {
+            guard !remaining.isEmpty, remaining.count < copies.count else { return false }
+            saved["localCopies"] = copies.filter { remaining[$0.key] != nil }
+        } else {
+            saved.removeValue(forKey: "localCopies")
+        }
+        return try JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]) == stage
+    }
+
     func saveJournal(_ data: Data, replacing original: Data, run: String, at: Int64?) throws {
         let next = "run.json.next"
         let flags = O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_APPEND
@@ -110,11 +123,16 @@ extension TaskFileCopies.Folder {
             return pending.st_nlink == 1 && pending.st_ino == opened.st_ino && pending.st_dev == opened.st_dev
         }
         try file.seek(toOffset: 0)
-        let limit = max(data.count, original.count) + 1
+        var limit = max(data.count, original.count) + 1
+        if opened.st_size > limit {
+            let saved = try JSONSerialization.jsonObject(with: original)
+            limit = max(limit, try JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys]).count)
+        }
         let prefix = try file.read(upToCount: limit) ?? Data()
         guard prefix.count == min(Int(opened.st_size), limit) else { throw CocoaError(.fileReadUnknown) }
         let continuing = prefix.count == opened.st_size && data.starts(with: prefix)
-        if !continuing {
+        let retired = try !continuing && prefix.count == opened.st_size && retiredSubset(prefix, of: original)
+        if !continuing && !retired {
             guard let at else { throw CocoaError(.fileWriteUnknown) }
             let start = Data("{\"at\":\(at),\"spec\":{\"runId\":\"\(run)\"".utf8)
             let boundary = prefix.dropFirst(start.count).first
@@ -123,7 +141,10 @@ extension TaskFileCopies.Folder {
                 throw CocoaError(.fileWriteUnknown)
             }
         }
-        guard try journalData() == original, try sameFile() else { throw CocoaError(.fileWriteUnknown) }
+        var current = stat()
+        guard try journalData() == original, try sameFile(), fstat(handle, &current) == 0,
+              current.st_ctimespec.tv_sec == opened.st_ctimespec.tv_sec,
+              current.st_ctimespec.tv_nsec == opened.st_ctimespec.tv_nsec else { throw CocoaError(.fileWriteUnknown) }
         if !continuing { try file.truncate(atOffset: 0) }
         try file.write(contentsOf: data.dropFirst(continuing ? prefix.count : 0))
         try file.synchronize()
