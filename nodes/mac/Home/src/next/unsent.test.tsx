@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
+import { toast } from "sonner"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { EditorView } from "@codemirror/view"
 import { Notebook, type Note } from "@/bridge/notes"
@@ -30,6 +31,8 @@ import { MockWork } from "@/work/mock"
 import { emptyWork, type Request, type Work } from "@/work/model"
 import { useWork, WorkProvider, WorkStore, type WorkSource } from "@/work/store"
 vi.mock("@/lib/picture", () => ({ squarePicture: async () => "data:image/jpeg;base64,AAAA" }))
+import { UNSURE } from "@/work/refused"
+import { sayRefused } from "./alerts"
 import { Ask } from "./ask"
 import { Bots } from "./bots"
 import { Create } from "./code/goal/page"
@@ -49,6 +52,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   shut()
+  toast.dismiss()
   vi.useRealTimers()
   act(() => openDetail(null))
   document.body.innerHTML = ""
@@ -68,7 +72,7 @@ async function open(page: (route: Route) => ReactNode, start: (route: Route) => 
   client.start()
   const el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
   shut = () => { shut = () => {}; act(() => root.unmount()); el.remove(); client.dispose() }
-  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{page(route)}</WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source, sayRefused(() => route, client))}>{page(route)}</WorkProvider></RemyProvider></TooltipProvider>))
   const field = (name: string) => document.querySelector<HTMLTextAreaElement>(`[aria-label="${name}"]`)
   const settle = () => act(async () => { await new Promise((done) => setTimeout(done, source.delay + 50)) })
   const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name || b.getAttribute("aria-label") === name)
@@ -196,7 +200,7 @@ it("keeps an unanswered reply's key through a local hold but releases it after a
   expect(next.text()).toBe("")
 })
 
-async function connectedReply() {
+async function connectedReply(newer = true) {
   const page = await reply()
   let receive!: (message: Inbound) => void
   const frames: { id: string; key: string; command: { text: string } }[] = []
@@ -222,12 +226,30 @@ async function connectedReply() {
   const press = (button: string) => act(async () => { page.button(button)!.click() })
   await press("Send")
   expect(frames).toHaveLength(1)
-  await page.type("Reply", "And the fare?")
+  if (newer) await page.type("Reply", "And the fare?")
   const timeout = () => act(async () => { await vi.advanceTimersByTimeAsync(20_001) })
   const answer = (index: number, code?: string) => act(async () => { deliver(frames[index].id, code) })
   const disconnect = () => page.push({ type: "connection", state: "offline" })
   return { ...page, frames, deliver, answer, press, timeout, disconnect }
 }
+
+it("retires only the held retry when a timed-out reply is confirmed late", async () => {
+  const page = await connectedReply(false)
+  await page.timeout()
+  expect(page.text()).toBe("Which train?")
+  const notices = () => toast.getToasts().map(t => "title" in t && t.title)
+  expect(notices()).toEqual([UNSURE])
+  await page.disconnect()
+  await act(async () => {
+    page.field("Reply")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  })
+  expect(page.run.mock.calls).toEqual([page.run.mock.calls[0], page.run.mock.calls[0]])
+  expect(page.frames).toHaveLength(1)
+  expect(notices()).toEqual([UNSURE, "Remy wasn’t ready. This attempt wasn’t sent."])
+  await page.answer(0)
+  expect(page.text()).toBe("")
+  expect(notices()).toEqual([UNSURE])
+})
 
 it.each(["limit", "refused", "invalid"])("a retry rejected before lookup (%s) is not a refusal of the first press", async (code) => {
   const page = await connectedReply()
