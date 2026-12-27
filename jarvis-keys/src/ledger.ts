@@ -1210,7 +1210,9 @@ export class Ledger {
            AND d.day = date(f.started_at / 1000, 'unixepoch')
          WHERE NOT EXISTS (SELECT 1 FROM reservations r WHERE r.id = f.id)
        ), voice AS (
-         SELECT budget FROM live_open UNION ALL SELECT budget FROM unresolved_live
+         SELECT budget, opened_at AS since FROM live_open
+         UNION ALL
+         SELECT budget, MIN(observed_at, recorded_at) FROM unresolved_live
        )
        SELECT
          COALESCE((SELECT SUM(s.cents) FROM days d JOIN spend s ON s.day = d.day
@@ -1220,7 +1222,8 @@ export class Ledger {
          OR EXISTS (SELECT 1 FROM untracked)
          OR EXISTS (SELECT 1 FROM voice WHERE budget IS NULL
            OR (json_extract(budget, '$.tier') = 'developer' AND json_extract(budget, '$.account') IS NULL)
-           OR EXISTS (SELECT 1 FROM days WHERE day = ? AND scope = json_extract(budget, '$.own'))) AS unknown`,
+           OR EXISTS (SELECT 1 FROM days d WHERE d.scope = json_extract(voice.budget, '$.own')
+             AND d.day BETWEEN date(voice.since / 1000, 'unixepoch') AND ?)) AS unknown`,
       utcDay(start), utcDay(end), scope, utcDay(now), start, end, utcDay(now))[0];
     return row && !row.unknown && Number.isFinite(row.cents) && row.cents >= 0 ? row.cents : undefined;
   }

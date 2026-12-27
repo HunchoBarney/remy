@@ -442,7 +442,10 @@ the legacy percentage headers, alerts, Brain pause, payer or plan.
   knows their cost; a recorded excess above the hold counts immediately.
   Ordinary settlements adjust the admission month, not the month of reply.
   Open or unresolved owner Live sessions block admission even across a
-  month boundary; existing sessions keep reporting and can still add cost.
+  month boundary. For non-owner Live on a shared device, check every
+  owner device-day this month from opening (or the unresolved observation)
+  through today: a delayed final report can still charge a previous day.
+  Existing sessions keep reporting and can still add cost.
 
 This is an admission rule, **not an invoice cap**. It uses the same
 historical attribution as `ownerMonths`, with the same gaps after older
