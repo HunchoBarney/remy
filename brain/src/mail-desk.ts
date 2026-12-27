@@ -676,6 +676,7 @@ export class MailDesk {
     if (given.draft && carries(raw) && !given.draft_files && !uploaded) throw inMail;
     if ((given.opened_cc !== undefined || given.opened_files !== undefined) && !opened) throw inMail;
     if ((uploaded || given.opened_cc !== undefined || given.opened_files !== undefined) && !await editingDraft(raw, observed.text, given, uploaded)) throw inMail;
+    const acknowledged = uploaded && base === other.version;
     const retry = other.state === "failed";
     if (retry) {
       if (!first.savedVersion || first.savedVersion !== base || other.composer !== given.key || !given.draft || given.draft !== other.draft
@@ -684,12 +685,12 @@ export class MailDesk {
       if (!given.draft && current.some((one) => one.copied)) throw inMail;
     } else if (other.to) {
       if (observed.plainTo !== other.to) throw check;
-      if (!opened && !(uploaded && base === other.version) && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
+      if (!opened && !acknowledged && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
     } else if (!opened && (base !== undefined || given.draft)) {
       const kept = given.draft && (given.draft_files || given.cc?.length || given.bcc?.length || given.to.length > 1 || given.files?.length);
       const continuing = other.state === "saved" && other.composer === given.key && base === other.version
         && given.draft === other.draft && observed.plainTo && !other.text;
-      if ((!kept && !continuing) || !await editingDraft(raw, other.copies[0], given, uploaded)) throw inMail;
+      if ((!kept && !continuing && !acknowledged) || !await editingDraft(raw, other.copies[0], given, uploaded)) throw inMail;
     }
     if (other.state === "native" && !given.draft && (current.length !== 1 || given.to.length !== 1 || !onlyTo(raw, given.to[0].toLowerCase()))) return {};
     const ids = await draftIds(run).catch(() => { throw check; });
