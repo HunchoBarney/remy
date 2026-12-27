@@ -2481,6 +2481,72 @@ for (const missing of ["summary", "full", "third"]) test(`a Sent preview with no
   }
 });
 
+for (const enabled of [true, false]) for (const timing of ["later", "rounded answer", "rounded question", "same second", "before"]) test(`Home checks its original answer after restart with no refresh: Mail ${enabled}, ${timing}`, async (t) => {
+  const start = Math.floor(Date.now() / 1000) * 1000;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const { mine, item, say, composio, restart, replies, out, said } = await both(t, enabled);
+  const press = () => say(fromHome(item, NEW));
+  const answered = timing === "before";
+  composio.fault = unclear(answered ? "lost" : { status: 503 });
+  assert.equal((await press()).failed?.[0].maybe_sent, true);
+  assert.deepEqual(out(), answered ? [NEW] : []);
+  composio.fault = undefined;
+  const next = start + (timing === "same second" ? 0 : 1000);
+  now += 5000;
+  mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Tomorrow too?", at: next + (["same second", "rounded question"].includes(timing) ? 0 : 19) });
+  if (!answered) mine.add({ id: "s2", thread: "a", from: mine.address, to: "dana@acme.example", labels: ["SENT"], text: NEW, at: next + (timing === "rounded answer" ? 0 : 32) });
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as { messages?: { labelIds: string[]; messageText?: string; payload?: unknown }[] };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const one of data.messages ?? []) if (one.labelIds.includes("SENT")) {
+      delete one.messageText;
+      delete one.payload;
+    }
+    return data;
+  };
+  restart();
+  const result = await press();
+  assert.ok(composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").some(({ args }) => args.message_id === mine.messages.find((one) => one.labels.includes("SENT"))!.id));
+  assert.deepEqual([result.sent, result.failed?.[0].maybe_sent], answered ? [[item], undefined] : [[], true]);
+  if (!answered) {
+    restart();
+    assert.equal((await press()).failed?.[0].maybe_sent, true);
+    assert.deepEqual(said("mail.replied"), []);
+  }
+  assert.deepEqual([out(), replies(), composio.of("GMAIL_DELETE_DRAFT")], [[NEW], [NEW], []]);
+});
+
+for (const source of ["Home", "Mail"]) for (const changed of [true, false]) test(`a recovered ${source} delivery only retires the original revision: changed ${changed}`, async (t) => {
+  const { mine, item, say, compose, composio, restart, replies, out, inside } = await both(t);
+  const { draft, version, revision } = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  const press = async (current: typeof inside) => {
+    if (source === "Home") {
+      const answer = await say(fromHome(item, NEW, { over: version }));
+      return answer.failed?.[0].maybe_sent ? "unsure" : answer.sent?.includes(item) ? "sent" : "failed";
+    }
+    const mail = compose(NEW, { draft, opened: revision, base: version, shown: ["a1"] });
+    await say({ type: "mail.send", compose: mail, hold: 10_000 });
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+    const box = current.mailDesk.desk.outbox;
+    box.recheckMs = 1;
+    await box.run();
+    return box.item(mail.key).state;
+  };
+  composio.fault = unclear("lost");
+  assert.equal(await press(inside), "unsure");
+  composio.fault = undefined;
+  if (changed) mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW, attachment: { s3key: "new", name: "annex.pdf", mimetype: "application/pdf" } });
+  const current = mine.drafts.get(draft)!;
+  assert.equal(current !== revision, changed);
+  assert.equal(await press(restart()), "sent");
+  restart();
+  await say({ type: "mail.thread", account: work, thread: "a" });
+  assert.deepEqual([out(), replies(), [...mine.drafts], composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], [NEW], changed ? [[draft, current]] : [], Number(!changed)]);
+  if (changed) assert.deepEqual(mine.get(current)?.files?.map(({ id }) => id), ["new"]);
+});
+
+
 for (const view of ["quoted MIME", "newline", "truncated", "different", "missing to", "missing MIME", "unrelated", "unrelated omitted", "unrelated person", "missing bounded proof"]) test(`Home checks full Sent evidence behind a ${view} summary`, async (t) => {
   const { mine, item, say, composio, restart, replies } = await both(t);
   const press = (key: string, text = NEW) => say(fromHome(item, text, { key }));

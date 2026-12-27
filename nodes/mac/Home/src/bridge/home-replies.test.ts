@@ -131,6 +131,61 @@ for (const field of ["to", "cc", "bcc", "typing", "files", "text", "unchanged"])
   expect(t.client.state.errors.send).toBe("Your reply changed in Mail. Check it, then send.")
 })
 
+for (const edit of ["bcc", "typed bcc", "to queued before ACK", "to autosaved after ACK", "to after dispatch"]) it(`keeps a recipient change across Home Send and autosave: ${edit}`, async () => {
+  const t = open()
+  await flush()
+  t.client.setReplyDraft(ana.id, "Noon works")
+  await vi.advanceTimersByTimeAsync(1_550)
+  const desk = t.client.mail.desk!, key = t.composers()[0].key
+  const first = t.last("mail.draft.save")
+  const sending = t.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const ack = async () => {
+    t.push({ type: "mail.draft", id: first.id, draft: "d1", revision: "m1", version: 1 } as never)
+    await flush()
+  }
+  const later = edit === "to after dispatch"
+  if (later) await ack()
+  const close = edit.includes("bcc")
+  const addresses = close ? { to: ["ana@example.com"], bcc: ["lee@example.com"] } : { to: ["lee@example.com"] }
+  desk.composer(key, edit === "typed bcc" ? { typing: { bcc: "lee@example.com" } } : { ...addresses, touched: true })
+  if (close) desk.close(key)
+  if (edit === "to queued before ACK") await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  if (!later) await ack()
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(2)
+  const second = t.last("mail.draft.save")
+  expect(second).toMatchObject({ base: 1, opened: "m1", compose: { ...addresses, text: "Noon works", key, draft: "d1" } })
+  expect(t.count("feed.send")).toBe(Number(later))
+  if (later) {
+    t.push({ type: "error", id: second.id, error: OVER_ERROR.sent } as never)
+    await flush()
+    t.push({ type: "mail.replied", account: "work", thread: "t1", draft: "d1", key } as never)
+    t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id], items: [] } as never)
+    await sending
+    expect(t.composers()).toMatchObject([{ ...addresses, text: "Noon works", base: 0 }])
+    expect(t.composers()[0].key).not.toBe(key)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.draft.save")).toBe(3)
+    const fresh = t.last("mail.draft.save")
+    expect(fresh).toMatchObject({ base: 0, compose: { ...addresses, key: t.composers()[0].key, text: "Noon works" } })
+    expect(fresh.compose.draft).toBeUndefined()
+    expect(fresh.compose.opened).toBeUndefined()
+    t.push({ type: "mail.draft", id: fresh.id, draft: "d2", revision: "m2", version: 2 } as never)
+  } else {
+    expect(t.composers()).toMatchObject([{ ...addresses, text: "Noon works", key }])
+    t.push({ type: "mail.draft", id: second.id, draft: "d1", revision: "m2", version: 2 } as never)
+    await sending
+    expect(t.client.state.errors.send).toBe("Your reply changed in Mail. Check it, then send.")
+  }
+  await flush()
+  expect(t.composers()).toMatchObject(close ? [] : [{ ...addresses, draft: later ? "d2" : "d1", opened: "m2", text: "Noon works" }])
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+  expect(t.count("feed.send")).toBe(Number(later))
+})
+
+
 it("doesn't send words that changed in Mail after he read them on the card", async () => {
   const t = open()
   await flush()
