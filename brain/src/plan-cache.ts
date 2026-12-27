@@ -9,7 +9,7 @@ export class Refusal extends Error {
 
 const providerPage = /^cal:(?:outlook(?::~[^~]+~)?|googlecalendar(?::~[^~]+~)?(?::(?:view:)?([^:]+))?):events:/;
 type CachedRead = { checked_at?: number; started_at?: number; oldest_at?: number };
-type ProviderPage = { at: number; value: CachedRead & { rows: unknown[]; incomplete?: boolean; carried_at?: number[]; pruned?: true; outdated?: true } };
+type ProviderPage = { at: number; order: number; value: CachedRead & { rows: unknown[]; incomplete?: boolean; carried_at?: number[]; pruned?: true; outdated?: true } };
 
 /** Each read is reused for an hour by default. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
 export class PlanCache {
@@ -18,6 +18,7 @@ export class PlanCache {
   /** Bumped by the drops that are of more than events: an account came, went or changed. */
   private apps = 0;
   private readonly refreshing = new Map<string, Promise<unknown>>();
+  private providerOrder = 0;
   private readonly providerPages = new Map<string, ProviderPage>();
   private readonly providerTokens = new Map<string, symbol>();
   private readonly root: PlanCache;
@@ -40,11 +41,11 @@ export class PlanCache {
 
   private pruneProviderPages(now = this.now()): void {
     const cutoff = now - this.keeps;
-    for (const [key, { at, value }] of this.root.providerPages) {
+    for (const [key, { at, order, value }] of this.root.providerPages) {
       if (at > cutoff) continue;
       const { checked_at, started_at = checked_at, rows, carried_at } = value;
       const fresh = started_at !== undefined && started_at > cutoff && carried_at?.length ? rows.slice(0, rows.length - carried_at.length) : [];
-      if (fresh.length && started_at !== undefined) this.root.providerPages.set(key, { at: started_at, value: { rows: fresh, checked_at, started_at, oldest_at: started_at, incomplete: true, pruned: true, outdated: value.outdated } });
+      if (fresh.length && started_at !== undefined) this.root.providerPages.set(key, { at: started_at, order, value: { rows: fresh, checked_at, started_at, oldest_at: started_at, incomplete: true, pruned: true, outdated: value.outdated } });
       else this.root.providerPages.delete(key);
     }
   }
@@ -106,6 +107,7 @@ export class PlanCache {
       }
     }
     const started = this.root.generation;
+    const order = provider ? ++this.root.providerOrder : 0;
     const work = find();
     if (refresh) this.root.refreshing.set(key, work);
     let value: T;
@@ -118,7 +120,9 @@ export class PlanCache {
     if (provider) {
       this.pruneProviderPages(now);
       if (now - at >= this.keeps) return value;
-      this.root.providerPages.set(key, { at, value: value as ProviderPage["value"] });
+      const later = this.root.providerPages.get(key);
+      if (later && later.order > order) return later.value as T;
+      this.root.providerPages.set(key, { at, order, value: value as ProviderPage["value"] });
     } else {
       this.expireCalendars(now);
       this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", now - PLAN_CACHE_MS);

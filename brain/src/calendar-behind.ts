@@ -217,6 +217,7 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
   const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || page.pruned === true || (retry && page.incomplete === true));
   if (!check && last && !again(last) && now() - oldestOf(last) < cache.keeps) return last;
   let fresh: Timed<T> | undefined;
+  let savedHere = false, behind = false;
   const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async () => {
     let incomplete = false;
     const started_at = now();
@@ -226,11 +227,15 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
     if (days && checked_at - started_at >= cache.keeps) throw new Refusal("Calendar reads expired. Refresh and try again.");
     fresh = { rows, incomplete, checked_at, ...(days ? { started_at, oldest_at: started_at } : {}) };
     return days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
-  }, check ? 0 : cache.keeps, onSaved && (() => onSaved(fresh!.started_at ?? timeOf(fresh))), check ? undefined : (kept) => last !== undefined || again(kept));
+  }, check ? 0 : cache.keeps, () => {
+    savedHere = true;
+    onSaved?.(fresh!.started_at ?? timeOf(fresh));
+    if (days) behind = dropBehind(cache, prefix!, days, fresh!) && Boolean(check);
+  }, check ? undefined : (kept) => last !== undefined || again(kept));
   current();
-  if (!fresh) return Array.isArray(page) ? { rows: page } : page;
-  if (days && now() - oldestOf(fresh) >= cache.keeps) throw new Refusal("Calendar reads expired. Refresh and try again.");
-  if (days) return { ...fresh, ...(dropBehind(cache, prefix!, days, fresh) && check ? { behind: true as const } : {}) };
+  if (days && fresh && now() - oldestOf(fresh) >= cache.keeps) throw new Refusal("Calendar reads expired. Refresh and try again.");
+  if (!fresh || !savedHere) return Array.isArray(page) ? { rows: page } : page;
+  if (days) return behind ? { ...fresh, behind: true } : fresh;
   const before = last ?? saved;
   if (!check || !before || !differ(whole(before), whole(fresh))) return fresh;
   cache.forget(key);

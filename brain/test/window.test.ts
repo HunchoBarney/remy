@@ -7024,7 +7024,10 @@ for (const late of [false, true]) test(`refreshing Today during invite lookup pr
   assert.equal(writes.length, late ? 0 : 1);
 });
 
-const outlookOverlaps: { move: boolean; reviewed: boolean; later: string[]; changed: boolean; prior?: "keep" | "replace" }[] = [
+const outlookOverlaps: {
+  move: boolean; reviewed: boolean; later: string[]; changed: boolean; prior?: "keep" | "replace";
+  earlier?: string[]; first?: "older" | "newer"; tied?: boolean;
+}[] = [
   ...[false, true].flatMap((move) => [true, false].map((guest) => ({ move, reviewed: false, later: guest ? ["guest"] : [], changed: guest }))),
   { move: false, reviewed: true, later: ["a", "b"], changed: true },
   { move: false, reviewed: true, later: ["b"], changed: true },
@@ -7035,7 +7038,19 @@ const outlookOverlaps: { move: boolean; reviewed: boolean; later: string[]; chan
   { move: false, reviewed: true, later: ["a", "b"], changed: true, prior: "replace" },
   { move: false, reviewed: true, later: ["a"], changed: false, prior: "replace" },
 ];
-for (const { move, reviewed, later, changed, prior } of outlookOverlaps) test(reviewed ? `an Outlook cancellation rechecks the reviewed addresses before dispatch: a → ${later.join() || "none"} → a${prior ? ` (${prior} earlier a,b)` : ""}`
+for (const move of [false, true]) for (const first of ["older", "newer"] as const) {
+  const original = move ? [] : ["a"], extra = [...original, "b"];
+  const pair = { move, reviewed: !move, first };
+  outlookOverlaps.push(
+    { ...pair, earlier: original, later: extra, changed: true },
+    { ...pair, earlier: original, later: original, changed: false },
+    { ...pair, earlier: extra, later: original, changed: false },
+    { ...pair, earlier: original, later: extra, changed: true, tied: true },
+  );
+}
+for (const { move, reviewed, earlier, later, changed, prior, first, tied } of outlookOverlaps) test(first
+  ? `same Outlook week on ${move ? "Move" : "Delete"}: ${earlier!.join() || "none"} then ${later.join() || "none"}, ${first} finishes first${tied ? " at equal starts" : ""}`
+  : reviewed ? `an Outlook cancellation rechecks the reviewed addresses before dispatch: a → ${later.join() || "none"} → a${prior ? ` (${prior} earlier a,b)` : ""}`
   : `an overlapping Outlook read cannot hide a guest before dispatch: guest=${changed}${move ? " on Move" : ""}`, async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const refill = Promise.withResolvers<void>(), releaseCalls = Promise.withResolvers<void>();
@@ -7064,7 +7079,7 @@ for (const { move, reviewed, later, changed, prior } of outlookOverlaps) test(re
     };
     const pending = calendar.get(["outlook"], run, NOW, NOW + days * DAY, "UTC", true, undefined, undefined, true);
     await ready.promise;
-    return async () => { release.resolve(); await pending; };
+    return async () => { release.resolve(); return pending; };
   };
   if (prior) {
     const earlier = await start(14, ["a", "b"]);
@@ -7076,10 +7091,10 @@ for (const { move, reviewed, later, changed, prior } of outlookOverlaps) test(re
     page.outdated && page.started_at === started && page.rows[0].attendees.some((one: any) => one.email === "b@example.test"));
   if (prior) assert.ok(staleWithB(NOW));
   t.mock.timers.tick(1000);
-  const week = await start(7);
-  t.mock.timers.tick(1000);
-  const monthStart = Date.now();
-  const month = await start(30, later);
+  const older = await start(7, earlier);
+  if (!tied) t.mock.timers.tick(1000);
+  const newerStart = Date.now();
+  const newer = await start(first ? 7 : 30, later);
   const tool = move ? "OUTLOOK_UPDATE_CALENDAR_EVENT" : "OUTLOOK_DELETE_CALENDAR_EVENT";
   inside.cloudReads = async (_home: string, _selected: boolean, current?: () => boolean) => {
     if (!current) return { apps: ["outlook"], run: read };
@@ -7098,11 +7113,19 @@ for (const { move, reviewed, later, changed, prior } of outlookOverlaps) test(re
   const press = say(move ? { type: "calendar.update", id: "press", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } }
     : { type: "calendar.delete", id: "press", event, seen: reviewed ? ["A@example.test", "owner@example.test"] : [] });
   assert.equal(await Promise.race([refill.promise.then(() => true), press.then(() => false)]), prior !== "keep", "Unexpected allowance timing");
-  await month();
+  const [finishFirst, finishLast] = first === "older" ? [older, newer] : [newer, older];
+  await finishFirst();
   t.mock.timers.tick(1000);
-  await week();
-  if (prior === "replace" && changed) assert.ok(staleWithB(monthStart));
-  if (!reviewed && changed) assert.throws(() => calendar.remove(event, "UTC", undefined, true), /Refresh/);
+  const last = await finishLast();
+  if (first) {
+    const addresses = last.events[0].attendees?.filter((one: any) => !one.organizer).map((one: any) => one.email) ?? [];
+    assert.deepEqual(addresses, later.map((name) => guest(name).emailAddress.address));
+    const kept = calendar.cache.saved(`cal:outlook:events:work:today:${NOW}-${NOW + 7 * DAY}`);
+    assert.equal(kept.started_at, newerStart);
+    assert.ok(!kept.outdated);
+  }
+  if (prior === "replace" && changed) assert.ok(staleWithB(newerStart));
+  if (!first && !reviewed && changed) assert.throws(() => calendar.remove(event, "UTC", undefined, true), /Refresh/);
   releaseCalls.resolve();
   await press;
   assert.equal(fetch.mock.callCount(), changed ? 0 : 1);
