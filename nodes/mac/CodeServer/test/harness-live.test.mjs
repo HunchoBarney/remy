@@ -99,6 +99,15 @@ describe("adding to a task", { timeout: 900_000 }, () => {
         assert.notEqual(next, turnId);
         const again = await say("unread", "And this.");
         // Closing may still have answered it.
+        if (again.turnId !== next && again.turnId !== turnId) {
+          const { queue = [], sent = [], turnId: current } = saved().tasks[threadId];
+          console.error("Unread receipt after restart", {
+            listedCurrent: next === current, replyCurrent: again.turnId === current,
+            listedQueue: queue.findIndex((one) => one.turnId === next), replyQueue: queue.findIndex((one) => one.turnId === again.turnId),
+            listedSent: sent.some((one) => one.turnId === next), replySent: sent.some((one) => one.turnId === again.turnId),
+            starts: inputs(run).length,
+          });
+        }
         assert.ok(again.turnId === next || again.turnId === turnId);
         if (answered) assert.equal(again.turnId, turnId, "the first answer stays");
         assert.equal(await helper.ended(next), "completed");
@@ -568,13 +577,31 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     const { turnId, threadId } = await helper.task("Begin.");
     assert.equal(await helper.ended(turnId), "completed");
     freeze(run);
+    const requestedAt = Date.now();
     const { turnId: cut } = await helper.say(threadId, "Next.", "steer");
     const file = join(run.base, "harness", "state.json");
     while (!JSON.parse(readFileSync(file, "utf8")).tasks[threadId].sent?.some((message) => message.turnId === cut)) await sleep(1);
     process.kill(t3Of(helper), "SIGKILL");
     endCodex(run);
     assert.equal(await helper.ended(cut), "crashed");
-    await reached(run, "Next.");
+    const crashedAt = Date.now();
+    try {
+      await reached(run, "Next.");
+    } catch (error) {
+      const { tasks, codexBlock } = JSON.parse(readFileSync(file, "utf8"));
+      const { turnId: current, outcome, sent = [], queue = [] } = tasks[threadId];
+      const stages = ["T3 exited unexpectedly", "T3 start failed", "launch failed", "RpcClientError", "queue:", "thread stream ended", "Could not read the provider"];
+      console.error("Unanswered T3 turn", {
+        crashMs: crashedAt - requestedAt, replayMs: Date.now() - crashedAt,
+        outcome, blocked: !!codexBlock, current: !current ? "none" : current === cut ? "original" : "other",
+        sent: sent.length, over: sent.filter((one) => one.over).length, queued: queue.length,
+        waiting: helper.events("turn.waits").length, turns: helper.events("turn.thread").length,
+        finishes: helper.events("turn.finished").map(({ params }) => params.outcome),
+        starts: inputs(run).length, codex: codexPids(run).length, alive: codexOf(run).length,
+        stages: stages.filter((stage) => helper.stderr.includes(stage)),
+      });
+      throw error;
+    }
     const { turnId: later } = await helper.say(threadId, "Go on.", "queue");
     assert.equal(await helper.ended(later), "completed");
     assert.deepEqual(inputs(run), ["Begin.", "Next.", "Go on."]);
