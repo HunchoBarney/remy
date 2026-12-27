@@ -372,10 +372,12 @@ export class Home extends ConnectedHome implements HomeRPC {
   }
 
   signOut(): Promise<boolean> {
+    this.calendar.cache.clearCalendarEvents();
     return access.signOut(this);
   }
 
   installSignedOut(node: string): Promise<void> {
+    this.calendar.cache.clearCalendarEvents();
     return access.installSignedOut(this, node);
   }
 

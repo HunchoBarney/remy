@@ -13,6 +13,153 @@ registerHooks({
     : next(specifier, context),
 });
 const { default: worker, Home } = await import("../src/index.ts");
+test("an existing Home alarm prunes only due Calendar pages in memory, including after a delayed delivery", async (t) => {
+  const minute = 60_000, hour = 60 * minute, start = Date.UTC(2026, 11, 21);
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  for (const delay of [0, 11 * minute]) {
+    t.mock.timers.setTime(start);
+    const sql = memorySql();
+    const kept = new Map<string, unknown>([["historyAt", start], ["history", []]]);
+    const alarms: number[] = [];
+    const ctx = {
+      storage: {
+        sql, get: async (key: string) => kept.get(key), put: async (key: string, value: unknown) => { kept.set(key, value); },
+        delete: async (keys: string | string[]) => [keys].flat().filter((key) => kept.delete(key)).length,
+        setAlarm: async (at: number) => { alarms.push(at); },
+      },
+      getWebSockets: () => [], waitUntil() {},
+    };
+    const home = new Home(ctx as never, {} as never);
+    await home.schedule();
+    const original = "cal:googlecalendar:events:primary:100:200";
+    const carried = "cal:googlecalendar:events:primary:today:100-200";
+    const fresh = "cal:outlook:~scope~:events:other:100:200:year";
+    const unrelated = ["cal:googlecalendar:calendars", "me:gmail:owner", "tasks:outlook:lists"];
+    const rows = () => sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map((row) => row.key);
+    const fill = (key: string, value = {}) => home.calendar.cache.read(key, async () => ({ rows: [{ id: "fixture" }], ...value }));
+
+    for (const key of [original, ...unrelated]) await fill(key);
+    t.mock.timers.setTime(start + 59 * minute);
+    await fill(carried, { checked_at: Date.now(), oldest_at: start });
+    await fill(fresh);
+    assert.deepEqual(alarms, [start + hour], "filling the cache doesn't arm an alarm");
+    const pages = () => [original, carried, fresh].filter((key) => home.calendar.cache.saved(key));
+    assert.deepEqual(rows(), unrelated.sort());
+    assert.deepEqual(pages(), [original, carried, fresh]);
+
+    t.mock.timers.setTime(start + hour + delay);
+    for (let delivery = 0; delivery < 2; delivery++) {
+      await home.alarm();
+      assert.deepEqual(rows(), unrelated);
+      assert.deepEqual(pages(), [fresh]);
+      assert.deepEqual(alarms, [start + hour], "cleanup and replay don't rearm the alarm");
+      assert.equal(kept.has("history"), false, "the existing alarm still expires history");
+    }
+  }
+});
+
+test("sign-out clears warm and pending Calendar pages across scopes without touching storage", async () => {
+  const sql = memorySql(), writes: string[] = [];
+  const ctx = {
+    storage: { sql, get: async () => undefined, setAlarm: async () => { writes.push("alarm"); } },
+    getWebSockets: () => [], waitUntil() {},
+  };
+  const home = new Home(ctx as never, {} as never);
+  const { cache } = home.calendar;
+  const scoped = new (home.calendar.constructor as typeof import("../src/calendar.ts").Calendar)(sql, Date.now, "outlook=fixture", cache).cache;
+  const full = "cal:googlecalendar:events:primary:100:200", year = "cal:outlook:events:work:100:200:year";
+  const list = "cal:outlook:calendars", value = { rows: [{ id: "fixture" }] };
+  const raw = () => sql.exec("SELECT * FROM plan_cache ORDER BY key").toArray();
+  await cache.read(list, async () => value);
+  const before = raw();
+  await cache.read(full, async () => value);
+  await scoped.read(year, async () => value);
+  assert.deepEqual(cache.saved(full), value);
+  assert.deepEqual(scoped.saved(year), value);
+  assert.deepEqual(raw(), before);
+  let finish!: (value: unknown) => void;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const late = scoped.read(year + ":pending", () => pending);
+  const checked = scoped.read(list + ":today", () => pending, 0);
+  const cancelled = Promise.all([assert.rejects(late, /Your apps changed/), assert.rejects(checked, /Your apps changed/)]);
+  assert.equal(await home.signOut(), true);
+  finish(value);
+  await cancelled;
+  assert.equal(cache.saved(full), undefined);
+  assert.equal(scoped.saved(year), undefined);
+  assert.equal(scoped.saved(year + ":pending"), undefined);
+  assert.deepEqual(raw(), before);
+  assert.deepEqual(writes, []);
+});
+
+test("a surviving install reads a cold calendar list independently of a signed-out install", async () => {
+  for (const retiredFirst of [true, false]) {
+    const sql = memorySql(), kept = new Map<string, unknown>();
+    const socket = (node: string) => ({
+      readyState: 1,
+      deserializeAttachment: () => ({ home: "fixture", node, conn: node, install: node, kind: "mac", timeZone: "UTC" }),
+      send: (frame: string) => { const message = JSON.parse(frame); frames.set(message.id, message); },
+      close(code: number) { this.readyState = 3; closed.push([node, code]); },
+    });
+    const frames = new Map<string, { calendars: { source: string; name: string }[] }>();
+    const closed: [string, number][] = [];
+    const retired = socket("retired"), survivor = socket("survivor");
+    const ctx = {
+      storage: {
+        sql, get: async (key: string) => kept.get(key), put: async (key: string, value: unknown) => { kept.set(key, value); },
+        delete: async (keys: string | string[]) => [keys].flat().filter((key) => kept.delete(key)).length,
+      },
+      getWebSockets: () => [retired, survivor].filter((ws) => ws.readyState === 1), waitUntil() {},
+    };
+    const home = new Home(ctx as never, {} as never);
+    const oldList = Promise.withResolvers<string>(), newList = Promise.withResolvers<string>();
+    const lists: string[] = [];
+    const provider = (owner: string, list: Promise<string>) => async (tool: string) => {
+      if (tool === "GOOGLECALENDAR_EVENTS_LIST") return { items: [] };
+      assert.equal(tool, "GOOGLECALENDAR_LIST_CALENDARS");
+      lists.push(owner);
+      return { items: [{ id: "primary", summary: await list, primary: true, accessRole: "owner" }] };
+    };
+    let run = provider("retired", oldList.promise);
+    home.cloudReads = async () => ({
+      apps: ["googlecalendar"], feedApps: [], gmail: [], run,
+      google: { account: { app: "googlecalendar", id: "fixture-account" }, key: "fixture-account", writable: true, run },
+    });
+    const from = Date.UTC(2026, 11, 21);
+    const open = (ws: typeof retired, id: string) => home.window(ws as never, { type: "calendar.get", id, from, to: from + 86_400_000 });
+    const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+    const cancelled = assert.rejects(open(retired, "old"), /Your apps changed/);
+    await turn();
+    assert.deepEqual(lists, ["retired"]);
+    await home.installSignedOut("retired");
+    assert.deepEqual(closed, [["retired", 4003]]);
+
+    run = provider("survivor", newList.promise);
+    const first = open(survivor, "first");
+    await turn();
+    if (retiredFirst) {
+      oldList.resolve("Retired list");
+      await cancelled;
+      assert.equal(home.calendar.cache.saved("cal:googlecalendar:fixture-account:calendars"), undefined);
+    }
+    const joined = open(survivor, "joined");
+    await turn();
+    newList.resolve("Current list");
+    await Promise.all([first, joined]);
+    if (!retiredFirst) {
+      oldList.resolve("Retired list");
+      await cancelled;
+    }
+    await open(survivor, "warm");
+    assert.deepEqual(lists, ["retired", "survivor"], "the survivor starts a fresh read, then coalesces and hits the warm list");
+    assert.equal(frames.has("old"), false);
+    for (const id of ["first", "joined", "warm"]) {
+      assert.deepEqual(frames.get(id)?.calendars.filter((source) => source.source === "googlecalendar").map((source) => source.name), ["Current list"], id);
+    }
+  }
+});
+
 test("a device push drops stale sockets without skipping a healthy device", async (t) => {
   const sent: Record<string, unknown[]> = { closed: [], rejected: [], live: [] };
   const closes: number[] = [];

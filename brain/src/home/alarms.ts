@@ -36,6 +36,7 @@ interface SweepLinks {
 }
 
 export async function alarm(host: AlarmHost, links: SweepLinks, screenSweep: () => Promise<boolean>, coreSeat: () => Promise<Seat>): Promise<void> {
+  if (!host.wiped) host.calendar.cache.expireCalendarEvents();
   host.recorded((record) => record.prune());
   host.sweepResumes();
   if (host.savedCleanup && !host.cleanupLive()) host.clearConfirm();

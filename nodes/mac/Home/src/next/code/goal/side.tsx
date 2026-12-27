@@ -12,6 +12,7 @@ import { useAreaPlace, type Route } from "../../route"
 import { Older, Side, SideGroup, SideItem } from "../../side"
 import { Mark } from "./bits"
 import { agentPlace, agentRows, alone, drafted, goalPlace, goalsOf, openAt, sideOpen, type Goal } from "./goals"
+import { GroupMessages } from "./tell"
 
 const GoalItem = memo(function GoalItem({ goal: g, current, route }: { goal: Goal; current: boolean; route: Route }) {
   return <div title={g.title}><SideItem lead={<span className="grid w-4 place-items-center"><Mark state={g.state} /></span>} label={g.title} strong={g.unread} count={<span className="goal-time flex items-center gap-1.5">{alone(g) && g.lead?.pull && <PullIcon pull={g.lead.pull} className="size-3" />}<Since from={g.since ?? g.at} /></span>} current={current} onClick={() => route.go(goalPlace(g))} /></div>
@@ -137,6 +138,7 @@ export function GoalSide({ route, native }: { route: Route; native: boolean }) {
         // What waits for him and what he has open stay in sight.
         const shown = shut ? own.filter((g) => g.state === "asks" || g === open) : own
         return <SideGroup key={p.id} title={p.name} count={shut ? own.length - shown.length : undefined} folded={shut} onFold={() => folds.set(folds.read().includes(p.id) ? folds.read().filter((id) => id !== p.id) : [...folds.read(), p.id])} action={<ProjectMenu project={p} route={route} />}>
+          {!shut && !words && work.tells && <GroupMessages key={open?.project ?? chosen?.id} project={p} />}
           {shown.map(row)}
         </SideGroup>
       })}

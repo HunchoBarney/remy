@@ -25,6 +25,8 @@ export interface MailAccount {
   /** Gmail's own signature as plain text, which Gmail adds below what he writes. */
   signature?: string;
   labels: MailLabel[];
+  labelsFor?: string | null;
+  absentLabels?: string[];
   error?: string;
 }
 
@@ -99,6 +101,12 @@ export interface MailMessage {
 }
 export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[]; /** The version of the reply he has begun here, when there is one: what he saves next builds on it. */ saved?: number; /** The Gmail draft that reply is in, among the others here. */ saved_draft?: string }
 
+export type LabelEdit =
+  | { kind: "create"; name: string; threads: string[] }
+  | { kind: "rename"; label: string; before: string; name: string }
+  | { kind: "delete"; label: string; before: string }
+  | { kind: "apply" | "remove"; label: string; before: string; threads: string[] };
+
 /** `untrash` and `not_spam` put it back in the inbox. */
 export type MailChange = "archive" | "inbox" | "read" | "unread" | "star" | "unstar" | "trash" | "untrash" | "spam" | "not_spam" | { label: string; on: boolean };
 
@@ -160,11 +168,12 @@ export type MailHelp =
   | { kind: "task"; task: MailTaskDraft };
 
 export type MailRequest =
-  | { type: "mail.accounts"; id: string }
+  | { type: "mail.accounts"; id: string; checks?: { account: string; label: string }[] }
   | { type: "mail.list"; id: string; accounts?: string[]; view: MailView; /** By account: only the mailboxes named here are read, each from its cursor. */ cursors?: Record<string, string> }
   | { type: "mail.thread"; id: string; account: string; thread: string }
   | { type: "mail.body"; id: string; account: string; message: string }
   | { type: "mail.file"; id: string; account: string; message: string; file: MailFile; /** A small picture's bytes as a data: URL instead of a link. */ inline?: true }
+  | { type: "mail.label"; id: string; account: string; address: string; edit: LabelEdit }
   | { type: "mail.change"; id: string; account: string; threads: string[]; change: MailChange }
   | { type: "mail.send"; id: string; compose: MailCompose; /** How long Undo works, in ms. */ hold?: number }
   | { type: "mail.unsend"; id: string; key: string }
@@ -187,6 +196,7 @@ export type MailAnswer =
   | { type: "mail.body"; id: string; message: MailMessage }
   /** `url` is an https link, or a data: URL for a picture asked for `inline` and for a small file Gmail sent inside the message. */
   | { type: "mail.file"; id: string; name: string; mime: string; url: string }
+  | { type: "mail.labelled"; id: string; label: string; done: string[] }
   | { type: "mail.changed"; id: string; done: string[]; failed: { thread: string; error: string }[] }
   /** A draft was discarded. */
   | { type: "ok"; id: string }

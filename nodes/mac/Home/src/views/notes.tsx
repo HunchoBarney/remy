@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ChevronLeft, List, Network, Search, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { NewButton } from "@/components/new-button"
@@ -9,11 +9,22 @@ import { useAskedNew } from "@/lib/ask-new"
 import { useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { Memory } from "./memory"
-import { NoteDocument } from "./note-document"
+import { NoteDocument, type NotePosition } from "./note-document"
 
 const MemoryGraph = lazy(() => import("./memory-graph").then(m => ({ default: m.MemoryGraph })))
 type Target = { id: string; tab?: "notes" | "memory"; query?: string }
-type Props = { target?: Target; openCode?: () => void }
+type Visit = {
+  tab: string
+  query: string
+  trash: boolean
+  expanded: boolean
+  id?: string
+  graph: boolean
+  focus?: string
+  fact?: { id: string }
+  position: NotePosition
+}
+type Props = { entry?: { resumeNotes?: true }; target?: Target; showingNote?: (read: () => string | undefined) => () => void; openCode?: () => void }
 
 function section(note: Note) {
   if (note.pinned) return "Pinned"
@@ -29,7 +40,7 @@ export function NotesView(props: Props) {
   return <Workspace key={settings?.notes_session} {...props} />
 }
 
-function Workspace({ target, openCode }: Props) {
+function Workspace({ entry, target, showingNote, openCode }: Props) {
   const { book, notes, status, saves } = useNotebook()
   const { facts } = useRemyState()
   const [tab, setTab] = useState("notes")
@@ -55,18 +66,44 @@ function Workspace({ target, openCode }: Props) {
     setTab("memory")
     setGraph(false)
   }
-  const opened = useRef<typeof target>(undefined)
-  useEffect(() => {
-    // Coming back to Notes runs this again, for a target he may have moved on from.
-    if (!target || opened.current === target) return
-    opened.current = target
-    if (target.tab === "notes") {
-      openNote(target.id)
-      setQuery(target.query ?? "")
-      setExpanded(!!target.id)
+  const [visits] = useState(() => new WeakMap<object, Visit>())
+  const [opened, setOpened] = useState<{ destination?: object; position?: NotePosition }>({})
+  const destination = entry ?? target
+  const { position } = opened
+  if (opened.destination !== destination) {
+    const saved = entry && visits.get(entry)
+    const resume = entry?.resumeNotes && opened.destination
+    setOpened({ destination, position: entry && (saved?.position ?? (resume ? { ...position } : {})) })
+    if (saved) {
+      setTab(saved.tab)
+      setQuery(saved.query)
+      setTrash(saved.trash)
+      setExpanded(saved.expanded)
+      select(saved.id)
+      setGraph(saved.graph)
+      setFocus(saved.focus)
+      setFact(saved.fact)
+    } else if (!resume && target) {
+      if (target.tab === "notes") {
+        openNote(target.id)
+        setQuery(target.query ?? "")
+        setExpanded(!!target.id)
+      } else showFacts(target.id)
     }
-    else showFacts(target.id)
-  }, [target])
+  }
+  const id = note?.id ?? selected
+  useLayoutEffect(() => {
+    if (entry && position) visits.set(entry, { tab, query, trash, expanded, id, graph, focus, fact, position })
+  }, [entry, visits, position, tab, query, trash, expanded, id, graph, focus, fact])
+  const pane = useRef<HTMLDivElement>(null)
+  const displayed = status === "ready" && tab === "notes" && !trash && !query ? note?.id : undefined
+  useLayoutEffect(() => {
+    if (!displayed) return
+    return showingNote?.(() => {
+      const wide = pane.current?.closest('[data-shell="notes"][data-room~="610"]')
+      return expanded || wide ? displayed : undefined
+    })
+  }, [displayed, expanded, showingNote])
   const create = (text = "") => {
     if (status !== "ready") return
     const current = notes.find(n => n.id === selected && !n.trashed)
@@ -126,9 +163,9 @@ function Workspace({ target, openCode }: Props) {
               {trash ? <><ChevronLeft />All notes</> : <><Trash2 />Trash</>}
             </Button>
           </div>
-          {note && <div className={cn("flex min-w-0 flex-1 flex-col", !expanded && "group-not-data-[room~=610]/view:hidden")}>
+          {note && <div ref={pane} className={cn("flex min-w-0 flex-1 flex-col", !expanded && "group-not-data-[room~=610]/view:hidden")}>
             <Button variant="ghost" size="xs" className="w-fit group-data-[room~=610]/view:hidden" onClick={() => setExpanded(false)}><ChevronLeft />{trash ? "Trash" : "Notes"}</Button>
-            <NoteDocument key={note.id} note={note} book={book} openNote={openNote} openCode={openCode} reviewFacts={() => showFacts()} localGraph={() => {
+            <NoteDocument key={note.id} position={position} note={note} book={book} openNote={openNote} openCode={openCode} reviewFacts={() => showFacts()} localGraph={() => {
               setFocus(note.id)
               setTab("memory")
               setGraph(true)

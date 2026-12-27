@@ -4,7 +4,7 @@ import { addressNames, directory, mailWork, meetingWork, namedPeople, type Conta
 import type { SavedContact } from "@/work/model"
 import type { ContactSources } from "./contact-sources"
 import { homeKey } from "./snapshot"
-import type { CalEvent, CalendarSource, ChatMessage, ConnectedApp, ContactWork, Inbound, KnownName, MacContact, NodeIn, NodeOut } from "./types"
+import type { CalEvent, CalendarSource, ChatMessage, ConnectedApp, ContactWork, Inbound, KnownName, MacContact, NodeIn, NodeOut, Settings } from "./types"
 
 /** What one source has said so far: rows show while it is asked again, and a failure keeps them. */
 export interface Read<T> { rows: T[]; state: "loading" | "ready" | "failed"; at: number }
@@ -242,6 +242,15 @@ export class ContactDirectory {
     if (rows !== meetings.rows) this.sources?.keepMeetingTimes(meetings.rows, rows)
     this.set({ meetings: { ...meetings, rows, ...(reread && { state: "ready" }) } })
     if (reread) this.sources?.loadMeetings(true)
+  }
+
+  permission(access: Settings["contacts_access"]) {
+    if (access === "off") {
+      if (this.state.status === "ready" || this.state.mac.length) this.receive({ type: "contacts.revoked" })
+      if (this.state.status === "denied") this.set({ status: "off" })
+    } else if (access && access !== "ready" && (this.request || this.state.status !== "denied")) {
+      this.receive({ type: "contacts.revoked" })
+    }
   }
 
   /** Reads Mac Contacts without asking for anything, when macOS already allows it. */

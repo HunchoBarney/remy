@@ -6307,7 +6307,9 @@ test("a non-default Calendar is read-only and its ids and cache cannot write thr
     assert.notEqual(alternate.id, "googlecalendar:shared-event");
     assert.equal(alternate.attendees, undefined);
     assert.deepEqual(alternate.guest_list.map((one: any) => one.email), ["calendar@example.test", "organizer@example.test"]);
-    assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE key LIKE 'cal:googlecalendar:%'").toArray().map(({ key }) => String(key).split(":")[2]), ["view", "view"]);
+    const stored = sql.exec("SELECT key, value FROM plan_cache WHERE key GLOB 'cal:googlecalendar:*'").toArray();
+    assert.deepEqual(stored.map(({ key }) => String(key).split(":").slice(2).filter((_, i) => i !== 1)), [["view", "calendars"]]);
+    assert.doesNotMatch(JSON.stringify(stored), /shared-event|Fixture meeting/);
     await say({ type: "calendar.show", id: "hide", calendar: alternate.calendar, shown: false });
     assert.deepEqual(frame("hide")?.events, []);
     await say({ type: "calendar.show", id: "show", calendar: alternate.calendar, shown: true });

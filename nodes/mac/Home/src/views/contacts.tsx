@@ -43,7 +43,7 @@ function useShown(live: Contact[], keeps?: boolean) {
 }
 
 /** The list under its headings: letters by name, or how long ago for the ones in order of when they last spoke. `flat` leaves those out. */
-function listed(people: People, scope: Scope, query: string, pinned: Set<Contact>, flat: boolean): ListItem[] {
+function listed(people: People, scope: Scope, query: string, pinned: Set<Contact>, flat: boolean, showWork: boolean): ListItem[] {
   if (query.trim()) return findContacts(people.all, query).map(person => ({ person }))
   const cards = scope === "app:mac" || scope === "app:remy"
   const app = scope.startsWith("app:") && !cards ? scope.slice(4) : undefined
@@ -71,9 +71,20 @@ function listed(people: People, scope: Scope, query: string, pinned: Set<Contact
   const rows = people.byName.filter(person => inScope(scope, person, one => pinned.has(one)))
   if (flat || (scope !== "all" && !cards)) return rows.map(person => ({ person }))
   const pins = rows.filter(person => pinned.has(person))
-  for (const person of pins) under("Pinned", { person })
-  for (const person of rows) if (!pinned.has(person)) under(rows.length > LETTERS ? letterOf(person) : pins.length ? "Everyone" : "", { person })
+  const item = (person: Contact) => ({ person, note: showWork && !person.saved && person.last?.title ? [person.subtitle, person.last.title].filter(Boolean).join(" · ") : undefined })
+  for (const person of pins) under("Pinned", item(person))
+  for (const person of rows) if (!pinned.has(person)) under(rows.length > LETTERS ? letterOf(person) : pins.length ? "Everyone" : "", item(person))
   return items
+}
+
+function useMacNotice(data: ReturnType<typeof useDirectory>) {
+  const { settings } = useRemyState()
+  if (data.status === "denied") {
+    if (settings?.contacts_access === "restricted") return { text: "Mac Contacts access is restricted" }
+    if (settings?.contacts_access === "unavailable") return { text: "Mac Contacts unavailable" }
+    return { text: "Mac Contacts access is off", repair: true }
+  }
+  return { text: data.status === "unavailable" ? "Couldn’t read Mac Contacts" : data.status === "ready" && !data.mac.length ? "No Mac contacts" : "" }
 }
 
 /** `expected`: his Mac contacts are on their way, so nothing asks for them. `below`: under the list, where it pushes no row down. */
@@ -82,7 +93,7 @@ function Notice({ data, waiting, expected, below }: { data: ReturnType<typeof us
   const { connection, paused, errors, partial } = useRemyState()
   const { status, contacts, mac, work } = data
   const apps = connection === "offline" || paused ? "Connected apps offline" : errors["load-feed"] || errors["load-apps"] || (work === null && !waiting) ? "App contacts unavailable" : partial.length ? "Some apps unavailable" : ""
-  const text = status === "denied" ? "Contacts is off" : status === "unavailable" ? "Couldn’t read Mac Contacts" : status === "ready" && !mac.length ? "No Mac contacts" : ""
+  const { text, repair } = useMacNotice(data)
   return (
     <div aria-live="polite" className={cn("shrink-0 text-small text-muted-foreground empty:hidden", below && "order-last")}>
       {(status === "unavailable" || (!expected && (status === "off" || (status === "reading" && !mac.length)))) && (
@@ -90,7 +101,7 @@ function Notice({ data, waiting, expected, below }: { data: ReturnType<typeof us
           <BookUser />{status === "reading" ? "Reading contacts…" : "Show Mac Contacts"}
         </Button>
       )}
-      {text && <p className="flex min-h-6 items-center gap-1 px-2.5">{text}{status === "denied" && <Button size="xs" variant="ghost" className="ml-auto rounded-full text-foreground" onClick={() => openContactsSettings(client)}>System Settings</Button>}</p>}
+      {text && <p className="flex min-h-6 flex-wrap items-center gap-1 px-2.5">{text}{repair && <Button size="xs" variant="ghost" className="ml-auto rounded-full text-foreground" onClick={() => openContactsSettings(client)}>System Settings</Button>}</p>}
       {apps && <p className="flex min-h-6 items-center px-2.5">{apps}</p>}
     </div>
   )
@@ -100,6 +111,7 @@ function Nobody({ data, make }: { data: ReturnType<typeof useDirectory>; make?: 
   const client = useClient()
   const { connection, apps, connectingApps } = useRemyState()
   const { status, contacts } = data
+  const { text, repair } = useMacNotice(data)
   const phase = connectingApps.gmail?.phase
   const gmail = apps.some(app => app.slug === "gmail" && app.status === "connected")
   return (
@@ -107,10 +119,10 @@ function Nobody({ data, make }: { data: ReturnType<typeof useDirectory>; make?: 
       <div role="status" className="flex max-w-80 flex-col items-center text-center">
         <BookUser aria-hidden className="size-8 text-muted-foreground" strokeWidth={1.5} />
         <h2 className="mt-3 text-lead font-semibold">{connection === "online" ? "No contacts yet" : "Connected apps offline"}</h2>
-        {status !== "off" && status !== "reading" && <p className="mt-1 text-body text-muted-foreground">{status === "denied" ? "Contacts access is off" : status === "unavailable" ? "Couldn’t read Mac Contacts" : "No Mac contacts"}</p>}
+        {text && <p className="mt-1 text-body text-muted-foreground">{text}</p>}
         <div className="mt-4 flex flex-wrap justify-center gap-2">
-          {status === "denied" ? <Button className="rounded-full px-3.5" onClick={() => openContactsSettings(client)}>Open System Settings</Button>
-            : status !== "ready" && <Button className="rounded-full px-3.5" disabled={status === "reading"} onClick={() => contacts.readMac()}>Show Mac Contacts</Button>}
+          {repair ? <Button className="rounded-full px-3.5" onClick={() => openContactsSettings(client)}>Open System Settings</Button>
+            : status !== "ready" && status !== "denied" && <Button className="rounded-full px-3.5" disabled={status === "reading"} onClick={() => contacts.readMac()}>Show Mac Contacts</Button>}
           {!gmail && connection === "online" && <Button variant="pill" className="rounded-full px-3.5" disabled={phase === "opening" || phase === "browser"} onClick={() => client.connectApp("gmail")}>Connect Gmail</Button>}
           {make && <Button variant="pill" data-morph="contact-new" className="rounded-full px-3.5 group-data-[room~=800]/contacts:hidden" onClick={make}><Plus />New contact</Button>}
         </div>
@@ -125,7 +137,7 @@ const Rows = ({ count }: { count: number }) => (
   </div>
 )
 
-function useDirectoryKeys(rows: Contact[], chosen: Contact, choose: (person: Contact) => void) {
+function useDirectoryKeys(rows: Contact[], chosen: Contact | undefined, choose: (person: Contact) => void) {
   const search = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => {
     const slash = (e: globalThis.KeyboardEvent) => {
@@ -146,7 +158,7 @@ function useDirectoryKeys(rows: Contact[], chosen: Contact, choose: (person: Con
     const step = steps[e.key]
     if (step === undefined || !rows.length) return
     e.preventDefault()
-    choose(rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(chosen) + step))])
+    choose(rows[Math.max(0, Math.min(rows.length - 1, (chosen ? rows.indexOf(chosen) : -1) + step))])
   }
 
   return { search, move }
@@ -182,23 +194,23 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
   const sought = !query && selected ? people.byId.get(selected) : undefined
   const outside = Boolean(focusId && !picked && sought && !(known === "recent" ? people.recent.includes(sought) : inScope(known, sought, one => pinned.has(one))))
   const scope: Scope = outside ? "all" : known
-  const items = useMemo(() => listed(people, scope, query, pinned, held), [people, scope, query, pinned, held])
+  const items = useMemo(() => listed(people, scope, query, pinned, held, status === "denied"), [people, scope, query, pinned, held, status])
   const rows = useMemo(() => items.flatMap(item => item.person ?? []), [items])
-  const at = useRef(0)
   const chosen = useMemo(() => {
-    const person = people.byId.get((query ? hit : selected) ?? "")
-    if (person && rows.includes(person)) return person
-    // Whoever took the place of someone who is gone.
-    return rows[!query && selected && !person ? Math.min(at.current, rows.length - 1) : 0]
-  }, [people, rows, query, hit, selected])
-  useEffect(() => { if (!query && chosen) at.current = rows.indexOf(chosen) }, [query, rows, chosen])
+    const id = query ? hit : selected
+    if (!id) return status === "denied" ? undefined : rows[0]
+    const person = people.byId.get(id)
+    return person && rows.includes(person) ? person : undefined
+  }, [people, rows, query, hit, selected, status])
   // The person on screen stays there when the list takes its order.
-  if (held && !selected && !query && chosen) setSelected(chosen.id)
+  if (held && !selected && !query && chosen) setSelected(chosen.mac ? chosen.ids[0] : chosen.id)
   // The list he was shown someone in stays when they go.
   useEffect(() => { if (outside) setPicked("all") }, [outside])
   // Both at once, so nobody who is still waiting can be acted on in between.
   const waits = Boolean(chosen && pending?.has(chosen))
-  const { shown, unread } = useDeferredValue(useMemo(() => ({ shown: chosen, unread: waits }), [chosen, waits]))
+  const current = useMemo(() => ({ shown: chosen, unread: waits }), [chosen, waits])
+  const deferred = useDeferredValue(current)
+  const { shown, unread } = !chosen || status === "denied" ? current : deferred
   const own = shown && (peopleIn(data.people).byId.get(shown.id) ?? shown)
 
   const go = (next: Scope) => {
@@ -216,9 +228,10 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
     if (value) box.current?.querySelector("[data-contact-list]")?.scrollTo(0, 0)
   }
   const choose = (person: Contact) => {
-    setSelected(person.id)
-    setHit(person.id)
-    place.id = person.id
+    const id = person.mac ? person.ids[0] : person.id
+    setSelected(id)
+    setHit(id)
+    place.id = id
   }
   const openPerson = (id: string) => {
     const person = people.byId.get(id)
@@ -230,11 +243,11 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
 
   useContactReads(true)
   useEffect(() => {
-    if (status !== "denied") return
+    if (status !== "denied" || settings?.contacts_access) return
     const again = () => contacts.readMac(false)
     window.addEventListener("focus", again)
     return () => window.removeEventListener("focus", again)
-  }, [contacts, status])
+  }, [contacts, status, settings?.contacts_access])
   const online = connection === "online"
 
   const { search, move } = useDirectoryKeys(rows, chosen, choose)
@@ -270,6 +283,7 @@ function Directory({ focusId, keeps, more, tools, make }: { focusId?: string } &
       </section>
       {shown ? <ContactPage key={shown.ids[0]} person={own!} label={shown} pending={unread} people={people} data={data} more={more?.(own!)} tools={unread ? undefined : tools?.(own!)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
         onScroll={top => place.pages.set(shown.ids[0], top)} openPerson={openPerson} openCompany={organization => go(`org:${fold(organization)}`)} />
+        : rows.length ? <p className="self-center text-center text-body text-muted-foreground">Choose a contact</p>
         : loading ? <div aria-hidden className="mx-auto w-full max-w-[560px] animate-in space-y-6 px-2.5 pt-1 duration-200 fill-mode-backwards fade-in-0 delay-150"><div className="flex items-center gap-4"><Skeleton className="size-16 rounded-full" /><Skeleton className="h-6 w-44 rounded-full" /></div><Skeleton className="h-40 rounded-[14px]" /></div> : null}</>}
     </div>
   )
