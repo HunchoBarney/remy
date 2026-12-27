@@ -438,9 +438,11 @@ export class MailDrafts {
     const card = other?.version === undefined ? other : undefined
     this.desk.composer(key, null)
     if (!newer && card?.text === undefined) return
+    const onlyTyping = composer.fragment && this.typing(composer) && !this.saves.has(key) && !composer.files?.some((file) => !file.key)
+      && (composer.pressed === "changed" || composer.saved === "saved")
     const left: Composer = {
       ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true,
-      fragment: composer.fragment && composer.pressed === "changed" && !this.saves.has(key) ? "sent" : undefined, pressed: undefined, pressedTo: undefined, ...(base !== undefined && { base: 0 }),
+      fragment: onlyTyping ? "sent" : undefined, pressed: undefined, pressedTo: undefined, ...(base !== undefined && { base: 0 }),
       opened: undefined, reviewed: undefined, discardRevision: undefined, sourceRecipients: undefined, sourceFiles: undefined, keptProof: undefined,
       ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }

@@ -83,12 +83,17 @@ export function withoutKept({ kept, files }: Composer) {
   return { kept: undefined, files: [...files ?? [], ...missing.map(({ name, mime, size }) => ({ id: newKey(), name, mime, size: size ?? 0, error: missingFile }))] }
 }
 
+type Unsent = Omit<Composer, "touched"> & { touched?: boolean | Composer["fragment"] }
+
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ fragment: _fragment, reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ fragment, reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Unsent | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
+  const clean = fragment === "clean" && composer.saved === "saved"
+  const sent = fragment === "sent" && !composer.draft && !composer.pressed
+  const touched = !pressed && (clean || sent) ? fragment : true
   return {
-    ...composer, ...(!saved && { saved: undefined, touched: true, ...((reviewed || _source?.id) && { opened: reviewed || _source?.id }) }), ...(pressed && { pressed: "same" }),
+    ...composer, ...(!saved && { saved: undefined, touched, ...((reviewed || _source?.id) && { opened: reviewed || _source?.id }) }), ...(pressed && { pressed: "same" }),
     ...(composer.files && { files: composer.files.map(({ id, name, mime, size, key, error }) => ({ id, name, mime, size, ...(key ? { key } : { error: error === missingFile ? error : "Remy closed before it was attached" }) })) }),
   }
 }
@@ -128,7 +133,11 @@ export class UnsentMail {
 
   /** What he left unsent, but for what this page is writing or sending. What Gmail had whole waits in `parked`. */
   open(mine: Record<string, Composer> = {}) {
-    const all = this.words().all<Composer>("mail:"), waiting = this.desk.waiting()
+    const waiting = this.desk.waiting()
+    const all = this.words().all<Unsent>("mail:").map(([key, { touched, ...composer }]): [string, Composer] => {
+      if (touched === "clean" || touched === "sent") return [key, { ...composer, touched: true, fragment: touched, ...(touched === "clean" && { saved: "saved" }) }]
+      return [key, { ...composer, touched }]
+    })
     this.kept = new Map(all)
     this.parked.clear()
     this.changed = []

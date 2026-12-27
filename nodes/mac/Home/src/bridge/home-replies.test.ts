@@ -847,6 +847,93 @@ it.each(["same", "erased", "failed", "body", "bcc", "file", "rebound"])("closes 
   expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
 })
 
+it.each([
+  ["broadcast", "cancel"], ["broadcast", "commit"], ["broadcast", "body"],
+  ["restart", "cancel"], ["restart", "commit"], ["restart", "body"],
+  ["both", "cancel"], ["both", "earlier"], ["before", "cancel"],
+])("keeps unfinished Bcc separate from an edit through %s: %s", async (order, action) => {
+  const signedIn = (items: FeedItem[]) => {
+    const t = open({ items, mail: false })
+    t.push({ type: "home.key", key: "a" })
+    t.client.mail.start(MailDesk)
+    return t
+  }
+  const broadcast = (t: ReturnType<typeof open>) => t.push({ type: "mail.replied", account: "work", thread: "t1", draft: "d1", key: "elsewhere" } as never)
+  const first = signedIn([ana])
+  await flush()
+  const desk = first.client.mail.desk!
+  const key = desk.answer(thread(), "reply")!
+  desk.composer(key, { text: "Noon works", touched: true })
+  await first.saved({ draft: "d1", version: 1, opened: "r1" })
+  const sending = order === "restart" && first.client.sendReplies([{ item: ana.id, text: "Noon works" }], "send")
+  await flush()
+  const email = "bob@example.com"
+  const value = action === "commit" ? email : "b"
+  const type = (el: HTMLElement, text: string) => act(() => {
+    const box = el.querySelectorAll<HTMLInputElement>("input[role=combobox]")[2]
+    box.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, text)
+    box.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const start = mountWriter(first)
+  try {
+    act(() => Array.from(start.el.querySelectorAll("button")).find((one) => one.textContent === "Cc Bcc")!.click())
+    type(start.el, value)
+    if (action === "earlier") act(() => desk.composer(key, { text: "Later", touched: true }))
+    if (order !== "before") await act(async () => {
+      if (sending) {
+        first.push({ type: "feed", id: first.last("feed.send").id, sent: [ana.id], items: [] } as never)
+        await sending
+      } else broadcast(first)
+    })
+  } finally {
+    start.unmount()
+  }
+  await vi.advanceTimersByTimeAsync(2_000)
+  const place = "mail:" + first.composers()[0].key
+  const stamp = () => JSON.parse(localStorage.getItem("remy.words")!).places[place].at
+  const at = stamp()
+  expect(at).toBeTypeOf("number")
+  let t = first
+  if (order !== "broadcast") {
+    desk.dispose()
+    t = signedIn([])
+    await flush()
+    expect(stamp()).toBe(at)
+    if (order === "before") broadcast(t)
+  }
+  const left = t.composers()[0]
+  expect(t.client.words.get("mail:" + key)).toBeUndefined()
+  expect(left.key).not.toBe(key)
+  expect(left.draft).toBeUndefined()
+  expect(left).toMatchObject({ typing: { bcc: value }, bcc: [], text: action === "earlier" ? "Later" : "Noon works" })
+  await vi.advanceTimersByTimeAsync(2_000)
+  const count = (type: string) => first.count(type) + (t === first ? 0 : t.count(type))
+  expect(count("mail.draft.save")).toBe(1)
+  const { el, unmount } = mountWriter(t)
+  try {
+    const box = el.querySelectorAll<HTMLInputElement>("input[role=combobox]")[2]
+    expect(box.value).toBe(value)
+    if (action === "commit") act(() => { box.focus(); box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+    else {
+      if (action === "body") act(() => t.client.mail.desk!.composer(left.key, { text: "Later", touched: true }))
+      type(el, "")
+    }
+  } finally {
+    unmount()
+  }
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(count("feed.send")).toBe(sending ? 1 : 0)
+  expect(count("mail.send") + count("mail.draft.discard")).toBe(0)
+  expect(count("mail.draft.save")).toBe(action === "cancel" ? 1 : 2)
+  if (action === "cancel") {
+    expect(t.composers()).toEqual([])
+    expect(t.client.words.get("mail:" + left.key)).toBeUndefined()
+  } else {
+    expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: action === "commit" ? { bcc: [email] } : { text: "Later" } })
+  }
+})
+
 it.each(["sent", "early", "refused"])("keeps focused Bcc text uncommitted through Home settlement: %s", async (outcome) => {
   const t = open()
   await flush()
