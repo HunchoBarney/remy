@@ -30,7 +30,7 @@ export const clearing = new Set<() => void>()
 export const SNAPSHOT_MAX_AGE_MS = 3 * 86_400_000
 export const CALENDAR_MAX_AGE_MS = 3_600_000
 
-const currentCalendar = (at: number, now: number) => at <= now && now - at < CALENDAR_MAX_AGE_MS
+export const currentCalendar = (at: number, now: number) => at <= now && now - at < CALENDAR_MAX_AGE_MS
 
 export type SnapshotPart = "feed" | "suggestions" | "tasks" | "calendar" | "apps" | "devices"
 type Halves<T> = Partial<Record<Part, T>>
@@ -115,9 +115,9 @@ export function writeSnapshot(snapshot: Snapshot) {
   const { feed, suggestions, tasks, calendar } = snapshot
   const slim: Snapshot = {
     ...snapshot,
-    ...(feed ? { feed: { ...feed, items: feed.items.map(feedRow), ...(feed.mail ? { mail: feed.mail.map(mailRow) } : {}) } } : {}),
-    ...(suggestions ? { suggestions: { ...suggestions, items: suggestions.items.map(suggestionRow) } } : {}),
-    ...(tasks ? { tasks: { ...tasks, parts: halves(tasks.parts, (half) => ({ lists: half.lists, tasks: half.tasks.map(taskRow) })) } } : {}),
+    feed: feed && { ...feed, items: feed.items.map(feedRow), mail: feed.mail?.map(mailRow) },
+    suggestions: suggestions && { ...suggestions, items: suggestions.items.map(suggestionRow) },
+    tasks: tasks && { ...tasks, parts: halves(tasks.parts, (half) => ({ lists: half.lists, tasks: half.tasks.map(taskRow) })) },
     calendar: calendar && currentCalendar(calendar.at, Date.now()) ? { ...calendar, parts: halves(calendar.parts, (half) => ({ calendars: half.calendars, events: half.events.map(eventRow) })) } : undefined,
   }
   try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(slim)) } catch {}
@@ -152,4 +152,18 @@ export function wholeMacPart(message: Inbound, calendar: { from: number; to: num
   if (message.type === "tasks" && message.part === "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists)) return "tasks"
   if (message.type === "calendar" && message.part === "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)
       && (!calendar || (calendar.from === message.from && calendar.to === message.to))) return "calendar"
+}
+
+export function calendarRows({ mac, brain }: NonNullable<Snapshot["calendar"]>["parts"]) {
+  return {
+    calendars: [...mac?.calendars ?? [], ...brain?.calendars ?? []],
+    events: [...mac?.events ?? [], ...brain?.events ?? []],
+  }
+}
+
+export function taskRows({ mac, brain }: NonNullable<Snapshot["tasks"]>["parts"]) {
+  return {
+    lists: [...mac?.lists ?? [], ...brain?.lists ?? []],
+    tasks: [...mac?.tasks ?? [], ...brain?.tasks ?? []],
+  }
 }

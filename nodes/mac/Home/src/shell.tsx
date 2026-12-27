@@ -33,17 +33,20 @@ import { viewRoom } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { codeClient } from "@/bridge/code"
 import { acknowledgeNativeView, keptNavigation } from "@/bridge/native"
-import type { Turn } from "@/bridge/types"
+import type { FeedItem, Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 import { MAIL_CAPABILITY, MAIL_EVENT } from "@/lib/mail"
 import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 
 /** First paint is Home and this frame. Everything else loads right after it, in this order, so opening one never waits. */
 const ChatView = retryableLazy<{ openCode: () => void; target?: { id: string } }>(() => import("@/views/chat").then((m) => ({ default: m.Chat })))
+const mailReply = (item: FeedItem) => item.kind === "reply" && (item.app === "gmail" || item.app === "outlook")
 const MailSearch = later(() => import("@/components/mail-search").then((m) => m.MailSearch),
-  ({ query }) => query.trim() ? <CommandGroup heading="Mail">
-    <CommandItem value="loading mail" keywords={[query]} aria-busy="true">Loading mail…</CommandItem>
-  </CommandGroup> : null)
+  function LoadingMail({ query }) {
+    const { mail, feed, stale } = useRemyState()
+    if (stale.feed !== undefined || !query.trim() || !(mail?.length || feed.some(mailReply))) return null
+    return <CommandGroup heading="Mail"><CommandItem value="loading mail" keywords={[query]} aria-busy="true">Loading mail…</CommandItem></CommandGroup>
+  })
 const DetailHost = later(() => import("@/components/details").then((m) => m.DetailHost))
 const InboxView = retryableLazy<{ onChat: () => void }>(() => import("@/views/inbox").then((m) => ({ default: m.Inbox })))
 const MailPage = retryableLazy<object>(() => import("@/views/mail").then((m) => ({ default: m.MailPage })))
@@ -379,7 +382,7 @@ export function Shell({ native }: { native: boolean }) {
       if (matches(turn.text)) conversations.set(turn.conversation, turn)
     }
   }
-  const threads = needle && stale.feed === undefined ? feed.filter((item) => !(item.kind === "reply" && (item.app === "gmail" || item.app === "outlook"))).filter((item) =>
+  const threads = needle && stale.feed === undefined ? feed.filter((item) => !mailReply(item)).filter((item) =>
     matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
   ) : []
   const openCode = useCallback(() => setView("code"), [])

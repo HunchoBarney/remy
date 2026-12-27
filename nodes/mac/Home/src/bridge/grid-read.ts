@@ -1,5 +1,6 @@
 import { clock } from "@/lib/clock"
 import type { RemyState } from "./client"
+import { calendarRows } from "./snapshot"
 import type { Said } from "./event-edits"
 import { calendarConflict, gridGap, type TodayRead } from "./today-read"
 import type { CalendarSource, CalEvent, Inbound, Outbound, Part } from "./types"
@@ -208,8 +209,8 @@ export class GridRead {
   private show(patch: Partial<NonNullable<RemyState["calendarGrid"]>>) {
     const grid = this.home.state().calendarGrid
     if (!grid) return
-    const parts = [this.parts.mac, this.parts.brain].filter(p => p !== undefined)
-    const now = { ...grid, calendars: same(grid.calendars, parts.flatMap(p => p.calendars)), events: same(grid.events, parts.flatMap(p => p.events)), ...patch }
+    const { calendars, events } = calendarRows(this.parts)
+    const now = { ...grid, calendars: same(grid.calendars, calendars), events: same(grid.events, events), ...patch }
     this.home.set({ calendarGrid: now })
     return now
   }

@@ -1,6 +1,6 @@
 import type { RemyState } from "./client"
 import type { GridRead } from "./grid-read"
-import { CALENDAR_MAX_AGE_MS, type Snapshot } from "./snapshot"
+import { CALENDAR_MAX_AGE_MS, currentCalendar, calendarRows, type Snapshot } from "./snapshot"
 import type { TodayRead } from "./today-read"
 import type { Inbound, Part } from "./types"
 
@@ -15,75 +15,68 @@ interface Home {
   waitingForMac: Set<"tasks" | "calendar">
 }
 
-export class SavedCalendar {
-  private calendarAt: Partial<Record<Part, number>> = {}
-  private calendarTimer?: ReturnType<typeof setTimeout>
+export function savedCalendar(home: () => Home, publish: (patch: Partial<RemyState>) => void) {
+  let at: Partial<Record<Part, number>> = {}
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const stop = () => clearTimeout(timer)
 
-  constructor(private home: () => Home, private publish: (patch: Partial<RemyState>) => void) {}
-
-  restore(saved: Saved) {
-    for (const part of ["mac", "brain"] as const) {
-      if (saved.parts[part]) this.calendarAt[part] = saved.at
-    }
-  }
-
-  read(message: Extract<Inbound, { type: "calendar" }>) {
-    const now = Date.now()
-    const checks = (message.checks ?? []).map(check => check.checked_at)
-    const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
-    this.calendarAt[message.part ?? "brain"] = Math.min(asOf - Math.max(0, message.age ?? 0), ...checks)
-    this.watch()
-  }
-
-  stop() {
-    clearTimeout(this.calendarTimer)
-  }
-
-  clear() {
-    this.stop()
-    this.calendarAt = {}
-    const { grid, freshAt, waitingForMac } = this.home()
-    grid.expireBorrowed("mac")
-    grid.expireBorrowed("brain")
-    delete freshAt.calendar
-    waitingForMac.delete("calendar")
-  }
-
-  watch() {
-    this.stop()
-    const { state, grid, todayRead, calParts, freshAt, waitingForMac } = this.home()
+  function watch(message?: Extract<Inbound, { type: "calendar" }>) {
+    stop()
+    const { state, grid, todayRead, calParts, freshAt, waitingForMac } = home()
     const { calendar } = state
     if (!calendar) return
     const now = Date.now()
-    const expired = (["mac", "brain"] as const).filter(part => {
-      const at = this.calendarAt[part]
-      return at !== undefined && (at > now || now - at >= CALENDAR_MAX_AGE_MS)
-    })
-    for (const part of expired) {
-      delete this.calendarAt[part]
+    if (message) {
+      const checks = message.checks?.map(check => check.checked_at) ?? []
+      const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
+      at[message.part ?? "brain"] = Math.min(asOf - Math.max(0, message.age ?? 0), ...checks)
+    }
+    const expire = (part: Part) => {
+      const checked = at[part]
+      if (checked === undefined || currentCalendar(checked, now)) return false
+      delete at[part]
       delete calParts[part]
       grid.expireBorrowed(part)
+      return true
     }
-    const oldest = Math.min(this.calendarAt.mac ?? Infinity, this.calendarAt.brain ?? Infinity)
+    const mac = expire("mac"), brain = expire("brain")
+    const oldest = Math.min(...Object.values(at))
     if (Number.isFinite(oldest)) {
-      this.calendarTimer = setTimeout(() => this.watch(), oldest + CALENDAR_MAX_AGE_MS - now)
+      timer = setTimeout(watch, oldest + CALENDAR_MAX_AGE_MS - now)
       if (freshAt.calendar !== undefined) freshAt.calendar = oldest
     } else delete freshAt.calendar
-    if (!expired.length) return
+    if (!mac && !brain) return
 
     const stale = { ...state.stale }, macFresh = { ...state.macFresh }
-    if (expired.includes("mac")) delete macFresh.calendar
-    if (expired.includes("brain")) waitingForMac.delete("calendar")
-    if (expired.includes("mac") && waitingForMac.delete("calendar")) {
+    if (mac) delete macFresh.calendar
+    if (waitingForMac.delete("calendar") && !brain) {
       delete stale.calendar
-      freshAt.calendar = this.calendarAt.brain
+      freshAt.calendar = at.brain
     }
-    const parts = [calParts.mac, calParts.brain].filter(p => p !== undefined)
-    if (!parts.length || (expired.includes("brain") && macFresh.calendar)) delete stale.calendar
-    this.publish({
+    const remaining = calParts.mac || calParts.brain
+    if (!remaining || (brain && macFresh.calendar)) delete stale.calendar
+    publish({
       stale, macFresh,
-      calendar: parts.length ? { ...calendar, calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events) }
+      calendar: remaining ? { ...calendar, ...calendarRows(calParts) }
         : state.connection === "online" && todayRead ? { from: calendar.from, to: calendar.to, calendars: [], events: [], loading: false } : null,
     })
+  }
+
+  return {
+    watch, stop,
+    restore(saved: Saved) {
+      for (const part of ["mac", "brain"] as const) {
+        if (saved.parts[part]) at[part] = saved.at
+      }
+    },
+    clear() {
+      stop()
+      at = {}
+      const { grid, freshAt, waitingForMac } = home()
+      grid.expireBorrowed("mac")
+      grid.expireBorrowed("brain")
+      delete freshAt.calendar
+      waitingForMac.delete("calendar")
+    },
   }
 }
