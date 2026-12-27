@@ -271,6 +271,54 @@ describe("Home mutation outbox", () => {
     expect(comment.read()).toBe("")
   })
 
+  it("ignores a completed earlier page after the Work copy changes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    let key = "a"
+    const h = open(database(), () => key)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    const log = "thr_example"
+    const event = (seq: number) => ({ log, seq, at: seq, body: { type: "message", from: "me", text: "Line " + seq } })
+    h.mac.reply = frame => h.push({ ...frame as object, changes: [], events: [event(2)], more: true })
+    h.source.open(log)
+    await vi.advanceTimersByTimeAsync(0)
+    const earlier = h.source.earlier(log)!
+    let finish!: () => void
+    h.mac.reply = frame => { finish = () => h.push({ ...frame as object, events: [event(1)] }) }
+    const page = earlier()
+    await vi.advanceTimersByTimeAsync(0)
+    const touched = vi.spyOn(h.cache, "touchLog")
+    finish()
+    h.drop()
+    key = "b"
+    h.push({ type: "home.key", key })
+    await page
+    expect(touched).not.toHaveBeenCalled()
+    expect(h.source.entries(log)).toBeUndefined()
+    await earlier()
+    expect(h.queries.filter(op => op === "events")).toHaveLength(1)
+  })
+
+  it("loads a replacement outbox after a local clear without waiting for another connection", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    const release = db.delayRead(OUTBOX_STORE)
+    clearSnapshot()
+    await vi.advanceTimersByTimeAsync(0)
+    const start: Command = { type: "thread.start", issue: "REM-1", agent: "remy", text: "Begin" }
+    const comment: Command = { type: "issue.comment", issue: "REM-1", text: "Note" }
+    expect(await h.store.run(comment)).toBeUndefined()
+    expect(await h.store.run(start)).toBeUndefined()
+    expect(h.changes).toEqual([])
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    await h.store.run(comment)
+    await h.store.run(start)
+    expect(h.changes.map(({ command }) => command.op)).toEqual(["issue.comment", "thread.create"])
+  })
+
   it("opens after the cache deadline without losing the queued edit or restoring old rows", async () => {
     const db = await savedEdit(), release = db.delayRead(WORK_CACHE_STORE)
     const [{ op }] = db.pending()

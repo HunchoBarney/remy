@@ -162,13 +162,13 @@ export class CoreSource implements WorkSource {
   private openOutbox() {
     if (this.cache.outbox && this.cacheKey) {
       this.outbox = new Outbox(this.cache.outbox, this.cacheKey, () => this.cache.currentKey(), () => this.changed())
+      void this.outbox.load()
     }
   }
 
   private openCache() {
     this.openOutbox()
     if (this.cache.available && this.cacheKey) {
-      void this.outbox?.load()
       this.hydrating = this.revision === undefined ? this.hydrate(this.home) : undefined
     }
   }
@@ -342,12 +342,15 @@ export class CoreSource implements WorkSource {
   }
 
   earlier = (log: string) => {
-    const held = this.copy.logs.get(log)
+    const { copy } = this
+    const held = copy.logs.get(log)
     if (!held?.more) return undefined
     return async () => {
+      if (copy !== this.copy) return
       const reply = await this.get({ op: "events", log, before: held.events[0].seq })
-      this.copy.prepend(log, reply.events ?? [], reply.more ?? false)
-      this.cache.touchLog(log, this.copy.logs.get(log))
+      if (copy !== this.copy) return
+      copy.prepend(log, reply.events ?? [], reply.more ?? false)
+      this.cache.touchLog(log, copy.logs.get(log))
       this.changed()
       this.persist()
     }
