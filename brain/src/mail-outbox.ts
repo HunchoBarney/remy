@@ -101,11 +101,12 @@ export class MailOutbox {
   }
 
   /** Where a reply of his in this conversation is: one Gmail doesn't have for sure, or one it just got since the email from `asked`. */
-  replying(account: string, thread: string, asked: number): MailOut["state"] | "home" | undefined {
+  replying(account: string, thread: string, asked: number, key?: string): MailOut["state"] | "home" | undefined {
     if (this.fromHome.has(`${account}:${thread}`)) return "home";
     const states = this.rows().flatMap((row) => row.account === account && row.mail?.thread === thread && !row.mail.forward && row.state !== "gone"
+      && !(key && key !== row.key && row.state === "unsure" && row.tried === undefined && this.unchecked(row.key))
       && (row.state !== "sent" || row.at > Math.max(asked, this.now() - JUST_SENT_MS)) ? [row.state] : []);
-    return states.find((state) => state !== "sent") ?? states[0];
+    return states.find((state) => state === "sending" || state === "held") ?? states.find((state) => state === "unsure") ?? states.find((state) => state !== "sent") ?? states[0];
   }
 
   /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it, or didn't say. */

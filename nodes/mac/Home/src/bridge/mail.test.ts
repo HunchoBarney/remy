@@ -29,10 +29,10 @@ const thread = (id: string, account = "work"): MailThread => ({
 })
 const gmail = (...keys: string[]): ConnectedApp => ({ slug: "gmail", name: "Gmail", status: "connected", accounts: keys.map((key) => ({ key, account: key + "@example.com", status: "connected" })) })
 
-function setup(keys = ["work", "home"]) {
+function setup(keys = ["work", "home"], auto = true) {
   const sent: Sent[] = []
   const accept = reviewed((frame) => desk.receive(frame))
-  const desk: MailDesk = new MailDesk((message) => { sent.push(message as Sent); accept(message) })
+  const desk: MailDesk = new MailDesk((message) => { sent.push(message as Sent); if (auto) accept(message) })
   const home = { connection: "online" as "online" | "offline", features: ["gmail.reply.once", "mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null, reading: [] as string[] }
   const sync = (change: Partial<typeof home> = {}) => desk.sync(Object.assign(home, change))
   sync()
@@ -1844,4 +1844,21 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
   expect(sent).toContain("mail.commit")
   expect(sent.filter((type) => !set("toBrain").has(type))).toEqual([])
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
+})
+
+it.each(["older Brain", "Undo", "new session", "bare response"])("does not queue a Gmail reply after %s while preparing", async (change) => {
+  const t = setup(["work"], false)
+  if (change === "older Brain") t.sync({ features: ["mail.v1"] })
+  const mail = { key: "test-undo", account: "work", to: ["ana@example.com"], subject: "Re: Lunch", text: "Yes", thread: "a", shown: ["a-1"] }
+  const pending = t.desk.sendMail(mail)
+  if (change === "older Brain") expect(t.count("mail.prepare")).toBe(0)
+  else {
+    const { id } = t.last("mail.prepare")
+    if (change === "Undo") expect((await t.desk.unsend(mail.key))?.text).toBe(mail.text)
+    if (change === "new session") t.sync({ features: ["gmail.reply.once", "mail.v1"] })
+    t.say({ type: "mail.ready", id, permit: change === "bare response" ? "" : "one" })
+  }
+  await pending
+  expect(t.count("mail.send")).toBe(0)
+  expect(t.count("mail.commit")).toBe(0)
 })

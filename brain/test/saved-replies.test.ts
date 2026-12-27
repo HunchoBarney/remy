@@ -3243,7 +3243,9 @@ for (const enabled of [false, true]) for (const lookup of ["visible", "restart",
   current = restart(true);
   assert.deepEqual([await answer(), replies(), composio.of("GMAIL_DELETE_DRAFT")], [lookup === "two" ? "unsure" : "sent", ["Yes", "Yes"], []]);
   if (lookup === "untouched") {
+    assert.ok(current.answerable(item), "the original question must still be available at the press");
     const replay = await say(fromHome(item, "Yes", { key: "compose-home" }));
+    assert.equal(replay.type, "feed", JSON.stringify({ error: replay.error, stillHere: !!current.answerable(item), pending: !!current.feed.unsent(item) }));
     assert.deepEqual([replay.sent, await send("compose-third", ["a1"]), replies()], [[item], "sent", ["Yes", "Yes"]]);
   }
 });

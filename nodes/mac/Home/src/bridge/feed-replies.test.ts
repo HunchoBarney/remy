@@ -305,7 +305,7 @@ it.each(["old Brain", "bare ok", "edit", "new session", "other account", "new in
     expect(client.state.errors.send).toMatch(/update Remy/)
   } else {
     expect(request).toBeDefined()
-    if (change === "edit") client.setReplyDraft(first.id, "No")
+    if (change === "edit") push({ type: "feed", items: [{ ...first, draft: "No", saved_reply: { thread: "c1", version: 2 } }] })
     if (change === "new session") push({ type: "features", types: ["gmail.reply.once"] })
     if (change === "other account") push({ type: "feed", items: [{ ...first, connection_key: "home" }] })
     if (change === "new incoming") push({ type: "feed", items: [card("2", 2)] })

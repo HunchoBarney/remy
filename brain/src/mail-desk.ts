@@ -896,7 +896,7 @@ export class MailDesk {
           const check = await session!.take(message.permit, words);
           try {
             if (!check.valid() || checked !== JSON.stringify(revision())) throw new Refusal(REVIEW_REPLY);
-            const waiting = this.outbox.replying(mail.account, mail.thread!, Date.now());
+            const waiting = this.outbox.replying(mail.account, mail.thread!, Date.now(), mail.key);
             if (waiting === "held" || waiting === "sending" || waiting === "home") throw new Refusal("A reply is already on its way. Check Sent first.");
             if (waiting === "unsure" && message.retry !== true) throw new Refusal("It may already have sent. Check Sent before trying again.");
             this.outbox.hold(mail, message.hold, approved, repeated);

@@ -57,7 +57,7 @@ export async function cardSend(message: CardSend, host: Host, send: (frame: Reco
   } finally { check.finish(); }
 }
 
-async function deliver(message: CardSend, host: Host, send: (frame: Record<string, unknown>) => void, feedForWindow: () => Promise<object>, liveReply?: () => boolean, writing?: () => void) {
+async function checkedBatch(message: CardSend, host: Host) {
   const batch = Array.isArray(message.replies) ? message.replies : [];
   if (batch.length > host.limit) throw new Refusal(`Send up to ${host.limit} replies at a time.`);
   if (!batch.length) throw new Refusal("Choose a reply to send.");
@@ -67,9 +67,9 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
   for (const reply of batch) {
     const id = String(reply?.item ?? "");
     if (!id.startsWith("gmail:")) continue;
-    if (message.type === "feed.send" && !liveReply) throw new Refusal(UPDATE_REPLY);
+    if (message.type === "feed.send") throw new Refusal(UPDATE_REPLY);
     const item = host.answerable(id);
-    if (!item) continue;
+    if (!item) throw new Refusal("That item can't be answered here.");
     const route = reply.route;
     const current = () => {
       const now = host.answerable(id);
@@ -79,10 +79,15 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
     };
     if (!route || !item.gmailAccount || route.account !== await connectionKey("gmail", item.gmailAccount) || !current()) throw new Refusal(REVIEW_REPLY);
     scopes.push(route.account + ":" + route.thread);
+    if (reply.key) scopes.push("key:" + reply.key);
     matches.set(id, current);
   }
+  return { batch, matches, scopes };
+}
+
+async function deliver(message: CardSend, host: Host, send: (frame: Record<string, unknown>) => void, feedForWindow: () => Promise<object>, liveReply?: () => boolean, writing?: () => void) {
+  const { batch, matches, scopes } = await checkedBatch(message, host);
   if (message.type === "feed.prepare") {
-    if (!scopes.length) throw new Refusal("That item can't be answered here.");
     const busy = batch.find(({ item }) => host.sending.has(item));
     if (busy) throw new Refusal("That reply is already being sent.");
     let permit: string;
