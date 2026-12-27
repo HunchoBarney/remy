@@ -259,7 +259,7 @@ test("a reply on its way from Mail, or one Gmail refused or never confirmed, can
   await say({ type: "mail.send", compose: compose(NEW), hold: 30_000 });
   assert.match((await reply(OLD)).failed[0].error, /already on its way/);
   for (const [state, words] of [["failed", /didn't send/], ["unsure", /may already have sent/]] as const) {
-    inside.feed.sql.exec("UPDATE mail_outbox SET state = ?", state);
+    inside.feed.sql.exec("UPDATE mail_outbox SET state = ?, due = NULL", state);
     assert.match((await reply(OLD)).failed[0].error, words);
   }
   assert.deepEqual(replies(), []);
@@ -2944,7 +2944,7 @@ for (const enabled of [false, true]) for (const change of ["incoming", "draft", 
     assert.deepEqual([sent, replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length],
       safe ? [[next.id], ["Yes", "Yes"], ["Other", "Yes"], 0] : [[], ["Yes"], ["Other"], 0]);
     assert.equal(reads, 1);
-    assert.equal(reviews, 1);
+    assert.equal(reviews, safe ? 2 : 1);
     if (change === "incoming") assert.ok(failed[0].newer.seen.includes("a3"));
     if (change === "draft") assert.match(failed[0].error, /unsent draft/);
     if (change === "unreadable") assert.match(failed[0].error, /couldn't be read/);

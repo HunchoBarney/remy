@@ -33,9 +33,10 @@ export async function prepareReply(session: Session, source: ReviewSource): Prom
   const { home, socket, live } = session;
   const rows = book(home);
   const scope = await sha256(JSON.stringify([source.account, source.thread]));
+  let checking = false;
   for (const [id, row] of rows) if (row.scope === scope) {
-    if (row.busy) throw new Refusal("A reply is already on its way.");
-    if (row.socket === socket) rows.delete(id);
+    if (row.busy) checking = true;
+    else if (row.socket === socket) rows.delete(id);
   }
   if (rows.size >= 64 || !live()) throw new Refusal(REVIEW_REPLY);
   const ticket = crypto.randomUUID();
@@ -44,7 +45,8 @@ export async function prepareReply(session: Session, source: ReviewSource): Prom
   const timer: unknown = setTimeout(() => rows.delete(ticket), lifetime);
   if (typeof timer === "object" && timer && "unref" in timer) (timer as { unref(): void }).unref();
   try {
-    const { snapshot, view } = await source.read();
+    const only = { snapshot: "check", view: { checkOnly: true as const, from: "", to: [], messages: [] } };
+    const { snapshot, view } = checking ? only : await source.read().catch(() => only);
     row.body = await sha256(JSON.stringify(source.body));
     row.snapshot = snapshot;
     if (book(home).get(ticket) !== row || !live()) throw new Refusal(REVIEW_REPLY);
@@ -65,7 +67,7 @@ export async function takeReply(session: Session, source: ReviewSource, ticket: 
   const rows = book(home), row = rows.get(ticket);
   if (!row || row.socket !== socket || !row.snapshot || row.busy) throw new Refusal(REVIEW_REPLY);
   row.busy = true;
-  for (const [key, other] of rows) if (other !== row && other.scope === row.scope) rows.delete(key);
+  for (const [key, other] of rows) if (other !== row && !other.busy && other.scope === row.scope) rows.delete(key);
   const release = () => rows.delete(ticket);
   const current = () => {
     if (rows.get(ticket) !== row || !live() || Date.now() < row.at || Date.now() >= row.at + lifetime) throw new Refusal(REVIEW_REPLY);
@@ -77,6 +79,7 @@ export async function takeReply(session: Session, source: ReviewSource, ticket: 
       current, release,
       async verify() {
         current();
+        if (row.snapshot === "check") throw new Refusal(REVIEW_REPLY);
         const { snapshot } = await source.read().catch(() => { throw new Refusal(REVIEW_REPLY); });
         if (row.snapshot !== snapshot) throw new Refusal(REVIEW_REPLY);
         current();

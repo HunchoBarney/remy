@@ -1,3 +1,4 @@
+import { reviewing } from "./reviewing.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
@@ -25,11 +26,14 @@ function setup() {
     sql, push: (items) => { pushed.push(items); }, wake: () => {}, timeZone: async () => "America/Los_Angeles", readMs: 60, recheckMs: 1,
   });
   let desk = wake();
-  const ask = async (message: Record<string, unknown>): Promise<any> => {
+  const socket = {};
+  const ask = reviewing(async (message) => {
     let last: unknown;
-    await desk.handle({ id: "1", ...message } as MailRequest, (answer) => { last = answer; });
+    const frame = { id: "1", ...message } as MailRequest;
+    desk.reviewSession(frame, { home: desk, socket, live: () => true });
+    await desk.handle(frame, (answer) => { last = answer; });
     return last;
-  };
+  });
   const send = (compose: Partial<MailCompose> = {}, hold = 0) => ask({ type: "mail.send", hold, compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", ...compose } });
   /** Waits for the outbox to come to rest and returns what it says. */
   const rest = async (): Promise<MailOut[]> => {

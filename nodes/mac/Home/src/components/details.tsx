@@ -258,7 +258,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
         onRetry={!unavailable && canLoadDetail && detailError ? () => client.loadFeedDetail(item.id) : undefined}
       />
       {!check.reviews && <Conversation messages={messages} />}
-      {needsReview && <GmailCheck review={check.reviews?.[0]} error={check.error} refresh={check.refresh} unsure={item.maybe_sent} />
+      {needsReview && <GmailCheck review={check.reviews?.[0]} error={check.error} refresh={check.refresh} unsure={item.maybe_sent} />}
       {offline && !item.thread && (item.app === "gmail" || item.app === "outlook") && <p role="status" className="mt-2 text-small text-muted-foreground">Offline. The rest of this email needs a connection.</p>}
       {replyable && (
         <div className="relative mt-5">

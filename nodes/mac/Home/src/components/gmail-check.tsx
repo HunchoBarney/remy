@@ -20,6 +20,10 @@ export function useGmailReview<T>(requests: T[], session: string, prepare: (valu
       void Promise.all(start().map(async (pending) => {
         const review = await pending
         if (!review?.ticket) throw new Error("Update Remy to review this reply.")
+        if (review.checkOnly) {
+          drop(review.ticket)
+          throw new Error("Can’t verify this conversation. Check Sent in Gmail before trying again.")
+        }
         if (closed) drop(review.ticket)
         else held.push(review)
         return review

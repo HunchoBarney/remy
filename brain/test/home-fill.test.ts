@@ -1,3 +1,4 @@
+import { reviewing } from "./reviewing.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { type TestContext } from "node:test";
@@ -61,7 +62,10 @@ async function window(t: TestContext, accounts: FakeAccount[], env: Record<strin
     close: () => { ws.readyState = 3; },
   };
   sockets.push(ws);
-  const say = (message: Record<string, unknown>) => instance.webSocketMessage(ws as never, JSON.stringify(message));
+  const say = reviewing(async (message) => {
+    await instance.webSocketMessage(ws as never, JSON.stringify(message));
+    return sent.findLast((answer) => answer.id === message.id);
+  });
   await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["mail.actions.v1", "scan.progress"] });
   const settle = async () => { while (work.size) await Promise.all(work); };
   const feeds = () => sent.filter(({ type, items }) => type === "feed" && items);

@@ -169,6 +169,7 @@ export type MailHelp =
   | { kind: "task"; task: MailTaskDraft };
 
 export type GmailReview = {
+  checkOnly?: true;
   ticket: string;
   from: string;
   to: string[];

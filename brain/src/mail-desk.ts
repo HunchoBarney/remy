@@ -781,10 +781,11 @@ export class MailDesk {
           if (!session || !thread || !reply) throw new Refusal(REVIEW_REPLY);
           const revision = () => {
             const saved = this.replies.find(mailbox, thread);
-            return [saved?.version, saved?.draft, saved?.state, saved?.text, mail.draft && this.replies.messageIn(mail.draft)];
+            return mail.draft ? [mail.draft, this.replies.messageIn(mail.draft)]
+              : [saved?.version, saved?.draft, saved?.state, saved?.text];
           };
           const source = { account: route.id, thread, body: ["mail", mail],
-            read: () => reviewConversation(this.reader(route), thread, mail.to, revision) };
+            read: () => reviewConversation(this.reader(route), thread, mail.to, revision, undefined, mail.draft) };
           if (message.type === "mail.review") return send({ type: "mail.review", id, review: await prepareReply(session, source) });
           permit = await takeReply(session, source, message.ticket);
         }

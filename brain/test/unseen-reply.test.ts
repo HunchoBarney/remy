@@ -149,8 +149,8 @@ for (const where of ["Mail", "Home"] as const) {
       if (!String(url).endsWith("/execute") || JSON.parse(String(init.body)).tool_slug !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return real(url, init);
       return Response.json({ result_type: "completed", data: answer(++page) });
     }) as typeof fetch);
-    assert.equal(await send(it), "sent");
-    assert.deepEqual(it.replies(), [YES]);
+    assert.equal(await send(it), "failed");
+    assert.deepEqual(it.replies(), []);
     assert.equal(it.logged.some((line) => line.includes("gmail_thread_unproven")), !what.startsWith("messages"));
   });
 
@@ -159,8 +159,8 @@ for (const where of ["Mail", "Home"] as const) {
     const real = globalThis.fetch;
     t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => String(url).endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
       ? Response.json({ result_type: "completed", data: { historyId: "7" } }) : real(url, init)) as typeof fetch);
-    assert.equal(await send(it), where === "Mail" ? "sent" : "failed");
-    assert.deepEqual(it.replies(), where === "Mail" ? [YES] : []);
+    assert.equal(await send(it), "failed");
+    assert.deepEqual(it.replies(), []);
   });
 }
 
