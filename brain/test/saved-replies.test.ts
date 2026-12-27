@@ -2565,6 +2565,41 @@ test("sending an old copy leaves the words he has since put in its draft in Gmai
   assert.deepEqual([out(), mine.drafts.get(draft), ...mutations(composio)], [[NEW], revision, 1, 0, 0, 0]);
 });
 
+for (const secondary of [false, true]) for (const during of ["nothing", "incoming", "edited", "missing", "receipt", "approval"]) test(`kept reply checks the saved revision after updating it (${secondary}, ${during})`, async (t) => {
+  const { say, compose, mine, composio, inside, mailed, sent, out, settle } = await both(t);
+  const files = [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 5 }];
+  const primary = await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-2", files }), base: 0 });
+  const other = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD, attachment: { s3key: "k", name: "a.pdf", mimetype: "application/pdf" } }) as { id: string };
+  const draft = secondary ? other.id : primary.draft, untouched = secondary ? primary.draft : other.id;
+  const opened = mine.drafts.get(draft), before = mine.drafts.get(untouched);
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  assert.deepEqual(thread.seen, ["a1"]);
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const answer = run(tool, args);
+    if (tool === "GMAIL_UPDATE_DRAFT") {
+      if (during === "receipt") return { id: draft };
+      if (during === "edited") run(tool, { ...args, body: "Phone" });
+      if (during === "missing") run("GMAIL_DELETE_DRAFT", { draft_id: draft });
+    }
+    return answer;
+  };
+  composio.delay = async (tool) => {
+    if (tool === "GMAIL_UPDATE_DRAFT" && during === "incoming") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+    if (during === "approval" && tool === "GMAIL_LIST_DRAFTS" && mine.drafts.get(draft) !== opened) inside.mailDesk.desk.revision++;
+  };
+  await say({ type: "mail.send", compose: compose(NEW, { draft, opened, draft_files: true, opened_cc: [], shown: thread.seen, base: secondary ? undefined : primary.version }), hold: 0 });
+  if (during === "nothing") await mailed();
+  else await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((it: any) => it.state === "failed")));
+  await settle();
+  assert.equal(mine.drafts.get(untouched), before);
+  assert.deepEqual(mutations(composio), [0, 1, during === "nothing" ? 1 : 0, 0]);
+  assert.deepEqual(out(), during === "nothing" ? [NEW] : []);
+  const saved = mine.messages.find((one) => during === "nothing" ? one.labels.includes("SENT") : one.id === mine.drafts.get(draft));
+  assert.equal(saved?.text, during === "missing" ? undefined : during === "edited" ? "Phone" : NEW);
+  if (saved) assert.deepEqual([saved.to, saved.files?.map((one) => one.name)], ["dana@acme.example", ["a.pdf"]]);
+});
+
 for (const changed of [false, true]) test(`Mail sends kept files only from the reviewed Gmail revision (changed: ${changed})`, async (t) => {
   const { say, compose, mine, sent, composio, settle, mailed, out } = await both(t);
   const files = [{ key: "k", name: "a.pdf", mime: "application/pdf", size: 5 }];

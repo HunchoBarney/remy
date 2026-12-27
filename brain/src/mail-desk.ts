@@ -266,11 +266,23 @@ export class MailDesk {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
     }
+    const kept = thread && !mail.forward && mail.draft_files && mail.draft ? { mailbox: await sha256(route.id), thread, draft: mail.draft } : undefined;
+    const version = kept && this.replies.find(kept.mailbox, kept.thread)?.version;
+    let receipt: ReturnType<typeof draftMade>;
     if (thread && !mail.forward && (mail.draft || mail.base) && await this.rewritten(route, mail)) throw new Refusal(DRAFT_CHANGED);
     const approved = () => {
       if (revision !== this.revision || this.outbox.item(mail.key).state !== "sending") throw new Refusal("Check your mailbox before sending");
+      if (kept && (this.free(mail) !== kept.draft || this.replies.find(kept.mailbox, kept.thread)?.version !== version
+        || (receipt && this.replies.messageIn(kept.draft) !== receipt.message))) throw new Refusal(DRAFT_CHANGED);
     };
-    return deliver(this.writer(route, false, undefined, approved), mail, timeZone, (id) => {
+    const write = this.writer(route, false, (made) => { receipt = made; }, approved);
+    return deliver(async (tool, args) => {
+      if (kept && tool === "GMAIL_SEND_DRAFT") {
+        if (!receipt || receipt.draft !== kept.draft || receipt.message === mail.opened
+          || await this.rewritten(route, mail, receipt.message)) throw new Refusal(DRAFT_CHANGED);
+      }
+      return write(tool, args);
+    }, mail, timeZone, (id) => {
       this.accepted.set(mail, { revision, id });
     }).finally(() => this.sent.delete(mail.account));
   }
@@ -363,13 +375,15 @@ export class MailDesk {
     })?.uploads;
   }
 
-  private async rewritten(route: Route, mail: MailCompose): Promise<boolean> {
-    const { thread, draft, base, opened } = mail;
+  private async rewritten(route: Route, mail: MailCompose, updated?: string): Promise<boolean> {
+    const { thread, draft, base } = mail;
+    const opened = updated ?? mail.opened;
     if (!thread) return false;
     if (!draft || !opened) return true;
     const run = this.reader(route);
     const mailbox = await sha256(route.id);
-    const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw new Refusal(DRAFT_CHANGED); });
+    const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, "receipt"), draftIds(run)]).catch(() => { throw new Refusal(DRAFT_CHANGED); });
+    if (messages.some((one) => !messageId(one) || threadId(one) !== thread)) return true;
     const unsent = mail.seen
       ? await unseenIn(messages, mail.seen, undefined, (drafts) => this.replies.his(mailbox, thread, drafts))
       : mail.shown && await unseenIn(messages, mail.shown, { after: "you opened this" });
@@ -377,6 +391,7 @@ export class MailDesk {
     const raw = messages.find((one) => messageId(one) === opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
     if (!raw || ids.get(opened) !== draft || (mail.draft_files && !carries(raw))) return true;
     const current = unsentDraft(raw);
+    if (updated) return !!current.bodyIssue || !await editingDraft(raw, mail.text, { ...mail, opened_cc: undefined, opened_files: undefined });
     const row = this.replies.find(mailbox, thread);
     const uploaded = await this.uploaded(mail, opened);
     if (carries(raw) && !mail.draft_files && !uploaded) return true;
