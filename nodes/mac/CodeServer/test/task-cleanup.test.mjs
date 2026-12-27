@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, linkSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, linkSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { bundle } from "../build.mjs";
 import { Brought, SentFiles } from "../src/core/files.ts";
 import { Journal } from "../src/core/journal.ts";
 import { inspectCopy } from "../src/core/localCopies.ts";
@@ -273,3 +275,75 @@ for (const kind of ["edit", "denied", "changed-reply", "remaining-link", "unread
     if (kind !== "missing") assert.equal(readFileSync(path, "utf8"), ["denied", "changed-reply"].includes(kind) ? "GIF89a" : "GIF87a");
   });
 }
+
+test("removal during attachment preparation stops the message before handoff", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remy-handoff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const module = join(dir, "engine.mjs");
+  await bundle("src/turnEngine.ts", module);
+  const { TurnEngine } = await import(module);
+  for (const picture of [false, true]) {
+    for (const launch of [false, true]) {
+      await t.test((launch ? "first" : "later") + " message with " + (picture ? "a cached picture" : "a document"), async (t) => {
+        const { base, a, b, path, shown, open, journal } = returning(t);
+        const { store, bring } = open();
+        const text = await bring([picture ? a : b]);
+        const source = picture ? path : join(base, "files", journal.runId, b.id, b.name);
+        assert.ok(text.includes(source));
+        const data = readFileSync(source);
+        const record = join(base, "runs", journal.runId, "run.json");
+        const before = readFileSync(record);
+        const sent = [];
+        const client = {
+          rpc: {
+            "orchestration.getThreadProjection": () => ({ thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] }),
+            "orchestration.launchThread": ({ initialMessage }) => sent.push(initialMessage),
+            "orchestration.dispatchCommand": (message) => sent.push(message),
+          },
+          call: async (result) => result,
+        };
+        const engine = new TurnEngine({ maxRunning: 1 }, { log: assert.fail });
+        engine.core = { files: store };
+        const send = async (threadId) => {
+          const turn = { threadId, messageId: "message" };
+          if (launch) return engine.launchThread(client, turn, "p", {}, text, "test");
+          return engine.continueThread(client, turn, "p", {}, text);
+        };
+        await send("normal");
+        assert.equal(sent.length, 1);
+        assert.equal(sent[0].text, text);
+        assert.equal(sent[0].attachments.length, picture ? 1 : 0);
+        const links = () => existsSync(shown) ? readdirSync(shown) : [];
+        const existing = links();
+        assert.equal(existing.length, picture ? 1 : 0);
+        const marker = join(base, "files", ".cleanup-pending");
+        const info = fs.statSync(source);
+        const read = fs.readSync;
+        let checks = 0;
+        const hook = t.mock.method(fs, "readSync", (fd, buffer, ...rest) => {
+          const count = read(fd, buffer, ...rest);
+          if (count && buffer.length === 64 * 1024 && fs.fstatSync(fd).ino === info.ino && ++checks === (picture ? 2 : 1)) {
+            writeFileSync(marker, "", { mode: 0o600, flag: "wx" });
+          }
+          return count;
+        });
+        syncBuiltinESMExports();
+        let failure;
+        try {
+          await send("held").catch((error) => { failure = error; });
+        } finally {
+          hook.mock.restore();
+          syncBuiltinESMExports();
+        }
+        assert.ok(existsSync(marker));
+        assert.equal(sent.length, 1);
+        assert.deepEqual(links(), existing);
+        assert.match(failure?.message ?? "", /not available/);
+        assert.deepEqual(readFileSync(source), data);
+        assert.deepEqual(readFileSync(record), before);
+        assert.ok(!journal.saved.localCopies?.[a.id]);
+        if (picture) assert.deepEqual(readFileSync(join(shown, existing[0])), data);
+      });
+    }
+  }
+});
