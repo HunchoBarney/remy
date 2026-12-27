@@ -4,7 +4,7 @@ import { missingFile, withoutKept, type Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
 
 type Saved = Extract<MailAnswer, { type: "mail.draft" }>
-interface Saving { key: string; account: string; kept?: { request: MailCompose; restored?: string; saved?: Partial<Composer> }; pending?: { draft?: string; thread: string; account: string; base?: number; opened?: string }; version?: number; opened?: string; sourceRecipients?: Composer["sourceRecipients"]; sourceFiles?: Composer["sourceFiles"]; next?: MailCompose; pressing?: boolean; running: Promise<string | undefined> }
+interface Saving { uploads?: boolean; key: string; account: string; kept?: { request: MailCompose; restored?: string; saved?: Partial<Composer> }; pending?: { draft?: string; thread: string; account: string; base?: number; opened?: string }; version?: number; opened?: string; sourceRecipients?: Composer["sourceRecipients"]; sourceFiles?: Composer["sourceFiles"]; next?: MailCompose; pressing?: boolean; running: Promise<string | undefined> }
 
 /** What this needs of the rest of Mail. */
 interface Desk {
@@ -197,7 +197,7 @@ export class MailDrafts {
         ? { ...compose, files: [] } : compose
       return held.running
     }
-    const entry: Saving = { key: compose.key, account: compose.account, running: Promise.resolve(undefined) }
+    const entry: Saving = { uploads: !!compose.files?.length, key: compose.key, account: compose.account, running: Promise.resolve(undefined) }
     this.desk.composer(compose.key, { saved: "saving" })
     this.saves.set(compose.key, entry)
     entry.running = this.run(compose, entry).catch(() => undefined)
@@ -231,13 +231,14 @@ export class MailDrafts {
         const old = known && !reply ? draft : undefined
         const source = queued ? { opened: current?.base === undefined || next.draft_files ? entry.opened : undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined, ...recipientEdit(entry.sourceRecipients, next), ...fileEdit(entry.sourceFiles, next.files) } : {}
         const receipt = queued ? entry.opened : current?.draft === draft ? current?.sourceRecipients?.id : undefined
-        const request = { ...next, ...source, ...(shown && draft && { shown }),
+        const request = { ...next, ...source, ...(shown && (draft || current?.base) && { shown }),
           ...(shown && receipt && !next.files?.length && !next.draft_files && (queued || !next.opened) && { opened: receipt }), ...(old && { opened: undefined, opened_cc: undefined, opened_people: undefined, opened_files: undefined, opened_uploads: undefined }), draft: old ? undefined : draft }
         if (!shown && reviewEdit(request)) return this.retryCurrent(entry)
         if (reply && known && request.opened_files === undefined) throw new Error("Check your draft in Gmail before continuing.")
         const base = old ? undefined : current?.base
+        entry.uploads = !!request.files?.length
         entry.kept = reply && request.draft_files ? { request } : undefined
-        entry.pending = request.thread && (shown && (request.draft || base === 0 && this.desk.one()) || entry.kept && request.draft)
+        entry.pending = request.thread && (shown && (request.draft || base !== undefined && this.desk.one()) || entry.kept && request.draft)
           ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
         const answer = await this.desk.save(request, base)
         if (this.saves.get(entry.key) !== entry) return
@@ -356,7 +357,7 @@ export class MailDrafts {
     const card = composer.other && composer.other.version === undefined ? composer.other.text : undefined
     if (card !== undefined && composer.touched) return
     if (composer.touched || ((composer.opened || composer.discardRevision || composer.base) && fits && draft === composer.text)) return this.desk.composer(composer.key, { other: { version, ...(fits && { text: draft }) } })
-    if (fits) return this.desk.composer(composer.key, { text: draft, base: version, opened: undefined, discardRevision: undefined })
+    if (fits) return this.desk.composer(composer.key, { text: draft, base: version, draft: undefined, opened: undefined, discardRevision: undefined })
     if (card !== undefined) return this.desk.composer(composer.key, { text: card, touched: true, other: { version } })
     this.desk.composer(composer.key, null)
     this.reread(account, thread, version)
@@ -381,8 +382,7 @@ export class MailDrafts {
   /** The reply he has begun there, when Home knows of a later one than this read of the conversation has. */
   begun(thread: MailThread): Partial<Composer> | undefined {
     const item = this.itemOf(thread).find(({ saved_reply: saved }) => saved && saved.version > (thread.saved ?? 0))
-    const draft = savedDraft(thread)
-    return item && { to: [item.from?.handle ?? ""], cc: [], kind: "reply", text: item.draft, base: item.saved_reply!.version, saved: "saved", ...(draft && { draft }) }
+    return item && { to: [item.from?.handle ?? ""], cc: [], kind: "reply", text: item.draft, base: item.saved_reply!.version, saved: "saved" }
   }
 
   /** He writes a reply on Home: it is the one Mail has too. Answers with nothing when Home can't show that one. */
@@ -408,7 +408,7 @@ export class MailDrafts {
     if (next !== key) this.desk.composer(key, null)
     this.desk.composer(next, {
       ...composer, ...withoutKept(composer), key: next, other: undefined, draft: undefined, opened: undefined, reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined,
-      discardRevision: undefined, base: undefined, saved: undefined, touched: false,
+      discardRevision: undefined, discardOnly: undefined, base: undefined, saved: undefined, touched: false,
     })
   }
 
@@ -418,9 +418,10 @@ export class MailDrafts {
     if (!composer?.other) return
     const { version, text, draft } = composer.other
     if (version === 0 || (composer.draft && version !== undefined && text === undefined)) return keep ? this.separate(key) : undefined
-    const chosen = { other: undefined, base: version ?? composer.base, ...(version !== undefined && { opened: undefined }) }
+    const prior = keep && !draft && composer.draft && composer.discardRevision ? { draft: composer.draft, opened: composer.discardRevision } : undefined
+    const chosen = { other: undefined, ...(version !== undefined && { base: version, draft, opened: undefined, discardRevision: undefined, discardOnly: prior }) }
     if (keep) return this.desk.composer(key, { ...chosen, touched: true })
-    if (text !== undefined) return this.desk.composer(key, { ...chosen, text, touched: version === undefined, saved: version === undefined ? undefined : "saved", ...(draft && { draft }) })
+    if (text !== undefined) return this.desk.composer(key, { ...chosen, text, touched: version === undefined, saved: version === undefined ? undefined : "saved" })
     this.desk.composer(key, null)
     if (composer.thread) this.desk.reread(composer.account, composer.thread)
   }
@@ -489,7 +490,7 @@ export class MailDrafts {
     const left: Composer = {
       ...composer, key: newKey(), draft: undefined, saved: undefined, drafting: undefined, touched: true,
       fragment: onlyTyping ? "sent" : undefined, pressed: undefined, pressedTo: undefined, ...(base !== undefined && { base: 0 }),
-      opened: undefined, reviewed: undefined, discardRevision: undefined, sourceRecipients: undefined, sourceFiles: undefined, keptProof: undefined,
+      opened: undefined, reviewed: undefined, discardOnly: undefined, discardRevision: undefined, sourceRecipients: undefined, sourceFiles: undefined, keptProof: undefined,
       ...(newer ? { other: card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }
     // A save under way is of the new one, so its draft is too.

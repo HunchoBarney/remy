@@ -180,6 +180,51 @@ test("a draft he turned down keeps the words he has since changed in Gmail, and 
   assert.equal(shown?.draft, kept);
 });
 
+for (const action of ["keep", "use", "newer", "Gmail", "incoming"]) {
+  test(`a second window sends its choice before autosave: ${action}`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, out, mailed } = await both(t);
+    const key = "compose-2";
+    const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+    const conflict = await say({ type: "mail.draft.save", compose: compose(NEW, { key }), base: 0 });
+    const { draft, changed: { version: base, text } } = conflict;
+    assert.deepEqual([draft, base, text], [first.draft, first.version, OLD]);
+    const picked = action === "use" ? text : NEW;
+    if (action === "newer") {
+      const next = await say({ type: "mail.draft.save", compose: compose("Wait", { draft }), base });
+      assert.ok(next.version > base);
+    }
+    await say({ type: "mail.send", compose: compose(picked, { key, draft, base, shown: ["a1"] }), hold: 30_000 });
+    if (action === "Gmail") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: "Wait" });
+    if (action === "incoming") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+    const before = mutations(composio), drafts = draftsOf(mine);
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+    await inside.mailDesk.desk.outbox.run();
+    await settle();
+    if (action === "keep" || action === "use") {
+      await mailed(key);
+      assert.deepEqual([out(), draftsOf(mine)], [[picked], []]);
+    } else {
+      assert.equal(inside.mailDesk.desk.outbox.item(key).state, "failed");
+      assert.deepEqual([out(), mutations(composio), draftsOf(mine)], [[], before, drafts]);
+    }
+  });
+}
+
+for (const changed of [false, true]) test(`clearing the only attachment discards just that revision (edited: ${changed})`, async (t) => {
+  const { say, compose, mine, composio, settle } = await both(t);
+  const files = [{ key: "upload", name: "terms.pdf", mime: "application/pdf", size: 10 }];
+  const { draft, opened } = await say({ type: "mail.draft.save", compose: compose("", { files }), base: 0 });
+  assert.ok(draft && opened);
+  const other = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: "Beside" });
+  if (changed) mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: "Wait" });
+  const result = await say({ type: "mail.draft.discard", account: work, draft, opened });
+  await settle();
+  assert.equal(result.type, changed ? "error" : "ok");
+  assert.equal(composio.of("GMAIL_DELETE_DRAFT").length, changed ? 0 : 1);
+  assert.equal(mine.drafts.get(other.id), other.message.id);
+  assert.deepEqual(draftsOf(mine), changed ? ["Beside", "Wait"] : ["Beside"]);
+});
+
 test("a save that builds on an older version is refused with the newer words, and the next one replaces them", async (t) => {
   const { row, say, compose, mine } = await both(t);
   const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });

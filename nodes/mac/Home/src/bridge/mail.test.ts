@@ -1663,6 +1663,43 @@ describe("writing", () => {
     })
   }
 
+  for (const action of ["keep", "use", "pending", "saved"]) it(`takes the exact draft from the conflict into Send and Undo (${action})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.composer(t.key, { shown: ["a-1"], text: "Mine", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, changed: { version: 7, text: "Theirs" }, draft: "d1" })
+    await flush()
+    expect(t.writer()?.other).toEqual({ version: 7, text: "Theirs", draft: "d1" })
+    t.desk.writing.settle(t.key, action !== "use")
+    const choice = { base: 7, draft: "d1", text: action === "use" ? "Theirs" : "Mine" }
+    expect(t.writer()).toMatchObject(choice)
+    expect(t.count("mail.send")).toBe(0)
+    expect(t.count("mail.draft.save")).toBe(1)
+    const saved = action === "pending" || action === "saved"
+    if (saved) {
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(t.last("mail.draft.save")).toMatchObject({ base: 7, compose: { ...choice, shown: ["a-1"] } })
+      if (action === "pending") t.desk.submit(t.key)
+      expect(t.count("mail.send")).toBe(0)
+      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 8, opened: "m8" })
+      await flush()
+    }
+    if (action !== "pending") t.desk.submit(t.key)
+    const press = t.last("mail.send"), expected = { ...choice, base: saved ? 8 : 7, shown: ["a-1"] }
+    expect(press.compose).toMatchObject(expected)
+    t.say({ type: "mail.outbox", id: press.id, items: [{ key: t.key, account: "work", state: "held", at: NOW, subject: "Reply", to: press.compose.to, thread: "a", compose: press.compose }] })
+    await flush()
+    const back = t.desk.takeBack(t.key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    const next = t.writer()!
+    expect(next.key).not.toBe(t.key)
+    t.desk.submit(next.key)
+    expect(t.last("mail.send").compose).toMatchObject({ ...expected, key: next.key })
+    expect(t.count("mail.send")).toBe(2)
+  })
+
   for (const result of ["saved", "refused"]) it(`cancels discard of a Gmail-file reply before its pending save finishes (${result})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })
@@ -2852,6 +2889,72 @@ describe("files", () => {
     t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
     await flush()
     expect(t.writer()).toBeUndefined()
+  })
+
+  for (const action of ["untouched", "recipients", "temporary"]) it(`leaves the blank Gmail draft alone on Close (${action})`, async () => {
+    const t = await reply()
+    const { key } = t
+    t.desk.composer(key, { draft: "d1", base: 1, saved: "saved", discardRevision: "m1", shown: ["a-1"] })
+    if (action === "recipients") t.desk.composer(key, { cc: ["lee@example.com"], touched: true })
+    if (action === "temporary") {
+      t.desk.attach(key, [file("Temporary.pdf")])
+      t.desk.unattach(key, t.writer().files![0].id)
+    }
+    t.desk.close(key)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.writer()).toBeUndefined()
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(t.count("mail.draft.save")).toBe(0)
+  })
+
+  for (const action of ["temporary", "pending", "failed", "saved", "review", "reopen", "words first", "file first"]) it(`closes an intentionally cleared upload-only reply (${action})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    const words = action.endsWith("first")
+    if (action !== "review") t.desk.composer(t.key, { shown: ["a-1"], ...(words && { text: "Answer", touched: true }) })
+    t.desk.attach(t.key, [file("Only.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "file" })
+    await flush()
+    const pending = action === "pending" || action === "failed"
+    const temporary = action === "temporary"
+    if (!temporary) await vi.advanceTimersByTimeAsync(1_500)
+    const ack = async () => {
+      const { id, compose } = t.last("mail.draft.save")
+      expect(compose).toMatchObject({ text: words ? "Answer" : "", files: [{ key: "file" }] })
+      t.say(action === "failed" ? { type: "error", id, error: "Stopped" } : { type: "mail.draft", id, draft: "d1", opened: "m1", version: 7 })
+      await flush()
+    }
+    if (!pending && !temporary) await ack()
+    if (action === "reopen") {
+      t.desk.close(t.key)
+      expect(t.count("mail.draft.discard")).toBe(0)
+      const conversation = thread("a")
+      const draft = { ...conversation.messages[0], id: "m1", draft: "d1", text: "", labels: ["DRAFT"], to: [{ name: "", email: "ana@example.com" }], files: [{ id: "f", name: "Only.pdf", mime: "application/pdf", size: 10 }] }
+      t.desk.resume({ ...conversation, seen: ["a-1"], saved: 7, saved_draft: "d1", messages: [...conversation.messages, draft] }, draft)
+    }
+    if (action === "words first") t.desk.composer(t.key, { text: "", touched: true })
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    if (action === "file first") t.desk.composer(t.key, { text: "", touched: true })
+    t.desk.close(t.key)
+    if (action === "review") {
+      expect(t.writer().shut).toBe(true)
+      expect(t.count("mail.draft.discard")).toBe(0)
+      const read = { ...thread("a"), seen: ["a-1"] }
+      t.desk.answer(read, "reply")
+      t.desk.writing.review(t.key, read)
+      t.desk.close(t.key)
+    }
+    if (pending) {
+      expect(t.count("mail.draft.discard")).toBe(0)
+      await ack()
+    }
+    expect(t.writer()).toBeUndefined()
+    expect(t.count("mail.draft.save")).toBe(temporary ? 0 : 1)
+    expect(t.count("mail.send")).toBe(0)
+    if (temporary || action === "failed") return expect(t.count("mail.draft.discard")).toBe(0)
+    expect(t.count("mail.draft.discard")).toBe(1)
+    expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1", opened: "m1" })
   })
 
   it("leaves no file behind in Gmail's draft once he has removed them all", async () => {

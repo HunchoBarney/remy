@@ -41,6 +41,7 @@ export interface Composer {
   draft?: string
   opened?: string
   discardRevision?: string
+  discardOnly?: { draft: string; opened: string }
   reviewed?: string | null
   sourceRecipients?: { id: string; reviewed?: boolean; cc?: MailCompose["opened_cc"]; people?: MailCompose["opened_people"] }
   sourceFiles?: { id: string; count: number; original?: MailCompose["opened_uploads"] }
@@ -86,7 +87,7 @@ export function withoutKept({ kept, files }: Composer) {
 type Unsent = Omit<Composer, "touched"> & { touched?: boolean | Composer["fragment"] }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ fragment, reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Unsent | undefined {
+function unsentOf({ fragment, reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, discardOnly: _prior, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Unsent | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   const clean = fragment === "clean" && composer.saved === "saved"

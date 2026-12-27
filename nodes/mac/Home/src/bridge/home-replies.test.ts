@@ -1345,6 +1345,54 @@ it("goes on in the draft a save made of what he added, when Home's Send ends bef
   expect(t.count("mail.draft.discard")).toBe(0)
 })
 
+for (const action of ["keep", "use", "undo", "newer", "unnamed", "pending", "begun"]) it(`binds a Home version without reusing another draft or a later review (${action})`, async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  if (action !== "begun") desk.composer(mailReply.key, { ...mailReply, base: 1, draft: "old", discardRevision: "m-old", shown: ["m1"], touched: true })
+  t.push(elsewhere(9))
+  await flush()
+  const key = action === "begun" ? desk.answer({ ...(thread(draftIn("old", "Old")) as object), saved: 1, saved_draft: "old" } as never, "reply")! : mailReply.key
+  if (action !== "begun") desk.writing.settle(key, action !== "use")
+  const text = action === "use" || action === "begun" ? "Rewritten elsewhere" : mailReply.text
+  expect(t.composers()[0]).toMatchObject({ base: 9, text })
+  expect(t.composers()[0].draft).toBeUndefined()
+  expect(t.count("mail.send")).toBe(0)
+  if (action === "pending") await vi.advanceTimersByTimeAsync(1_500)
+  desk.submit(key)
+  expect(t.count("mail.send")).toBe(0)
+  if (action === "pending") {
+    const save = t.last("mail.draft.save")
+    expect(save).toMatchObject({ base: 9, compose: { shown: ["m1"], text } })
+    t.push({ type: "mail.draft", id: save.id, draft: "target", opened: "m10", version: 10 } as never)
+    await flush()
+    expect(t.last("mail.send").compose).toMatchObject({ text, draft: "target", base: 10, opened: "m10" })
+    return
+  }
+  const back = action === "undo" && desk.takeBack(key)
+  const read = { ...(thread(draftIn("target", "Rewritten elsewhere"), draftIn("other", "Other")) as object),
+    saved: action === "newer" ? 10 : 9, saved_draft: action === "unnamed" ? undefined : "target", seen: ["m1", "m2"] }
+  t.push({ type: "mail.thread", id: t.last("mail.thread").id, thread: read } as never)
+  await flush()
+  const chosen = { text, base: 9, draft: "target", shown: ["m1"] }
+  if (back) {
+    await back
+    expect(t.count("mail.send")).toBe(0)
+    expect(t.composers()[0]).toMatchObject(chosen)
+    desk.submit(t.composers()[0].key)
+  }
+  if (action === "newer" || action === "unnamed") {
+    expect(t.count("mail.send")).toBe(0)
+    expect(desk.snapshot().outbox[0].state).toBe("failed")
+  } else {
+    expect(t.count("mail.send")).toBe(1)
+    expect(t.last("mail.send").compose).toMatchObject(chosen)
+    expect(t.last("mail.send").compose.opened).toBeUndefined()
+  }
+  expect(t.count("mail.draft.discard")).toBe(0)
+  expect(t.count("mail.draft.save")).toBe(0)
+})
+
 it("opens the draft Home shows among several, and asks when another window has changed it", async () => {
   const t = open()
   await flush()
