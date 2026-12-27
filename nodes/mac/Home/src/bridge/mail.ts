@@ -1,5 +1,5 @@
 import { toast } from "sonner"
-import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
+import { CHECK_REPLY, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
@@ -1424,13 +1424,13 @@ export class MailDesk {
 
   // Drafts
 
-  composer(key: string, change: Partial<Composer> | Composer | null) {
+  composer(key: string, change: Partial<Composer> | Composer | null, review = true) {
     const { [key]: was, ...rest } = this.state.composers
     if (!change) return this.set({ composers: rest })
     // A save still going when he pressed Send: Undo brings the message back on top of it.
     const sent = this.sentFrom.get(key)
     if (!was && !("kind" in change)) return void (sent && change.draft && change.opened && this.sentFrom.set(key, { ...sent, draft: change.draft, opened: change.opened, base: change.base }))
-    this.set({ composers: { ...this.state.composers, [key]: edited(was, change, () => was && this.viewed(was)) } })
+    this.set({ composers: { ...this.state.composers, [key]: edited(was, change, review ? () => was && this.viewed(was) : undefined) } })
   }
 
   saveDraft(compose: MailCompose) { return this.writing.save(compose) }
@@ -1608,9 +1608,9 @@ export class MailDesk {
     if (!was) return
     if (this.writing.stopped(was.account)) return this.composer(key, { shut: true })
     const composer = withTyped(was)
-    if (composer !== was) this.composer(key, composer)
+    if (composer !== was) this.composer(key, composer, false)
     // He hasn't picked between the two, so both wait here.
-    if (composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
+    if (composer.trouble === CHECK_REPLY || composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
       this.composer(key, null)
       return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.cleared && composer.draft && this.discardDraft(composer.account, composer.draft, composer.opened))

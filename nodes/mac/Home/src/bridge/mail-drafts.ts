@@ -61,7 +61,7 @@ export class MailDrafts {
   private asked = new Map<string, number>()
   private items: FeedItem[] = []
   /** What each draft saved from here carries, so more can be added to it. */
-  private files = new Map<string, { account: string; revision: string; files: MailUpload[] }>()
+  private files = new Map<string, { key: string; account: string; thread?: string; revision: string; files: MailUpload[] }>()
 
   private paused = new Map<string, { stopped: string } | { replacement: string }>()
   private writable = new Set<string>()
@@ -140,11 +140,15 @@ export class MailDrafts {
 
   resume(thread: MailThread, message: MailMessage, text: string) {
     if (!message.draft) return
-    const key = newKey()
     const alone = thread.messages.every((one) => one.draft !== undefined)
     const his = alone ? undefined : this.find(thread.account, thread.id)
     if (his) return this.desk.composer(his.key, { shut: undefined })
     const files = this.uploads(thread.account, message.draft, message.id)
+    const cached = this.files.get(message.draft)
+    const source = thread.messages.find((one) => one.draft === message.draft && one.id === message.id)
+    const resume = !alone && message.files.length && files?.length === message.files.length && cached?.thread === thread.id &&
+      cached.key === source?.upload_key && !this.desk.sent(cached.key) && !this.saves.has(cached.key) && !this.desk.composers()[cached.key]
+    const key = resume ? cached.key : newKey()
     this.desk.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
       bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: message.id, saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
@@ -284,7 +288,7 @@ export class MailDrafts {
           if (draft) this.desk.discard(next.account, draft, opened)
           draft = opened = undefined
         } else {
-          if (draft && opened) this.files.set(draft, { account: next.account, revision: opened, files: next.files ?? [] })
+          if (draft && opened) this.files.set(draft, { key: next.key, account: next.account, thread: next.thread, revision: opened, files: next.files ?? [] })
           else if (draft) this.files.delete(draft)
           this.failed.delete(key)
           this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
@@ -293,7 +297,7 @@ export class MailDrafts {
         if ((error as Error).message === CHECK_REPLY && next.thread) {
           this.saves.delete(entry.key)
           const now = this.desk.composers()[entry.key]
-          if (now && now.saveShown === next.shown) {
+          if (now && JSON.stringify(now.saveShown) === JSON.stringify(next.shown)) {
             this.desk.composer(entry.key, { saved: "failed", touched: true, shut: undefined, trouble: CHECK_REPLY })
             this.desk.reread(next.account, next.thread)
           } else if (now) this.desk.composer(entry.key, { touched: true, saved: undefined })

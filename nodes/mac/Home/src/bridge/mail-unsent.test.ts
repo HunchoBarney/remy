@@ -460,6 +460,19 @@ for (const action of ["add", "swap", "remove"]) it(`keeps verified uploads acros
   expect(next.of("mail.draft.discard")).toEqual([])
 })
 
+it("does not resume another composer's key even for the same upload details", async () => {
+  const { desk, say, composers } = open("home-a", ["work"], false, true)
+  const pdf = { name: "A.pdf", mime: "application/pdf", size: 5 }
+  desk.composer("k1", { ...saved, files: [{ ...pdf, id: "local", key: "A" }], touched: true })
+  await vi.advanceTimersByTimeAsync(1_500)
+  await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m2", version: 1 })
+  desk.close("k1")
+  const { thread } = inGmail({ text: "Friday", upload_key: "different", files: [{ ...pdf, id: "pdf" }] })
+  const key = desk.answer({ ...thread, seen: ["m1"], saved: 1, saved_draft: "d1" } as MailThread, "reply")!
+  expect(composers()[key].files?.[0].key).toBe("A")
+  expect(["k1", "different"]).not.toContain(key)
+})
+
 for (const whole of [true, false]) it(`rejoins a parked upload only as the current Gmail file, whole: ${whole}`, async () => {
   const file = { name: "lease.pdf", mime: "application/pdf", size: 5 }
   open().desk.composer("k1", { ...saved, opened: "m1", files: [{ ...file, id: "f", key: "A" }] })

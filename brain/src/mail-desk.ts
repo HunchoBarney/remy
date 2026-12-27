@@ -22,7 +22,7 @@ function sameRecipients(mail: MailCompose, body: MailMessage) {
 }
 
 function checkUploadEdit(mail: MailCompose, body: MailMessage, messages: Awaited<ReturnType<typeof threadMessages>>) {
-  if (!body.files.length || mail.draft_files || (!mail.shown && sameRecipients(mail, body))) return;
+  if (!body.files.length || (!mail.shown && sameRecipients(mail, body))) return;
   const delivered = messages.filter((one) => !gmailLabels(one).has("DRAFT"));
   if (!delivered.length || messages.some((one) => !Array.isArray(one.labelIds)) ||
       delivered.some((one) => !mail.shown?.includes(messageId(one)!))) throw new Refusal(CHECK_REPLY);
@@ -403,10 +403,11 @@ export class MailDesk {
     throw new Refusal("Open this draft again to check its files");
   }
 
-  private async replyFiles(run: MailRun, thread: string, mail: MailCompose, revision: string) {
+  private async replyFiles(run: MailRun, thread: string, mail: MailCompose, revision: string, before?: MailMessage) {
     const messages = await threadMessages(run, thread, undefined, true);
     const current = messages.find((one) => messageId(one) === revision);
     await checkedFiles(mail, current && draftBody(current));
+    if (before) checkUploadEdit(mail, before, messages);
   }
 
   private saveDraft(run: MailRun, mail: MailCompose, checked = false, read?: MailRun) {
@@ -539,10 +540,10 @@ export class MailDesk {
     const draft = ids.get(saved.revision);
     if (!raw || !draft || messageId(raw) !== saved.revision) return;
     const words = saved.copies[0];
-    if (!kept) return plainDraft(raw, words) ? { raw, draft } : undefined;
+    if (!kept) return plainDraft(raw, words) ? { raw, draft, messages } : undefined;
     const current = draftBody(raw), files = fileEvidence(kept, "DRAFT");
     if (files && kept.id === saved.revision && kept.text === words && !kept.html && raw.messageText === words &&
-        current && current.text === words && !current.html && JSON.stringify(fileEvidence(current, "DRAFT")) === JSON.stringify(files)) return { raw, draft };
+        current && current.text === words && !current.html && JSON.stringify(fileEvidence(current, "DRAFT")) === JSON.stringify(files)) return { raw, draft, messages };
   }
 
   private async retireNative(account: string, thread: string, saved: SavedReply, to: string, draft?: string, replacement?: string): Promise<void> {
@@ -611,7 +612,7 @@ export class MailDesk {
       const run = this.reader(route);
       const body = await checkDraft(run, given.draft, opened);
       if (body) await this.checkUploads(given, given.draft, body);
-      if (kept) await this.replyFiles(run, thread, given, kept.id);
+      if (kept) await this.replyFiles(run, thread, given, kept.id, kept);
       else if (multiple || (body?.files.length && given.files?.length)) {
         const messages = await threadMessages(run, thread, undefined, true);
         if (!messages.some((one) => messageId(one) === opened && readableDraft(one))) throw new Refusal("Open this draft again before changing it");
@@ -643,6 +644,7 @@ export class MailDesk {
       if (!given.draft && !onlyTo(current.raw, null)) {
         throw new Refusal("Your unsent reply has other recipients. Review it in Mail first.");
       }
+      if (kept) checkUploadEdit(given, kept, current.messages);
       native = current.draft;
     } else if (mail.draft && this.free(mail) && his?.draft !== mail.draft && base === undefined) {
       const body = await checkDraft(this.reader(route), mail.draft, opened);
@@ -650,7 +652,7 @@ export class MailDesk {
         await this.checkUploads(mail, mail.draft, body);
         if (body.files.length && mail.files?.length) checkUploadEdit(mail, body, await threadMessages(this.reader(route), thread, undefined, true));
       }
-      if (kept) await this.replyFiles(this.reader(route), thread, mail, kept.id);
+      if (kept) await this.replyFiles(this.reader(route), thread, mail, kept.id, kept);
     } else if (mail.draft && this.free(mail) && (base !== undefined || his?.draft === mail.draft)) {
       const revision = this.replies.messageIn(mail.draft);
       if (!revision || his?.draft !== mail.draft || (base !== undefined && his.version !== base) ||

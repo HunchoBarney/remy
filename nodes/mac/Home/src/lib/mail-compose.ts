@@ -94,8 +94,10 @@ export const reviewed = (message: MailMessage) => !!message.id && !message.more 
 
 export function edited(was: Composer | undefined, change: Partial<Composer>, viewed?: () => string[] | undefined): Composer {
   const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
-  if (was?.thread && was.files && change.touched && (change.to || change.cc || change.bcc || change.text !== undefined || change.opened && was.other?.review)) {
-    next.saveShown = viewed?.() ?? []
+  const address = (["to", "cc", "bcc"] as const).some((field) =>
+    change.typing?.[field] && change.typing[field] !== was?.typing?.[field] || change.touched && change[field] && !was?.typing?.[field])
+  if (viewed && was?.thread && (was.files || was.kept) && (address || change.touched && (change.text !== undefined || change.opened && was.other?.review))) {
+    next.saveShown = viewed() ?? []
     if (next.trouble === CHECK_REPLY) delete next.trouble
   }
   if (written(next)) delete next.cleared

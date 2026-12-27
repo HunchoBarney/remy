@@ -11,7 +11,7 @@ import { useDesk, useMail } from "./use-mail"
 export interface Settles { settle(): boolean }
 
 /** One line of addresses, completed from his contacts and from who he's written with. With `without`, the addresses go to a list of the caller's instead of staying in the line. */
-export function Recipients({ ref, label, value, onChange, text = "", onText, autoFocus, without, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[], known: Map<string, Known>) => void; text?: string; onText: (text?: string) => void; autoFocus?: boolean; without?: string[]; children?: ReactNode }) {
+export function Recipients({ ref, label, value, onChange, text = "", onText, autoFocus, without, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[], known: Map<string, Known>) => void; text?: string; onText: (text?: string, settled?: boolean) => void; autoFocus?: boolean; without?: string[]; children?: ReactNode }) {
   const desk = useDesk()
   const { people } = useDirectory()
   const accounts = useMail((state) => state.accounts)
@@ -24,7 +24,7 @@ export function Recipients({ ref, label, value, onChange, text = "", onText, aut
   const nameOf = (email: string) => known.get(email.toLowerCase())?.name || email
   const add = (emails: string[], rest = "") => {
     onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)], known)
-    onText(rest || undefined)
+    onText(rest || undefined, true)
     setAt(0)
   }
   const take = (person: Known) => add([person.email])
