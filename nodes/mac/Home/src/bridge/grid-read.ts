@@ -1,5 +1,6 @@
 import { clock } from "@/lib/clock"
 import type { RemyState } from "./client"
+import { calendarRows } from "./snapshot"
 import type { Said } from "./event-edits"
 import { calendarConflict, gridGap, type TodayRead } from "./today-read"
 import type { CalendarSource, CalEvent, Inbound, Outbound, Part } from "./types"
@@ -162,6 +163,8 @@ export class GridRead {
     }
     if (message.type !== "calendar" || grid.from !== message.from || grid.to !== message.to ||
         !Array.isArray(message.events) || !Array.isArray(message.calendars)) return
+    if (!message.part) this.dropBorrowed("mac")
+    if (message.part !== "mac" && this.asksApp && message.incomplete?.length) this.dropBorrowed("brain")
     const part = message.part ?? "brain"
     this.parts[part] = part === "brain" && this.asksApp && message.incomplete?.length ? together(message, this.parts.brain) : { calendars: message.calendars, events: message.events }
     this.arrived.add(part)
@@ -206,8 +209,8 @@ export class GridRead {
   private show(patch: Partial<NonNullable<RemyState["calendarGrid"]>>) {
     const grid = this.home.state().calendarGrid
     if (!grid) return
-    const parts = [this.parts.mac, this.parts.brain].filter(p => p !== undefined)
-    const now = { ...grid, calendars: same(grid.calendars, parts.flatMap(p => p.calendars)), events: same(grid.events, parts.flatMap(p => p.events)), ...patch }
+    const { calendars, events } = calendarRows(this.parts)
+    const now = { ...grid, calendars: same(grid.calendars, calendars), events: same(grid.events, events), ...patch }
     this.home.set({ calendarGrid: now })
     return now
   }
@@ -240,6 +243,23 @@ export class GridRead {
     this.show({})
     this.seen = { ...this.seen,
       events: [...this.seen.events.filter(e => !e.calendar.startsWith("mac:") || e.end <= from || e.start >= to), ...events] }
+  }
+
+  private dropBorrowed(part: Part) {
+    const days = this.parts[part]
+    if (!days || !this.borrowed.has(part)) return
+    const seen = new Set(this.seen.events)
+    this.parts[part] = {
+      events: days.events.filter(e => seen.has(e)),
+      calendars: days.calendars.filter(c => this.seen.calendars.includes(c)),
+    }
+  }
+
+  expireBorrowed(part: Part) {
+    const grid = this.home.state().calendarGrid
+    if (!grid || !this.borrowed.has(part)) return
+    this.dropBorrowed(part)
+    this.show({ saved: grid.saved?.filter(half => half !== part), unseen: true })
   }
 
   /** Takes an account's calendars out of the kept days. */

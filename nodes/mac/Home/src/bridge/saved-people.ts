@@ -1,5 +1,5 @@
 import { mailFinder } from "@/lib/contact-mail"
-import { emailKey, fold, named, savedId, sortKey, type Contact } from "@/lib/contacts"
+import { emailKey, fold, named, observedAt, savedId, sortKey, type Contact } from "@/lib/contacts"
 import { byName } from "@/lib/person"
 import type { RemyClient } from "./client"
 import { mark } from "./contacts"
@@ -7,7 +7,7 @@ import { clearing, homeKey, PEOPLE_KEY, SNAPSHOT_MAX_AGE_MS } from "./snapshot"
 
 /** One person as People last drew them. `at` is when a source last had them, never when this was written. */
 interface SavedPerson { id: string; name: string; emails: string[]; at: number; recent?: true }
-interface Saved { v: 1; key: string; people: SavedPerson[] }
+interface Saved { v: 2; key: string; people: SavedPerson[] }
 /** Which sources have said everything they have, so whoever they left out is gone. */
 interface Heard { mac: boolean; saved: boolean; mail: boolean }
 
@@ -28,10 +28,10 @@ const SAVE_MS = 1000
 const MOST = 5000
 const MAC = "mac:"
 const isCard = (id: string) => id.startsWith(MAC) || id.startsWith(savedId(""))
-const current = (person: SavedPerson, now: number) => now - person.at <= SNAPSHOT_MAX_AGE_MS && person.at <= now + 60_000
+const current = (person: SavedPerson, now: number) => now - person.at < SNAPSHOT_MAX_AGE_MS && person.at <= now
 
 /** How long until the first of them is too old to keep. */
-const untilOld = (people: SavedPerson[], now: number) => Math.max(0, people.reduce((least, person) => Math.min(least, person.at), now) + SNAPSHOT_MAX_AGE_MS - now) + 1000
+const untilOld = (people: SavedPerson[], now: number) => Math.max(0, people.reduce((least, person) => Math.min(least, person.at), now) + SNAPSHOT_MAX_AGE_MS - now)
 
 /** The people saved for this home, without those too old to show. A copy under another key, or none, is deleted, and so is whoever expired. */
 function readPeople(key: string | null, now: number): SavedPerson[] {
@@ -39,7 +39,7 @@ function readPeople(key: string | null, now: number): SavedPerson[] {
     const raw = localStorage.getItem(PEOPLE_KEY)
     if (!raw) return []
     const saved = JSON.parse(raw) as Saved
-    if (!key || saved.v !== 1 || saved.key !== key) throw new Error()
+    if (!key || saved.v !== 2 || saved.key !== key) throw new Error()
     const people = saved.people.filter(person => current(person, now))
     if (people.length < saved.people.length) writePeople(key, people)
     return people
@@ -52,7 +52,7 @@ function readPeople(key: string | null, now: number): SavedPerson[] {
 /** With nobody to keep, or no room for them, no older copy stays either. */
 function writePeople(key: string | null, people: SavedPerson[]) {
   try {
-    if (key && people.length) return localStorage.setItem(PEOPLE_KEY, JSON.stringify({ v: 1, key, people: people.slice(0, MOST) } satisfies Saved))
+    if (key && people.length) return localStorage.setItem(PEOPLE_KEY, JSON.stringify({ v: 2, key, people: people.slice(0, MOST) } satisfies Saved))
   } catch { /* full */ }
   try { localStorage.removeItem(PEOPLE_KEY) } catch { /* private mode */ }
 }
@@ -157,8 +157,6 @@ class SavedPeople {
   private from: unknown[] = []
   private saving?: ReturnType<typeof setTimeout>
   private expiring?: ReturnType<typeof setTimeout>
-  /** When meetings and sent mail were last read whole; what they hold while they are read again is from then. */
-  private readAt: { meetings?: number; sent?: number } = {}
   private looking = 0
   private order: Order
   /** The apps and accounts he had. */
@@ -226,9 +224,6 @@ class SavedPeople {
     this.from = from
     const now = Date.now()
     const { contacts, state } = this.client
-    const { meetings, sent } = contacts.snapshot()
-    if (meetings?.state === "ready") this.readAt.meetings = meetings.at
-    if (sent?.state === "ready") this.readAt.sent = sent.at
     const held = this.shown.held && (this.looking > 0 || !allRead(this.client))
     const has = state.apps.flatMap(app => [app.slug, ...app.accounts?.map(account => account.key) ?? []])
     const answered = heard(this.client)
@@ -248,27 +243,29 @@ class SavedPeople {
     return shown
   }
 
-  /** When a source last had this person, or undefined when that can't be said. */
   private seenAt() {
     const { contacts } = this.client
     const work = new Set(contacts.snapshot().work)
-    const { meetings, sent } = this.readAt
-    const least = Math.min(meetings ?? Infinity, sent ?? Infinity), read = least < Infinity ? least : 0
-    return (person: Contact) => {
-      const at = Math.max(person.mac ? contacts.readAt : 0, person.saved ? contacts.savedAt : 0, ...person.work.map(row => work.has(row) ? contacts.workAt.get(row.app) ?? 0 : read))
-      return at || undefined
+    return (person: Contact, previous?: SavedPerson) => {
+      const from = person.work.map(row => work.has(row) ? contacts.workAt.get(row.app) : observedAt.get(row))
+      if (person.mac) from.push(contacts.readAt)
+      if (person.saved) from.push(contacts.savedAt)
+      return Math.min(...from.map(at => at ?? previous?.at ?? 0))
     }
   }
 
   private keep(people: Contact[], recent: Set<Contact>, saved: Map<Contact, SavedPerson>, now: number) {
     const seenAt = this.seenAt(), before = new Map(this.rows.map(row => [row.id, row]))
+    const sources = new Map(this.client.contacts.people(this.client.state.apps).all.map(person => [person.ids[0], person]))
     this.rows = people.flatMap(person => {
       const row = saved.get(person)
       if (row) return row
-      const { ids: [id], name, emails, phones } = person
+      const { ids: [id], name, emails, phones } = sources.get(person.ids[0]) ?? person
       // A number is no name or address he agreed to keep, and someone known only in a chat app has neither.
       if (phones.includes(name) || !(isCard(id) || id.startsWith("email:"))) return []
-      const next: SavedPerson = { id, name, emails, at: seenAt(person) ?? before.get(id)?.at ?? 0, ...(recent.has(person) && { recent: true as const }) }
+      const previous = before.get(id)
+      const same = previous?.name === name && emails.every(email => previous.emails.includes(email))
+      const next: SavedPerson = { id, name, emails, at: seenAt(person, same ? previous : undefined), ...(recent.has(person) && { recent: true as const }) }
       return current(next, now) ? next : []
     })
     clearTimeout(this.expiring)
@@ -282,7 +279,9 @@ class SavedPeople {
   private save = () => {
     clearTimeout(this.saving)
     this.saving = undefined
-    writePeople(this.key, this.shown.held && allRead(this.client) ? this.ordered() : this.rows)
+    const now = Date.now()
+    const rows = this.shown.held && allRead(this.client) ? this.ordered() : this.rows
+    writePeople(this.key, rows.filter(row => current(row, now)))
   }
 
   /** In today's order, for next time, while the list on screen still waits to take it. */

@@ -46,6 +46,31 @@ export function pickList(lists: TaskList[]): TaskList | undefined {
   return writable.find((l) => l.source === "mac" && l.default) ?? writable.find((l) => l.source === "mac") ?? writable.find((l) => l.source === "remy")
 }
 
+function destinationKey(calendar?: CalendarSource, list?: TaskList) {
+  return JSON.stringify([calendar, list].map((target) => target && [target.source, target.connection_key, target.id, target.account, target.name]))
+}
+
+export function cardTargets(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] },
+  state?: Pick<RemyClient["state"], "stale" | "connection"> & Partial<Pick<RemyClient["state"], "calendar" | "tasks">>) {
+  const steps = card.steps.filter((step) => chosen.has(step.id))
+  const needsCalendar = steps.some((step) => step.kind === "event")
+  const needsList = steps.some((step) => step.kind === "task")
+  const calendar = needsCalendar ? pickCalendar(where.calendars) : undefined
+  const list = needsList ? pickList(where.lists) : undefined
+  const key = destinationKey(calendar, list)
+  const liveCalendar = calendar && state && "calendar" in state ? pickCalendar(state.calendar?.calendars ?? []) : calendar
+  const liveList = list && state && "tasks" in state ? pickList(state.tasks?.lists ?? []) : list
+  const waitingFor = [
+    needsCalendar && (!calendar || state?.stale?.calendar !== undefined) && "a calendar",
+    needsList && (!list || state?.stale?.tasks !== undefined) && "a reminders list",
+  ].filter(Boolean).join(" and ")
+  const offline = state && state.connection !== "online" && [calendar, list].some((target) => target && (target.source !== "mac" || !target.id.startsWith("mac:")))
+  const hold = waitingFor ? "Waiting for " + waitingFor + " Remy can add to"
+    : offline ? "Wait for Remy to reconnect, then add."
+    : destinationKey(liveCalendar, liveList) !== key ? "Check where these items will go, then add again." : undefined
+  return { steps, calendar, list, key, hold }
+}
+
 /**
  * Open to-dos that already say the same thing for the same minute, so a second yes doesn't add a copy. With a card's
  * ref, only one carrying that ref counts, so two cards' generic "Pay a bill" for the same minute stay two to-dos.
@@ -78,8 +103,7 @@ const madeFrom = (response: Inbound | undefined): CardMade | undefined =>
 export async function applyCard(client: CardClient, suggestion: string, card: TypedCard, chosen: Set<string>,
   where: { calendars: CalendarSource[]; lists: TaskList[]; tasks: Task[] }, now = Date.now(), scope: ApplyScope = {}): Promise<Applied> {
   const generation = client.state?.homeGeneration
-  const calendar = pickCalendar(where.calendars)
-  const list = pickList(where.lists)
+  const { steps: selected, calendar, list, hold } = cardTargets(card, chosen, where, client.state)
   const steps: AppliedStep[] = []
   const applied: Applied = { suggestion, at: now, steps, ...(scope.account ? { account: scope.account } : {}) }
   const current = () => client.state?.homeGeneration === generation
@@ -96,11 +120,16 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     done.error = "Stopped: your Remy account changed."
     return true
   }
-  for (const step of card.steps.filter((one) => chosen.has(one.id))) {
+  for (const step of selected) {
     if (!current()) break
     if (steps.some((one) => one.error === "Stopped: your Remy account changed.")) break
     const done: AppliedStep = { step: step.id, label: step.label, made: [] }
     steps.push(done)
+    if (hold) {
+      done.error = step.kind === "event" && !calendar ? "No calendar Remy can add to."
+        : step.kind === "task" && !list ? "No reminders list Remy can add to." : hold
+      continue
+    }
     scope.progress?.(applied)
     if (step.kind === "event") {
       if (!calendar) { done.error = "No calendar Remy can add to."; continue }
@@ -152,9 +181,7 @@ export const hasExact = (card: TypedCard, chosen: Set<string>) =>
 
 /** Where a yes would put this card's items, named on the card before the tap. */
 export function destinations(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] }): string[] {
-  const steps = card.steps.filter((one) => chosen.has(one.id))
-  const calendar = steps.some((one) => one.kind === "event") ? pickCalendar(where.calendars) : undefined
-  const list = steps.some((one) => one.kind === "task") ? pickList(where.lists) : undefined
+  const { calendar, list } = cardTargets(card, chosen, where)
   const named = (name: string, kind: string, account?: string) => name + " " + kind + (account && account !== name ? " (" + account + ")" : "")
   return [calendar && named(calendar.name, "calendar", calendar.account), list && named(list.name, "list", list.account)].filter((one): one is string => Boolean(one))
 }

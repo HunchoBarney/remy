@@ -41,6 +41,7 @@ const drafts = ({ words }: RemyClient) => ({
 })
 /** Whether words wait in the box at `place`. */
 export const typed = (client: RemyClient, place: string) => written(drafts(client).get(place))
+export const hasDraft = (client: RemyClient, place: string) => drafts(client).get(place) !== EMPTY
 /** Takes the words and files at one place to another's box, after any already there. Neither side of a press the brain didn't answer is touched, so sending it again is still that press. */
 export function carry(client: RemyClient, from: string, to: string) {
   const all = drafts(client), here = all.get(from), there = all.get(to)
@@ -234,12 +235,12 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     setDraft({ text: "", going: { ...draft, pressed: undefined, going: undefined, sent: command } })
     const answer = await run(command)
     setSending(false)
-    setDraft((now) => ({ ...now, going: undefined }))
+    if (kept.get(place).going?.sent === command) setDraft((now) => ({ ...now, going: undefined }))
     if (!answer) {
       // One held back here says nothing about an earlier press of it that got no answer.
       const failure = store.failure(command)
       const back: Kept = { ...draft, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }
-      return setDraft((now) => (written(now) ? { ...back, sent: undefined, ...both(back, now) } : back))
+      return setDraft((now) => ({ ...back, going: now.going, ...(written(now) && { sent: undefined, ...both(back, now) }) }))
     }
     client.files.drop((command.files ?? []).map(({ id }) => id))
     if (command.type === "plan.create") return answer.id && onPlanned?.(answer.id)
