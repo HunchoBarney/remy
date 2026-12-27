@@ -7,7 +7,8 @@ import { Kbd } from "@/components/ui/kbd"
 import { Spinner } from "@/components/ui/spinner"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { Composer, ComposerFile } from "@/bridge/mail"
-import { ready } from "@/lib/mail-compose"
+import { GmailCheck, useGmailReview } from "@/components/gmail-check"
+import { newKey, ready } from "@/lib/mail-compose"
 import { fileSize } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { Act } from "./act"
@@ -70,7 +71,13 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
+  const [replacement] = useState(newKey)
+  const needsReview = reply && !composer.forward
   const able = ready(composer) && online && !composer.other && !paused
+  const compose = desk.forReview(composer, composer.pressed === "changed" ? replacement : key)
+  const checking = needsReview && able && composer.saved !== "saving" && !Object.values(composer.typing ?? {}).some(Boolean)
+  const check = useGmailReview(checking ? [compose] : [], JSON.stringify([online, key]),
+    (value) => desk.reviewReply(value), (ticket) => desk.cancelReply(ticket))
 
   useLayoutEffect(() => {
     const el = area.current
@@ -99,7 +106,10 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const send = () => {
     if (![to, cc, bcc].every((line) => line.current?.settle() ?? true)) return
     const now = desk.snapshot().composers[key]
-    if (now && online && ready(now)) desk.submit(key)
+    if (!now || !online || !ready(now)) return
+    if (!needsReview) return desk.submit(key)
+    const review = checking && check.take()?.[0]
+    if (review) desk.submit(key, { compose, ticket: review.ticket })
   }
   return (
     <div ref={box} role="group" aria-label={card ? undefined : "Reply"} data-clear data-mail-writer={key}
@@ -154,8 +164,9 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />
+      {checking && <GmailCheck review={check.reviews?.[0]} error={check.error} refresh={check.refresh} />}
       <div className="mt-3 flex items-center gap-2">
-        <Button variant="primary" size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
+        <Button variant="primary" size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able || (needsReview && (!checking || !check.ready))} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
         {reply ? <RemyLine composer={composer} /> : <span className="flex-1" />}
         {composer.before !== undefined && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => edit({ text: composer.before, before: undefined })}><Undo2 /> Mine</Button>}
         <span role="status" className={cn("shrink-0 text-small text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : paused ? "Saving paused" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>

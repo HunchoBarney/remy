@@ -30,6 +30,7 @@ export class MailDesk extends MailReader {
   private stopFallback?: () => void
   private unsent: UnsentMail
   private one = false
+  private reviewable = false
   /** What he's writing, on its way to Gmail. */
   readonly writing = new MailDrafts({
     composers: () => this.state.composers,
@@ -121,6 +122,7 @@ export class MailDesk extends MailReader {
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
     this.one = home.features.includes(ONE_DRAFT)
+    this.reviewable = home.features.includes("gmail.review.v1")
     this.freshInventory = !!home.loaded.apps && home.stale?.apps === undefined
     if (this.freshInventory) this.follow(home.apps, this.unsent)
     if (online !== this.state.online || on !== this.state.on) {
@@ -333,7 +335,21 @@ export class MailDesk extends MailReader {
    * brain's own list decides: there, it's going; not there, it never left. One the brain says is
    * spent already went; a brain that can't say has only dealt with it when he had pressed Send `before` the window closed.
    */
-  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false, fromKey = compose.key): Promise<void> {
+  async reviewReply(compose: MailCompose) {
+    if (!this.reviewable) throw new Error("Update Remy to send Gmail replies.")
+    if (!this.state.online) throw new Error("Reconnect to review this reply.")
+    return (await this.ask({ type: "mail.review", compose }, "mail.review")).review
+  }
+
+  cancelReply(ticket: string) {
+    void this.ask({ type: "mail.review.cancel", ticket }, "ok").catch(() => {})
+  }
+
+  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS, before = false, fromKey = compose.key, ticket?: string): Promise<void> {
+    if (compose.thread && !compose.forward && (!ticket || !this.reviewable || this.writing.saving(fromKey))) {
+      toast.error(this.reviewable ? "Review the reply before sending." : "Update Remy to send Gmail replies.")
+      return
+    }
     if (!this.writable(compose.account) || this.sends.has(compose.key)) return
     this.sends.add(compose.key)
     const lost = this.state.outbox.find((one) => one.key === compose.key)?.state === "unsure" ? "unsure" : "failed"
@@ -371,11 +387,11 @@ export class MailDesk extends MailReader {
       })
     }
     try {
-      const { items, spent } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
+      const { items, spent } = await this.ask(ticket ? { type: "mail.submit", ticket, compose, hold } : { type: "mail.send", compose, hold }, "mail.outbox")
       this.heard = true
       this.takeOutbox(items)
       if (!this.local.has(compose.key)) return
-      if (before && spent && !spent.includes(compose.key)) {
+      if (!ticket && before && spent && !spent.includes(compose.key)) {
         // He took it back before the window closed, which used up its key.
         const key = newKey(), from = this.sentFrom.get(compose.key)
         if (from) this.sentFrom.set(key, { ...from, key })
@@ -497,6 +513,7 @@ export class MailDesk extends MailReader {
     if (out?.state !== "failed") return
     const compose = this.wordsOf(out)
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
+    if (compose.thread && !compose.forward) return this.reopen(key)
     const { thread, shown, account } = compose, { open } = this.state
     const away = thread && shown && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
     if (!away) return this.sendStuck(key, compose)
@@ -815,17 +832,27 @@ export class MailDesk extends MailReader {
     return shown ? { ...compose, shown } : compose
   }
 
-  submit(at: string) {
+  forReview(composer: Composer, key: string) {
+    return this.withShown(composeOf({ ...composer, key }), composer.shown)
+  }
+
+  submit(at: string, approval?: { compose: MailCompose; ticket: string }) {
     const was = this.state.composers[at]
     if (!was || was.other || !this.writable(was.account)) return
-    const key = was.pressed === "changed" ? newKey() : at
+    const reply = was.kind !== "new" && !!was.thread && !was.forward
+    if (reply && (!approval?.ticket || !this.reviewable || this.writing.saving(at) || !this.state.online
+      || JSON.stringify(approval.compose) !== JSON.stringify(this.forReview(was, approval.compose.key)))) {
+      toast.error(this.reviewable ? "Check the saved reply again before sending." : "Update Remy to send Gmail replies.")
+      return
+    }
+    const key = reply ? approval!.compose.key : was.pressed === "changed" ? newKey() : at
     const composer = { ...was, key, pressed: undefined }
     if (composer.kind === "new" && key !== at) this.writing.moveSave(at, composer)
     this.sentFrom.set(key, composer)
     this.composer(at, null)
     this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
-    void this.sendMail(this.withShown(composeOf(composer), composer.shown), undefined, was.pressed === "same", composer.kind === "new" ? key : at)
+    void this.sendMail(reply ? approval!.compose : this.forReview(composer, key), undefined, was.pressed === "same", composer.kind === "new" ? key : at, reply ? approval!.ticket : undefined)
   }
 
   private async discardWritten(composer: Composer, draft: string, opened?: string) {

@@ -276,7 +276,7 @@ export const HOME_SCOPED = /^((request|stop|undo|device\.nickname)$|(feed|apps|t
 export const CONNECT_MS = 5_000
 export const FIRST_CONNECT_MS = 20_000
 export const SAVE_MS = 500
-export const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "event.save", "event.delete", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
+export const SENT_WRITES = new Set<string>(["feed.submit", "feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "event.save", "event.delete", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 export const ANSWER_MS = 15_000
 export const SNOOZE_UNDO_MS = 6_000
 export const YEAR_ANSWER_MS = 45_000
@@ -365,7 +365,7 @@ export function isHeldForStale(
     Boolean(macFresh[part] && (part === "tasks" ? taskParts.mac?.tasks : calParts.mac?.events)?.some((item) => item.id === id))
   switch (message.type) {
     case "device.nickname": return state.connection !== "online" || state.devices === null || stale.devices !== undefined || !!state.errors["load-devices"]
-    case "feed.act": case "feed.send": return stale.feed !== undefined
+    case "feed.act": case "feed.review": case "feed.submit": case "feed.send": return stale.feed !== undefined
     case "feed.draft": return Boolean(message.explicit) && stale.feed !== undefined
     case "suggestion.act": return stale.suggestions !== undefined
     case "tasks.update": return stale.tasks !== undefined && !mac("tasks", message.task.id)

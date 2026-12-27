@@ -1,6 +1,6 @@
 import type { BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
 import type { EventAsk, EventDetails, EventSaved } from "../../../../../brain/src/event-contract"
-import type { MailAnswer, MailRequest } from "../../../../../brain/src/mail-contract"
+import type { GmailReview, MailAnswer, MailRequest } from "../../../../../brain/src/mail-contract"
 import type { MailFileIn, MailFileOut } from "@/lib/mail"
 import type { WhoopIn, WhoopOut } from "./whoop"
 export type { Bot, BotAccess, BotDraft, BotRun, BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
@@ -64,6 +64,8 @@ export interface TaughtSender { /** The mailbox he taught it in, as mail ids sta
 /** One conversation in his inbox, whether or not it needs him. */
 export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true; needed?: "said" | "sender"; /** He put it off, marked it done or answered it from Remy. */ dealt?: true }
 /** The version of his own unsent reply that a reply from Home is (`saved`, and `edited` once he changed it here), or that he saw and is answering over (`over`). */
+export type { GmailReview }
+export type ReviewReply = { item: string; text: string; seen?: string[] } & ReplyBase
 export interface ReplyBase { saved?: number; edited?: true; over?: number; /** The message in Mail these words are, so it can't go from there too. */ key?: string }
 /** With a `key` the card shows the message in Mail. `typed`: he has written on the card since, and Mail hasn't got that yet. `kept`: he picked these words over that version. `other`: he has another reply there, and picks. */
 export interface KeptBase extends ReplyBase { typed?: true; kept?: true; other?: { text?: string } }
@@ -208,6 +210,7 @@ export type BrainIn =
   | { type: "suggestions"; id?: string; suggestions: Suggestion[]; used?: number }
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
+  | { type: "feed.review"; id: string; review: GmailReview }
   | { type: "feed.found"; id: string; items: MailRow[]; failed?: true }
   | { type: "event.answered"; id?: string; event: string; answer: Answer; scope: "one" | "all"; series?: string; /** Google hasn't said that it landed. */ unconfirmed?: true; /** It was his answer already, so nothing was sent. */ kept?: true }
   | { type: "event.opened"; id: string; event: string; details: EventDetails }
@@ -279,7 +282,10 @@ export type BrainOut =
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true; check?: true; mail?: true }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; needs?: boolean | null; /** The invite as its row showed it; without it, Remy asks before accepting. */ shown?: { title: string; start?: number; end?: number; all_day?: boolean; from?: string } }
-  | { type: "feed.send"; id: string; replies: ({ item: string; text: string; seen?: string[] } & ReplyBase)[] }
+  | { type: "feed.send"; id: string; replies: ReviewReply[] }
+  | { type: "feed.review"; id: string; reply: ReviewReply }
+  | { type: "feed.review.cancel"; id: string; ticket: string }
+  | { type: "feed.submit"; id: string; replies: (ReviewReply & { ticket?: string })[] }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string; taught?: string }

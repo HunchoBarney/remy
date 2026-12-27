@@ -21,6 +21,7 @@ import { remysWords, replyOf, withNewer } from "@/lib/reply"
 import { acceptInvite, eventInvite, feedInvite, inviteWhen, oldRsvp } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
+import { GmailCheck, useGmailReview } from "./gmail-check"
 import { useClient, useRemyState } from "@/state"
 import { StaleLine } from "./stale"
 import type { View } from "@/shell"
@@ -186,8 +187,13 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
     if (client.snooze(item.id, until, said)) closeDetail(detail)
   }
   const name = app?.name ?? appName(item.app)
+  const reply = { item: item.id, text: text.trim(), ...base }
+  const needsReview = open && replyable && item.app === "gmail" && !!reply.text && !behind && !drafting && !unavailable
+  const check = useGmailReview(needsReview ? [{ ...reply, seen: newerMail[item.id]?.seen ?? [] }] : [],
+    JSON.stringify([state.homeGeneration, connection, features.includes("gmail.review.v1"), item.maybe_sent]),
+    (value) => client.reviewReply(value), (ticket) => client.send({ type: "feed.review.cancel", ticket }))
   const send = async () => {
-    const result = await client.sendReplies([{ item: item.id, text: text.trim(), ...base }], target)
+    const result = await client.sendReplies([reply], target, check.take())
     if (result?.sent?.includes(item.id)) closeDetail(detail)
   }
   const draft = async () => {
@@ -215,10 +221,10 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           {replyable && item.maybe_sent ? (
             <>
               <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>Check in {name} <ArrowUpRight /></Button>
-              <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim() || behind || sending} onClick={send}>{sending ? "Sending…" : "Send anyway"}</Button>
+              <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!check.ready || !text.trim() || behind || sending} onClick={send}>{sending ? "Sending…" : "Send anyway"}</Button>
             </>
           ) : replyable ? (
-            <Button variant="primary" size="sm" className="rounded-full px-3.5" disabled={!text.trim() || behind || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
+            <Button variant="primary" size="sm" className="rounded-full px-3.5" disabled={!check.ready || !text.trim() || behind || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
           ) : invite ? <InviteAnswer invite={invite} leaves onSent={() => closeDetail(detail)} />
           : item.kind === "invite" ? (
             <Button variant="primary" size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
@@ -251,7 +257,8 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
         message={unavailable ? unavailableFeedCopy[unavailable] : detailError ? (item.app === "gmail" ? "Gmail couldn’t load this email" : "Couldn’t load these details") : undefined}
         onRetry={!unavailable && canLoadDetail && detailError ? () => client.loadFeedDetail(item.id) : undefined}
       />
-      <Conversation messages={messages} />
+      {!check.reviews && <Conversation messages={messages} />}
+      {needsReview && <GmailCheck review={check.reviews?.[0]} error={check.error} refresh={check.refresh} unsure={item.maybe_sent} />
       {offline && !item.thread && (item.app === "gmail" || item.app === "outlook") && <p role="status" className="mt-2 text-small text-muted-foreground">Offline. The rest of this email needs a connection.</p>}
       {replyable && (
         <div className="relative mt-5">
