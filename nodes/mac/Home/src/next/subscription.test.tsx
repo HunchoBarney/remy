@@ -76,6 +76,20 @@ it.each(["code", "bots"] as const)("explains missing setup and retries an attach
   expect(run).not.toHaveBeenCalled()
 })
 
+it("can sign out after a turn refused the same connected account, without starting work", async () => {
+  const { run, change } = open("code")
+  await change("refused")
+  await act(async () => view.push({ codex: "signedOut", codexAccount: "Example", threads: [] }))
+  locked()
+  await view.click("Disconnect ChatGPT")
+  expect(view.asked()).toContainEqual({ type: "disconnect" })
+  await act(async () => view.push({ codexAccount: undefined }))
+  await view.click("Connect ChatGPT")
+  expect(view.asked()).toContainEqual({ type: "connect" })
+  locked()
+  expect(run).not.toHaveBeenCalled()
+})
+
 it("uses one supported Mac, not a team plan; closes again when access is lost", async () => {
   const { run, change } = open("code")
   await change("managed")

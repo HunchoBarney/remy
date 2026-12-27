@@ -36,6 +36,10 @@ export class CodexPlan {
     }
   }
 
+  get needsSignOut() {
+    return this.denied !== undefined;
+  }
+
   requireCurrent() {
     if (this.current === "limited") return fail("limitReached", "Check Usage in ChatGPT. Reconnect in Create once your limit resets.");
     if (this.current !== "managed") return fail("authRequired", "Connect ChatGPT with Codex access in Create and enable token sharing.");

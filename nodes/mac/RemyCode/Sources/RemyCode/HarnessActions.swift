@@ -347,8 +347,8 @@ extension HarnessSessions {
     }
 
     /// ChatGPT's list can be late or fail; an empty one is asked for again.
-    func loadModels(on helper: CodeHelper) async {
-        guard snapshot.models?.isEmpty != false, let models = try? await helper.models() else { return }
+    func loadModels(on helper: CodeHelper, refresh: Bool = false) async {
+        guard refresh || snapshot.models?.isEmpty != false, let models = try? await helper.models(), helper === current else { return }
         snapshot.models = models.models
         snapshot.defaultModel = models.defaultModel
         publish()

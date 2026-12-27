@@ -7,11 +7,11 @@ import { CodeHere } from "./code/here"
 
 export function ConnectPlan({ problem }: { problem: string }) {
   const client = useContext(CodeHere)
-  const { codex, offline, threads } = useSyncExternalStore(client.subscribe, client.getSnapshot)
+  const { codex, codexAccount, offline, threads } = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const actions = useActions(client)
   const away = useWork().offline
   const attached = client.connected?.() !== false
-  const connected = codex === "ready" || codex === "limit"
+  const connected = codex === "ready" || codex === "limit" || codex === "signedOut" && Boolean(codexAccount)
   const busy = ["connect", "refresh", "disconnect"].some(actions.pending)
   const active = threads.some(isActive)
   const check = () => {
@@ -31,7 +31,7 @@ export function ConnectPlan({ problem }: { problem: string }) {
     <h2 className="text-lead font-semibold">Use your ChatGPT plan</h2>
     <p role="status" className="text-body text-muted-foreground">{problem}</p>
     {!away && recovery && <p className="text-body">{recovery}</p>}
-    {!away && attached && (codex === "signedOut" && !offline ? <SignIn client={client} />
+    {!away && attached && (codex === "signedOut" && !connected && !offline ? <SignIn client={client} />
       : connected && !offline ? <Button variant="outline" disabled={active || busy} onClick={() => void actions.run("disconnect", { type: "disconnect" })}>Disconnect ChatGPT</Button>
       : <Button variant="outline" disabled={busy} onClick={check}>{actions.pending("refresh") ? "Checking…" : "Check again"}</Button>)}
     <p className="text-small text-muted-foreground">Coding tasks run on your Mac. Prompts, files and tool output go to OpenAI. Team planning and server bots aren’t supported.</p>

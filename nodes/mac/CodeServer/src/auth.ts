@@ -93,8 +93,15 @@ export class Auth {
    * loopback callback must outlive idle exit. A sign-in he has already finished has no page to open.
    */
   async connect() {
-    const finishing = this.signIn?.phase === "verifying" || (this.signedIn && (await this.status(true)).state !== "signedOut");
-    if (finishing) fail("stale", "ChatGPT sign-in is already finishing.");
+    if (this.signIn?.phase === "verifying") fail("stale", "ChatGPT sign-in is already finishing.");
+    if (this.signedIn || this.context.plan?.needsSignOut) {
+      const current = await this.status(true);
+      if (current.state === "connected" && this.context.plan?.needsSignOut) {
+        this.context.changed(current, false);
+        fail("authRequired", "Disconnect ChatGPT on this Mac before signing in again.");
+      }
+      if (current.state !== "signedOut") fail("stale", "ChatGPT sign-in is already finishing.");
+    }
     const url = await this.context.call(async (client) => {
       const hold = this.signIn ?? (await this.startSignIn(client));
       const relayed = await within(hold.link, SIGN_IN_URL_WAIT_MS);

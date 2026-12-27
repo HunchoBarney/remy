@@ -826,6 +826,9 @@ public actor HarnessSessions: CodeServing {
         if [.refused, .unsaved].contains(snapshot.threads[i].stop.state), snapshot.threads[i].stop.work == snapshot.threads[i].work { snapshot.threads[i].finish(.stopUnconfirmed) }
         if let fixing, byTurn[fixing.turnId] != nil || !ended.contains(fixing.turnId) { snapshot.threads[i].fixing = fixing }
         snapshot.threads[i].updatedAt = Self.now()
+        if let current, snapshot.threads[i].queue?.isEmpty == false {
+            Task { await loadModels(on: current, refresh: true) }
+        }
         if outcome == .authenticationRequired { snapshot.codex = .signedOut }
         if outcome == .limitReached { snapshot.codex = .limit }
         if outcome == .completed, snapshot.codex == .limit { snapshot.codex = .ready }

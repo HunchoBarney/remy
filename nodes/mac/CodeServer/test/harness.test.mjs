@@ -537,3 +537,79 @@ test("what a turn that lost the engine was writing is told before the answer to 
     }
   }
 });
+
+test("a rejected turn on the same signed-in account can disconnect, then reconnect", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-sign-in-"));
+  try {
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    const account = { status: "authenticated", type: "chatgpt", subscriptionSharing: true };
+    const provider = { driver: "codex", instanceId: "codex", installed: true, enabled: true, status: "ready", auth: account, models: [{ slug: "a" }] };
+    const changes = [];
+    let finish;
+    const client = {
+      rpc: {
+        "server.refreshProviders": () => ({ providers: [provider] }),
+        "provider.auth.start": () => ({ phase: "waiting", flowId: "example", authorizationUrl: "https://auth.openai.com/example" }),
+        "provider.auth.subscribe": () => ({}),
+        "provider.auth.logout": () => { provider.auth = { status: "unauthenticated" }; },
+      },
+      call: async (x) => x,
+      subscribe: (_, update) => { finish = update; return async () => {}; },
+    };
+    adapter.call = (go) => go(client);
+    adapter.emit = (type, event) => { if (type === "auth") changes.push(event.state); };
+    const connect = async () => {
+      await adapter.auth.connect();
+      provider.auth = account;
+      finish({ phase: "succeeded", authorizationUrl: null });
+      await adapter.auth.status(true);
+      adapter.plan.requireCurrent();
+    };
+    await connect();
+    adapter.plan.ended("authenticationRequired");
+    await assert.rejects(adapter.auth.connect(), /Disconnect ChatGPT/);
+    assert.equal(changes.at(-1), "connected");
+    assert.throws(() => adapter.plan.requireCurrent(), { code: "authRequired" });
+    assert.equal((await adapter.auth.disconnect()).state, "signedOut");
+    await connect();
+    assert.deepEqual(changes.slice(-2), ["signedOut", "connected"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("losing the saved model holds a queued message until an explicit new choice", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-choice-"));
+  try {
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    const { state } = adapter.harness;
+    const queue = [{ turnId: "held", text: "Later" }];
+    state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "a", launched: true, outcome: "completed", queue });
+    adapter.harness.folder = () => root;
+    adapter.codex = async () => ({
+      driver: "codex", instanceId: "codex", installed: true, enabled: true, status: "ready",
+      auth: { status: "authenticated", type: "chatgpt", subscriptionSharing: true }, models: [{ slug: "b" }],
+    });
+    const launches = [];
+    adapter.launch = async (_, turn, choice) => { launches.push([turn.turnId, choice.model]); };
+    await assert.rejects(adapter.advanceOrFail(adapter.harness, "task"), /Choose a model/);
+    assert.deepEqual(launches, []);
+    assert.deepEqual(state.task("task").queue, queue);
+    assert.equal(state.task("task").model, "a");
+    adapter.greeted = true;
+    const next = await adapter.turnStart({ threadId: "task", mode: "readOnly", prompt: "Use b", model: "b", commandId: "choice" });
+    next.after();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(launches, [[next.result.turnId, "b"]]);
+    assert.equal(state.task("task").model, "b");
+    assert.deepEqual(state.task("task").queue, queue);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

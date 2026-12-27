@@ -244,6 +244,10 @@ export abstract class TurnEngine {
 
   protected async modelSelection(mode: TurnMode, asked: ModelChoice = {}, saved?: ModelChoice): Promise<ModelSelection> {
     const provider = this.plan.require(await this.codex());
+    if (asked.model === undefined && saved?.model && !provider.models.some(({ slug }) => slug === saved.model)) {
+      const detail = "The previous model is unavailable. Choose a model for your next message to continue.";
+      return fail("invalid", detail, { reason: "unknownModel", detail });
+    }
     return selectModel(provider.models, mode, asked, saved);
   }
 
