@@ -1,5 +1,9 @@
 import { linkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import { lstatSync as imageInfo } from "node:fs";
+import { download, reconcileCopies } from "./localCopies.ts";
+import type { Journal } from "./journal.ts";
+import { checkTaskFiles } from "../owner.ts";
 import type { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import { FileStore } from "../../../../../runner/src/files.ts";
 import type { FileRef } from "../../../../../runner/src/protocol.ts";
@@ -11,11 +15,34 @@ const uuidOf = (id: string) => /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.ex
 /** The files he sent to this computer's tasks. T3 shows a model only pictures in a folder of its own, so each is there too, under a name that leads back to it. */
 export class SentFiles extends FileStore {
   private readonly shown: string;
+  private readonly journal: (id: string) => Journal | undefined;
 
-  constructor({ root, shown, ask }: { root: string; shown: string; ask: ConstructorParameters<typeof FileStore>[1] }) {
+  constructor({ root, shown, ask, journal }: { journal: (id: string) => Journal | undefined; root: string; shown: string; ask: ConstructorParameters<typeof FileStore>[1] }) {
     super(root, ask);
     this.shown = shown;
+    this.journal = journal;
+    this.startCopy = (runId, id, coming, path) => {
+      const run = journal(runId);
+      if (!run) throw new Error("The task is no longer available.");
+      return download(run, id, coming, path);
+    };
   }
+
+  override async bring(input: Parameters<FileStore["bring"]>[0]) {
+    if (input.files?.length) {
+      this.checkAccess();
+      const run = this.journal(input.runId);
+      if (run?.saved.localCopies) this.reconcile(run, input.files.map((file) => file.id));
+    }
+    return super.bring(input);
+  }
+
+  reconcile(journal: Journal, ids?: readonly string[]) {
+    reconcileCopies(journal, this.root, this.shown, ids);
+  }
+
+  protected override readonly currentFiles = new Set<string>();
+  protected override checkAccess = () => checkTaskFiles(this.root);
 
   /** The pictures that came with these words, for T3 to show the model. The agent opens every other file by its path. */
   attach(threadId: string, text: string): ChatAttachment[] {
@@ -23,11 +50,15 @@ export class SentFiles extends FileStore {
       const uuid = uuidOf(id);
       if (!uuid) return [];
       const name = `${threadId}-${uuid}`;
+      this.checkAccess();
       mkdirSync(this.shown, { recursive: true });
       try {
         linkSync(path, join(this.shown, name + ENDS[type]));
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const existing = imageInfo(join(this.shown, name + ENDS[type]), { bigint: true });
+        const source = imageInfo(path, { bigint: true });
+        if (!existing.isFile() || existing.dev !== source.dev || existing.ino !== source.ino) return [];
       }
       return [{ type: "image", id: name as ChatAttachmentId, name: basename(path), mimeType: type, sizeBytes: bytes.length }];
     });

@@ -64,6 +64,11 @@ export class CoreRuns {
       },
     });
     for (const journal of Journal.all(this.root)) {
+      try {
+        this.files.reconcile(journal);
+      } catch {
+        this.host.log("core: Some task files could not be checked.");
+      }
       const run = this.add(journal);
       const { left, leftTurns, leftFrom } = journal.saved;
       if (left?.length && leftFrom && leftTurns) {
@@ -180,7 +185,10 @@ export class CoreRuns {
         return this.clear(command.params.runId);
       case "files.forget": {
         this.files.forget(command.params.files);
-        for (const run of this.runs.values()) run.brought.removed();
+        for (const run of this.runs.values()) {
+          this.files.reconcile(run.journal, command.params.files);
+          run.brought.removed();
+        }
         return { forgotten: true };
       }
       default:

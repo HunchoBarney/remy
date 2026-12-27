@@ -261,6 +261,23 @@ enum Account {
         return accountStatus(status, reply: reply)
     }
 
+    static func revoked(_ token: String) async -> Bool {
+        await confirmedRevocation(
+            ask: { await call("v1/account/state", method: "GET", headers: $0, token: token) },
+            proof: { try? await DeviceKey.accountStateHeaders(token: token) }
+        )
+    }
+
+    static func confirmedRevocation(ask: ([String: String]) async -> (Int, [String: Any])?,
+                                    proof: () async -> [String: String]?) async -> Bool {
+        guard var (status, body) = await ask([:]) else { return false }
+        if status == 401, body["error"] as? String == "device_proof_required" {
+            guard let headers = await proof(), let reply = await ask(headers) else { return false }
+            (status, body) = reply
+        }
+        return status == 410 && body["state"] as? String == "revoked"
+    }
+
     static func accountStatus(_ status: Int, reply: [String: Any]) -> Status {
         switch (status, reply["error"] as? String) {
         case (200, _): .signedIn
@@ -286,10 +303,24 @@ enum Account {
     /// Signs this install out of its home (POST /v1/account/sign-out, with a sign_out proof when the Secure Enclave can
     /// give one): the brain revokes its token and unbinds it, and no other device. A token the brain already refuses or
     /// that's in no home counts as signed out; the owner's Mac is removed from the dashboard instead.
-    static func signOut(retrying: Bool = false) async -> SignOut {
-        guard let token = try? await Services.installToken() else { return retrying ? .unconfirmed : .failed }
+    @MainActor static func signOut(retrying: Bool = false, home: HomeLink? = nil,
+                                   install: () async throws -> String = { try await Services.installToken() },
+                                   request: (String) async -> (Int, [String: Any])? = sendSignOut,
+                                   checkRevocation: (String) async -> Bool = revoked) async -> SignOut {
+        guard let token = try? await install() else { return retrying ? .unconfirmed : .failed }
+        let owner = home?.taskFileOwner(for: token)
+        let reply = await request(token)
+        let result = signOutResult(reply, retrying: retrying)
+        guard result == .signedOut, let owner, let home else { return result }
+        if reply?.0 == 401, !(await checkRevocation(token)) { return result }
+        if let current = home.localSignIn(), current != token { return result }
+        if owner == home.taskFileOwner(for: token) { home.window.codeHost.forgetTaskFiles(of: owner) }
+        return result
+    }
+
+    private static func sendSignOut(_ token: String) async -> (Int, [String: Any])? {
         let proof = (try? await DeviceKey.signOutHeaders(token: token)) ?? [:]
-        return signOutResult(await call("v1/account/sign-out", method: "POST", headers: proof, token: token), retrying: retrying)
+        return await call("v1/account/sign-out", method: "POST", headers: proof, token: token)
     }
 
     /// A token the brain already refuses, or that's in no home, counts as signed out; a 502 is jarvis-keys refusing the
@@ -298,7 +329,11 @@ enum Account {
     static func signOutResult(_ reply: (Int, [String: Any])?, retrying: Bool = false) -> SignOut {
         guard let (status, body) = reply else { return .unconfirmed }
         switch (status, body["error"] as? String) {
-        case (200, _), (401, "unknown_install"), (403, "no_account"): return .signedOut
+        case (200, _):
+            guard body["error"] == nil, let flag = body["signed_out"] as? NSNumber,
+                  CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else { return .unconfirmed }
+            return .signedOut
+        case (401, "unknown_install"), (403, "no_account"): return .signedOut
         case (502, "keys_unavailable"): return .failed
         case (409, "owner_home"): return .ownerHome
         case (404, "not_found"): return .failed

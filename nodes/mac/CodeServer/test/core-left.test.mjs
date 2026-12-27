@@ -686,3 +686,24 @@ test("words that a working run took aren't said again when only that couldn't be
     await until(() => journal.saved.said[0].given || journal.saved.said[0].queue);
     assert.deepEqual([failed, steered, journal.saved.said[0].given], [true, ["From him."], true]);
   }));
+
+test("a returning Mac applies the stop for its prior run before delivering any more work", () =>
+  trial(unread, async (mac, again) => {
+    const reconnect = (host) => {
+      host.core.connect("Mac", [], false, false, "opening-2");
+      host.core.receive(JSON.stringify({ type: "runner.ready", acked: {}, commands: [
+        { command: "old-message", op: "message", run: "run_x", text: "No longer wanted" },
+        { command: "stop-old", op: "stop", run: "run_x" },
+      ] }), false);
+    };
+    reconnect(mac);
+    await until(() => mac.saved().state === "stopped");
+    assert.deepEqual(mac.sent, []);
+    assert.equal(mac.saved().said.some((word) => word.key === "old-message"), false);
+    mac.core.shut();
+    const fresh = await again();
+    reconnect(fresh);
+    await fresh.rests();
+    assert.equal(fresh.saved().state, "stopped");
+    assert.deepEqual(fresh.sent, []);
+  }));
