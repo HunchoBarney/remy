@@ -157,7 +157,7 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
-type CalendarRead = { checked_at?: number; oldest_at?: number; incomplete?: boolean; error?: unknown };
+type CalendarRead = { checked_at?: number; oldest_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true } | T[];
 
@@ -539,7 +539,7 @@ export class Calendar {
     const incomplete = new Set(checks.filter(check => check.status !== "ok").map(check => CALENDAR_APPS[check.slug].name));
     for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some(c => c.source === app)) incomplete.add(CALENDAR_APPS[app].name);
     if (end < to && calendars.some(c => c.shown && c.source === REMY)) incomplete.add("Remy");
-    const age = Math.max(0, ...results.map(({ check }) => this.now() - (check.checked_at ?? this.now())));
+    const age = Math.max(0, ...results.map(({ check }) => this.now() - (check.rows_at ?? check.checked_at ?? this.now())));
     const reads = [...lists.values(), ...results.map(({ check }) => check)];
     const oldest_at = Math.min(...reads.map((read) => read.oldest_at ?? read.checked_at ?? NaN));
     return { age, ...(Number.isFinite(oldest_at) ? { oldest_at } : {}), ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...(reads.some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
