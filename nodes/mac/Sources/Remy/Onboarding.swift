@@ -262,7 +262,19 @@ enum Account {
     }
 
     static func revoked(_ token: String) async -> Bool {
-        guard let (status, body) = await call("v1/account/state", method: "GET", token: token) else { return false }
+        await confirmedRevocation(
+            ask: { await call("v1/account/state", method: "GET", headers: $0, token: token) },
+            proof: { try? await DeviceKey.accountStateHeaders(token: token) }
+        )
+    }
+
+    static func confirmedRevocation(ask: ([String: String]) async -> (Int, [String: Any])?,
+                                    proof: () async -> [String: String]?) async -> Bool {
+        guard var (status, body) = await ask([:]) else { return false }
+        if status == 401, body["error"] as? String == "device_proof_required" {
+            guard let headers = await proof(), let reply = await ask(headers) else { return false }
+            (status, body) = reply
+        }
         return status == 410 && body["state"] as? String == "revoked"
     }
 

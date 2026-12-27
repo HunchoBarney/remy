@@ -12,7 +12,7 @@ struct TaskFileCopiesTests {
     private let id = UUID().uuidString.lowercased()
 
     private func home(_ device: String, account: String) throws -> HomeLink {
-        let link = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: try #require(defaults))
+        let link = HomeLink(brain: BrainLink(), defaults: try #require(defaults))
         link.window.forgetStoredPage = {}
         link.localSignIn = { device + account }
         link.window.codeHost.directory = { root.appending(path: device) }
@@ -61,10 +61,22 @@ struct TaskFileCopiesTests {
         }
     }
 
+    @Test nonisolated func aRegisteredDeviceNeedsPositiveConfirmationAfterItsProof() async {
+        let required = (401, ["error": "device_proof_required"] as [String: Any])
+        for state in ["revoked", "moved", "unavailable"] {
+            let confirmed = await Account.confirmedRevocation(ask: { headers in
+                headers["proof"] == "synthetic" ? (410, ["state": state]) : required
+            }, proof: { ["proof": "synthetic"] })
+            #expect(confirmed == (state == "revoked"))
+        }
+        let unavailable = await Account.confirmedRevocation(ask: { _ in required }, proof: { nil })
+        #expect(!unavailable)
+    }
+
     @Test func signedOutOnAnotherDeviceWhileThisMacWasClosed() async throws {
         defer { try? fm.removeItem(at: root) }
         let copy = try fixture(home("two", account: "same"))
-        let launch = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: try #require(defaults))
+        let launch = HomeLink(brain: BrainLink(), defaults: try #require(defaults))
         launch.window.codeHost.directory = { root.appending(path: "two") }
         launch.localSignIn = { "twosame" }
         _ = await launch.checkAccount(status: { _ in .signedOut }, revoked: { _ in false })
@@ -98,7 +110,11 @@ struct TaskFileCopiesTests {
         try host.attach(to: WKWebView(), account: owner)
         link.held = { true }
         #expect(link.codeAccount() == nil)
-        let leaving = try #require(link.taskFileOwner())
+        let relaunched = HomeLink(brain: BrainLink(), defaults: try #require(defaults))
+        relaunched.held = { true }
+        relaunched.localSignIn = { "twosame" }
+        let leaving = try #require(relaunched.taskFileOwner())
+        #expect(leaving == owner)
         host.forgetTaskFiles(of: leaving)
         #expect(fm.fileExists(atPath: copy.picture.path))
         #expect(await host.shutdown())
