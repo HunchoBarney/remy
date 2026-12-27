@@ -4388,3 +4388,66 @@ test("a full unrelated activity log cannot turn an uncertain Gmail reply into a 
   assert.deepEqual((await send(3, true)).sent, [item]);
   assert.deepEqual([replies(), out()], [[NEW, NEW], [NEW]]);
 });
+
+test("an older search detail with empty Sent needs a fresh decision after a 503", async (t) => {
+  const { wire, mine, replies, out, composio } = await both(t, false);
+  mine.add({ id: "b1", thread: "b", from: "Dana Wu <dana@acme.example>", subject: "Bicycle", text: "Can I borrow the bicycle?", at: Date.now() - 45 * 24 * HOUR, labels: ["INBOX"] });
+  const list = await wire({ type: "feed.get", mail: true });
+  assert.ok(![...list.items, ...list.mail].some((one) => one.title === "Bicycle"));
+  const find = async () => (await wire({ type: "feed.find", query: "Bicycle" })).items[0];
+  const { id: item } = await find();
+  const open = async () => (await wire({ type: "feed.detail", item })).item;
+  const detail = await open();
+  const route = { account: detail.connection_key, thread: detail.conversation, to: detail.from.handle, version: null };
+  const press = async (seq: number, retry = false) => {
+    const batch = [{ item, route, seen: detail.seen ?? [], text: NEW, ...(retry && { retry: true }) }];
+    const { permit } = await wire({ type: "feed.prepare", replies: batch });
+    assert.ok(permit);
+    return { type: "feed.commit", id: oldPress(item, seq).id, replies: batch, permit };
+  };
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+  assert.equal((await wire(await press(1))).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  await wire({ type: "feed.get", mail: true });
+  assert.equal((await find()).id, item);
+  assert.equal((await open()).conversation, "b");
+  assert.equal((await wire(await press(2))).failed[0].maybe_sent, true);
+  assert.deepEqual([replies(), out()], [[NEW], []]);
+  const fresh = await press(3, true);
+  assert.deepEqual((await wire(fresh)).sent, [item]);
+  assert.match((await wire(fresh)).error, /Check Sent/);
+  assert.deepEqual([replies(), out(), mine.drafts.size], [[NEW, NEW], [NEW], 0]);
+});
+
+test("review alone leaves the failed Mail row and original draft intact for the next press", async (t) => {
+  const { wire, compose, replies, out, composio, mine, said, mailed, settle, restart } = await both(t);
+  const { draft, version, revision } = await wire({ type: "mail.draft.save", compose: compose(NEW) });
+  assert.ok(draft && revision);
+  const body = { compose: compose(NEW, { shown: ["a1"], draft, base: version, opened: revision }), hold: 0 };
+  const prepare = async () => {
+    const { permit } = await wire({ type: "mail.prepare", ...body });
+    assert.ok(permit);
+    return { type: "mail.commit", ...body, permit };
+  };
+  const list = async () => (await wire({ type: "mail.outbox" })).items;
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+  assert.equal((await wire(await prepare())).type, "mail.outbox");
+  await until(() => said("mail.outbox").some((one) => one.items?.some((it: any) => it.state === "failed")));
+  composio.fault = undefined;
+  const [original] = await list();
+  assert.equal(original.state, "failed");
+  assert.equal(original.compose.key, body.compose.key);
+  const abandoned = await prepare();
+  assert.deepEqual(await list(), [original]);
+  restart();
+  assert.deepEqual(await list(), [original]);
+  assert.match((await wire(abandoned)).error, /Check Sent/);
+  assert.deepEqual([replies(), out(), mine.drafts.size, mine.drafts.get(draft)], [[NEW], [], 1, revision]);
+  const fresh = await prepare();
+  assert.equal((await wire(fresh)).type, "mail.outbox");
+  await mailed();
+  await settle();
+  assert.match((await wire(fresh)).error, /Check Sent/);
+  assert.deepEqual((await list()).map((one: any) => [one.key, one.state]), [[original.key, "sent"]]);
+  assert.deepEqual([replies(), out(), mine.drafts.size], [[NEW, NEW], [NEW], 0]);
+});

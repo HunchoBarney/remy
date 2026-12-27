@@ -24,7 +24,7 @@ const his = (version: number, draft?: string): FeedItem => ({ ...remys, draft, s
 let clean = () => {}
 afterEach(() => { act(() => openDetail(null)); clean(); localStorage.clear() })
 
-function mount(item: FeedItem, at: "card" | "opened" | "drafts") {
+function mount(item: FeedItem, at: "card" | "opened" | "drafts" | "search") {
   const accept = reviewed((frame) => receive(frame))
   const sent: Outbound[] = []
   let receive!: (message: Inbound) => void
@@ -32,13 +32,14 @@ function mount(item: FeedItem, at: "card" | "opened" | "drafts") {
   client.start()
   const push = (message: Inbound) => act(() => receive(message))
   push({ type: "connection", state: "online" })
-  push({ type: "features", types: ["mail.v1", "gmail.reply.once"] })
+  push({ type: "features", types: at === "search" ? ["feed.find", "feed.detail", "gmail.reply.once"] : ["mail.v1", "gmail.reply.once"] })
   push({ type: "apps", id: sent.filter((m) => m.type === "apps.list").at(-1)!.id, apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
   const show = (next: FeedItem) => push({ type: "feed", items: [next] })
-  show(item)
+  if (at === "search") push({ type: "feed", items: [], mail: [] })
+  else show(item)
   const el = document.body.appendChild(document.createElement("div"))
   const root = createRoot(el)
-  const Page = () => at === "card" ? <NeedsYou cards onSeeAll={() => {}} /> : at === "opened" ? <DetailHost container={document.body} go={() => {}} /> : <Drafts items={client.state.feed} onClose={() => {}} />
+  const Page = () => at === "card" ? <NeedsYou cards onSeeAll={() => {}} /> : at === "opened" || at === "search" ? <DetailHost container={document.body} go={() => {}} /> : <Drafts items={client.state.feed} onClose={() => {}} />
   const draw = () => act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><TooltipProvider><Page /></TooltipProvider></RemyProvider></MotionConfig>))
   clean = () => { act(() => root.unmount()); el.remove(); client.dispose() }
   draw()
@@ -233,4 +234,41 @@ it("waits in Review drafts for a draft he asked for on its card", () => {
   expect(box()).toBeUndefined()
   show(remys)
   expect(box()).toBe("Both changes are fine")
+})
+
+it("keeps a search-only reply open for Check in Gmail and a deliberate Send anyway", async () => {
+  const row = { ...remys, at: Date.now() - 45 * 86_400_000, draft: undefined, mail_kind: "reply", can_reply: true as const, matters: true }
+  const { client, sent, push, button, press, box, replies } = mount(row, "search")
+  const find = () => {
+    act(() => client.searchMail("Contract"))
+    push({ type: "feed.found", id: sent.filter((m) => m.type === "feed.find").at(-1)!.id, items: [row] })
+    act(() => { client.keepFound(client.state.mailSearch!.rows![0]); openDetail({ kind: "feed", id: row.id }) })
+    push({ type: "feed.detail", id: sent.filter((m) => m.type === "feed.detail").at(-1)!.id, item: { ...row, thread: [], seen: ["a1"] } })
+  }
+  find()
+  act(() => client.setReplyDraft(row.id, "I agree"))
+  press(/^Send$/)
+  await act(() => vi.dynamicImportSettled())
+  expect(replies()).toEqual([{ item: row.id, text: "I agree", route: { account: "work", thread: "t1", to: "dana@acme.test", version: null }, seen: ["a1"] }])
+  const commit = () => sent.filter((m) => m.type === "feed.commit").at(-1)!
+  push({ type: "feed", id: commit().id, failed: [{ item: row.id, maybe_sent: true, error: "Check Gmail" }], sent: [] })
+  await act(() => vi.dynamicImportSettled())
+  expect(client.state.feed).toEqual([])
+  expect(client.state.mail).toEqual([])
+  expect(button(/^Check in Gmail/)).toBeDefined()
+  expect(button(/^Send anyway$/)).toBeDefined()
+  expect(button(/^Send$/)).toBeUndefined()
+  push({ type: "feed", items: [], mail: [] })
+  act(() => openDetail(null))
+  find()
+  expect(box()).toBe("I agree")
+  expect(button(/^Check in Gmail/)).toBeDefined()
+  await act(async () => { await client.sendReplies([{ item: row.id, text: "I agree" }], "stale") })
+  expect(sent.filter((m) => m.type === "feed.prepare")).toHaveLength(1)
+  press(/^Send anyway$/)
+  await act(() => vi.dynamicImportSettled())
+  expect(replies()).toEqual([replies()[0], { ...replies()[0], retry: true }])
+  push({ type: "feed", id: commit().id, sent: [row.id] })
+  await act(() => vi.dynamicImportSettled())
+  expect(client.state.replyEdits[row.id]).toBeUndefined()
 })
