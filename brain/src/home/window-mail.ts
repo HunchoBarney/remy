@@ -308,8 +308,8 @@ async function precheckFeedReply(
     }
     if (!approval) host.feed.sure(item.id);
   }
-  const recovered = host.feed.savedFor(item)?.recovered;
-  if (recovered && recovered.hash === approvals?.hash) {
+  const recovered = approvals && host.feed.saved.recovered(approvals.hash);
+  if (recovered) {
     const next = thread && item.ref?.message && item.from?.handle && await within(sentCopy(run, {
       key: item.id, account: mailbox!, thread, subject: "", text: reply.text, to: [item.from.handle], shown: [item.ref.message],
     }, recovered.at, Date.now()), SEND_TIMEOUT_MS).catch(() => undefined);

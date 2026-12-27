@@ -13,7 +13,7 @@ import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
+import { type HomeReply, SavedReplies, type SavedReply, UNSURE_AGE } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -50,7 +50,6 @@ const legacyGmailId = (id: string) => {
   const old = id.replace(/^gmail:[0-9a-f]{64}:/, "gmail:");
   return old === id ? undefined : old;
 };
-const UNSURE_AGE = 7 * DAY;
 /** A last message that closes a conversation, which nobody owes an answer to. */
 /** An amount of money in a title or a preview. */
 const MONEY = /[$€£]\s?\d[\d,]*(?:\.\d{1,2})?|\b\d[\d,]*(?:\.\d{2})?\s?(?:USD|EUR|GBP)\b/;
@@ -712,8 +711,8 @@ export class Feed {
 
   /** It's settled: readback says whether the reply posted. */
   sure(id: string, recovered?: { hash: string; at: number }): void {
-    this.sql.exec("DELETE FROM feed_unsure WHERE item IN (?, ?)", id, id + ":confirmed");
     this.saved.sure(id, recovered);
+    this.sql.exec("DELETE FROM feed_unsure WHERE item IN (?, ?)", id, id + ":confirmed");
   }
 
   /** Stops `item`'s sender from reaching the feed in its app; false when it has no stable sender. */

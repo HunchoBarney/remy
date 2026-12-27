@@ -2533,8 +2533,13 @@ for (const enabled of [false, true]) for (const via of ["Home", "save", "queued"
       composio.of("GMAIL_DELETE_DRAFT").length, sql.exec("SELECT 1 FROM mail_outbox WHERE tried IS NOT NULL OR state = 'sent'").toArray().length],
       [[NEW], current.version, prior, id, 0, 0]);
     if (via === "save") {
-      advance(prior.version + 30 * 24 * HOUR + 1 - now);
+      advance(8 * 24 * HOUR);
+      desk().replies.saving(mailbox, "b", compose(OLD, { thread: "b" }));
+      assert.deepEqual(desk().replies.find(mailbox, "a").recovered, prior);
+      advance(prior.version + 30 * 24 * HOUR + 1 - Date.now());
+      desk().replies.saving(mailbox, "b", compose(OLD, { thread: "b" }));
       assert.equal(desk().replies.find(mailbox, "a").recovered, undefined);
+      assert.equal(sql.exec("SELECT 1 FROM feed_unsure WHERE item GLOB '!*'").toArray().length, 0);
     }
   });
 }
@@ -2559,7 +2564,11 @@ for (const enabled of [false, true]) test("a rejected edit while Home is checkin
 
 for (const enabled of [false, true]) for (const later of ["sent", "held"]) {
   test("an earlier review when another answer takes the draft: " + JSON.stringify({ enabled, later }), async (t) => {
-    const { now, sent, saved, compose, say, desk, inside, mine, sql, replies, restart, settle, composio, asksAgain, mailbox } = await resolvedSave(t, enabled, true);
+    const { now, advance, sent, saved, compose, say, desk, inside, mine, sql, replies, restart, settle, composio, asksAgain, mailbox } = await resolvedSave(t, enabled, true);
+    const prior = desk().replies.find(mailbox, "a").recovered;
+    const marker = "!" + prior.hash;
+    assert.deepEqual(sql.exec("SELECT item, at, text FROM feed_unsure").toArray().map((row: any) => [row.item, Number(row.at), Number(row.text)]),
+      [[marker, prior.at, saved.version]]);
     const key = "compose-2";
     const next = compose(OLD, { key, draft: saved.draft, shown: ["a1", sent.id] });
     const kept = await say({ type: "mail.draft.save", compose: next, base: saved.version });
@@ -2588,6 +2597,12 @@ for (const enabled of [false, true]) for (const later of ["sent", "held"]) {
     assert.deepEqual([replies(), mine.drafts.get(saved.draft), composio.of("GMAIL_DELETE_DRAFT").length,
       sql.exec("SELECT 1 FROM mail_outbox WHERE key = ? AND (tried IS NOT NULL OR state = 'sent')", old.key).toArray().length],
       [[NEW, OLD], revision, deletes, 0]);
+    const repliesKept = desk().replies;
+    assert.deepEqual(repliesKept.recovered(prior.hash), prior);
+    advance(7 * 24 * HOUR);
+    assert.equal(repliesKept.recovered(prior.hash), undefined);
+    inside.feed.unsure("test", "test", Date.now());
+    assert.equal(sql.exec("SELECT 1 FROM feed_unsure WHERE item = ?", marker).toArray().length, 0);
   });
 }
 
