@@ -274,6 +274,7 @@ export interface Runner extends Row {
   codex?: "managed" | "refused" | "limited";
   kind: "brain" | "mac" | "pc" | "cloud";
   name: string;
+  nickname?: string;
   /** Coding engines it can start, such as codex. */
   engines: string[];
   /** Runs it takes at once. */

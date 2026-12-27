@@ -5,7 +5,8 @@ import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { mountCode, type Mounted } from "@/views/code/harness-mount"
-import { subscription } from "@/work/from-core"
+import { emptyWork } from "@/work/model"
+import { available, coders, subscription } from "@/work/from-core"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Bots } from "./bots"
@@ -107,4 +108,21 @@ it("does not offer an offline, unverified or non-Mac runner", () => {
   const managed = { ...mac, codex: "managed" as const }
   expect(subscription([managed], false).macs).toEqual([])
   expect(subscription([mac, { ...managed, online: false }, { ...managed, kind: "pc" }, { ...managed, engines: ["other"] }], true).macs).toEqual([])
+})
+
+it("preserves paired names and runner order but only offers a verified Mac by id", () => {
+  const trusted = { ...mac, codex: "managed" as const }
+  const pc = { ...trusted, id: "rnr_pc", kind: "pc" as const, name: "WORK-PC", created_at: 3 }
+  const other = { ...mac, id: "dev_other", created_at: 2 }
+  const rows = [trusted, pc, other]
+  const devices = [
+    { id: "pc", kind: "windows" as const, name: "Windows", computer: "work-pc", nickname: "Mac Studio", online: true },
+    { id: "mac", name: "Mac", nickname: "Office" },
+    { id: "other", name: "Mac", nickname: "Home", online: true },
+  ]
+  const list = coders(rows, devices)
+  expect(list.map((c) => [c.id, c.name])).toEqual([[pc.id, "Mac Studio"], [other.id, "Home"], [mac.id, "Office"]])
+  const work = { ...emptyWork, coders: list, subscription: subscription(rows, true) }
+  expect(available(work).map((c) => c.id)).toEqual([mac.id])
+  expect(available({ ...work, subscription: subscription([other, pc], true) })).toEqual([])
 })

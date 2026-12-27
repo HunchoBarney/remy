@@ -213,6 +213,7 @@ export interface Repo { repo: string; /** Its main branch, when it isn't "main".
 export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
 /** A computer that only does coding work. His own devices aren't among these. */
 export interface Computer {
+  nickname?: string
   id: string
   name: string
   /** A rented machine is `cloud`. */
