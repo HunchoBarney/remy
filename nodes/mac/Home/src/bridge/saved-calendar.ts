@@ -6,6 +6,8 @@ import type { Inbound, Part } from "./types"
 
 type Saved = NonNullable<Snapshot["calendar"]>
 
+const cloud = (rows: NonNullable<Saved["parts"]["brain"]>) => JSON.stringify([rows.calendars, rows.events.filter(e => e.calendar !== "remy")])
+
 interface Home {
   state: RemyState
   grid: GridRead
@@ -20,7 +22,7 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
   let timer: ReturnType<typeof setTimeout> | undefined
   const stop = () => clearTimeout(timer)
 
-  function watch(message?: Extract<Inbound, { type: "calendar" }>) {
+  function watch(message?: Extract<Inbound, { type: "calendar" }>, before?: Saved["parts"]["brain"]) {
     stop()
     const { state, grid, todayRead, calParts, freshAt, waitingForMac } = home()
     const { calendar } = state
@@ -29,9 +31,12 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
     if (message) {
       const checks = message.checks?.map(check => check.checked_at) ?? []
       const asOf = checks.length ? Math.min(now, Math.max(...checks)) : now
-      at[message.part ?? "brain"] = Math.min(asOf - Math.max(0, message.age ?? 0), ...checks)
+      const part = message.part ?? "brain"
+      const cached = part === "brain" && !message.id && before && at.brain === asOf && cloud(before) === cloud(message)
+      at[part] = Math.min((cached ? now : asOf) - Math.max(0, message.age ?? 0), ...checks)
     }
     const expire = (part: Part) => {
+      if (calParts[part] && state.stale.calendar !== undefined) at[part] ??= state.stale.calendar
       const checked = at[part]
       if (checked === undefined || currentCalendar(checked, now)) return false
       delete at[part]
@@ -64,11 +69,6 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
 
   return {
     watch, stop,
-    restore(saved: Saved) {
-      for (const part of ["mac", "brain"] as const) {
-        if (saved.parts[part]) at[part] = saved.at
-      }
-    },
     clear() {
       stop()
       at = {}

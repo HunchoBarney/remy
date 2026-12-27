@@ -257,6 +257,55 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Delayed")
   })
 
+  it("keeps a cached push and its borrowed grid rows until the original hour when both refreshes fail", () => {
+    const from = today(), to = from + 3 * 86_400_000, checked = from + 10 * 3_600_000
+    vi.setSystemTime(checked)
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    push({ type: "feed", items: [item("keep")] })
+    const answer = {
+      type: "calendar", from, to,
+      calendars: ["googlecalendar", "remy"].map(source => ({ id: source, source, name: source, shown: true })),
+      checks: [{ slug: "googlecalendar", status: "ok", checked_at: checked }],
+    }
+    const meeting = { id: "e", calendar: "googlecalendar", title: "Standup", start: checked, end: checked + 3_600_000 }
+    const local = { ...meeting, id: "local", calendar: "remy", title: "Undone" }
+    const reads = () => sent.filter(m => m.type === "calendar.get")
+    push({ ...answer, id: reads()[0].id, age: 0, events: [meeting, local] })
+    vi.setSystemTime(checked + 45 * 60_000)
+    client.browseCalendar(from, to)
+    expect(client.state.calendarGrid?.events).toHaveLength(2)
+    const count = reads().length
+    push({ ...answer, age: 45 * 60_000, events: [{ ...meeting }] })
+    const refresh = reads().slice(count)
+    expect(refresh).toHaveLength(2)
+    for (const { id } of refresh) push({ type: "error", id, error: "Unavailable" })
+    vi.advanceTimersByTime(15 * 60_000 - 1)
+    expect(client.state.calendar?.events).toEqual([meeting])
+    expect(client.state.calendarGrid?.events).toEqual([meeting])
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar.at).toBe(checked)
+    vi.advanceTimersByTime(1)
+    expect(client.state.calendar?.events ?? []).toEqual([])
+    expect(client.state.calendarGrid?.events).toEqual([])
+    expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Standup")
+  })
+
+  it("does not give a different delayed event the previous page's check", () => {
+    const from = today(), to = from + 3 * 86_400_000, checked = from + 10 * 3_600_000
+    vi.setSystemTime(checked)
+    const { client, push } = open()
+    const answer = {
+      type: "calendar", from, to,
+      calendars: [{ id: "work", name: "Work", source: "googlecalendar", shown: true }],
+      checks: [{ slug: "googlecalendar", status: "ok", checked_at: checked }],
+    }
+    const event = { id: "e", calendar: "work", title: "Standup", start: checked, end: to }
+    push({ ...answer, age: 0, events: [event] })
+    vi.setSystemTime(checked + 45 * 60_000)
+    push({ ...answer, age: 45 * 60_000, events: [{ ...event, title: "Earlier title" }] })
+    expect(client.state.calendar).toBeNull()
+  })
+
   it("includes the spread of two Google reads and the delivery delay in the oldest read's hour", () => {
     const from = today(), to = from + 3 * 86_400_000, first = from + 10 * 3_600_000
     vi.setSystemTime(first + 7000)

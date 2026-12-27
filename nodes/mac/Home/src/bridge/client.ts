@@ -429,10 +429,7 @@ export class RemyClient {
       if (at !== undefined && !(part === "calendar" && snap.earlier)) stale[part] = this.freshAt[part] = at
     }
     if (snap.tasks) this.taskParts = snap.tasks.parts
-    if (snap.calendar) {
-      this.calParts = snap.calendar.parts
-      this.savedCalendar.restore(snap.calendar)
-    }
+    if (snap.calendar) this.calParts = snap.calendar.parts
     return {
       stale,
       loaded: { ...initial.loaded, feed: Boolean(snap.feed), tasks: Boolean(snap.tasks), apps: Boolean(snap.apps) },
@@ -1876,9 +1873,10 @@ export class RemyClient {
         return
       }
     }
+    const before = this.calParts.brain
     this.apply(message)
     if (message.type === "error" && id) this.retireAttempt(id)
-    if (this.markFresh(message) && message.type === "calendar") this.savedCalendar.watch(message)
+    if (this.markFresh(message) && message.type === "calendar") this.savedCalendar.watch(message, before)
     // The Mac answers for its own calendars each time, so its changes leave the days read of the others as they are
     if (refresh) this.refreshCalendar(false, message.type === "calendar" && message.part !== "mac")
     if (this.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
