@@ -34,7 +34,10 @@ final class AppVoiceTests: XCTestCase {
             onState?(.listening)
             return true
         }
-        func hush() { onState?(.idle) }
+        func hush() {
+            relay.stop()
+            onState?(.idle)
+        }
         func disarm() {
             armed = false
             relay.forget()
@@ -228,6 +231,79 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertEqual(rig.sent.frames.last?["text"] as? String, "New question")
         rig.talk.stop()
         XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "voice.turns" })
+    }
+
+    func testAnInterruptedSplitCannotExtendTheNextTalk() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.sent.frames = []
+        let queue = VoiceRequestQueue()
+        let start = ContinuousClock.now
+        let first = delta("Type into the fixture the first part of the sentence", 0, 1000)
+        XCTAssertTrue(queue.append(VoiceRequest(id: "first", offsetMs: 1200, fragments: [first],
+                                                spokenThrough: [], readyAt: start + .milliseconds(600))))
+        XCTAssertTrue(queue.absorb("second", offsetMs: 3700, fragments: [], at: start + .milliseconds(700)))
+        XCTAssertTrue(queue.consume(delta(" Open Mail", 3100, 3500), at: start + .milliseconds(900)))
+        rig.engine.onDelegated?()
+        rig.input = 2
+        var working = Set<String>()
+        var dispatched: [String] = []
+        queue.dispatch("first", at: start + .seconds(4), quiet: .seconds(2), isCurrent: { rig.engine.armed }) { request, text, _ in
+            dispatched.append(request.id)
+            let wasArmed = rig.engine.armed
+            working.insert(request.id)
+            rig.engine.onRequest?(request.id, text, "", clear)
+            if wasArmed && !rig.engine.armed {
+                working.removeAll()
+                queue.reset()
+            }
+        }
+        XCTAssertEqual(dispatched, ["first"])
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertTrue(rig.sent.frames.isEmpty)
+        _ = await rig.talk.start()
+        XCTAssertTrue(rig.engine.armed)
+        XCTAssertTrue(TalkQuiet(since: 0).over(at: 21, waiting: !working.isEmpty || queue.waiting))
+        rig.talk.stop()
+    }
+
+    func testButtonTalkWhileWaitingForWakeReturnsToStandbyOnInterruption() async throws {
+        for cause in ["stop", "notification", "request"] {
+            let rig = Rig()
+            rig.connect()
+            _ = await rig.talk.setWake(true)
+            XCTAssertNil(rig.inputChanged)
+            _ = await rig.talk.start()
+            let changed = try XCTUnwrap(rig.inputChanged)
+            let request = try XCTUnwrap(rig.engine.onRequest)
+            rig.sent.frames = []
+            rig.engine.onHeard?(delta("Look up the", 0, 400), false)
+            XCTAssertEqual(rig.talk.shown.partial, "Look up the")
+            if cause == "stop" {
+                rig.engine.onSpoke?(delta("On", 410, 430))
+                rig.talk.stop()
+            } else {
+                rig.input = 2
+                if cause == "notification" { changed() }
+            }
+            request("old", "Look up the", "", clear)
+            XCTAssertTrue(rig.sent.frames.isEmpty)
+            XCTAssertNil(rig.inputChanged)
+            XCTAssertEqual(rig.talk.shown.phase, .standby)
+            XCTAssertEqual(rig.talk.shown.partial, "")
+            XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
+            XCTAssertEqual(rig.talk.waiting, .on)
+            rig.brain.request(id: "typed", text: "Hello")
+            _ = await rig.talk.start()
+            changed()
+            request("late", "Look up the", "", clear)
+            rig.engine.onRequest?("new", "New question", "", clear)
+            XCTAssertEqual(rig.sent.frames.compactMap { $0["via"] as? String }, ["typed", "voice"])
+            XCTAssertEqual(rig.sent.frames.last?["text"] as? String, "New question")
+            rig.talk.stop()
+            XCTAssertEqual(rig.talk.waiting, .on)
+        }
     }
 
     func testPendingRequestCannotBeatTheInputNotification() async {

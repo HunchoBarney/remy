@@ -696,7 +696,7 @@ final class Voice {
             // A session that's closing is no longer current, but its final usage still counts.
             if case .closed(let reason, let usage) = event { self.logClosed(reason, usage) }
             guard self.session === session else { return }
-            self.receive(event)
+            self.receive(event, from: session)
         }
         return session
     }
@@ -741,7 +741,7 @@ final class Voice {
         if let wokeAt { Self.log.notice("live_started after=\(self.since(wokeAt), privacy: .public)s") }
     }
 
-    private func receive(_ event: LiveSessionEvent) {
+    private func receive(_ event: LiveSessionEvent, from session: LiveSession) {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
@@ -757,7 +757,7 @@ final class Voice {
             if !taken {
                 heard.append(delta)
                 ambient = true
-                if let session, Self.dismisses(heard.map(\.text).joined()) {
+                if Self.dismisses(heard.map(\.text).joined()) {
                     Self.log.notice("live_dismissed")
                     ended(closing: session)
                     return
@@ -765,9 +765,11 @@ final class Voice {
             }
             talkQuiet.said(delta.text, at: now, toRemy: !wakes || pressed)
             onHeard?(delta, taken)
+            guard self.session === session else { return }
             onState?(.listening)
         case .outputTranscript(let delta):
             onSpoke?(delta)
+            guard self.session === session else { return }
             turns.spoke(delta, at: now)
             spoke.append(delta.endMs)
             speech.append(delta.startMs..<max(delta.endMs, delta.startMs + 1))
@@ -779,7 +781,6 @@ final class Voice {
                 self.wokeAt = nil
             }
         case .delegation(let delegation):
-            guard let session else { return }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
             if requests.absorb(delegation.id, offsetMs: delegation.offsetMs, fragments: mine, liveSpoke: spoke) {
                 lastActivity = now
@@ -787,6 +788,7 @@ final class Voice {
                 spoke.removeAll { $0 <= delegation.offsetMs }
                 Self.log.notice("live_delegation_continued")
                 onDelegated?()
+                guard self.session === session else { return }
                 turns.continued()
                 session.send(LiveAppend(kind: .thinking, content: "The person was still finishing their previous request. This continues it; its answer comes with that one.",
                                         delegationID: delegation.id))
@@ -805,6 +807,7 @@ final class Voice {
             let relayed = microphone.relay.stats
             record(turns.delegated(delegation, at: now, speechEnded: relayed.spoken > 0 ? now - relayed.quiet : nil))
             onDelegated?()
+            guard self.session === session else { return }
             onState?(.thinking)
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
@@ -829,8 +832,9 @@ final class Voice {
     }
 
     private func finishRequest(_ id: String) {
+        guard let session else { return }
         let quiet = Duration.milliseconds(Int(microphone.relay.stats.quiet * 1000))
-        let next = requests.dispatch(id, at: .now, quiet: quiet) { request, text, aside in
+        let next = requests.dispatch(id, at: .now, quiet: quiet, isCurrent: { self.session === session }) { request, text, aside in
             let confirmation = request.confirmation(in: confirmationWhenHeard)
             LocalConsent.shared.speechBegan(run: request.id, openAtStart: request.openAtStart(openWhenHeard, delegated: openAtDelegation.removeValue(forKey: request.id) ?? []))
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
@@ -858,7 +862,7 @@ final class Voice {
             }
             onRequest?(request.id, text, aside, .final(quiet: quiet, confirmation: confirmation))
         }
-        guard let next, let session else { return }
+        guard let next else { return }
         Task { [weak self, weak session] in
             do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
             guard let self, let session, self.session === session else { return }

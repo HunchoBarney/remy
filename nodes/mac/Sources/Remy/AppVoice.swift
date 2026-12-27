@@ -112,25 +112,43 @@ final class AppVoice {
             if let reason = refusal { return reason }
             guard start == starts else { return nil }
         }
-        if engine?.armed != true, let reason = arm(wakes: wake) { return reason }
         guard shown.phase == .standby else { return nil }
+        let capture = self.capture
+        stopWatching = watchInput { [weak self] in
+            guard let self, self.capture == capture else { return }
+            interrupt(Self.changedInput)
+        }
+        input = inputID()
+        guard stopWatching != nil, input != nil else {
+            retireCapture()
+            return "Remy couldn't check the microphone. Check your input in System Settings → Sound, then try again."
+        }
+        if engine?.armed != true, let reason = arm(wakes: wake) {
+            retireCapture()
+            return reason
+        }
         guard engine?.listenNow() == true else {
-            if waiting == .off { close() }
+            if waiting == .off { close() } else { retireCapture() }
             return "The microphone isn't ready. Try again."
         }
         return nil
     }
 
     /// Ends the talk and quiets Remy at once. Work he already asked for goes on, and its answer lands in the chat.
-    func stop() {
+    func stop() { interrupt(nil) }
+
+    private func interrupt(_ problem: String?) {
         starts += 1
         guard let engine, engine.armed else { return }
         guard waiting != .off else {
-            close()
-            listen()
+            close(problem)
+            listen(after: problem)
             return
         }
-        if shown.phase != .standby { engine.hush() }
+        guard shown.phase != .standby else { return }
+        if input != nil { exchange = SpokenExchange() }
+        engine.hush()
+        if let problem { show(Shown(error: problem)) }
     }
 
     /// Closes the microphone, whatever it was open for. `problem` stays on screen.
@@ -170,10 +188,9 @@ final class AppVoice {
         guard let engine = engine ?? makeEngine() else { return "Talking to Remy isn't available yet." }
         self.engine = engine
         engine.wakes = wakes
-        guard wire(engine) else { return "Remy couldn't check the microphone. Check your input in System Settings → Sound, then try again." }
+        wire(engine)
         engine.instructions = Self.instructions(wakes: wakes)
         do { try engine.arm(allowSpeechAuthorization: false) } catch {
-            retireCapture()
             Self.log.error("app_voice_arm_failed \(error.localizedDescription, privacy: .private)")
             return "Remy couldn't start the microphone. Check that an input device is available, then try again."
         }
@@ -213,31 +230,21 @@ final class AppVoice {
         stopWatching?()
         stopWatching = nil
         input = nil
+        if let engine, engine.armed { wire(engine) }
     }
 
     private func active(_ capture: Int) -> Bool {
         guard self.capture == capture, engine?.armed == true, shown.phase != .standby else { return false }
         if let input, inputID() != input {
-            close(Self.changedInput)
+            interrupt(Self.changedInput)
             return false
         }
         return true
     }
 
-    private func wire(_ engine: TalkEngine) -> Bool {
+    private func wire(_ engine: TalkEngine) {
         engine.inApp = true
         let capture = self.capture
-        if !engine.wakes {
-            stopWatching = watchInput { [weak self] in
-                guard let self, self.capture == capture else { return }
-                close(Self.changedInput)
-            }
-            input = inputID()
-            guard stopWatching != nil, input != nil else {
-                retireCapture()
-                return false
-            }
-        }
         engine.onRequest = { [weak self] id, text, _, trust in
             guard let self, active(capture) else { return }
             working.insert(id)
@@ -281,15 +288,14 @@ final class AppVoice {
         engine.onHearsWake = { [weak self] in self?.noteWaiting() }
         brain.onRequestSent = { [weak engine] id in engine?.timeSent(id) }
         brain.onBrainMarks = { [weak engine] id, marks in engine?.timeBrain(id, marks) }
-        return true
     }
 
     private func ended(_ problem: String? = nil, interrupted: Bool = false) {
         settling?.cancel()
-        if engine?.wakes == true || (!interrupted && problem == nil && inputID() == input) {
+        if input == nil || (!interrupted && problem == nil && inputID() == input) {
             keep(exchange.end())
         }
-        if engine?.armed != true { retireCapture() }
+        retireCapture()
         exchange = SpokenExchange()
         speaksUntil = .now
         working = []
