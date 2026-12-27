@@ -127,26 +127,65 @@ test("a question about an app that isn't connected offers to connect it, then go
   await me.sees(/Lunch with Jordan/, 20_000)
 })
 
-test("with receipts on, a dropped connection costs neither the answer nor a second question", async () => {
+for (const receipts of [false, true]) test("a dropped connection costs neither the answer nor a second question " + (receipts ? "with receipts on" : "as it ships"), async (t) => {
   await me.close()
   await rig.stop()
-  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } })
+  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: receipts ? { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } : {} })
   me = await person(rig)
   await me.go("Chat")
-  assert.ok(rig.mac.features.includes("request.receipts.v1"))
-  rig.model.override = () => "Board call at four."
-  rig.model.thinks = 1_500
-  const answer = me.ask("When is the board call?", { wait: 60_000 })
-  await settle(700)
-  rig.mac.setOnline(false)
-  await settle(4_000)
-  rig.mac.setOnline(true)
-  assert.equal((await answer).text, "Board call at four.")
-  await me.sees("Board call at four.")
+  const { mac } = rig
+  assert.equal(mac.features.includes("request.receipts.v1"), receipts)
+  const question = "When is the board call?"
+  const reply = "Board call at four."
+  rig.model.override = () => reply
+
+  const from = mac.frames.length, fromPage = mac.pageFrames.length
+  const finalAnswer = (message) => message.type === "turn" && message.turn.who === "remy" && message.turn.text === reply
+    || message.type === "reply" && message.text === reply
+  const cut = Promise.withResolvers()
+  const handle = mac.handle
+  let droppedSocket, droppedAt, recoveredAt
+  t.mock.method(mac, "handle", function (message) {
+    if (!finalAnswer(message)) return handle.call(this, message)
+    if (!droppedSocket) {
+      droppedSocket = this.socket
+      droppedAt = this.frames.length - from - 1
+      droppedSocket.once("close", cut.resolve)
+      return this.setOnline(false)
+    }
+    if (this.socket === droppedSocket) return
+    recoveredAt ??= this.frames.length - from - 1
+    return handle.call(this, message)
+  })
+
+  const answer = me.ask(question, { wait: 60_000 })
+  try {
+    await Promise.race([cut.promise, answer.then(({ text }) => {
+      assert.equal(text, reply)
+      assert.fail("Chat finished before the simulated drop")
+    })])
+    assert.ok(!mac.pageFrames.slice(fromPage).some(({ to, message }) => to === "page" && finalAnswer(message)), "the original answer never reached Chat")
+  } finally {
+    mac.setOnline(true)
+  }
+  assert.equal((await answer).text, reply)
+  await me.sees(reply)
   const said = await conversation()
-  assert.equal(said.split("When is the board call?").length, 2, "the question is there once")
-  assert.equal(said.split("Board call at four.").length, 2, "the answer is there once")
+  assert.equal(said.split(question).length, 2, "the question is there once")
+  assert.equal(said.split(reply).length, 2, "the answer is there once")
   assert.doesNotMatch(said, /I stopped|lost its connection/)
+
+  const sent = (message) => message.type === "request" && message.text === question
+  assert.equal(mac.pageFrames.slice(fromPage).filter(({ to, message }) => to === "mac" && sent(message)).length, 1, "Chat submitted once")
+  const frames = mac.frames.slice(from)
+  const requests = frames.filter(({ to, message }) => to === "brain" && sent(message))
+  assert.equal(requests.length, 1, "the Mac sent the question once")
+  assert.ok(frames.indexOf(requests[0]) < droppedAt, "the question was sent before the cut")
+  const { id } = requests[0].message
+  const recovery = frames.findIndex(({ to, message }, at) => at > droppedAt && to === "brain" && (receipts
+    ? message.type === "request.status" && message.request === id
+    : message.type === "request.resume" && message.id === id))
+  assert.ok(recovery > droppedAt && recovery < recoveredAt, "the same answer came back through recovery on a new connection")
 })
 
 for (const receipts of [false, true]) test("the Brain dying in the middle of a question " + (receipts ? "with request receipts on" : "as it ships") + " is said in Chat, and one press asks it again", async () => {
