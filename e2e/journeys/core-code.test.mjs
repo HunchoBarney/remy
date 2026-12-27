@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
+import { globSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
 import { addPc, Runner } from "../lib/runner.mjs"
@@ -196,10 +198,13 @@ test("Create makes a project, messages one helper and stops the group without st
 test("one message goes to the tasks he picks in Create, once each, and he sees which got it", async () => {
   const placeholder = "What should we build?"
   await codes()
-  await me.reopen()
-  await me.page.setViewportSize({ width: 1263, height: 686 })
-  await me.go("Create")
-  await me.page.getByPlaceholder(placeholder).and(me.page.locator(":focus")).waitFor()
+  for (const width of [320, 1263]) {
+    await me.reopen()
+    await me.page.setViewportSize({ width, height: 686 })
+    await me.go("Create")
+    await me.page.getByPlaceholder(placeholder).and(me.page.locator(":focus")).waitFor()
+    console.log("Create initial composer focus", width)
+  }
   const main = me.page.getByRole("main")
   const button = (name) => main.getByRole("button", { name, exact: true })
   const first = (await get({ op: "list", kind: "project" })).changes.map(({ object }) => object)
@@ -248,15 +253,16 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
   const composer = page.getByPlaceholder(placeholder)
   const history = page.getByRole("button", { name: "Group messages" })
   const panel = page.getByRole("dialog", { name: "Group messages" })
-  const script = (url) => url.origin === new URL(rig.url).origin && /^\/assets\/[^/]+\.js$/.test(url.pathname)
+  const chunks = globSync("assets/*.js", { cwd: rig.mac.home }).filter((name) => readFileSync(join(rig.mac.home, name), "utf8").includes(placeholder))
+  assert.equal(chunks.length, 1, "find the lazy Create chunk in the rig build")
+  const script = new URL(chunks[0], rig.url).href
   const { promise: mount, resolve: release } = Promise.withResolvers()
   let held = 0
-  const holdCreate = async (route) => {
-    const response = await route.fetch()
-    if ((await response.text()).includes(placeholder)) { held++; await mount }
-    await route.fulfill({ response })
-  }
-  await page.route(script, holdCreate)
+  await page.route(script, async (route) => {
+    held++
+    await mount
+    await route.continue()
+  })
   try {
     await me.go("Create")
     for (const width of [1263, 320]) {
@@ -288,7 +294,9 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
       assert.deepEqual(keys.map(({ type, key }) => [type, key]), [["keydown", "Enter"], ["keyup", "Enter"]])
       assert.equal(keys[0].target, "trigger", "mounting Create must not steal focus from Group messages")
       await panel.waitFor()
-      assert.deepEqual(await trace.evaluate(({ state }) => { const { connected, expanded, mounted } = state(); return { connected, expanded, mounted } }), { connected: true, expanded: "true", mounted: true })
+      const opened = await trace.evaluate(({ state }) => state())
+      assert.ok(opened.connected && opened.expanded === "true" && opened.mounted)
+      console.log("Group messages open", JSON.stringify(opened))
       const summary = panel.locator("summary").filter({ hasText: "Call it Northstar everywhere" })
       await summary.focus()
       await composer.focus()
@@ -299,6 +307,7 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
       assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
       await page.keyboard.press("Escape")
       await panel.waitFor({ state: "hidden" })
+      await page.waitForFunction((el) => !document.getElementById(el.getAttribute("aria-controls")), trigger)
       await history.and(page.locator(":focus")).waitFor({ state: "visible" })
       const closed = await trace.evaluate(({ state }) => state())
       assert.deepEqual(closed, { width, active: "trigger", connected: true, expanded: "false", mounted: false })
@@ -308,7 +317,7 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
     }
   } finally {
     release()
-    await page.unroute(script, holdCreate)
+    await page.unrouteAll({ behavior: "wait" })
   }
   assert.deepEqual(heard("Call it Northstar everywhere"), [guide.run])
   assert.ok((await thread(guide.thread)).said.includes("me: Call it Northstar everywhere"))
