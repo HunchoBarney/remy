@@ -522,6 +522,68 @@ for (const clear of [false, true]) test(`a confirmed standalone delivery cannot 
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
 });
 
+for (const route of ["saved files", "reply"]) test("the same Sent evidence from another delivery stays disputed: " + route, async () => {
+  const { ask, mine, send, rest, composio, restart } = setup();
+  const files = [{ key: "upload", name: "menu.pdf", mime: "application/pdf", size: 10 }];
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: route === "reply" ? "Re: Lunch" : "Lunch", text: "Noon?", ...(route !== "reply" && { files }) };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  await send({ ...compose, draft, opened });
+  assert.equal((await rest())[0].state, "unsure");
+  composio.fault = undefined;
+  const other = { ...compose, key: "compose-B" };
+  if (route === "reply") {
+    const { thread } = mine.add({ from: compose.to[0], subject: "Lunch" });
+    await send({ ...other, thread });
+  } else {
+    const saved = await ask({ type: "mail.draft.save", compose: other });
+    assert.ok(saved.draft && saved.draft !== draft);
+    await send({ ...other, files: undefined, draft_files: true, draft: saved.draft, opened: saved.opened });
+  }
+  assert.equal((await rest()).find((item) => item.key === other.key)?.state, "sent");
+  assert.equal(mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
+  await ask({ type: "mail.outbox.clear", key: other.key });
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: compose.key });
+  assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", opened, 0]);
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+});
+
+test("a later reply in the same thread does not own an earlier standalone copy", async (t) => {
+  const { ask, send, mine, composio, rest, restart } = setup();
+  const run = mine.run.bind(mine);
+  const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send({ key: "compose-A" });
+  assert.equal((await rest())[0].state, "unsure");
+  hidden.mock.restore();
+  composio.fault = undefined;
+  const thread = mine.messages.find((one) => one.labels.includes("SENT"))!.thread;
+  await send({ key: "compose-B", thread, subject: "Re: Lunch", text: "One?" });
+  assert.equal((await rest()).find((item) => item.key === "compose-B")?.state, "sent");
+  restart();
+  const checked = await ask({ type: "mail.outbox", check: "compose-A" });
+  assert.equal(checked.items.find((item: MailOut) => item.key === "compose-A").state, "sent");
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_REPLY_TO_THREAD").length], [1, 1]);
+});
+
+test("reopening an old failure without a revision cannot autosave over a newer draft", async () => {
+  const { mine, ask, send, rest, restart, composio } = setup();
+  const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft } = await ask({ type: "mail.draft.save", compose });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 400 } : undefined;
+  await send({ ...compose, draft });
+  const [failed] = await rest();
+  assert.equal(failed.state, "failed");
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: "Elsewhere" });
+  const newer = mine.drafts.get(draft);
+  restart();
+  await ask({ type: "mail.outbox.clear", key: compose.key });
+  const saved = await ask({ type: "mail.draft.save", compose: { ...failed.compose, key: "compose-B" } });
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_UPDATE_DRAFT").length], [newer, 0]);
+  assert.ok(saved.type === "error" || (saved.draft && saved.draft !== draft));
+});
+
 test("manual discard only removes the revision open in the composer", async () => {
   const { ask, mine, composio, restart } = setup();
   const compose = { key: "compose-A", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };

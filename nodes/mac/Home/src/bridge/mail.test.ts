@@ -756,6 +756,22 @@ describe("sending", () => {
   })
 })
 
+it.each(["refused", "saved", "unknown"])("switching From during an autosave never discards by draft ID alone: %s", async (result) => {
+  const t = setup()
+  t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "One", draft: "d1", opened: "m1", touched: true })
+  void t.desk.saveDraft(composeOf(t.desk.snapshot().composers.k1))
+  const request = t.last("mail.draft.save")
+  expect(request.compose.opened).toBe("m1")
+  t.desk.from("k1", "home")
+  if (result === "refused") t.say({ type: "error", id: request.id, error: "This draft changed" })
+  else t.say({ type: "mail.draft", id: request.id, draft: "d1", ...(result === "saved" && { opened: "m2" }) })
+  await flush()
+  if (result === "saved") expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: { id: "d1", opened: "m2" } })
+  else expect(t.count("mail.draft.discard")).toBe(0)
+  expect(t.desk.snapshot().composers.k1.draft).toBeUndefined()
+  expect(t.desk.snapshot().composers.k1.opened).toBeUndefined()
+})
+
 it("moves a draft still being saved to the mailbox he picks, and leaves none behind", async () => {
   const t = setup()
   t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "One", touched: true })
@@ -1295,6 +1311,27 @@ describe("sending again", () => {
     await flush()
     t.desk.sendAgain("k1")
     expect(t.count("mail.send")).toBe(1)
+  })
+
+  it.each([false, true])("removes the sole upload before the first autosave after a restart (compact: %s)", async (more) => {
+    const saved = compose({ draft: "d1", opened: "a-1", files: [{ key: "uploaded", name: "menu.pdf", mime: "application/pdf", size: 10 }] })
+    const t = await stuck("failed", more ? { more, compose: undefined } : { compose: saved })
+    t.desk.reopen("k1")
+    if (more) {
+      t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...t.item, more: undefined, compose: saved } })
+      await flush()
+    }
+    const composer = Object.values(t.desk.snapshot().composers)[0]
+    t.desk.unattach(composer.key, composer.files![0].id)
+    await vi.advanceTimersByTimeAsync(1_500)
+    const request = t.last("mail.draft.save")
+    expect(request.compose.files).toBeUndefined()
+    expect(request.compose.draft).toBeUndefined()
+    expect(request.replaces).toEqual({ draft: "d1", opened: "a-1" })
+    t.say({ type: "mail.draft", id: request.id, draft: "d2", opened: "a-2" })
+    await flush()
+    expect(t.desk.snapshot().composers[composer.key]).toMatchObject({ draft: "d2", opened: "a-2", saved: "saved" })
+    expect(t.count("mail.draft.discard")).toBe(0)
   })
 
   it.each([false, true])("keeps the opened revision on a fresh desk after a failed send (compact: %s)", async (more) => {
