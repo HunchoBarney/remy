@@ -27,6 +27,13 @@ export class PcFiles extends FileStore {
     super(root, ask);
     this.runs = runs;
     this.proofs = new Proofs(dirname(root));
+    let works: string[];
+    try { works = this.proofs.works(); } catch { return; }
+    for (const work of works) {
+      try {
+        for (const id of this.proofs.discardStage(work)) this.checkProof(work, id);
+      } catch { continue; }
+    }
   }
 
   protected override readonly currentFiles = {
@@ -41,13 +48,21 @@ export class PcFiles extends FileStore {
     },
     checked: (_run: string, path: string, info: BigIntStats, sha256: string) => {
       this.checked.set(path, identity(info, sha256));
+      this.checkProof(basename(dirname(dirname(path))), basename(dirname(path)));
     },
-    recheck: () => {},
+    recheck: (runId: string, id: string) => {
+      const run = this.runs.get(runId);
+      if (run) this.checkProof(place(run), id);
+    },
     has: (path: string, bytes?: Buffer) => {
       const proof = this.checked.get(path);
       if (!proof) return false;
       try {
-        return inspect(path, proof) === "same" && (!bytes || createHash("sha256").update(bytes).digest("hex") === proof.sha256);
+        if (inspect(path, proof) !== "same") {
+          this.checkProof(basename(dirname(dirname(path))), basename(dirname(path)));
+          return false;
+        }
+        return !bytes || createHash("sha256").update(bytes).digest("hex") === proof.sha256;
       } catch { return false; }
     },
   };
@@ -56,7 +71,7 @@ export class PcFiles extends FileStore {
     const run = this.runs.get(runId)!;
     const folder = dirname(path);
     if (this.active.has(folder)) throw unconfirmed();
-    if (this.proofs.read(place(run))[id]) this.reconcile(place(run), id, false);
+    if (this.proofs.read(place(run))[id]) this.reconcile(place(run), id, "restart");
     if (lstatSync(coming, { throwIfNoEntry: false })) coming = coming.slice(0, coming.lastIndexOf(".") + 1) + randomInt(2 ** 40);
     const copy = download(run, id, coming, path, as);
     this.active.set(folder, copy.close);
@@ -70,9 +85,19 @@ export class PcFiles extends FileStore {
     };
   };
 
-  private reconcile(work: string, id: string, remove: boolean, retiring = false) {
+  private checkProof(work: string, id: string): void {
+    try {
+      entries(this.root);
+      this.reconcile(work, id, "check");
+    } catch { return; }
+  }
+
+  private reconcile(work: string, id: string, mode: "check" | "restart" | "remove" | "retire") {
+    const remove = mode === "remove" || mode === "retire";
     if (!/^[\w-]+$/.test(work) || !/^fil_[0-9a-f-]{36}$/.test(id)) throw unconfirmed();
     const proof = this.proofs.read(work)[id];
+    if (!proof && mode !== "retire") this.proofs.discardStage(work);
+    if (!proof && mode === "check") return;
     const folder = join(this.root, work);
     const dir = join(folder, id);
     const names = entries(folder);
@@ -81,11 +106,12 @@ export class PcFiles extends FileStore {
     let outstanding = false;
     for (const path of paths) {
       if (proof && inspect(path, proof) === "same") {
+        if (mode === "check") return;
         if (!remove && dirname(path) === dir) throw unconfirmed();
         unlinkSync(path);
       } else outstanding = true;
     }
-    if (proof && !retiring) this.proofs.set(work, id);
+    if (proof && mode !== "retire") this.proofs.set(work, id);
     if (remove && names.includes(id) && !entries(dir).length) rmdirSync(dir);
     if (remove && outstanding) throw unconfirmed();
   }
@@ -101,7 +127,7 @@ export class PcFiles extends FileStore {
     try {
       const works = new Set([...entries(this.root), ...this.proofs.works()]);
       for (const id of ids) for (const work of works) {
-        try { this.reconcile(work, id, true); } catch { pending = true; }
+        try { this.reconcile(work, id, "remove"); } catch { pending = true; }
       }
     } catch { pending = true; }
     if (pending) throw unconfirmed();
@@ -120,7 +146,7 @@ export class PcFiles extends FileStore {
       let ids: string[];
       try { ids = Object.keys(this.proofs.read(place)); } catch { continue; }
       for (const id of ids) {
-        try { this.reconcile(place, id, true, !work); } catch { continue; }
+        try { this.reconcile(place, id, work ? "remove" : "retire"); } catch { continue; }
       }
     }
     if (!work && !this.proofs.retire()) throw unconfirmed();

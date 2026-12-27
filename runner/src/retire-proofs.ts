@@ -25,7 +25,17 @@ export class Proofs {
   }
 
   works(): string[] {
-    return this.available() ? readdirSync(this.dir).filter((name) => workID.test(name)) : [];
+    if (!this.available()) return [];
+    return [...new Set(readdirSync(this.dir).map((name) => name.replace(/\.next$/, "")).filter((name) => workID.test(name)))];
+  }
+
+  discardStage(work: string): string[] {
+    const next = this.path(work) + ".next";
+    if (!this.available() || !regular(next)) return [];
+    const staged = this.parse(next);
+    const committed = this.read(work);
+    unlinkSync(next);
+    return Object.keys(committed).filter((id) => !staged[id]);
   }
 
   private path(work: string) {

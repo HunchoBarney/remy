@@ -36,12 +36,14 @@ export function inspect(path: string, proof: LocalCopy): "missing" | "different"
     if (!stable(fstatSync(fd, { bigint: true }))) throw unconfirmed();
     const hash = createHash("sha256");
     const bytes = Buffer.alloc(64 * 1024);
+    let read = 0n;
     for (;;) {
       const n = readSync(fd, bytes);
       if (!n) break;
+      read += BigInt(n);
       hash.update(bytes.subarray(0, n));
     }
-    if (!stable(fstatSync(fd, { bigint: true })) || !stable(lstatSync(path, { bigint: true }))) throw unconfirmed();
+    if (read !== before.size || !stable(fstatSync(fd, { bigint: true })) || !stable(lstatSync(path, { bigint: true }))) throw unconfirmed();
     return hash.digest("hex") === proof.sha256 ? "same" : "different";
   } finally {
     closeSync(fd);
@@ -55,6 +57,7 @@ export function download(run: Journal, id: string, coming: string, path: string,
   const original = fstatSync(fd, { bigint: true });
   const hash = createHash("sha256");
   let closed = false;
+  let pending: LocalCopy | undefined;
   const proof = () => identity(original, hash.copy().digest("hex"));
   return {
     append(bytes: Buffer) {
@@ -66,8 +69,10 @@ export function download(run: Journal, id: string, coming: string, path: string,
       fsyncSync(fd);
       const saved = proof();
       if (inspect(coming, saved) !== "same") throw unconfirmed();
+      pending = saved;
       proofs.set(work, id, saved);
       linkSync(coming, path);
+      pending = undefined;
       return saved;
     },
     close() {
@@ -75,6 +80,13 @@ export function download(run: Journal, id: string, coming: string, path: string,
       closed = true;
       closeSync(fd);
       if (inspect(coming, proof()) === "same") unlinkSync(coming);
+      if (pending) {
+        proofs.discardStage(work);
+        const committed = proofs.read(work)[id];
+        if (committed && matches(original, committed) && committed.sha256 === pending.sha256 && inspect(path, committed) !== "same") {
+          proofs.set(work, id);
+        }
+      }
     },
   };
 }

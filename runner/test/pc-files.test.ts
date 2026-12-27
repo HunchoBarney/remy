@@ -324,3 +324,55 @@ test("an interrupted read is not evidence of a changed copy", async (t) => {
   assert.deepEqual(saved(), before);
   assert.equal(readFileSync(path, "utf8"), "first");
 });
+
+test("confirmed absence also clears a staged-only record without its workspace", (t) => {
+  const { root, work, id, record, begin, restart } = fixture(t);
+  const store = restart();
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  renameSync(record, record + ".next");
+  rmSync(join(root, "files", work), { recursive: true });
+  store.forget([id]);
+  assert.equal(existsSync(record + ".next"), false);
+  assert.equal(existsSync(record), false);
+});
+
+test("a short local inspection cannot retire the proof or the copy", (t) => {
+  const { id, saved, path, begin, restart } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const before = saved();
+  const store = restart();
+  const stop = t.mock.method(fs, "readSync", () => 0);
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => store.forget([id]), /confirm/);
+  } finally {
+    stop.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(saved(), before);
+  assert.equal(readFileSync(path, "utf8"), "first");
+});
+
+test("a successful read of a same-byte replacement does not renew the old proof", async (t) => {
+  const { root, work, id, path, saved, begin, run } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  renameSync(path, join(root, "old"));
+  writeFileSync(path, "first");
+  const store = new PcFiles(join(root, "files"), ({ read }) => {
+    store.got({ type: "file", read, data: Buffer.from("first").toString("base64") });
+  }, new Map([[work, run]]));
+  const message = await store.bring({
+    work, runId: work, text: "Read", files: [{ id, name: "task.txt", size: 5, type: "text/plain" }],
+    signal: new AbortController().signal,
+  });
+  assert.ok(message.includes("task.txt"));
+  assert.equal(saved(), undefined);
+  assert.throws(() => store.forget([id]), /confirm/);
+  assert.equal(readFileSync(path, "utf8"), "first");
+});
