@@ -119,10 +119,11 @@ test("a restored owner preference stops old work without affecting a different h
   assert.equal(other.calls.length, 1);
 });
 
-test("the separate phone worker cannot open a new voice session or send a summary while paused", async (t) => {
+async function phone(t: TestContext) {
   const { PhoneLine } = await import("../src/index.ts");
   const { memorySql } = await import("./sqlite.ts");
-  const { it, settings, calls } = await setup(t);
+  const fixture = await setup(t);
+  const { it } = fixture;
   const env = Object.assign(it.home.homeEnv, {
     PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "example", TWILIO_NUMBER: "+14155550100",
     PHONE_SECRET: "example".repeat(6), BRAIN_URL: "https://brain.test", HOME: { idFromName: String, get: () => it.home },
@@ -130,12 +131,46 @@ test("the separate phone worker cannot open a new voice session or send a summar
   const worker = new PhoneLine({
     storage: { sql: memorySql(), getAlarm: async () => null }, blockConcurrencyWhile: (fn: () => Promise<void>) => fn(),
   } as never, env) as any;
-  const { live, report } = worker.line.deps;
+  return { ...fixture, deps: worker.line.deps };
+}
+
+test("the separate phone worker cannot open a new voice session or send a summary while paused", async (t) => {
+  const { deps: { live, report }, settings, calls } = await phone(t);
   await settings({ paused: true, expect: 0 });
   await assert.rejects(live(), /hosted_paused/);
   await assert.rejects(report({ who: "Example" }, []), { code: "hosted_paused" });
   assert.deepEqual(calls, []);
 });
+
+for (const reason of ["home", "provider", "after a send"] as const) {
+  test(`the phone line counts the last slot only if it reached the provider: ${reason}`, async (t) => {
+    const { deps, settings, calls, respond } = await phone(t);
+    const now = Date.parse("2026-12-21T10:00:00Z");
+    t.mock.timers.enable({ apis: ["Date"], now });
+    const next = () => deps.next({ who: "Example" }, []);
+    const ok = () => Response.json({ id: "example", output: [] }, { headers: { "x-remy-places": "4", "x-remy-per-minute": "20" } });
+    respond(ok);
+    for (let i = 0; i < 19; i++) await next();
+    if (reason === "home") await settings({ paused: true, expect: 0 });
+    else if (reason === "provider") respond(() => Response.json({ error: { code: "hosted_paused" } }, { status: 403 }));
+    else respond(async () => {
+      await settings({ paused: true, expect: 0 });
+      return Response.json({ error: { code: "busy" } }, { status: 503, headers: { "retry-after": "0.01" } });
+    });
+    await assert.rejects(next(), { code: "hosted_paused" });
+    assert.equal(calls.length, reason === "home" ? 19 : 20);
+    if (reason !== "provider") await settings({ paused: false, expect: 1 });
+    t.mock.timers.reset();
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+    let sentAt = 0;
+    respond(() => { sentAt = Date.now(); return ok(); });
+    const resumed = next();
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(60_000);
+    await resumed;
+    assert.equal(sentAt, reason === "home" ? now : now + 60_000);
+  });
+}
 
 for (const state of ["queued", "requeued", "retrying"] as const) {
   test(`resume counts only sent admissions when paused while ${state}`, async (t) => {
