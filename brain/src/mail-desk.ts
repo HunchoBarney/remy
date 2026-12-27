@@ -14,8 +14,8 @@ import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT, isOver, type SavedReply, SavedReplies, unchanged } from "./saved-replies.ts";
 
-const draftProof = async (mail: MailCompose, draft: string, message: string) => "draft:" + await sha256(JSON.stringify([mail.account, mail.key, draft, message, mail.files?.map(({ key }) => key) ?? []]));
-const approvalProof = async (mail: MailCompose, saved: string) => "approved:" + await sha256(JSON.stringify([mail.account, mail.key, saved]));
+const draftProof = async (mail: MailCompose, draft: string, message: string) => "draft:" + await sha256(JSON.stringify([mail.account, draft, message, mail.files?.map(({ key }) => key) ?? []]));
+const approvalProof = async (mail: MailCompose, saved: string) => saved + ":" + await sha256(JSON.stringify([mail.key, saved]));
 
 const FILES_GONE = "The draft with these files was sent or deleted. Add the files again.";
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
@@ -281,7 +281,7 @@ export class MailDesk {
       const route = await this.route(mail.account);
       if (!mail.thread || mail.forward) {
         const proof = this.replies.messageIn(draft);
-        if (!proof?.startsWith("approved:") || !await sameDraft(this.reader(route), draft, mail,
+        if (!proof?.startsWith("draft:") || !await sameDraft(this.reader(route), draft, mail,
           async (revision) => proof === await approvalProof(mail, await draftProof(mail, draft, revision)))) return false;
         if (this.replies.messageIn(draft) !== proof) return false;
       }
@@ -621,7 +621,8 @@ export class MailDesk {
       case "mail.send": {
         const mail = composeOf(message.compose);
         const saved = mail.draft && !mail.thread && !mail.draft_files ? this.replies.messageIn(mail.draft) : undefined;
-        const approved = saved?.startsWith("draft:") ? await approvalProof(mail, saved) : undefined;
+        const revision = saved?.match(/^(draft:[0-9a-f]{64})(?::[0-9a-f]{64})?$/)?.[1];
+        const approved = revision && mail.draft && !this.outbox.claims(mail.account, mail.draft, mail.key) ? await approvalProof(mail, revision) : undefined;
         const over = this.replies.overAs(await sha256((await this.route(mail.account)).id), mail);
         if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
         const accepted = this.outbox.hold(mail, message.hold);

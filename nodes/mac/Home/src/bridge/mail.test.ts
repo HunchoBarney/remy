@@ -709,6 +709,51 @@ describe("writing", () => {
     expect(t.writer()).toMatchObject({ text: "", drafting: false })
   })
 
+  it.each([false, true])("reopens a standalone draft and resends immediately after Undo (autosave: %s)", async (edit) => {
+    const t = setup(["work"])
+    await vi.advanceTimersByTimeAsync(500)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "work", address: "me@example.com", labels: [] }] })
+    t.page(t.last("mail.list").id, "work", [], 0)
+    await flush()
+    const key = t.desk.write({ to: "ana@example.com", subject: "Lunch", text: "Noon?" })!
+    t.desk.composer(key, { touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(t.last("mail.draft.save").compose).toMatchObject({ key, subject: "Lunch", text: "Noon?" })
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    t.desk.close(key)
+    expect(t.desk.snapshot().composers).toEqual({})
+    const draft = { ...thread("a").messages[0], draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Noon?", labels: ["DRAFT"] }
+    const whole = { ...thread("a"), subject: "Lunch", messages: [draft], labels: ["DRAFT"] }
+    t.desk.resume(whole, draft)
+    const reopened = Object.values(t.desk.snapshot().composers)[0]
+    expect(reopened.key).not.toBe(key)
+    expect(reopened).toMatchObject({ kind: "new", thread: "a", draft: "d1" })
+    if (edit) {
+      t.desk.composer(reopened.key, { text: "One?", touched: true })
+      await vi.advanceTimersByTimeAsync(1_500)
+      const saved = t.last("mail.draft.save")
+      expect(saved.compose).toMatchObject({ key: reopened.key, draft: "d1", subject: "Lunch", text: "One?" })
+      expect(saved.compose.thread).toBeUndefined()
+      t.say({ type: "mail.draft", id: saved.id, draft: "d1" })
+      await flush()
+    }
+    t.desk.submit(reopened.key)
+    const sent = t.last("mail.send")
+    expect(sent.compose).toEqual({ key: reopened.key, draft: "d1", account: "work", to: ["ana@example.com"], subject: "Lunch", text: edit ? "One?" : "Noon?" })
+    t.say({ type: "mail.outbox", id: sent.id, items: [out(reopened.key, "held", { compose: sent.compose })] })
+    await flush()
+    const back = t.desk.takeBack(reopened.key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    const restored = Object.values(t.desk.snapshot().composers)[0]
+    expect(restored.key).not.toBe(reopened.key)
+    t.desk.submit(restored.key)
+    expect(t.last("mail.send").compose).toEqual({ ...sent.compose, key: restored.key })
+    expect(t.count("mail.send")).toBe(2)
+    expect(t.count("mail.draft.save")).toBe(edit ? 2 : 1)
+  })
+
   it("sends once, and Undo opens it again as a new message", async () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Yes" })
