@@ -24,7 +24,7 @@ type Visit = {
   fact?: { id: string }
   position: NotePosition
 }
-type Props = { entry?: { resumeNotes?: true }; target?: Target; openCode?: () => void }
+type Props = { entry?: { resumeNotes?: true }; target?: Target; showingNote?: (id: string) => () => void; openCode?: () => void }
 
 function section(note: Note) {
   if (note.pinned) return "Pinned"
@@ -40,7 +40,7 @@ export function NotesView(props: Props) {
   return <Workspace key={settings?.notes_session} {...props} />
 }
 
-function Workspace({ entry, target, openCode }: Props) {
+function Workspace({ entry, target, showingNote, openCode }: Props) {
   const { book, notes, status, saves } = useNotebook()
   const { facts } = useRemyState()
   const [tab, setTab] = useState("notes")
@@ -95,6 +95,10 @@ function Workspace({ entry, target, openCode }: Props) {
   useLayoutEffect(() => {
     if (entry && position) visits.set(entry, { tab, query, trash, expanded, id, graph, focus, fact, position })
   }, [entry, visits, position, tab, query, trash, expanded, id, graph, focus, fact])
+  const displayed = status === "ready" && tab === "notes" && expanded && !trash && !query ? note?.id : undefined
+  useLayoutEffect(() => {
+    if (displayed) return showingNote?.(displayed)
+  }, [displayed, showingNote])
   const create = (text = "") => {
     if (status !== "ready") return
     const current = notes.find(n => n.id === selected && !n.trashed)

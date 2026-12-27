@@ -622,6 +622,8 @@ async function noteShell(native: boolean, reset?: "restore" | "discard") {
   window.webkit = { messageHandlers: { remy: { postMessage() {} }, remyNotes: { postMessage } } }
   const view = () => EditorView.findFromDOM(el.querySelector<HTMLElement>(".cm-content")!)!
   const title = () => el.querySelector<HTMLInputElement>('[aria-label="Note title"]')!
+  const memory = () => [...el.querySelectorAll<HTMLElement>("[role=tab]")].find(t => t.textContent.startsWith("Memory"))!
+  const search = () => el.querySelector<HTMLInputElement>('[aria-label="Search notes"]')!
   const status = () => el.querySelector("article [role=status]")?.textContent
   const key = async (key: string, ctrl = false) => act(async () => {
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: key !== "Enter" && !ctrl, ctrlKey: ctrl, bubbles: true, cancelable: true }))
@@ -638,28 +640,37 @@ async function noteShell(native: boolean, reset?: "restore" | "discard") {
   })
   await act(async () => { await vi.dynamicImportSettled() })
   await pass(500)
-  const chooseA = () => act(async () => { [...el.querySelectorAll("button")].find(b => b.textContent.startsWith(a.title))!.click() })
+  const chooseA = () => act(async () => button(/^Walking tour/).click())
   await chooseA()
+  const finish = async () => {
+    await act(async () => {
+      release()
+      expect(await window.remyFlushNotes?.()).toBe(true)
+    })
+    expect(status()).toBe("Saved")
+  }
+  const fill = (input: HTMLInputElement, value: string) => act(async () => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
   const pick = async (note: Note, opened?: () => void) => {
     await key("k")
     await pass(300)
-    const search = document.querySelector<HTMLInputElement>("[cmdk-input]")!
-    expect(document.activeElement).toBe(search)
+    const input = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+    expect(document.activeElement).toBe(input)
     opened?.()
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, note.title)
-      search.dispatchEvent(new Event("input", { bubbles: true }))
-    })
+    await fill(input, note.title)
     await pass(400)
     await key("Enter")
     expect(title().value).toBe(note.title)
     if (note === b) expect(view().state.doc.toString()).toBe(b.body)
   }
-  return { a, b, body, saves, release, route, pass, button, view, title, status, key, chooseA, pick }
+  return { a, b, body, saves, finish, route, pass, button, view, title, status, key, chooseA, pick, fill, search, memory }
 }
 
 it.each([false, true])("returns from search to a scrolled note before its Mac save finishes (native: %s)", async native => {
-  const { a, b, body, saves, release, route, view, title, status, key, chooseA, pick } = await noteShell(native)
+  const { a, b, body, saves, finish, route, view, title, status, key, chooseA, pick } = await noteShell(native)
   const at = body.indexOf("plan the walk", body.indexOf("Stop 33:"))
   const first = body.slice(0, at) + "é" + body.slice(at)
   act(() => {
@@ -728,11 +739,7 @@ it.each([false, true])("returns from search to a scrolled note before its Mac sa
   expect(view().state.doc.toString()).toBe(latest)
   expect(document.activeElement).toBe(view().contentDOM)
   expect(view().state.selection.main.head).toBe(at + (native ? 3 : 2))
-  await act(async () => {
-    release()
-    expect(await window.remyFlushNotes?.()).toBe(true)
-  })
-  expect(status()).toBe("Saved")
+  await finish()
   expect(saves).toMatchObject([{ id: a.id, body: first, version: 1 }, { id: a.id, body: latest, version: 2 }])
   const caret = view().state.selection.main.head
   act(() => view().dispatch(view().state.replaceSelection(".")))
@@ -742,10 +749,33 @@ it.each([false, true])("returns from search to a scrolled note before its Mac sa
   expect(document.activeElement).toBe(view().contentDOM)
 })
 
-it("keeps the local Memory tab on Back even when the entry opened a note", async () => {
-  const { b, key, pick, route, title } = await noteShell(true)
+it.each([false, true])("keeps focus and Forward when re-picking the open note (targeted: %s)", async targeted => {
+  const { a, b, key, pick, view, route, title, fill, search } = await noteShell(true)
+  if (targeted) { await key("1"); await pick(a) }
   await pick(b)
-  const memory = () => [...document.querySelectorAll<HTMLElement>("[role=tab]")].find(t => t.textContent.startsWith("Memory"))!
+  await key("[")
+  const entry = route.read()
+  expect(entry.id).toBe(targeted ? a.id : undefined)
+  act(() => {
+    view().focus()
+    view().dispatch({ selection: { anchor: 73 } })
+  })
+  await pick(a)
+  expect(route.read()).toBe(entry)
+  expect(document.activeElement).toBe(view().contentDOM)
+  expect(view().state.selection.main.head).toBe(73)
+  await key("]")
+  expect(title().value).toBe(b.title)
+  await fill(search(), "Funicular")
+  await pick(b)
+  expect(search().value).toBe("")
+  await key("[")
+  expect(search().value).toBe("Funicular")
+})
+
+it("keeps the local Memory tab on Back even when the entry opened a note", async () => {
+  const { b, key, pick, route, title, memory } = await noteShell(true)
+  await pick(b)
   await act(async () => { memory().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })) })
   await act(async () => { await vi.dynamicImportSettled() })
   expect(memory().getAttribute("aria-selected")).toBe("true")
@@ -758,23 +788,18 @@ it("keeps the local Memory tab on Back even when the entry opened a note", async
   expect(route.read().id).toBe(b.id)
   expect(memory().getAttribute("aria-selected")).toBe("true")
   expect(title()).toBeNull()
+  await pick(b)
 })
 
 it.each(["Walking", "missing"])("restores the local Search notes filter after another visit (%s)", async later => {
-  const { a, chooseA, key, route, title } = await noteShell(true)
-  const search = () => document.querySelector<HTMLInputElement>('[aria-label="Search notes"]')!
-  const filter = (value: string) => act(async () => {
-    search().focus()
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), value)
-    search().dispatchEvent(new Event("input", { bubbles: true }))
-  })
-  await filter("Walking")
+  const { a, chooseA, key, route, title, fill, search } = await noteShell(true)
+  await fill(search(), "Walking")
   await chooseA()
   expect(route.read().id).toBeUndefined()
   await key("1")
   await key("7")
   expect(search().value).toBe("Walking")
-  if (later !== "Walking") await filter(later)
+  if (later !== "Walking") await fill(search(), later)
   await key("[")
   expect(route.read().area).toBe("home")
   await key("[")
@@ -787,8 +812,7 @@ it.each(["Walking", "missing"])("restores the local Search notes filter after an
 })
 
 it("returns to Memory after resuming it and opening a note from search", async () => {
-  const { b, route, pass, button, key, pick, title } = await noteShell(true)
-  const memory = () => expect([...document.querySelectorAll('[role=tab][aria-selected=true]')].find(t => t.textContent?.startsWith("Memory"))?.textContent).toMatch(/^Memory/)
+  const { b, route, pass, button, key, pick, title, memory } = await noteShell(true)
   const settle = async () => { await act(async () => { await vi.dynamicImportSettled() }); await pass(500) }
   await act(async () => route.go({ area: "settings" }))
   await settle()
@@ -796,20 +820,20 @@ it("returns to Memory after resuming it and opening a note from search", async (
   await settle()
   await act(async () => button("Open Memory").click())
   await settle()
-  memory()
+  expect(memory().getAttribute("aria-selected")).toBe("true")
   await key("1")
   expect(route.read().area).toBe("home")
   await key("7")
   expect(route.read().area).toBe("notes")
-  memory()
+  expect(memory().getAttribute("aria-selected")).toBe("true")
   await pick(b)
   await key("[")
-  memory()
+  expect(memory().getAttribute("aria-selected")).toBe("true")
   expect(title()).toBeNull()
 })
 
 it.each(["restore", "discard"] as const)("resumes the replacement editor after %s while the Mac is saving", async reset => {
-  const { a, b, button, pass, view, key, status, pick, saves, release } = await noteShell(true, reset)
+  const { a, b, button, pass, view, key, status, pick, saves, finish } = await noteShell(true, reset)
   const original = view()
   if (reset === "restore") {
     act(() => button("Note options").focus())
@@ -842,16 +866,12 @@ it.each(["restore", "discard"] as const)("resumes the replacement editor after %
   expect(document.activeElement).toBe(view().contentDOM)
   expect(view().state.selection.main.head).toBe(5)
   expect(status()).toBe("Saving…")
-  await act(async () => {
-    release()
-    expect(await window.remyFlushNotes?.()).toBe(true)
-  })
+  await finish()
   expect(saves.at(-1)).toMatchObject({ id: a.id, body: latest, version: reset === "restore" ? 3 : 2 })
-  expect(status()).toBe("Saved")
 })
 
 it("clamps the old caret on Back when a later visit shortened the note", async () => {
-  const { a, b, body, view, pick, key, status, saves, release } = await noteShell(true)
+  const { a, b, body, view, pick, key, status, saves, finish } = await noteShell(true)
   act(() => {
     view().focus()
     view().dispatch({ changes: { from: body.length, insert: "!" }, selection: { anchor: body.length + 1 } })
@@ -872,12 +892,8 @@ it("clamps the old caret on Back when a later visit shortened the note", async (
   expect(view().state.selection.main.head).toBe(shorter.length)
   expect(document.activeElement).toBe(view().contentDOM)
   expect(status()).toBe("Saving…")
-  await act(async () => {
-    release()
-    expect(await window.remyFlushNotes?.()).toBe(true)
-  })
+  await finish()
   expect(saves).toMatchObject([{ id: a.id, body: body + "!", version: 1 }, { id: a.id, body: shorter, version: 2 }])
-  expect(status()).toBe("Saved")
 })
 
 it("opens what Remy remembers from Settings, not his notes, each time he asks", async () => {
