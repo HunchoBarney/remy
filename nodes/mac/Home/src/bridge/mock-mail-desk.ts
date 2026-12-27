@@ -357,6 +357,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
     mail_actions: [{ kind: "calendar", label: "Add to calendar" }, { kind: "check_in_reminder", label: "Remind me to check in" }], source: [{ from: { name: "Harbor Air" }, app: "gmail", at: clock() - 2 * DAY, text: "Booking HA4Q2" }] }] : []
   const owed = (): FeedItem => ({ id: "gmail:" + WORK + ":t-owed-1", connection_key: WORK, app: "gmail", kind: "waiting", from: { name: alex.name, handle: alex.email }, title: "Contract for the January work", snippet: "Could you send the signed copy when you have it?", at: clock() - 4 * DAY })
 
+  const reviews = new Map<string, string>()
   function answer(message: MailRequest) {
     const { id } = message
     const error = (text: string, ms = 300) => later({ type: "error", id, error: text }, ms)
@@ -394,6 +395,24 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
         for (const mail of mails) if (mail.account === message.account && message.threads.includes(mail.thread)) mail.labels = relabel(mail, message.change)
         return later({ type: "mail.changed", id, done: message.threads, failed: [] }, 240)
       }
+      case "mail.review": {
+        const { compose } = message
+        const messages = mails.filter((mail) => mail.account === compose.account && mail.thread === compose.thread && !mail.labels.includes("DRAFT"))
+          .map((mail) => ({ id: mail.id, from: mail.from.email, text: mail.text ?? "", sent: mail.labels.includes("SENT"), at: mail.at }))
+        if (!messages.length) return error("Open the conversation again.")
+        const ticket = crypto.randomUUID()
+        reviews.set(ticket, JSON.stringify(compose))
+        return later({ type: "mail.review", id, review: { ticket, from: kay[compose.account].email, to: compose.to, messages } }, 120)
+      }
+      case "mail.review.cancel":
+        reviews.delete(message.ticket)
+        return later({ type: "ok", id }, 0)
+      case "mail.submit": {
+        const body = reviews.get(message.ticket)
+        reviews.delete(message.ticket)
+        if (body !== JSON.stringify(message.compose)) return error("Review the conversation again.")
+        return outbox({ type: "mail.send", id, compose: message.compose, hold: message.hold })
+      }
       case "mail.send":
       case "mail.unsend":
       case "mail.outbox":
@@ -430,7 +449,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
     subscribe(listener) {
       emit = listener
       return bridge.subscribe((message) => {
-        if (message.type === "features" && scene !== "off") return listener({ ...message, types: [...message.types, MAIL_CAPABILITY] })
+        if (message.type === "features" && scene !== "off") return listener({ ...message, types: [...message.types, MAIL_CAPABILITY, "gmail.review.v1"] })
         if (message.type === "suggestions" && !connected.length) return listener(message)
         if (message.type === "suggestions") return listener({ ...message, suggestions: [...message.suggestions, ...offers()] })
         if (message.type === "feed" && message.items && connected.includes(WORK)) return listener({ ...message, items: [...message.items, owed()] })

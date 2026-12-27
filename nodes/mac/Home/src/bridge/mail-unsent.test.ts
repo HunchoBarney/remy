@@ -22,9 +22,16 @@ function open(key = "home-a", mailboxes = ["work", "home"], cached = false) {
   const sent: Sent[] = []
   let kept = new Words(key)
   const desk = new MailDesk((message) => { sent.push(message as Sent) }, () => kept)
-  const sync = (keys: string[], stale = {}) => desk.sync({ stale, connection: "online", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
+  const sync = (keys: string[], stale = {}) => desk.sync({ stale, connection: "online", features: ["mail.v1", "gmail.review.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
   sync(mailboxes, cached ? { apps: NOW } : {})
-  return {
+  const submit = async (key: string) => {
+    const compose = desk.forReview(desk.snapshot().composers[key], key)
+    const checking = desk.reviewReply(compose)
+    const { id } = sent.filter((frame) => frame.type === "mail.review").at(-1)!
+    desk.receive({ type: "mail.review", id, review: { ticket: crypto.randomUUID(), from: "me@example.com", to: compose.to, messages: [{ id: "a-1", from: "ana@example.com", text: "Dinner?", at: NOW, sent: false }] } })
+    desk.submit(key, { compose, ticket: (await checking).ticket })
+  }
+  return { submit,
     desk, sent, sync, composers: () => desk.snapshot().composers,
     outbox: async (spent: string[] | undefined, ...items: Partial<MailOut>[]) => { await vi.advanceTimersByTimeAsync(5_000); desk.receive({ type: "mail.outbox", id: sent.filter((message) => message.type === "mail.outbox").at(-1)!.id, items: items.map((item) => ({ account: "work", state: "sent", at: NOW, ...item })), spent } as MailAnswer as Inbound); await flush() },
     say: async (type: string, answer: object) => { desk.receive({ id: sent.filter((message) => message.type === type).at(-1)!.id, ...answer } as Inbound); await flush() },
@@ -109,7 +116,7 @@ it("brings a reply held for a newer message back held, whether the window closed
   const held = { key: "k1", state: "failed" as const, thread: "a", error: "Priya wrote after you opened this", compose }
   const first = open()
   first.desk.composer("k1", reply)
-  first.desk.submit("k1")
+  await first.submit("k1")
   for (const _ of ["before he was told", "after"]) {
     const next = open()
     await next.outbox([], held)
@@ -117,24 +124,27 @@ it("brings a reply held for a newer message back held, whether the window closed
     expect(next.composers()).toEqual({})
     expect(next.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "failed", error: "Priya wrote after you opened this" }])
     next.desk.sendAgain("k1")
+    next.desk.go({ account: "work", id: "a" })
     const message = { id: "a-1", labels: ["INBOX"], from: { name: "Priya", email: "priya@example.com" }, to: [], cc: [], at: NOW, snippet: "", files: [] }
     await next.say("mail.thread", { type: "mail.thread", thread: { account: "work", id: "a", subject: words.subject, labels: ["INBOX"], messages: [message, { ...message, id: "a-2" }], seen: ["a-1", "a-2"] } })
     expect(next.of("mail.send")).toEqual([])
-    next.desk.go({ account: "work", id: "a" })
-    next.desk.sendAgain("k1")
-    expect(next.of("mail.send")).toMatchObject([{ compose: { key: "k1", text: words.text, shown: ["a-1", "a-2"] } }])
+    expect(next.of("mail.submit")).toEqual([])
+    const [writer] = Object.values(next.composers())
+    await next.submit(writer.key)
+    expect(next.of("mail.submit")).toMatchObject([{ compose: { key: writer.key, text: words.text, shown: ["a-1", "a-2"] } }])
   }
 })
 
 it("says what was on screen when he began a reply that comes back in its box", async () => {
   const first = open()
   first.desk.composer("k1", { ...words, kind: "reply", thread: "a", shown: ["a-1"] })
-  first.desk.submit("k1")
+  await first.submit("k1")
   const next = open()
   expect(next.of("mail.send")).toEqual([])
-  next.desk.submit("k1")
+  expect(next.of("mail.submit")).toEqual([])
+  await next.submit("k1")
   await flush()
-  expect(next.of("mail.send").at(-1)).toMatchObject({ compose: { key: "k1", thread: "a", shown: ["a-1"] } })
+  expect(next.of("mail.submit").at(-1)).toMatchObject({ compose: { key: "k1", thread: "a", shown: ["a-1"] } })
 })
 
 it("sends it as a new one when he changed it", async () => {

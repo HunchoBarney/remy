@@ -2,7 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { REVIEW_REPLY } from "./gmail-review.ts";
 import { sha256 } from "./homes.ts";
-import { draftIds, type MailRun, mailSender, messageAt, messageId, sender, sentRows, threadId } from "./mail-read.ts";
+import { addresses, draftIds, type MailRun, mailSender, messageAt, messageId, sender, sentRows, threadId } from "./mail-read.ts";
 
 export async function reviewConversation(run: MailRun, thread: string, to: string[], revision: () => unknown, question?: string, draftId?: string) {
   const saved = JSON.stringify(revision());
@@ -11,6 +11,7 @@ export async function reviewConversation(run: MailRun, thread: string, to: strin
   const rows = await sentRows(run, { thread });
   const ids = new Set<string>();
   const messages = [];
+  let addressed = !question;
   const drafts = [];
   const history = [];
   for (const raw of rows) {
@@ -21,9 +22,13 @@ export async function reviewConversation(run: MailRun, thread: string, to: strin
     const draft = labels.has("DRAFT"), sent = labels.has("SENT"), trash = labels.has("TRASH");
     if (!draft || !draftId) history.push([id, at, from, draft, sent, trash, text]);
     if (draft && !trash) drafts.push(id);
+    if (!draft && !trash && id === question) {
+      const targets = sent ? addresses(raw.to).map((address) => address.email.toLowerCase()) : [from.toLowerCase()];
+      addressed = targets.includes(to[0]?.toLowerCase());
+    }
     if (!draft && !trash) messages.push({ id, from, text: text.slice(0, 4096), sent, at });
   }
-  if (!messages.length || messages.length > 100 || (question && !messages.some((m) => m.id === question && m.from.toLowerCase() === to[0]?.toLowerCase()))) throw new Refusal(REVIEW_REPLY);
+  if (!messages.length || messages.length > 100 || !addressed) throw new Refusal(REVIEW_REPLY);
   const links = drafts.length ? await draftIds(run) : undefined;
   const versions = drafts.flatMap((id) => !draftId || links?.get(id) === draftId ? [[id, links?.get(id)]] : []);
   if (draftId && drafts.length && !versions.length) throw new Refusal(REVIEW_REPLY);

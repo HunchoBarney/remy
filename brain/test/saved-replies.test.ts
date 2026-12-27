@@ -2973,14 +2973,16 @@ test("a reply he sends in Mail while Remy checks whether the last one went is th
   const next = await asksAgain(Date.now()), before = composio.calls.length;
   let mail: Promise<any> | undefined;
   composio.delay = (tool) => {
-    // The first read is for what came since, the second for whether it went.
-    if (mail || composio.calls.length - before < 2 || tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return undefined;
+    if (mail || composio.calls.length === before || tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return undefined;
     mail = say({ type: "mail.send", compose: compose("Written in Mail", { key: "compose-2" }), hold: 10_000 });
     return mail.then(() => undefined);
   };
-  const { sent, failed } = await say(fromHome(next.id, NEW));
+  const displaced = await say(fromHome(next.id, NEW));
   assert.equal((await mail).type, "mail.outbox");
-  assert.deepEqual([sent, failed[0].error, replies()], [[], "Your reply from Mail is already on its way.", [NEW]]);
+  assert.match(displaced.error, /Review this conversation again/);
+  assert.deepEqual(replies(), [NEW]);
+  const refused = await say(fromHome(next.id, NEW));
+  assert.deepEqual([refused.sent, refused.failed[0].error, replies()], [[], "Your reply from Mail is already on its way.", [NEW]]);
 });
 
 test("a reply he begins while the last one is on its way is saved beside it, and stays when that one has gone", async (t) => {

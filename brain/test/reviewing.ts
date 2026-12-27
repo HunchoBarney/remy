@@ -11,7 +11,7 @@ export function reviewing(wire: Wire) {
     if (frame.type === "feed.send" && replies?.some((one: any) => one.item.startsWith("gmail:"))) {
       const approved = [];
       for (const reply of replies) {
-        if (!reply.item.startsWith("gmail:")) {
+        if (!/^gmail:[0-9a-f]{64}:/.test(reply.item)) {
           approved.push(reply);
           continue;
         }

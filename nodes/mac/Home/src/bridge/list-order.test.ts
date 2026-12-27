@@ -160,10 +160,13 @@ it("doesn't retire a full read on a receipt or a partial push", () => {
 it("settles a send after a newer push without reverting the rest of the queue", async () => {
   const { client, read, receive } = open()
   receive({ type: "feed", items: [question] })
-  const sending = client.sendReplies([{ item: question.id, text: "Yes" }], "send")
+  receive({ type: "features", types: ["gmail.review.v1"] })
+  const checking = client.reviewReply({ item: question.id, text: "Yes", seen: [] })
+  receive({ type: "feed.review", id: read("feed.review"), review: { ticket: crypto.randomUUID(), from: "me@example.test", to: ["dana@example.test"], messages: [{ id: "q1", from: "dana@example.test", at: 1, sent: false, text: "Lunch?" }] } })
+  const sending = client.sendReplies([{ item: question.id, text: "Yes" }], "send", [await checking])
   const next = { ...question, id: "next" }
   receive({ type: "feed", items: [question, next] })
-  receive({ type: "feed", id: read("feed.send"), sent: [question.id], items: [] })
+  receive({ type: "feed", id: read("feed.submit"), sent: [question.id], items: [] })
   expect((await sending)?.sent).toEqual([question.id])
   expect(client.state.feed).toEqual([next])
 })

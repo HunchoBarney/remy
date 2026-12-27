@@ -529,7 +529,8 @@ function homeReview(host: WindowMailHost, apps: ComposioApps, item: Kept, reply:
 
 async function reviewFeedReply(host: WindowMailHost, ctx: WindowContext, message: FeedReview) {
   const reply = asReply(message.reply), item = host.answerable(reply.item), apps = await host.apps(ctx.home);
-  if (!item || !apps) throw new Refusal(REVIEW_REPLY);
+  if (!item) throw new Refusal("That item can't be answered here.");
+  if (!apps) throw new Refusal(REVIEW_REPLY);
   const review = await prepareReply(feedSession(host, ctx), homeReview(host, apps, item, reply));
   ctx.send({ type: "feed.review", id: message.id, review });
 }

@@ -64,6 +64,7 @@ async function window(t: TestContext, accounts: FakeAccount[], env: Record<strin
   sockets.push(ws);
   const say = reviewing(async (message) => {
     await instance.webSocketMessage(ws as never, JSON.stringify(message));
+    if (message.type === "feed.review") while (work.size) await Promise.all(work);
     return sent.findLast((answer) => answer.id === message.id);
   });
   await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["mail.actions.v1", "scan.progress"] });
@@ -1019,7 +1020,7 @@ test("any listed email a person wrote can be answered, once, and a newsletter ca
   inside.mayApprove = () => true;
   const [news, asked] = rows();
   assert.deepEqual([asked.can_reply, news.can_reply], [true, undefined]);
-  const reply = async (id: string, item: string) => { await say({ type: "feed.send", id, replies: [{ item, text: "Friday works." }] }); await settle(); return sent.find((one) => one.id === id); };
+  const reply = async (id: string, item: string) => { const response = await say({ type: "feed.send", id, replies: [{ item, text: "Friday works." }] }); await settle(); return response ?? sent.find((one) => one.id === id); };
   assert.match((await reply("news", news.id)).error, /can't be answered here/);
   assert.deepEqual((await reply("reply", asked.id)).sent, [asked.id]);
   assert.deepEqual((await reply("again", asked.id)).sent, [asked.id], "the same words again find the reply already there");
