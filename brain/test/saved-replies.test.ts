@@ -3343,3 +3343,102 @@ for (const first of ["Home", "Mail"]) test("the same reply displayed by two view
   await desk().outbox.run();
   assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
 });
+
+async function keptReply(t: TestContext, from?: string, subject = "Re: Contract") {
+  const fixture = await both(t);
+  const { compose, wire, mine, desk } = fixture;
+  const draft = "r-kept";
+  const file = { id: "f1", name: "Lease.pdf", mime: "application/pdf", size: 10 };
+  const version = mine.add({ id: "d1", thread: "a", subject, from: from ?? mine.address, to: "dana@acme.example", labels: ["DRAFT"], text: NEW, files: [file], at: Date.now() });
+  mine.drafts.set(draft, version.id);
+  const mail = compose(NEW, { draft, draft_files: true, shown: ["a1"] });
+  const review = async () => (await wire({ type: "mail.review", compose: mail, draftHeaders: true })).review;
+  const send = async (ticket: string) => {
+    const box = desk().outbox;
+    box.recheckMs = 0;
+    await wire({ type: "mail.submit", compose: mail, ticket, hold: 0 });
+    await box.run();
+    return box.items().find((one: any) => one.key === mail.key).state;
+  };
+  return { ...fixture, draft, file, version, mail, review, send };
+}
+
+for (const subject of ["AW: Contract", ""]) test("Gmail's own subject is shown even when it isn't derived from the incoming one: " + subject, async (t) => {
+  const { review, send, version, composio, out } = await keptReply(t, "Alias <alias@work.example>", subject);
+  const shown = await review();
+  assert.deepEqual([shown.from, shown.subject, shown.files], ["alias@work.example", subject, version.files]);
+  assert.equal(await send(shown.ticket), "sent");
+  assert.deepEqual([out(), version.from, version.subject], [[NEW], "Alias <alias@work.example>", subject]);
+  assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length), [1, 0, 0]);
+});
+
+for (const change of ["from", "subject", "conflict", "missing", "during"]) test("the Gmail draft and its review must still agree: " + change, async (t) => {
+  const { review, send, version, composio, out, mine, draft } = await keptReply(t, "alias@work.example");
+  const shown = await review();
+  assert.equal(shown.from, version.from);
+  if (change === "from") version.from = mine.address;
+  if (change === "subject") version.subject = "Another subject";
+  if (change === "conflict") version.headers = { From: mine.address };
+  if (change === "missing") version.from = "";
+  if (change === "during") composio.fault = (tool) => {
+    if (tool === "GMAIL_LIST_DRAFTS" && composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").length > before) version.subject = "Changed during verification";
+    return undefined;
+  };
+  const before = composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").length;
+  assert.equal(await send(shown.ticket), "failed");
+  if (change === "during") assert.equal(version.subject, "Changed during verification");
+  assert.deepEqual([out(), mine.drafts.get(draft)], [[], version.id]);
+  assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length), [0, 0, 0]);
+});
+
+for (const change of ["none", "words", "from", "subject", "file", "size", "recipient", "other copy", "other attempt", "missing"]) test("a lost Gmail draft receipt needs its exact, unique Sent copy in the same attempt: " + change, async (t) => {
+  const { review, send, version, composio, out, mine, file, mail, wire, restart, inside } = await keptReply(t);
+  const shown = await review();
+  assert.deepEqual(shown.files, [file]);
+  const run = mine.run.bind(mine);
+  t.mock.method(mine, "run", (tool: string, args: any) => {
+    const result = run(tool, args);
+    if (tool === "GMAIL_SEND_DRAFT") {
+      if (change === "words") version.text = OLD;
+      if (change === "from") version.from = "alias@work.example";
+      if (change === "subject") version.subject = "An edit";
+      if (change === "file") version.files = [{ ...file, id: "f2" }];
+      if (change === "size") version.files = [{ ...file, size: 42 }];
+      if (change === "recipient") version.to = "other@acme.example";
+      if (change === "other copy") mine.add({ ...version, id: "second" });
+      if (change === "other attempt") inside.feed.sql.exec("INSERT INTO mail_outbox (key, account, state, at, tried, mail) VALUES (?, ?, 'unsure', ?, ?, ?)", "rival-key", mail.account, version.at - 5, version.at - 5, JSON.stringify({ ...mail, key: "rival-key" }));
+    }
+    return result;
+  });
+  let sent = false;
+  composio.fault = (tool) => {
+    if (tool === "GMAIL_SEND_DRAFT") { sent = true; return "lost"; }
+    if (sent && change === "missing" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return { status: 404 };
+    return undefined;
+  };
+  const expected = change === "none" ? "sent" : "unsure";
+  assert.equal(await send(shown.ticket), expected);
+  const row = inside.feed.sql.exec("SELECT mail FROM mail_outbox WHERE key = ?", mail.key).toArray()[0];
+  if (expected === "unsure") assert.deepEqual(JSON.parse(row.mail), mail);
+  composio.fault = undefined;
+  for (const reset of [false, true]) {
+    if (reset) restart();
+    const result = await wire({ type: "mail.outbox", check: mail.key });
+    assert.equal(result.items.find((one: any) => one.key === mail.key).state, expected);
+  }
+  assert.equal(out().length, change === "other copy" ? 2 : 1);
+  assert.deepEqual(["GMAIL_SEND_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_REPLY_TO_THREAD"].map((tool) => composio.of(tool).length), [1, 0, 0, 0]);
+});
+
+test("a pre-review Mac sending two replies gets the update and Check Sent instruction", async (t) => {
+  const { wire, mine, inside, settle, item, replies, out } = await both(t);
+  mine.add({ id: "b1", thread: "b", from: "Lee <lee@acme.example>", subject: "Lunch", text: "Lunch tomorrow?", at: Date.now() - 10000, labels: ["INBOX", "UNREAD"] });
+  inside.mailChanged("owner");
+  await settle();
+  const second = (await wire({ type: "feed.get", mail: true })).mail.find((one: any) => one.title === "Lunch").id;
+  assert.notEqual(item, second);
+  const result = await wire({ type: "feed.send", replies: [{ item, text: NEW, seen: ["a1"] }, { item: second, text: OLD, seen: ["b1"] }] });
+  assert.equal(result.type, "error");
+  assert.match(result.error, /Update Remy.*Check Sent/);
+  assert.deepEqual([replies(), out()], [[], []]);
+});
