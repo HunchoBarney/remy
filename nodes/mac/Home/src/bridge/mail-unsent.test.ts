@@ -253,6 +253,31 @@ const inGmail = (draft?: object) => ({ type: "mail.thread", thread: { id: "t1", 
   ...(draft ? [{ id: "m2", from: { email: "me@example.com" }, to: [{ email: "ana@example.com" }], cc: [], at: NOW, labels: ["DRAFT"], snippet: "", files: [], draft: "d1", ...draft }] : []),
 ] } })
 
+for (const field of ["to", "cc", "bcc"] as const) for (const source of ["kept", "upload", "removed"]) it(`relaunch before saving an edited ${field} with a ${source} file`, async () => {
+  const start = () => open("home-a", ["work"], false, true)
+  const first = start()
+  const pdf = { id: "pdf", name: "terms.pdf", mime: "application/pdf", size: 10 }
+  const files = source === "kept" ? { kept: [pdf] } : { files: source === "removed" ? [] : [{ ...pdf, key: "A" }] }
+  first.desk.composer("k1", { ...saved, opened: "m2", shown: ["m1"], ...files })
+  first.desk.composer("k1", { [field]: ["lee@example.com"], touched: true })
+  first.desk.dispose()
+  expect(first.of("mail.draft.save")).toEqual([])
+  const next = start()
+  expect(next.composers().k1).toMatchObject({ [field]: ["lee@example.com"], ...files, other: { review: null } })
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", inGmail({ text: "Friday", files: source === "removed" ? [] : [pdf] }))
+  const local = next.composers().k1
+  expect(local).toMatchObject({ [field]: ["lee@example.com"], ...files, other: { review: { opened: "m2", to: saved.to, cc: [], bcc: [] } } })
+  expect(next.desk.writing.canKeep(local)).toBe(false)
+  next.desk.submit("k1")
+  await vi.advanceTimersByTimeAsync(3_000)
+  for (const type of ["mail.send", "mail.draft.save", "mail.draft.discard"]) expect(next.of(type)).toEqual([])
+  next.desk.dispose()
+  const reopened = start().composers().k1
+  expect(reopened).toMatchObject({ [field]: ["lee@example.com"], ...files, other: { review: null } })
+  expect(reopened.opened).toBeUndefined()
+})
+
 for (const whole of [true, false]) it(`rejoins a parked upload only as the current Gmail file, whole: ${whole}`, async () => {
   const file = { name: "lease.pdf", mime: "application/pdf", size: 5 }
   open().desk.composer("k1", { ...saved, opened: "m1", files: [{ ...file, id: "f", key: "A" }] })

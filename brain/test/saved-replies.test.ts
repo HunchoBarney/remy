@@ -871,6 +871,60 @@ async function reviewedFile(t: TestContext) {
   return { ...fixture, mail, send, draft, opened, thread, original };
 }
 
+for (const lose of ["none", "detail", "thread", "written"]) test(`the entire reviewed pair stays on the reply after update: ${lose}`, async (t) => {
+  const { mine, mail, send, draft, opened, say, composio, inside, out } = await reviewedFile(t);
+  mine.get(opened)!.files!.push({ id: "two", name: "other.pdf", mime: "application/pdf" });
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const files = thread.messages.find((one: { id: string }) => one.id === opened).files;
+  assert.deepEqual(files.map((file: { id: string }) => file.id), ["one", "two"]);
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const id = mine.drafts.get(draft);
+    if (id && id !== opened && ((lose === "detail" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") ||
+        (lose === "thread" && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"))) {
+      const one = mine.get(id)!, pair = one.files;
+      one.files = pair!.slice(0, 1);
+      try { return run(tool, args); } finally { one.files = pair; }
+    }
+    const answer = run(tool, args);
+    if (lose === "written" && tool === "GMAIL_UPDATE_DRAFT") mine.get(mine.drafts.get(draft)!)!.files!.pop();
+    return answer;
+  };
+  const result = await send(inside, { ...mail, draft_evidence: files, shown: thread.seen, base: thread.saved });
+  const ok = lose === "none";
+  assert.deepEqual([result.state, out(), mine.drafts.has(draft)], ok ? ["sent", [NEW], false] : ["failed", [], true]);
+  assert.deepEqual(["GMAIL_UPDATE_DRAFT", "GMAIL_SEND_DRAFT", "GMAIL_DELETE_DRAFT"].map((tool) => composio.of(tool).length), [1, Number(ok), 0]);
+  if (ok) assert.deepEqual(mine.messages.find((one) => one.labels.includes("SENT"))!.files!.map((file) => file.id), ["one", "two"]);
+});
+
+for (const tracked of [true, false]) for (const lose of ["none", "before", "mapping", "written"]) test(`the selected secondary keeps its PDF on autosave: ${lose}, tracked primary ${tracked}`, async (t) => {
+  const { mine, say, compose, composio, out } = await both(t);
+  const native = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD };
+  const { id: draft } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { ...native, attachment: { s3key: "one", name: "terms.pdf", mimetype: "application/pdf" } }) as { id: string };
+  const other = tracked ? (await say({ type: "mail.draft.save", compose: compose("Other"), base: 0 })).draft
+    : (mine.run("GMAIL_CREATE_EMAIL_DRAFT", { ...native, body: "Other" }) as { id: string }).id;
+  const opened = mine.drafts.get(draft)!, untouched = mine.drafts.get(other);
+  assert.ok(untouched && opened && other !== draft);
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const files = thread.messages.find((one: { id: string }) => one.id === opened).files;
+  const mail = compose(NEW, { key: "compose-edit", draft, opened, draft_files: true, draft_evidence: files });
+  if (lose === "before") mine.get(opened)!.files = [];
+  const run = mine.run.bind(mine);
+  let mappings = 0;
+  mine.run = (tool, args) => {
+    const data = run(tool, args);
+    if (tool === "GMAIL_LIST_DRAFTS" && ++mappings === 2 && lose === "mapping") mine.get(opened)!.files = [];
+    if (tool === "GMAIL_UPDATE_DRAFT" && lose === "written") mine.get(mine.drafts.get(draft)!)!.files = [];
+    return data;
+  };
+  const answer = await say({ type: "mail.draft.save", compose: mail, opened });
+  const ok = lose === "none";
+  assert.deepEqual([answer.type, answer.version, mine.drafts.get(other), mine.drafts.size, out()], [ok ? "mail.draft" : "error", undefined, untouched, 2, []]);
+  assert.deepEqual(["GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_SEND_DRAFT"].map((tool) => composio.of(tool).length), [Number(ok || lose === "written"), 0, 0]);
+  if (ok) assert.deepEqual([answer.draft, mine.get(answer.revision)?.files?.map((one) => one.id)], [draft, ["one"]]);
+});
+
+
 for (const when of ["before", "mapping", "written", "final"]) for (const change of ["remove", "swap", "resize", "same"]) test(`kept files through Send: ${when} ${change}`, async (t) => {
   const { mine, mail, send, draft, opened, composio, inside, out } = await reviewedFile(t);
   const alter = () => {

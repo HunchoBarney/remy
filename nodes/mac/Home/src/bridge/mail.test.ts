@@ -1188,6 +1188,40 @@ describe("files", () => {
     if (stop === "switch") expect(t.writer().files![1].error).toBeTruthy()
   })
 
+  for (const queued of [true, false]) for (const pause of [true, false]) it(`waits for B's key after removing A across CREATE: queued ${queued}, pause ${pause}`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.composer(t.key, { text: "Attached", touched: true })
+    t.desk.attach(t.key, [file("A.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "A" })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const create = t.last("mail.draft.save")
+    expect(create.compose.files).toMatchObject([{ key: "A" }])
+    t.desk.attach(t.key, [file("B.pdf")])
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    if (queued) await vi.advanceTimersByTimeAsync(1_500)
+    t.say({ type: "mail.draft", id: create.id, draft: "d1", revision: "v1", version: 1 })
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(t.count("mail.draft.save")).toBe(1)
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(ready(t.writer())).toBe(false)
+    const next = t.attaches()[1]
+    expect(next).toMatchObject({ source: { thread: "a", draft: "d1", opened: "v1" } })
+    t.say({ type: "mail.attached", id: next.id, key: "B" })
+    await flush()
+    if (pause) {
+      await vi.advanceTimersByTimeAsync(1_500)
+      const save = t.last("mail.draft.save")
+      expect(save.compose).toMatchObject({ draft: "d1", opened: "v1", files: [{ key: "B" }] })
+      t.say({ type: "mail.draft", id: save.id, draft: "d1", revision: "v2", version: 2 })
+      await flush()
+    }
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", opened: pause ? "v2" : "v1", files: [{ key: "B" }] })
+    expect(t.count("mail.draft.discard")).toBe(0)
+  })
+
   for (const early of [true, false]) for (const pause of [false, true]) it(`replaces an upload before the next autosave: pause ${pause}, early ${early}`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })
