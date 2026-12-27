@@ -82,6 +82,53 @@ it.each(["calendar", "list"])("waits for an absent %s and a new Add before submi
   expect(loadApplied()[s.id].steps).toHaveLength(2)
 })
 
+it.each(["calendar", "list"])("requires a fresh press if the writable %s changes during Add", async (changed) => {
+  const { push, calendar, tasks, add, writes, s } = appointment()
+  push(calendar)
+  push(tasks)
+  const pressed = add()
+  pressed.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
+  push(changed === "calendar" ? { ...calendar, calendars: [{ ...where.calendars[0], id: "mac:work" }] }
+    : { ...tasks, lists: [{ ...where.lists[0], id: "mac:work" }] })
+  expect(pressed.isConnected).toBe(false)
+  await act(async () => {
+    pressed.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))
+    pressed.click()
+  })
+  expect(writes).toEqual([])
+  expect(loadApplied()[s.id]).toBeUndefined()
+  await act(async () => add().click())
+  expect(writes).toEqual(changed === "calendar" ? ["mac:work", "mac:reminders"] : ["mac:home", "mac:work"])
+})
+
+it.each(["same", "different"])("checks a %s list received before Add rerenders", async (change) => {
+  const { push, calendar, tasks, add, writes, s } = appointment()
+  push(calendar)
+  push(tasks)
+  const pressed = add()
+  await act(async () => {
+    push({ ...tasks, lists: [{ ...where.lists[0], id: change === "same" ? "mac:reminders" : "mac:work" }] })
+    expect(pressed.isConnected).toBe(true)
+    pressed.click()
+  })
+  expect(writes).toEqual(change === "same" ? ["mac:home", "mac:reminders"] : [])
+  if (change === "different") expect(loadApplied()[s.id]).toBeUndefined()
+})
+
+it("keeps the same Add through an equivalent refresh and an unchecked list change", async () => {
+  const { push, calendar, tasks, el, writes } = appointment()
+  push(calendar)
+  push(tasks)
+  const boxes = el.querySelectorAll<HTMLButtonElement>('ul[aria-label="What one yes adds"] [role="checkbox"]')
+  act(() => boxes[1].click())
+  const pressed = [...el.querySelectorAll("button")].find((button) => button.textContent === "Add 1 item")!
+  push({ ...calendar, calendars: [{ ...where.calendars[0], color: "#fff" }] })
+  push({ ...tasks, lists: [{ ...where.lists[0], id: "mac:work" }] })
+  expect(pressed.isConnected).toBe(true)
+  await act(async () => pressed.click())
+  expect(writes).toEqual(["mac:home"])
+})
+
 it("holds a local event and remote reminder offline until a new Add after reconnecting", async () => {
   const { push, calendar, tasks, add, el, writes, s } = appointment()
   push(calendar)

@@ -147,7 +147,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const where = { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }
-  const { steps, calendar: target, list, hold } = cardTargets(card, chosen, where, { stale, connection })
+  const { steps, calendar: target, key, hold } = cardTargets(card, chosen, where, { stale, connection })
   const count = steps.length
   const writing = exact && hasExact(card, chosen)
   const places = destinations(card, chosen, where)
@@ -172,8 +172,8 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
         return
       }
     }
-    const liveTargets = cardTargets(card, chosen, { calendars: state.calendar?.calendars ?? [], lists: state.tasks?.lists ?? [] }, state)
-    if (liveTargets.hold || liveTargets.calendar !== target || liveTargets.list !== list) {
+    const liveTargets = cardTargets(card, chosen, where, state)
+    if (liveTargets.hold || liveTargets.key !== key) {
       toast.error(liveTargets.hold ?? "Check where these items will go, then add again.")
       return
     }
@@ -238,7 +238,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
               </>
             ) : (
               <>
-                <Button key={waitingForDestination ? "saved" : "live"} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
+                <Button key={waitingForDestination ? "saved" : key} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
                   {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
                 </Button>
                 <span className="min-w-0 text-small text-faint wrap-anywhere">{notice}</span>

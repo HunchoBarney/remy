@@ -46,21 +46,29 @@ export function pickList(lists: TaskList[]): TaskList | undefined {
   return writable.find((l) => l.source === "mac" && l.default) ?? writable.find((l) => l.source === "mac") ?? writable.find((l) => l.source === "remy")
 }
 
+function destinationKey(calendar?: CalendarSource, list?: TaskList) {
+  return JSON.stringify([calendar, list].map((target) => target && [target.source, target.connection_key, target.id, target.account, target.name]))
+}
+
 export function cardTargets(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] },
-  state?: Pick<RemyClient["state"], "stale" | "connection">) {
+  state?: Pick<RemyClient["state"], "stale" | "connection"> & Partial<Pick<RemyClient["state"], "calendar" | "tasks">>) {
   const steps = card.steps.filter((step) => chosen.has(step.id))
   const needsCalendar = steps.some((step) => step.kind === "event")
   const needsList = steps.some((step) => step.kind === "task")
   const calendar = needsCalendar ? pickCalendar(where.calendars) : undefined
   const list = needsList ? pickList(where.lists) : undefined
+  const key = destinationKey(calendar, list)
+  const liveCalendar = calendar && state && "calendar" in state ? pickCalendar(state.calendar?.calendars ?? []) : calendar
+  const liveList = list && state && "tasks" in state ? pickList(state.tasks?.lists ?? []) : list
   const waitingFor = [
     needsCalendar && (!calendar || state?.stale?.calendar !== undefined) && "a calendar",
     needsList && (!list || state?.stale?.tasks !== undefined) && "a reminders list",
   ].filter(Boolean).join(" and ")
   const offline = state && state.connection !== "online" && [calendar, list].some((target) => target && (target.source !== "mac" || !target.id.startsWith("mac:")))
   const hold = waitingFor ? "Waiting for " + waitingFor + " Remy can add to"
-    : offline ? "Wait for Remy to reconnect, then add." : undefined
-  return { steps, calendar, list, hold }
+    : offline ? "Wait for Remy to reconnect, then add."
+    : destinationKey(liveCalendar, liveList) !== key ? "Check where these items will go, then add again." : undefined
+  return { steps, calendar, list, key, hold }
 }
 
 /**
