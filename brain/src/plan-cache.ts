@@ -97,12 +97,14 @@ export class PlanCache {
     return () => this.observers.delete(observe);
   }
 
-  providerRead(prefix: string, range: string, cached: boolean) {
+  outlookRead(calendar: string, from: number, to: number, today?: boolean, kind?: "year" | "duplicate" | "delete") {
+    const prefix = `cal:outlook:events:${calendar}:`;
+    const range = kind ? `${kind}:${from}:${to}` : today ? `today:${from}-${to}` : `${from}:${to}`;
     const order = ++this.root.providerOrder, apps = this.root.apps, until = this.now() + this.keeps;
     return (rows: unknown[]) => {
       if (!this.observers.size || apps !== this.root.apps || this.now() >= until) return;
       this.pruneProviderPages();
-      const previous = cached ? this.root.providerPages.get(this.own(prefix + range)) : undefined;
+      const previous = kind ? undefined : this.root.providerPages.get(this.own(prefix + range));
       for (const observe of this.observers) {
         if (previous) observe(prefix, range, previous.order, previous.value);
         observe(prefix, range, order, { rows });

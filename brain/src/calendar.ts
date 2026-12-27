@@ -344,8 +344,7 @@ export const CALENDAR_APPS: Record<string, {
       }));
     },
     async events(run, calendar, from, to, timeZone, _evidence, incomplete, checkToday, observation) {
-      const range = observation?.kind ? `${observation.kind}:${from}:${to}` : checkToday ? `today:${from}-${to}` : `${from}:${to}`;
-      const observed = observation?.cache.providerRead(`${eventKey("outlook")}${calendar}:`, range, !observation.kind);
+      const observed = observation?.cache.outlookRead(calendar, from, to, checkToday, observation.kind);
       const data = await run("OUTLOOK_GET_CALENDAR_VIEW", {
         user_id: "me", calendar_id: calendar, start_datetime: new Date(from).toISOString(), end_datetime: new Date(to).toISOString(), timezone: timeZone, top: EVENT_PAGE_SIZE,
       }) as any;
