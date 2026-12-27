@@ -2091,6 +2091,46 @@ describe("files", () => {
     expect(t.count("mail.send")).toBe(2)
   })
 
+  for (const secondary of [false, true]) for (const pause of [false, true]) for (const field of ["to", "bcc"]) it(`keeps A on a final ${field} edit (secondary: ${secondary}, pause: ${pause})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const draft = { ...conversation.messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Original" }
+    const beside = secondary ? [{ ...draft, id: "m0", draft: "primary" }] : []
+    t.desk.resume({ ...conversation, seen: ["a-1"], saved: 7, saved_draft: secondary ? "primary" : "d1", messages: [...conversation.messages, ...beside, draft] }, draft)
+    const writer = () => Object.values(t.desk.snapshot().composers)[0]
+    const { key } = writer()
+    const add = async (name: string) => {
+      t.desk.attach(key, [file(name)])
+      await flush()
+      t.say({ type: "mail.attached", id: t.attaches().at(-1)!.id, key: name })
+      await vi.advanceTimersByTimeAsync(1_500)
+    }
+    const saved = async (n: number) => {
+      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m" + n, ...(!secondary && { version: n + 6 }) })
+      await flush()
+    }
+    await add("A.pdf")
+    await saved(2)
+    const extra = "pat@example.com"
+    const people = field === "to" ? { to: ["ana@example.com", extra] } : { to: ["ana@example.com"], bcc: [extra] }
+    const edit = { ...people, draft: "d1", files: [{ key: "A.pdf" }], text: "Edited", shown: ["a-1"] }
+    t.desk.composer(key, { ...people, text: "Edited", touched: true })
+    if (pause) {
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(t.last("mail.draft.save").compose).toMatchObject(edit)
+      await saved(3)
+    }
+    t.desk.submit(key)
+    const press = t.last("mail.send").compose
+    expect(press).toMatchObject(edit)
+    expect(press.opened_cc).toBeUndefined()
+    expect(press.opened_files).toBeUndefined()
+    expect(press.base).toBe(secondary ? undefined : pause ? 9 : 8)
+    expect(press.opened).toBe(secondary ? pause ? "m3" : "m2" : undefined)
+  })
+
   for (const secondary of [false, true]) for (const queued of [true, false]) it(`uses the saved uploads before each edit including Undo (secondary: ${secondary}, queued: ${queued})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

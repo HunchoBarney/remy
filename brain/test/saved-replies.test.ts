@@ -1731,7 +1731,8 @@ for (const secondary of [false, true]) for (const action of ["to", "bcc", "save 
     const changes = () => [mutations(composio), composio.of("GMAIL_CREATE_EMAIL_DRAFT").length] as const;
     const before = changes();
     const verify = (one: any, text: string) => {
-      assert.deepEqual([one.text, one.to, one.cc, one.bcc, one.files?.map((file: any) => file.id) ?? []], [text, to.join(", "), cc?.[0], bcc?.[0], keep ? ["a"] : []]);
+      const cleared = keep && one.labels.includes("DRAFT") ? "" : undefined;
+      assert.deepEqual([one.text, one.to, one.cc, one.bcc, one.files?.map((file: any) => file.id) ?? []], [text, to.join(", "), cc?.[0] ?? cleared, bcc?.[0] ?? cleared, keep ? ["a"] : []]);
     };
     if (action.startsWith("save")) {
       saved = await save();
