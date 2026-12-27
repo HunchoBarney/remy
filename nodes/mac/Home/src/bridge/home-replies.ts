@@ -132,7 +132,7 @@ export class HomeReplies {
   /** He picked between the reply on the card and another. Answers with whether that was Mail's to settle. */
   settle(item: FeedItem, keep: boolean) {
     const key = this.composer(item)?.key
-    if (key) this.desk!.writing.settle(key, keep)
+    if (key) this.desk!.writing.settle(key, keep, item)
     return key !== undefined
   }
 

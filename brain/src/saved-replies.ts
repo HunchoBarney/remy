@@ -225,6 +225,13 @@ export class SavedReplies {
     if (row && (row.state === "saving" || (!changed && (row.state !== "native" || !drafts.length) && row.version > since - LISTED_MS))) return;
     if (!drafts.length) return row?.state === "failed" && row.version > since - LOST_MS ? undefined : this.gone(mailbox, thread);
     if (row && (row.state === "native" ? sameNative(row, drafts) : !changed && (!row.copies.length || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy)))))) return;
+    const one = drafts[0], before = row?.revisions?.[0];
+    if (row && before && !before.draft && drafts.length === 1 && one.draft && !one.bodyIssue && !one.copied
+      && before.signature === one.signature && reviewable(row, one.plainTo) && sameNative(row, [{ ...one, draft: undefined }])) {
+      this.sql.exec("UPDATE feed_saved SET revisions = ? WHERE mailbox = ? AND thread = ? AND version = ? AND state = 'native'",
+        JSON.stringify([{ ...before, draft: one.draft }]), mailbox, thread, row.version);
+      return;
+    }
     this.put(mailbox, thread, { text: "", composer: row && "", state: "native", copies: drafts.map(({ text }) => text), revisions: drafts.map(({ text: _, ...revision }) => revision) });
   }
 

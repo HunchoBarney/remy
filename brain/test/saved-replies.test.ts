@@ -180,6 +180,50 @@ test("a draft he turned down keeps the words he has since changed in Gmail, and 
   assert.equal(shown?.draft, kept);
 });
 
+for (const change of ["none", "mapping", "revision", "duplicate", "copied", "incoming"]) test(`Home first, Mail Send before autosave: ${change}`, async (t) => {
+  const { say, open, compose, mine, inside, composio, settle, out, mailed } = await both(t);
+  const to = "dana@acme.example", args = { thread_id: "a", recipient_email: to, body: OLD };
+  const { id, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", args) as { id: string; message: { id: string } };
+  const { saved_reply: choice } = await open();
+  assert.equal(choice.gmail, OLD);
+  const entry = () => inside.feed.sql.exec("SELECT version, since, revisions FROM feed_saved").toArray()[0];
+  inside.feed.sql.exec("UPDATE feed_saved SET since = since - 10000");
+  const before = entry(), first = JSON.parse(before.revisions);
+  assert.deepEqual([before.version, first[0].id, first[0].draft], [choice.version, message.id, undefined]);
+  const read = async () => (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+  if (change === "duplicate") mine.drafts.set("another", message.id);
+  if (change === "revision" || change === "copied") mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: id, ...(change === "copied" && { cc: ["copy@acme.example"] }) });
+  const one = await read();
+  if (change === "duplicate" || change === "copied") return assert.equal(one.saved_opened, undefined);
+  if (change === "revision") return assert.ok(one.saved > choice.version);
+  assert.deepEqual([one.saved, one.saved_draft, one.saved_opened], [choice.version, id, message.id]);
+  assert.deepEqual(JSON.parse(entry().revisions), [{ ...first[0], draft: id }]);
+  assert.equal(entry().since, before.since);
+  const files = [{ key: "terms", name: "Terms.pdf", mime: "application/pdf", size: 1 }];
+  const mail = compose(NEW, { draft: id, opened: message.id, base: choice.version, shown: ["a1"], opened_cc: [], opened_people: { to: [to], bcc: [] },
+    to: ["lee@acme.example", to], cc: ["ana@acme.example"], bcc: ["sam@acme.example"], files });
+  await say({ type: "mail.send", compose: mail, hold: 30_000 });
+  const box = inside.mailDesk.desk.outbox;
+  assert.equal(box.item(mail.key).state, "held");
+  if (change === "mapping") {
+    mine.drafts.delete(id);
+    mine.drafts.set("another", message.id);
+    assert.ok((await read()).saved > choice.version);
+  }
+  if (change === "incoming") mine.add({ id: "a2", thread: "a", from: to, subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+  inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 10);
+  await box.run();
+  await settle();
+  if (change === "none") {
+    await mailed();
+    const sent = composio.of("GMAIL_REPLY_TO_THREAD")[0].args;
+    assert.deepEqual([sent.recipient_email, sent.extra_recipients, sent.cc, sent.bcc, sent.attachment],
+      ["lee@acme.example", [to], ["ana@acme.example"], ["sam@acme.example"], [{ s3key: "terms", name: "Terms.pdf", mimetype: "application/pdf" }]]);
+  } else assert.equal(box.item(mail.key).state, "failed");
+  assert.deepEqual(out(), change === "none" ? [NEW] : []);
+  for (const tool of ["GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_SEND_DRAFT"]) assert.equal(composio.of(tool).length, 0);
+});
+
 for (const native of [true, false]) for (const home of [true, false]) for (const when of ["before", "during", "after"]) for (const action of ["send", "undo", "edited", "incoming"]) {
   test(`Mail delivery of a chosen ${native ? "Gmail" : "Mail"} draft from ${home ? "Home" : "Mail"}: ${when} autosave, ${action}`, async (t) => {
     const { say, compose, row, mine, inside, composio, settle, out, mailed } = await both(t);

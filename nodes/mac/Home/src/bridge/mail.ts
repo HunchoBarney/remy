@@ -360,16 +360,16 @@ export class MailDesk extends MailReader {
       const { key, account, thread, shown, base } = compose
       const active = this.activeMailbox(account)
       const pending = saving?.pending
-      const running = pending && saving ? saving.running.then((draft) => ({ draft, opened: saving.opened })) : this.chosenDraft(account, thread, base)
+      const running = pending && saving ? saving.running.then((draft) => ({ draft, opened: saving.opened, source: undefined })) : this.chosenDraft(account, thread, base)
       const wait = { running, undo: false }
       this.handingOff.set(key, wait)
-      const { draft, opened } = await wait.running ?? {}
+      const { draft, opened, source } = await wait.running ?? {}
       if (this.handingOff.get(key) !== wait) return
       this.handingOff.delete(key)
       if (this.local.get(key) !== out) return
       if (unbound && active() && draft && original) {
-        this.sentFrom.set(key, { ...original, shown, draft, opened, discardOnly: undefined })
-        compose = { ...compose, draft, opened }
+        this.sentFrom.set(key, { ...original, shown, draft, opened, sourceRecipients: source, discardOnly: undefined })
+        compose = { ...compose, draft, opened, ...(source && { opened_cc: source.cc, opened_people: source.people }) }
         out.compose = compose
       } else if (saving && pending && active() && original && draft && saving.opened && shown && thread && saving.key === key && saving.account === account
         && pending === saving.pending && pending.account === account && (!pending.opened || !compose.opened || pending.opened === compose.opened)
@@ -421,8 +421,10 @@ export class MailDesk extends MailReader {
     const read = answer?.thread
     if (!read || read.account !== account || read.id !== thread || read.saved !== base || !read.saved_draft) return
     const matches = read.messages.filter((one) => one.draft === read.saved_draft && one.labels.includes("DRAFT") && !one.labels.includes("TRASH"))
-    if (matches.length !== 1 || (read.saved_opened && read.saved_opened !== matches[0].id)) return
-    return { draft: read.saved_draft, opened: read.saved_opened }
+    if (matches.length !== 1) return
+    const one = matches[0], opened = read.saved_opened
+    if (opened && (shownRevision(one) !== opened || one.html || one.to.length !== 1 || one.cc.length || one.bcc?.length || one.files.length)) return
+    return { draft: read.saved_draft, opened, source: opened ? sourceRecipients(one) : undefined }
   }
 
   private async settleSend(key: string) {

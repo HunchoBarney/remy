@@ -415,11 +415,14 @@ export class MailDrafts {
   }
 
   /** He picked between this and the one saved somewhere else. That holds everywhere. */
-  settle(key: string, keep: boolean) {
+  settle(key: string, keep: boolean, home?: FeedItem) {
     const composer = this.desk.composers()[key]
     if (!composer?.other) return
     const { version, text, draft } = composer.other
-    if (version === 0 || (composer.draft && version !== undefined && text === undefined)) return keep ? this.separate(key) : undefined
+    if (home && version !== undefined && text === undefined) {
+      const saved = home.saved_reply
+      if (!keep || !version || saved?.version !== version || saved.thread !== composer.thread || (composer.draft && !saved.gmail)) return
+    } else if (version === 0 || (composer.draft && version !== undefined && text === undefined)) return keep ? this.separate(key) : undefined
     const prior = keep && !draft && composer.draft && composer.discardRevision ? { draft: composer.draft, opened: composer.discardRevision } : undefined
     const chosen = { other: undefined, ...(version !== undefined && { base: version, draft, opened: undefined, discardRevision: undefined, discardOnly: prior }) }
     if (keep) return this.desk.composer(key, { ...chosen, touched: true })

@@ -1366,6 +1366,50 @@ it("goes on in the draft a save made of what he added, when Home's Send ends bef
   expect(t.count("mail.draft.discard")).toBe(0)
 })
 
+for (const pick of ["Home", "Mail", "stale", "hidden", "send"]) it(`keeps a bound edit over the Gmail words shown only on Home: ${pick}`, async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!, msg = draftIn("d1", "Noon")
+  const before = { ...(thread(msg) as object), saved: 6, saved_draft: "d1", saved_opened: msg.id }
+  desk.resume(before as never, msg as never)
+  const { key } = t.composers()[0]
+  desk.composer(key, { text: "Make it two", touched: true })
+  const item = { ...ana, draft: undefined, saved_reply: { thread: "t1", version: 7, ...(pick !== "hidden" && { gmail: "Later" }) } }
+  t.push({ type: "feed", items: [item] } as never)
+  await flush()
+  expect(t.composers()[0]).toMatchObject({ draft: "d1", base: 6, other: { version: 7 } })
+  if (pick === "Mail") desk.writing.separate(key)
+  else t.client.settleReply(pick === "stale" ? { ...item, saved_reply: { ...item.saved_reply, version: 6 } } : item, true)
+  const kept = t.composers()[0]
+  expect(kept.text).toBe("Make it two")
+  if (pick === "stale" || pick === "hidden") expect(kept.other?.version).toBe(7)
+  else if (pick === "Mail") expect([kept.other, kept.base, kept.draft, kept.touched]).toEqual([undefined, undefined, undefined, false])
+  else {
+    expect(kept).toMatchObject({ key, base: 7, touched: true })
+    expect([kept.other, kept.draft, kept.opened, kept.sourceRecipients]).toEqual([undefined, undefined, undefined, undefined])
+  }
+  if (pick === "send") {
+    const edits = { to: ["lee@example.com"], cc: ["cc@example.com"], bcc: ["blind@example.com"] }
+    desk.composer(key, { ...edits, touched: true })
+    desk.submit(key)
+    const undo = desk.takeBack(key)
+    const next = draftIn("d2", "Later")
+    t.push({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...(thread(next) as object), saved: 7, saved_draft: "d2", saved_opened: next.id } } as never)
+    await flush()
+    await undo
+    expect(t.count("mail.send")).toBe(0)
+    const restored = t.composers()[0]
+    const people = { to: mailReply.to, bcc: [] }
+    expect(restored).toMatchObject({ ...edits, sourceRecipients: { id: next.id, cc: [], people } })
+    desk.submit(restored.key)
+    expect(t.last("mail.send").compose).toMatchObject({ ...edits, base: 7, draft: "d2", opened: next.id, opened_cc: [], opened_people: people, shown: ["m1"] })
+  }
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(pick === "Home" ? 1 : 0)
+  if (pick === "Home") expect(t.last("mail.draft.save")).toMatchObject({ base: 7, compose: { text: kept.text } })
+  expect(t.count("mail.draft.discard")).toBe(0)
+})
+
 for (const native of [true, false]) for (const home of [true, false]) for (const when of ["before", "during", "after", "undo", "undo during", "undo after"]) {
   it(`Mail Send ${when} autosave: ${native ? "Gmail" : "Mail"} draft chosen in ${home ? "Home" : "Mail"}`, async () => {
     const item = { ...ana, draft: undefined, saved_reply: { version: 7, thread: "t1", gmail: "Noon" } }
