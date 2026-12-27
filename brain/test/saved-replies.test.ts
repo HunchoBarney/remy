@@ -1968,12 +1968,13 @@ for (const missing of ["summary", "full", "third"]) test(`a Sent preview with no
   }
 });
 
-for (const view of ["newline", "truncated", "different", "missing to", "missing MIME", "unrelated", "unrelated omitted", "unrelated person", "missing bounded proof"]) test(`Home checks full Sent evidence behind a ${view} summary`, async (t) => {
+for (const view of ["quoted MIME", "newline", "truncated", "different", "missing to", "missing MIME", "unrelated", "unrelated omitted", "unrelated person", "missing bounded proof"]) test(`Home checks full Sent evidence behind a ${view} summary`, async (t) => {
   const { mine, item, say, composio, restart, replies } = await both(t);
   const press = (key: string, text = NEW) => say(fromHome(item, text, { key }));
   const unrelated = view.startsWith("unrelated");
   composio.fault = unclear(unrelated ? { status: 503 } : "lost");
   assert.equal((await press("compose-1")).failed?.[0].maybe_sent, true);
+  if (view === "quoted MIME") mine.messages.find((one) => one.labels.includes("SENT"))!.bytes = new TextEncoder().encode(NEW + "\n\nOn Dec 27, Dana wrote:\n> …");
   if (unrelated) mine.add({ thread: "a", from: mine.address, to: "sam@acme.example", text: view === "unrelated person" ? NEW : "A separate errand", labels: ["SENT"], at: Date.now() });
   if (view === "missing bounded proof") for (let i = 0; i < 20; i++) {
     mine.add({ thread: "a", from: mine.address, to: "dana@acme.example", text: "Different", labels: ["SENT"], at: Date.now() });
@@ -2030,10 +2031,12 @@ for (const second of ["lost", "refused"]) test(`replaying the first Home approva
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies().length], second === "lost" ? [[], true, 2] : [[item], undefined, 2], JSON.stringify({ counts, replay: [replay.type, replay.sent, replay.failed] }));
 });
 
-for (const enabled of [false, true]) for (const view of ["hidden", "visible", "delay", "new question"]) test(`Mail checks an earlier Home press without making another: Mail ${enabled}, ${view}`, async (t) => {
+for (const enabled of [false, true]) for (const view of ["hidden", "visible", "delay", "newline", "aliases", "dismiss", "new question"]) test(`Mail checks an earlier Home press without making another: Mail ${enabled}, ${view}`, async (t) => {
   const { mine, inside, item, say, compose, composio, restart, out, replies } = await both(t, enabled);
-  const key = view === "new question" ? "compose-fresh" : "compose-home";
-  const press = () => say(fromHome(item, NEW, { key: "compose-home" }));
+  const aliases = view === "aliases" || view === "dismiss";
+  const key = view === "new question" ? "compose-fresh" : aliases ? "compose-first" : "compose-home";
+  const words = view === "newline" ? NEW + "\n" : NEW;
+  const press = () => say(fromHome(item, words, { key: "compose-home" }));
   const run = mine.run.bind(mine);
   let hidden = true;
   mine.run = (tool, args) => {
@@ -2044,7 +2047,7 @@ for (const enabled of [false, true]) for (const view of ["hidden", "visible", "d
   composio.fault = unclear("lost");
   assert.equal((await press()).failed?.[0].maybe_sent, true);
   assert.deepEqual(out(), [NEW]);
-  const current = restart(true);
+  let current = restart(true);
   composio.fault = undefined;
   const newer = view === "new question";
   if (newer) {
@@ -2052,18 +2055,24 @@ for (const enabled of [false, true]) for (const view of ["hidden", "visible", "d
     mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And the kitchen?", at: Date.now() });
   }
   hidden = view !== "visible";
-  const send = async () => {
-    const mail = compose(NEW, { key, shown: newer ? ["a1", "a2"] : ["a1"] });
+  const send = async (attempt = key) => {
+    const mail = compose(words, { key: attempt, shown: newer ? ["a1", "a2"] : ["a1"] });
     await say({ type: "mail.send", compose: mail, hold: 10_000 });
     const box = current.mailDesk.desk.outbox;
     inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
     await box.run();
-    return box.item(key).state;
+    return box.item(attempt).state;
   };
   assert.deepEqual([await send(), out(), replies().length], newer ? ["sent", [NEW, NEW], 2] : [hidden ? "unsure" : "sent", [NEW], 1]);
   if (newer) return;
+  if (aliases) {
+    assert.deepEqual([await send("compose-second"), out(), replies().length], ["unsure", [NEW], 1]);
+    if (view === "dismiss") await say({ type: "mail.outbox.clear", key });
+    current = restart(true);
+  }
   hidden = false;
-  if (view === "delay") assert.equal(await send(), "sent");
+  if (view === "delay" || view === "newline" || view === "aliases") assert.equal(await send(), "sent");
+  if (aliases) assert.equal(await send("compose-second"), "sent");
   restart(true);
   const replay = await press();
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, out(), replies().length], [[item], undefined, [NEW], 1]);
