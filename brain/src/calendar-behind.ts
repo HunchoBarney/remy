@@ -125,8 +125,15 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
   current?.();
   if (!fresh) return Array.isArray(page) ? { rows: page } : page;
   if (page !== result) {
-    if (Array.isArray(page) || page.outdated || page.pruned || page.row_origins) throw new Refusal("Refresh the calendar first.");
-    return page;
+    if (Array.isArray(page)) throw new Refusal("Refresh the calendar first.");
+    let behind = false;
+    if (days && page.incomplete) {
+      const seen = new Set(page.rows.filter((_, i) => !page.row_origins || page.row_origins[i] === page.read_at).map((row) => row.id));
+      const rows = fresh.rows.filter((row) => !seen.has(row.id));
+      if (rows.length) behind = dropBehind(cache, prefix!, days, { rows, incomplete: true });
+    }
+    if (page.outdated || page.pruned || page.row_origins) throw new Refusal("Refresh the calendar first.");
+    return behind && check ? { ...page, behind: true } : page;
   }
   if (days) return { ...fresh, ...(dropBehind(cache, prefix!, days, fresh) && check ? { behind: true as const } : {}) };
   const before = last ?? saved;

@@ -6602,9 +6602,16 @@ function beforeCalendarDispatch(instance: ReturnType<typeof home>["instance"], t
   };
 }
 
-for (const scenario of ["same", "guests", "stop", "expired", "changed", "today same", "today guests", "today expired"]) test(`an Outlook move waits for its metered call (${scenario})`, async (t) => {
+for (const scenario of [
+  "same", "guests", "stop", "expired", "changed", "today same", "today guests", "today expired",
+  "today partial same", "today partial missed", "today partial seen",
+]) test(`an Outlook move waits for its metered call (${scenario})`, async (t) => {
   const today = scenario.startsWith("today ");
   const change = scenario.replace(/^today /, "");
+  const partial = change.startsWith("partial ");
+  const range = partial ? 7 : 3;
+  const missed = change === "partial missed";
+  const matching = change === "same" || (partial && !missed);
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
@@ -6625,7 +6632,12 @@ for (const scenario of ["same", "guests", "stop", "expired", "changed", "today s
     const view = ++views;
     if (view === 2) await hold(week);
     if (view === 3) await hold(month);
-    return done({ value: [view === 3 && change === "guests" ? { ...row, attendees: [{ emailAddress: { address: "guest@example.test" } }] }
+    if (view === 3 && partial) {
+      const other = { id: "other", subject: "Other", start: at(51), end: at(52) };
+      return done({ value: change === "partial seen" ? [row, other] : [other], "@odata.nextLink": "more" });
+    }
+    const guests = view === 3 && change === "guests" || view === 2 && (missed || change === "partial seen");
+    return done({ value: [guests ? { ...row, attendees: [{ emailAddress: { address: "guest@example.test" } }] }
       : view === 2 && change === "changed" ? { ...row, subject: "New" } : row] });
   });
   const route = globalThis.fetch;
@@ -6640,14 +6652,14 @@ for (const scenario of ["same", "guests", "stop", "expired", "changed", "today s
     } }) };
     const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", DIRECTORY });
     ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
-    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY, ...(days === 3 ? { check_today: true } : {}) });
+    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY, ...(today && days === range ? { check_today: true } : {}) });
     await read("day", 1);
     const [event] = sent.find((frame) => frame.id === "day").events;
     t.mock.timers.tick(60_000);
-    const earlier = read("week", today ? 3 : 7);
+    const earlier = read("week", today ? range : 7);
     await wait(week, earlier);
     t.mock.timers.tick(60_000);
-    const newer = read("month", today ? 3 : 28);
+    const newer = read("month", today ? range : 28);
     await wait(month, newer);
     beforeCalendarDispatch(instance, "OUTLOOK_UPDATE_CALENDAR_EVENT", async () => { updating = true; });
     const move = say({ type: "calendar.update", id: "move", event: { ...event, start: event.start + HOUR, end: event.end + HOUR } });
@@ -6660,19 +6672,21 @@ for (const scenario of ["same", "guests", "stop", "expired", "changed", "today s
       const pages = instance.calendar.cache.entries<{ read_at: number }>("cal:outlook:events:work:today:");
       assert.equal(pages.length, 1);
       assert.equal(pages[0][1].read_at, Date.now());
-      assert.deepEqual(sent.find((frame) => frame.id === "week").events, sent.find((frame) => frame.id === "month").events);
+      const latest = sent.find((frame) => frame.id === "month").events;
+      assert.deepEqual(sent.find((frame) => frame.id === "week").events, latest);
+      if (partial) assert.equal(latest.at(-1).title, "Other");
     }
-    assert.equal(sent.find((frame) => frame.id === "week").events[0].title, change === "changed" ? "New" : row.subject);
+    assert.equal(sent.find((frame) => frame.id === "week").events[0].title, change === "changed" ? "New" : partial && change !== "partial seen" ? "Other" : row.subject);
     const pages = instance.calendar.cache.values<{ rows: { guests?: boolean }[]; outdated?: boolean }>("cal:outlook:events:");
     assert.equal(pages.some((page) => (today ? !page.outdated : page.outdated) && page.rows.some((item) => item.guests)), change === "guests");
     if (change === "stop") await say({ type: "stop" });
     t.mock.timers.tick(58 * 60_000 - (change === "expired" ? 0 : 1));
-    assert.equal(instance.calendar.cached(event.id), true);
+    assert.equal(instance.calendar.cached(event.id), !missed);
     updating = false;
     refill.release.resolve();
     await move;
-    assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_UPDATE_CALENDAR_EVENT").length, change === "same" ? 1 : 0);
-    assert.equal(sent.find((frame) => frame.id === "move")?.type, change === "same" ? "calendar" : "error");
+    assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_UPDATE_CALENDAR_EVENT").length, matching ? 1 : 0);
+    assert.equal(sent.find((frame) => frame.id === "move")?.type, matching ? "calendar" : "error");
   } finally {
     week.release.resolve();
     month.release.resolve();
@@ -6684,9 +6698,14 @@ for (const scenario of ["same", "guests", "stop", "expired", "changed", "today s
 for (const scenario of [
   "same", "returning guest", "new guest", "stop", "complete 50", "live 51", "month 51", "live missing", "month missing",
   "today same", "today new guest", "today stop",
+  "today partial same", "today partial missed", "today partial seen",
 ]) test(`an Outlook delete keeps the guests he saw through a Google create (${scenario})`, async (t) => {
   const today = scenario.startsWith("today ");
   const change = scenario.replace(/^today /, "");
+  const partial = change.startsWith("partial ");
+  const range = partial ? 7 : 3;
+  const missed = change === "partial missed";
+  const matching = change === "same" || (partial && !missed);
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
@@ -6714,10 +6733,15 @@ for (const scenario of [
     if (tool === "OUTLOOK_LIST_CALENDARS") return done({ value: [{ id: "work", canEdit: true }] });
     if (tool !== "OUTLOOK_GET_CALENDAR_VIEW") return done({});
     const view = ++views;
-    if (view === 3 && !liveOnly) await hold(week);
-    if (view === (liveOnly ? 3 : 4)) await hold(live);
-    if (view === 5) await hold(month);
-    const changed = view === 1 && returning || view === 3 && liveOnly || view === 5 && (added || overlap);
+    const first = partial ? 2 : 3;
+    if (view === first && !liveOnly) await hold(week);
+    if (view === (liveOnly ? first : first + 1)) await hold(live);
+    if (view === first + 2) await hold(month);
+    if (view === first + 2 && partial) {
+      const other = { id: "other", subject: "Other", start: at(51), end: at(52) };
+      return done({ value: change === "partial seen" ? [{ ...row, attendees: guests }, other] : [other], "@odata.nextLink": "more" });
+    }
+    const changed = view === 1 && returning || view === first && (liveOnly || missed || change === "partial seen") || view === first + 2 && (added || overlap);
     return done({ value: [{ ...row, attendees: changed ? [...guests, extra] : guests }] });
   });
   const route = globalThis.fetch;
@@ -6732,10 +6756,10 @@ for (const scenario of [
     } }) };
     const { instance, ws, say, sent } = home({ COMPOSIO_API_KEY: "fixture", DIRECTORY });
     ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac", timeZone: "UTC" });
-    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY, ...(days === 3 ? { check_today: true } : {}) });
+    const read = (id: string, days: number) => say({ type: "calendar.get", id, from: now, to: now + days * DAY, ...(today && days === range ? { check_today: true } : {}) });
     const withB = () => instance.calendar.cache.values<{ rows: { attendees?: { email?: string }[] }[]; outdated?: boolean }>("cal:outlook:events:")
       .filter((page) => (today ? !page.outdated : page.outdated) && page.rows.some((item) => item.attendees?.some(({ email }) => email === "B@example.test"))).length;
-    await read("older", 14);
+    if (!partial) await read("older", 14);
     t.mock.timers.tick(60_000);
     await read("day", 1);
     const [event] = sent.find((frame) => frame.id === "day").events;
@@ -6752,7 +6776,7 @@ for (const scenario of [
     }, "UTC", false, { account: { app: "googlecalendar", id: "other" }, key: accountKey("other"), writable: true, run: google });
     await wait(other, create);
     t.mock.timers.tick(60_000);
-    const earlier = liveOnly ? undefined : read("week", today ? 3 : 7);
+    const earlier = liveOnly ? undefined : read("week", today ? range : 7);
     if (earlier) await wait(week, earlier);
     beforeCalendarDispatch(instance, "OUTLOOK_DELETE_CALENDAR_EVENT", async () => { deleting = true; });
     const press = say({ type: "calendar.delete", id: "press", event, seen });
@@ -6769,7 +6793,7 @@ for (const scenario of [
       return;
     }
     if (!today) t.mock.timers.tick(60_000);
-    const newer = read("month", today ? 3 : 28);
+    const newer = read("month", today ? range : 28);
     await wait(month, newer);
     live.release.resolve();
     await wait(refill, press);
@@ -6781,11 +6805,13 @@ for (const scenario of [
       const pages = instance.calendar.cache.entries<{ read_at: number }>("cal:outlook:events:work:today:");
       assert.equal(pages.length, 1);
       assert.equal(pages[0][1].read_at, Date.now());
-      assert.deepEqual(sent.find((frame) => frame.id === "week").events, sent.find((frame) => frame.id === "month").events);
+      const latest = sent.find((frame) => frame.id === "month").events;
+      assert.deepEqual(sent.find((frame) => frame.id === "week").events, latest);
+      if (partial) assert.equal(latest.at(-1).title, "Other");
     }
     other.release.resolve();
     await create;
-    assert.equal(instance.calendar.cached(event.id), true);
+    assert.equal(instance.calendar.cached(event.id), !missed);
     assert.equal(withB(), Number(returning) + Number(added));
     if (overlap || full) {
       const [item] = sent.find((frame) => frame.id === "month").events;
@@ -6799,7 +6825,7 @@ for (const scenario of [
     deleting = false;
     refill.release.resolve();
     await press;
-    const unchanged = change === "same" || change === "complete 50";
+    const unchanged = matching || change === "complete 50";
     assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT").length, unchanged ? 1 : 0);
     assert.equal(sent.find((frame) => frame.id === "press")?.type, unchanged ? "calendar" : "error");
   } finally {
