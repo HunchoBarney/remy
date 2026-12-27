@@ -34,8 +34,12 @@ export const takenBack = (words: string | Promise<string>, over?: AbortSignal) =
     const notice = toast(<span className="line-clamp-2 wrap-anywhere">{words}</span>, { duration: Infinity, action: { label: "Undo", onClick: () => end(true) }, onDismiss: () => end(false) })
     const dismiss = () => { toast.dismiss(notice) }
     if (deferred) {
-      const published = new Promise<void>((ready) => setTimeout(ready))
-      hide = () => { void published.then(dismiss) }
+      let ended = false
+      hide = () => { ended = true }
+      setTimeout(() => {
+        hide = dismiss
+        if (ended) dismiss()
+      })
     } else hide = dismiss
     timer = setTimeout(() => end(false), UNDO_MS)
   }
