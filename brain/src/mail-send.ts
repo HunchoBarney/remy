@@ -4,7 +4,7 @@ import { sha256 } from "./homes.ts";
 import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
-import { DRAFT_CHANGED, type MailChange, type MailCompose, type MailUpload } from "./mail-contract.ts";
+import { DRAFT_CHANGED, type MailChange, type MailCompose, type MailRequest, type MailThread, type MailUpload } from "./mail-contract.ts";
 import { addresses, ccProof, keptProof, draftMade, gmailId, peopleProof, jsonBytes, savedContent, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
@@ -202,6 +202,19 @@ export class DraftSaves extends Map<string, { id: Promise<string>; files: boolea
 
   original(mail: MailCompose, files: MailUpload[], draft: string, revision: string) {
     return sha256(JSON.stringify([mail.account, mail.thread, draft, revision, files]));
+  }
+
+  async resume(thread: MailThread, { key, draft, opened, base }: NonNullable<Extract<MailRequest, { type: "mail.thread" }>["resume"]>) {
+    if (!draft || !thread.messages.some((one) => one.draft === draft && one.id === opened && !one.labels.includes("TRASH"))) return;
+    if (base === undefined ? thread.saved_draft === draft : thread.saved_draft !== draft || thread.saved !== base) return;
+    const scope = await this.uploadScope({ account: thread.account, thread: thread.id }, draft, opened);
+    const name = base === undefined ? `draft:${thread.account}:${draft}` : key;
+    const entry = this.get(name);
+    const uploads = entry?.uploads;
+    if (!entry || entry.version !== base || uploads?.scope !== scope || !uploads.original) return;
+    if (await entry.id.catch(() => undefined) !== draft || this.get(name) !== entry || entry.uploads !== uploads) return;
+    if ([...this.values()].some((one) => one.uncertain === scope)) return;
+    return { id: opened, count: uploads.files.length, original: uploads.original };
   }
 
   async forOutbox(mail: MailCompose) {
