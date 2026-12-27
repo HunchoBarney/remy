@@ -291,14 +291,14 @@ export class MailDrafts {
           if (draft && opened) this.files.set(draft, { key: next.key, account: next.account, thread: next.thread, revision: opened, files: next.files ?? [] })
           else if (draft) this.files.delete(draft)
           this.failed.delete(key)
-          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...(this.desk.composers()[key]?.saveShown?.ids === next.shown && { saveShown: undefined }), ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
+          this.desk.composer(key, { draft, opened, saved: entry.next ? "saving" : "saved", ...(!entry.next && this.desk.composers()[key]?.saveShown?.ids === next.shown && { saveShown: undefined }), ...((answer.version !== undefined || (old && draft && opened && old !== draft)) && { base: answer.version }) })
         }
       } catch (error) {
         if ((error as Error).message === CHECK_REPLY && next.thread) {
           this.saves.delete(entry.key)
           const now = this.desk.composers()[entry.key]
           const refused = JSON.stringify(next.shown)
-          if (now && JSON.stringify(now.saveShown?.ids) === refused) {
+          if (now && (!now.saveShown?.ids.length || JSON.stringify(now.saveShown.ids) === refused)) {
             this.desk.composer(entry.key, { saved: "failed", touched: true, shut: undefined, trouble: CHECK_REPLY, reviewRequired: true, ...(JSON.stringify(now.typedShown?.ids) === refused && { typedShown: undefined }) })
             this.desk.reread(next.account, next.thread)
           } else if (now) this.desk.composer(entry.key, { touched: true, saved: undefined })

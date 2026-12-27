@@ -653,7 +653,7 @@ for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cance
   expect(of("mail.draft.discard")).toEqual([])
 })
 
-for (const mode of ["hold", "edited", "retry"]) it(`keeps the PDF review when Close queues an autosave already in flight: ${mode}`, async () => {
+for (const mode of ["hold", "edited", "unread", "retry"]) it(`keeps the PDF review when Close queues an autosave already in flight: ${mode}`, async () => {
   const { desk, say, of, composers } = open("home-a", ["work"], false, true)
   const pdf = { id: "pdf", name: "A.pdf", mime: "application/pdf", size: 5 }
   const bcc = ["lee@example.com"]
@@ -682,13 +682,17 @@ for (const mode of ["hold", "edited", "retry"]) it(`keeps the PDF review when Cl
     const copy = await read(true)
     desk.resume(copy, copy.messages[1])
     edit()
+  } else if (mode === "unread") {
+    desk.go({ account: "work", id: "t1" }, undefined, true)
+    desk.composer("k1", { text: "Not reviewed", touched: true })
   }
   await say("mail.draft.save", { type: "error", error: mode === "retry" ? "Try later" : CHECK_REPLY })
   await vi.advanceTimersByTimeAsync(10_000)
-  if (mode === "hold") {
+  if (mode === "hold" || mode === "unread") {
     expect(saves().map((one) => one.compose.shown)).toEqual([["m1"], ["m1"]])
     expect(composers().k1).toMatchObject({ trouble: CHECK_REPLY, reviewRequired: true, opened: "m4", bcc })
     const copy = await read(true)
+    desk.touch()
     desk.close("k1")
     desk.resume(copy, copy.messages[1])
     desk.composer("k1", { bcc: [...bcc], touched: true })
