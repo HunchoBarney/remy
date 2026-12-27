@@ -229,11 +229,13 @@ export class SavedReplies {
   }
 
   /** He is throwing this draft away. Home can't send it from here on; call the answer with whether it went. A message that is on its way (`sending`) goes on without the draft. */
-  discarding(mailbox: string, draft: string, sending: (key: string) => boolean): (went: boolean, text?: string) => { thread: string; key?: string } | undefined {
+  discarding(mailbox: string, draft: string, sending: (key: string) => boolean, native?: { thread: string; id: string }): (went: boolean, text?: string) => { thread: string; key?: string } | undefined {
     const row = this.sql.exec("SELECT thread, version, state, composer FROM feed_saved WHERE mailbox = ? AND draft = ?", mailbox, draft).toArray()[0];
     if (!row) return (went, text) => {
-      if (went) this.finish(mailbox, "", { draft, copies: text === undefined ? [] : [text] }, "discarded");
-      return went ? { thread: "" } : undefined;
+      if (!went) return;
+      if (native) this.removeNative(mailbox, native.thread, draft, native.id);
+      this.finish(mailbox, "", { draft, copies: text === undefined ? [] : [text] }, "discarded");
+      return { thread: "" };
     };
     const its = [mailbox, String(row.thread), Number(row.version)] as const;
     this.sql.exec("UPDATE feed_saved SET state = 'saving', since = ? WHERE mailbox = ? AND thread = ? AND version = ?", this.now(), ...its);
@@ -245,6 +247,18 @@ export class SavedReplies {
       } else this.sql.exec("UPDATE feed_saved SET state = ? WHERE mailbox = ? AND thread = ? AND version = ?", String(row.state), ...its);
       return went ? { thread: its[1], ...(row.composer ? { key: String(row.composer) } : {}) } : undefined;
     };
+  }
+
+  private removeNative(mailbox: string, thread: string, draft: string, id: string): void {
+    const row = this.find(mailbox, thread);
+    if (row?.state !== "native" || !row.revisions || row.revisions.length !== row.copies.length) return;
+    const index = row.revisions.findIndex((one) => one.id === id && (!one.draft || one.draft === draft));
+    if (index < 0) return;
+    if (row.revisions.length === 1) return this.gone(mailbox, thread, row.version);
+    row.revisions.splice(index, 1);
+    row.copies.splice(index, 1);
+    this.sql.exec("UPDATE feed_saved SET revisions = ?, copies = ?, composer = '', version = version + 1 WHERE mailbox = ? AND thread = ? AND version = ?",
+      JSON.stringify(row.revisions), JSON.stringify(row.copies), mailbox, thread, row.version);
   }
 
   /** The conversation has no unsent reply any more, or none of this `version`. */

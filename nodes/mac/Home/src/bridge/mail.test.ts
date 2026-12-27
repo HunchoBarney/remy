@@ -2826,6 +2826,75 @@ describe("files", () => {
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", files, text: "One more line", ...(secondary ? { opened: "m3" } : { base: 9 }) })
   })
 
+  for (const action of ["pending", "close", "completed", "removed", "cancelled", "late", "failed", "retry", "replacement", "words", "address", "typing", "saving"]) it(`keeps only local changes when Home sends during a file edit: ${action}`, async () => {
+    const t = await reply()
+    const home = (version: number) => t.sync({ features: ["mail.v1", "mail.one_draft"], mail: [{
+      app: "gmail", connection_key: "work", id: "gmail:box:a-1", conversation: "a", at: NOW, title: "Subject a", kind: "reply", mail_kind: "person", matters: true,
+      from: { name: "Ana", handle: "ana@example.com" }, draft: version === 3 ? "Sent" : "Replacement", saved_reply: { version, key: "another", thread: "a" },
+    }] })
+    const current = () => Object.values(t.desk.snapshot().composers)[0]
+    t.desk.composer(t.key, { text: "Previous", base: 2, draft: "old", saved: "saved" })
+    home(3)
+    expect(t.writer().text).toBe("Sent")
+    t.desk.attach(t.key, [file("New.pdf")])
+    await flush()
+    const id = t.attaches()[0].id
+    const complete = async (id: string, key = "uploaded") => {
+      t.say({ type: "mail.attached", id, key })
+      await flush()
+    }
+    const remove = () => t.desk.unattach(current().key, current().files![0].id)
+    if (action === "close") t.desk.close(t.key)
+    if (action === "words") t.desk.composer(t.key, { text: "Later", touched: true })
+    if (action === "address") t.desk.composer(t.key, { cc: ["jo@example.com"], touched: true })
+    if (action === "typing") t.desk.composer(t.key, { typing: { bcc: "j" } })
+    if (action === "replacement") home(4)
+    if (["completed", "removed", "saving"].includes(action)) await complete(id)
+    if (action === "saving") await vi.advanceTimersByTimeAsync(1_500)
+    if (action === "cancelled" || action === "removed") remove()
+    t.say({ type: "mail.replied", account: "work", thread: "a", draft: "sent", key: "another" })
+    if (action === "cancelled" || action === "removed") {
+      await complete(id)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect([current(), t.count("mail.draft.save")]).toEqual([undefined, 0])
+      return
+    }
+    if (action === "replacement") {
+      await complete(id)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(current()).toMatchObject({ key: t.key, text: "Sent", files: [{ key: "uploaded" }], other: { version: 4 } })
+      expect(t.count("mail.draft.save")).toBe(0)
+      return
+    }
+    const text = action === "words" ? "Later" : action === "address" ? "Sent" : ""
+    expect(current()).toMatchObject({ text, base: 0, files: [{ name: "New.pdf" }] })
+    expect(current().key).not.toBe(t.key)
+    if (action === "late") remove()
+    if (action === "typing") {
+      expect(current().typing?.bcc).toBe("j")
+      t.desk.composer(current().key, { typing: { bcc: "" } })
+    }
+    if (action === "saving") t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, version: 4, draft: "stale", opened: "old" })
+    if (action === "failed" || action === "retry") {
+      t.say({ type: "error", id, error: "Stopped" })
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(current().files![0].error).toBe("Stopped")
+      expect(t.count("mail.draft.save")).toBe(0)
+      if (action === "failed") return
+      void t.desk.upload(current().files![0].id)
+      await flush()
+      await complete(id, "stale")
+      expect(current().files![0].key).toBeUndefined()
+      await complete(t.attaches()[1].id)
+    } else await complete(id)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+    if (action === "late") return expect(t.count("mail.draft.save")).toBe(0)
+    expect(t.count("mail.draft.save")).toBe(action === "saving" ? 2 : 1)
+    expect(t.last("mail.draft.save")).toMatchObject({ base: 0, compose: { key: current().key, text, files: [{ key: "uploaded" }], ...(action === "address" && { cc: ["jo@example.com"] }) } })
+    expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+  })
+
   it("sends only once every file is there, and with what the Mac was given for each", async () => {
     const t = await reply()
     t.desk.attach(t.key, [file("Deck.pdf"), file("notes", 5, "text/plain; charset=utf-8")])

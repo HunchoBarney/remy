@@ -583,6 +583,7 @@ export class MailDesk extends MailReader {
       return
     }
     if (was && ("opened" in change || "base" in change || "draft" in change)) change = { reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined, discardOnly: undefined, ...change }
+    if (was?.filesOnly && ((change.touched && !change.files) || "base" in change || "draft" in change)) change = { ...change, filesOnly: undefined }
     if (was?.fragment && change.touched && !change.fragment) change = { ...change, fragment: undefined }
     if (was && change.typing && !change.touched) {
       if (this.writing.typing({ ...was, typing: change.typing })) {
@@ -756,7 +757,10 @@ export class MailDesk extends MailReader {
       const mime = file.type.split(";")[0].trim()
       return { id: newKey(), name: file.name || "File", mime: /^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : "application/octet-stream", size: file.size, file }
     })
-    this.composer(key, { files: [...composer.files ?? [], ...added], ...(added.length && (composer.pressed || composer.fragment) && { touched: true }), trouble: fits.length < files.length ? "Gmail takes up to 20 MB of files" : undefined })
+    const reply = composer.kind === "reply" || composer.kind === "all"
+    const only = !composer.files?.length && (composer.saved === "saved" || composer.base || composer.pressed)
+      && (!composer.touched || composer.fragment === "clean") && !this.writing.saving(key)
+    this.composer(key, { files: [...composer.files ?? [], ...added], ...(added.length && reply && { touched: true, ...(only && { filesOnly: true }) }), trouble: fits.length < files.length ? "Gmail takes up to 20 MB of files" : undefined })
     for (const { id } of added) void this.upload(id)
   }
 
@@ -787,7 +791,11 @@ export class MailDesk extends MailReader {
     const composer = this.state.composers[key]
     const file = composer?.files?.find((one) => one.id === id)
     if (!composer || !file) return
-    this.composer(key, { files: composer.files!.filter((one) => one !== file), touched: true, trouble: undefined })
+    const files = composer.files!.filter((one) => one !== file)
+    const cancel = !files.length && composer.filesOnly && !this.writing.saving(key)
+    const typing = this.writing.typing(composer)
+    this.composer(key, { files, touched: !cancel || typing, trouble: undefined,
+      ...(cancel && { filesOnly: undefined, fragment: typing ? "clean" : undefined, ...(composer.pressed && !typing && { pressed: "same" }) }) })
     this.stop(file)
   }
 

@@ -2785,6 +2785,53 @@ test("the reply he turned down goes from Gmail although saving the one he kept f
   assert.deepEqual(draftsOf(mine), [NEW]);
 });
 
+for (const native of [true, false]) for (const neighbor of [true, false]) for (const action of ["send", "save", "failed"]) {
+  test(`confirmed discard Undo: native ${native}, neighbor ${neighbor}, ${action}`, async (t) => {
+    const { say, compose, mine, inside, composio, out, mailed, settle } = await both(t);
+    const create = (body: string) => mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body });
+    const first = native ? create(NEW) : await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+    const draft = native ? first.id : first.draft, opened = native ? first.message.id : first.opened;
+    const other = neighbor && create(OLD);
+    const read = async () => (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+    const before = await read();
+    assert.ok(before.saved && opened && draft);
+    const row = () => inside.feed.sql.exec("SELECT version, copies, revisions FROM feed_saved WHERE thread = 'a'").toArray()[0];
+    if (action === "failed") composio.fault = (tool) => tool === "GMAIL_DELETE_DRAFT" ? { status: 500 } : undefined;
+    const answer = await say({ type: "mail.draft.discard", account: work, draft, opened });
+    if (action === "failed") {
+      assert.equal(answer.type, "error");
+      assert.equal(mine.drafts.get(draft), opened);
+      assert.equal(row().version, before.saved);
+      return;
+    }
+    assert.equal(answer.type, "ok");
+    assert.equal(mine.drafts.has(draft), false);
+    if (native && other) {
+      assert.deepEqual(JSON.parse(row().copies), [OLD]);
+      assert.deepEqual(JSON.parse(row().revisions).map((one: any) => one.id), [other.message.id]);
+      assert.notEqual(row().version, before.saved);
+    }
+    if (!other) assert.equal(row(), undefined);
+    const after = await read();
+    assert.equal(after.saved_draft, other ? other.id : undefined);
+    const key = "compose-2", fresh = compose(NEW, { key, shown: ["a1"], base: 0 });
+    if (action === "save") {
+      const save = await say({ type: "mail.draft.save", compose: fresh, base: 0 });
+      if (other) assert.equal(save.changed.version, after.saved);
+      else assert.ok(save.opened && save.draft && save.draft !== draft);
+      assert.deepEqual(draftsOf(mine), [other ? OLD : NEW]);
+    } else {
+      await say({ type: "mail.send", compose: fresh, hold: 30_000 });
+      inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+      await inside.mailDesk.desk.outbox.run();
+      await settle();
+      await mailed(key);
+      assert.deepEqual([out(), draftsOf(mine)], [[NEW], other ? [OLD] : []]);
+    }
+    if (other) assert.equal(mine.drafts.get(other.id), other.message.id);
+  });
+}
+
 for (const upload of [false, true]) for (const action of ["immediate", "saved", "incoming", "replacement", "stale"]) {
   test(`delivery after confirmed discard: ${action}, uploaded: ${upload}`, async (t) => {
     const { say, compose, mine, inside, composio, settle, out, mailed } = await both(t);

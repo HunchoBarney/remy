@@ -969,7 +969,7 @@ export class MailDesk {
         const thread = this.replies.threadOf(mailbox, draft);
         const prior = this.replies.messageIn(draft);
         const run = this.reader(route);
-        let text: string | undefined;
+        let text: string | undefined, native: { thread: string; id: string } | undefined;
         if (thread) {
           const saved = this.replies.find(mailbox, thread);
           const first = saved?.revisions?.[0];
@@ -988,11 +988,12 @@ export class MailDesk {
           if (body.draft === undefined || body.clipped || body.labels.includes("TRASH")) throw check;
           text = body.text;
           const linked = this.replies.revisionThread(mailbox, draft, revision);
+          if (linked && message.opened === revision) native = { thread: linked, id: revision };
           const made = this.replies.messageIn(draft);
           if (this.replies.threadOf(mailbox, draft) || (!message.opened && (linked || (made && made !== revision)))
             || (linked && this.outbox.items().some((one) => one.account === route.key && one.thread === linked && (one.state === "held" || one.state === "sending")))) throw check;
         }
-        const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
+        const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key), native);
         try {
           await this.deleteDraft(route, draft, () => {
             if (mailboxRevision !== this.revision || this.outbox.approved(route.key, draft)

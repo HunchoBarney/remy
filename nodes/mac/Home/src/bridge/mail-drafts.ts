@@ -165,6 +165,7 @@ export class MailDrafts {
 
   deferred(composer: Composer) {
     if (this.typing(composer) || this.needsReview(composer)) return true
+    if ((composer.kind === "reply" || composer.kind === "all") && composer.files?.some((file) => file.error)) return true
     if (this.saves.get(composer.key)?.pressing) return true
     return !!composer.pressed && (composer.pressed === "same" || !composer.pressedTo || !plain(composer) || !sameAddress(composer.pressedTo, composer.to[0]))
   }
@@ -461,7 +462,10 @@ export class MailDrafts {
   replied(account: string, thread: string, draft?: string, key?: string) {
     const local = this.find(account, thread)
     const fromHome = key && local?.base && !local.draft && !local.other && !local.pressed
-      && this.itemOf({ account, id: thread }).some(({ saved_reply: saved }) => saved?.key === key && saved.thread === thread && saved.version === local.base)
+      && this.itemOf({ account, id: thread }).find(({ saved_reply: saved }) => saved?.key === key && saved.thread === thread && saved.version === local.base)
+    if (fromHome && !local?.filesOnly && local?.files?.length && local.text === fromHome.draft && forItem({ ...local, ...replyRecipients(local), files: undefined }, fromHome)) {
+      this.end({ ...local, filesOnly: true }, true)
+    }
     this.over((composer) => composer.account === account && ((composer.key === key && composer.pressed !== "changed")
       || Boolean(draft && composer.draft === draft) || Boolean(fromHome && composer === local)))
   }
@@ -487,6 +491,11 @@ export class MailDrafts {
     const { key, base, other } = composer
     if (other?.version === 0) return
     const card = other?.version === undefined ? other : undefined
+    if (composer.filesOnly && composer.files?.length) {
+      this.saves.delete(key)
+      composer = { ...composer, filesOnly: undefined, text: "" }
+      newer = true
+    }
     this.desk.composer(key, null)
     if (!newer && card?.text === undefined) {
       const note = this.remainingNote(composer, true)

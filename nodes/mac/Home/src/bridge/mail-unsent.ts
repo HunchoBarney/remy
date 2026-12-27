@@ -47,6 +47,7 @@ export interface Composer {
   sourceFiles?: { id: string; count: number; original?: MailCompose["opened_uploads"] }
   cleared?: boolean
   files?: ComposerFile[]
+  filesOnly?: boolean
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
   kept?: MailFile[]
   keptProof?: string
@@ -87,7 +88,7 @@ export function withoutKept({ kept, files }: Composer) {
 type Unsent = Omit<Composer, "touched"> & { touched?: boolean | Composer["fragment"] }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ fragment, reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, discardOnly: _prior, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Unsent | undefined {
+function unsentOf({ filesOnly: _only, fragment, reviewed, pressedTo: _to, sourceRecipients: _source, sourceFiles: _files, discardOnly: _prior, keptProof: _kept, drafting: _, trouble: __, shut: ___, cleared: ____, ...composer }: Composer, pressed: boolean): Unsent | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   const clean = fragment === "clean" && composer.saved === "saved"
