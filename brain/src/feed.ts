@@ -525,7 +525,7 @@ export const SOURCES: Record<string, {
     },
     async sent(run, item, text, since, receipt) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
-      const found = await sentReply(run, { to: [item.from.handle], thread: item.ref.thread, text }, since, item.at, same, (one) => time(one.messageTimestamp, 0), receipt);
+      const found = await sentReply(run, { to: [item.from.handle], thread: item.ref.thread, message: item.ref.message, text }, since, item.at, same, (one) => time(one.messageTimestamp, 0), receipt);
       return found ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
     },
     async detail(run, item) {

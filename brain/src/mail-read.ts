@@ -138,16 +138,17 @@ function nearSent(copies: Raw[], since: number, stamp: (one: Raw) => number) {
 
 const sameBody = (mail: Partial<MailCompose>, copy: unknown, text: string) => mail.thread && !mail.forward ? unchanged(copy, text) : sameWords(copy, text);
 
-export function replyPeriod(messages: Raw[], pressed: number, shown?: string[], question?: number) {
+export function replyPeriod(messages: Raw[], pressed: number, shown?: string[], home?: { at: number; message?: string }) {
   let after = 0, before = Infinity;
   for (const one of messages) {
     const labels = gmailLabels(one);
     if (labels.has("SENT") || labels.has("DRAFT")) continue;
     const at = messageAt(one);
     if (!at) throw new Error("Gmail didn't date the conversation");
-    const known = question === undefined ? at <= pressed : at <= question || (at % 1000 ? at : at + 999) < pressed;
-    if (known && (!shown || shown.includes(messageId(one)!))) after = Math.max(after, at);
-    else before = Math.min(before, at);
+    const id = messageId(one);
+    const known = at <= pressed && (!shown || !!id && shown.includes(id));
+    if (known) after = Math.max(after, at);
+    if (!known || (home && (!home.message || id !== home.message) && (at % 1000 ? at : at + 999) >= home.at)) before = Math.min(before, at);
   }
   return { after, before };
 }
@@ -247,7 +248,7 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
 export class DisputedSent extends Error {}
 
 export async function sentReply(
-  run: MailRun, mail: { to: string[]; thread: string; text: string }, since: number, after: number,
+  run: MailRun, mail: { to: string[]; thread: string; message?: string; text: string }, since: number, after: number,
   same: (copy: string, text: string) => boolean, stamp: (message: Raw) => number, receipt?: { page?: Raw },
 ) {
   const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: mail.thread }) as Raw | undefined;
@@ -256,7 +257,7 @@ export async function sentReply(
   const messages = list(data.messages);
   if (messages.length !== data.messages.length || messages.some((one) => !Array.isArray(one.labelIds))) throw new Error("Gmail didn't identify the thread's messages.");
   const copies = messages.filter((one) => one.labelIds.includes("SENT"));
-  const { before } = replyPeriod(messages, since, undefined, after);
+  const { before } = replyPeriod(messages, since, undefined, { at: since, message: after ? mail.message : undefined });
   return !!(await sentMessage(run, (one) => unchanged(one.messageText, mail.text) || same(one.messageText, mail.text), copies, { ...mail, before }, since, after, stamp));
 }
 

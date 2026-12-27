@@ -163,7 +163,8 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   if (mail.thread && !mail.forward) {
     const all = await threadMessages(run, mail.thread, undefined, true);
     if (all.some((raw) => !Array.isArray(raw.labelIds))) throw new Error("Gmail didn't identify every message");
-    const { after: asked, before } = replyPeriod(all, pressed ?? since, pressed === undefined ? mail.seen ?? mail.shown : undefined);
+    const shown = mail.seen ?? mail.shown;
+    const { after: asked, before } = replyPeriod(all, pressed ?? since, shown, pressed !== undefined || !shown ? { at: since } : undefined);
     const later = (at: number) => pressed === undefined || !at || at >= Math.floor(asked / 1000) * 1000;
     const copies = all.filter((raw) => later(messageAt(raw)) && gmailLabels(raw).has("SENT"));
     const found = await sentMessage(run, possible, copies, { ...mail, before, question: asked, revision: written?.revision }, since);

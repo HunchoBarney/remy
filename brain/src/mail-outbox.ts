@@ -222,7 +222,11 @@ export class MailOutbox {
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const due = now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));
     if (before?.state === "unsure") {
-      const original = before.mail?.approved;
+      if (!before.mail) throw new Refusal(NO_ANSWER);
+      const { approved: original, repeat: _, disputed: __, seen, shown, ...sent } = before.mail;
+      const { seen: ___, shown: ____, ...retry } = mail;
+      if (JSON.stringify(sent) !== JSON.stringify(retry)) throw new Refusal(NO_ANSWER);
+      mail = { ...mail, seen, shown };
       if (!original || original.draft !== approved?.draft || original.revision !== approved.revision || original.version !== approved.version) approved = undefined;
     }
     const pending: Pending = { ...mail, ...(before?.state === "unsure" && before.mail?.disputed && { disputed: true }), ...(approved && { approved }), ...(repeat && { repeat }) };

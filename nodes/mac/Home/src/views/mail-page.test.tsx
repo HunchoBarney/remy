@@ -260,7 +260,7 @@ async function opened(messages = 1, change?: (message: Inbound) => Inbound) {
   return { desk, row, of, changes: () => of("mail.change").flatMap(({ threads, change }) => threads.map((id: string) => [id, change])) }
 }
 
-test("the recipient field stays visible across settlement without committing the input", async () => {
+for (const text of ["lee@", "lee@example.com"]) test(`the recipient field stays visible across settlement without committing the input: ${text}`, async () => {
   const { desk, row, of } = await opened(2)
   act(() => desk.go(row))
   await pass(500)
@@ -275,13 +275,14 @@ test("the recipient field stays visible across settlement without committing the
   await act(async () => {
     const field = bcc()
     field.focus()
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "lee@")
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
     field.dispatchEvent(new Event("input", { bubbles: true }))
   })
   expect(document.activeElement).toBe(bcc())
   act(() => desk.writing.went(reply))
-  expect(bcc()?.value).toBe("lee@")
-  expect(Object.values(desk.snapshot().composers)).toMatchObject([{ bcc: [], typing: { bcc: "lee@" } }])
+  expect(bcc()?.value).toBe(text)
+  expect(document.activeElement).toBe(bcc())
+  expect(Object.values(desk.snapshot().composers)).toMatchObject([{ bcc: [], typing: { bcc: text } }])
   expect(of("mail.send")).toHaveLength(0)
 }, 20_000)
 

@@ -1387,7 +1387,7 @@ export class MailDesk {
   async sendAgain(key: string) {
     const out = this.stuck(key)
     if (!out) return
-    const reviewed = this.viewed(out), session = this.session
+    const reviewed = out.state === "failed" ? this.viewed(out) : undefined, session = this.session
     const compose = this.wordsOf(out) || await this.askWords(out).catch((error: MailError) => {
       if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message })
     })
@@ -1615,7 +1615,7 @@ export class MailDesk {
       this.composer(key, null)
       return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.cleared && composer.draft && this.discardDraft(composer.account, composer.draft, composer.opened))
     }
-    if (uploading(composer)) return this.composer(key, { shut: true })
+    if (uploading(composer) || Object.values(composer.typing ?? {}).some(Boolean)) return this.composer(key, { shut: true })
     const lost = composer.files?.filter((file) => !file.key) ?? []
     if (lost.length) toast.error(`${lost[0].name} isn’t in the draft`, { description: lost[0].error })
     if (!composer.touched && composer.saved === "saved") return this.composer(key, null)

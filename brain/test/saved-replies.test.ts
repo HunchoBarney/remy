@@ -2481,13 +2481,13 @@ for (const missing of ["summary", "full", "third"]) test(`a Sent preview with no
   }
 });
 
-for (const mode of ["new view", "changed seen", "omitted", "unchanged", "before"]) test(`a second look at the thread doesn't change an uncertain Mail approval: ${mode}`, async (t) => {
+for (const mode of ["new view", "changed seen", "omitted", "unchanged", "no IDs", "before"]) test(`a second look at the thread doesn't change an uncertain Mail approval: ${mode}`, async (t) => {
   const start = Math.floor(Date.now() / 1000) * 1000;
   let now = start + 5;
   t.mock.method(Date, "now", () => now);
   const { mine, say, compose, composio, inside, restart, out, replies } = await both(t);
   const { draft, revision, version } = await say({ type: "mail.draft.save", compose: compose("Yes"), base: 0 });
-  const mail = compose("Yes", { draft, opened: revision, base: version, shown: ["a1"] });
+  const mail = compose("Yes", { draft, opened: revision, base: version, shown: mode === "no IDs" ? undefined : ["a1"] });
   const send = async (current: typeof inside, copy: unknown) => {
     const box = current.mailDesk.desk.outbox;
     box.recheckMs = 1;
@@ -2507,6 +2507,11 @@ for (const mode of ["new view", "changed seen", "omitted", "unchanged", "before"
   const { item } = await say({ type: "mail.outbox.item", key: mail.key });
   const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
   assert.ok(thread.seen.includes("a2"));
+  if (mode === "unchanged") {
+    const changed = await say({ type: "mail.send", compose: { ...item.compose, text: "Maybe" }, hold: 0 });
+    assert.equal(changed.type, "error");
+    assert.equal(current.mailDesk.desk.outbox.item(mail.key).state, "unsure");
+  }
   const edit = mode === "changed seen" ? { seen: thread.seen } : mode === "omitted" ? { shown: undefined } : mode === "unchanged" ? {} : { shown: thread.seen };
   const result = await send(current, { ...item.compose, ...edit });
   assert.deepEqual([result.state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, out(), replies()], [before ? "sent" : "unsure", before ? undefined : revision, Number(before), ["Yes"], ["Yes"]]);

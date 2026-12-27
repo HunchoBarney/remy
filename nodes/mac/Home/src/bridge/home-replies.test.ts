@@ -199,6 +199,18 @@ for (const first of ["feed", "replied"]) for (const bcc of ["lee@", "lee@example
     expect(back.composers()).toMatchObject([{ key: writer.key, text: "Noon works", typing: { bcc }, bcc: [] }])
   }
 })
+for (const close of ["before", "after"]) it(`keeps a partial Bcc on Close ${close} Home settles`, async () => {
+  const t = await pendingRecipient()
+  t.desk.composer(t.key, { typing: { bcc: "lee@" } })
+  if (close === "before") t.desk.close(t.key)
+  await t.feed()
+  t.replied()
+  if (close === "after") t.desk.close(t.composers()[0].key)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.composers()).toMatchObject([{ text: "Noon works", shut: true, typing: { bcc: "lee@" }, bcc: [], base: 0 }])
+  expect([t.count("feed.send"), t.count("mail.send"), t.count("mail.draft.save")]).toEqual([1, 0, 1])
+})
+
 
 for (const refused of [true, false]) for (const field of ["to", "bcc"]) it(`edits ${field} after Home autosave before detail, refused ${refused}`, async () => {
   const t = open()

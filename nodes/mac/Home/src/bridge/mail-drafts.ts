@@ -37,6 +37,7 @@ const REFUSED = 3
 
 /** Whether a message is just words to one person: only those can take another reply's place as they are. */
 const plain = ({ to, cc, bcc, files, kept }: Composer) => to.length === 1 && !cc.length && !bcc.length && !files?.length && !kept
+const typing = (composer: Composer) => Object.values(composer.typing ?? {}).some(Boolean)
 
 /** Whether a message goes to just the person Home would send this item's reply to, so both can show it. */
 export const forItem = (composer: Composer, item: FeedItem) => composer.other?.review === undefined && plain(composer) && sameAddress(composer.to[0], item.from?.handle ?? "")
@@ -216,7 +217,7 @@ export class MailDrafts {
 
   private due(composer: Composer) {
     const { key, touched, drafting, other, pressed } = composer
-    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !uploading(composer)
+    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !uploading(composer) && !typing(composer)
   }
 
   /** The connection is back: what Gmail didn't get is saved now. */
@@ -287,6 +288,11 @@ export class MailDrafts {
         }
       } catch (error) {
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft, opened)
+        if (entry.key !== next.key && this.desk.composers()[entry.key] && Object.values(OVER_ERROR).includes((error as Error).message)) {
+          draft = opened = undefined
+          next = entry.next
+          continue
+        }
         this.saves.delete(entry.key)
         this.missed(entry.key, next.text, error as Error & { kind?: string })
         throw error
@@ -459,7 +465,7 @@ export class MailDrafts {
       await saving.running
     }
     const composer = this.desk.composers()[key]
-    if (!composer || composer.other || this.forCard(item) !== composer || Object.values(composer.typing ?? {}).some(Boolean)) return
+    if (!composer || composer.other || this.forCard(item) !== composer || typing(composer)) return
     this.desk.composer(key, { pressed: "same", touched: false })
     return composer
   }
@@ -489,17 +495,18 @@ export class MailDrafts {
   private end(composer: Composer, newer: boolean) {
     const { key, base, other } = composer
     const card = other?.version === undefined ? other : undefined
+    newer ||= typing(composer)
     this.desk.composer(key, null)
     if (!newer && card?.text === undefined) return
     const left: Composer = {
-      ...composer, key: newKey(), draft: undefined, saved: undefined, touched: true, pressed: undefined, ...(base !== undefined && { base: 0 }),
+      ...composer, key: newKey(), draft: undefined, opened: undefined, saved: undefined, touched: true, pressed: undefined, ...(base !== undefined && { base: 0 }),
       ...(newer ? { other: composer.kept ? { review: null, missing: true } : card } : { other: undefined, text: card!.text!, cc: [], bcc: [], files: undefined, kept: undefined }),
     }
     // A save under way is of the new one, so its draft is too.
     const saving = this.saves.get(key)
     if (saving) {
       this.saves.delete(key)
-      this.saves.set(left.key, Object.assign(saving, { key: left.key, next: left.kept ? undefined : saving.next && composeOf(left) }))
+      this.saves.set(left.key, Object.assign(saving, { key: left.key, next: left.kept || typing(left) ? undefined : saving.next && composeOf(left) }))
     }
     this.desk.composer(left.key, left)
   }
