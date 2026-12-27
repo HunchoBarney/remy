@@ -222,10 +222,13 @@ test("a search-only reply with Mail open waits for Send anyway and keeps its com
 test("checking an older uncertain reply settles its original key without another delivery", async () => {
   const reader = await openInMail("Dinner")
   const frames = (type, to = "mac") => rig.mac.pageFrames.filter((f) => f.to === to && f.message.type === type).map((f) => f.message)
-  const dinner = frames("mail.thread", "page").map((f) => f.thread).findLast((t) => t?.subject === "Dinner")
+  const earlier = rig.services.outbox.find((one) => one.body === "We are in, book it.")
+  assert.ok(earlier?.threadId)
+  await reader.getByText(earlier.body).first().waitFor()
+  const dinner = frames("mail.thread", "page").map((f) => f.thread).findLast((t) => t?.id === earlier.threadId)
   assert.ok(dinner?.seen.length)
-  const to = dinner.messages.find((m) => m.labels.includes("INBOX")).from.email
-  const mail = { key: "older-dinner", account: dinner.account, thread: dinner.id, to: [to], subject: "Re: Dinner", text: "See you at seven by the door." }
+  const to = dinner.messages.find((m) => !m.labels.includes("SENT") && !m.labels.includes("DRAFT")).from.email
+  const mail = { key: "older-dinner", account: dinner.account, thread: dinner.id, to: [to], subject: earlier.subject, text: "See you at seven by the door." }
   const start = rig.mac.pageFrames.length
   await rig.cloud.olderReply(rig.account, mail, Date.now() - 5000)
   const check = reader.getByRole("button", { name: /^(Send again|Check Sent)$/ })
