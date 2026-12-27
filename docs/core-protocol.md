@@ -160,8 +160,8 @@ Roll out the Brain guard first. Earlier helpers cannot start new work until upda
 
 | Runner sends | Meaning |
 |---|---|
-| `runner.hello {name, engines, parallel, folders, merges?, files?, codex?, runs}` | On every connection, and when its folders, engines or managed route change. `merges: true`: it takes `merge`, which only counts from a Mac. `files: true`: it takes files and `forget`. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
-| `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
+| `runner.hello {name, engines, parallel, folders, merges?, files?, codex?, receipts?, runs}` | On every connection, and when its folders, engines or managed route change. `merges: true`: it takes `merge`, which only counts from a Mac. `files: true`: it takes files and `forget`. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
+| `runner.accept {command, waiting?, error?, missed?}` | It has the command saved, or can't do it |
 | `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run. `waiting {reason?}` says what a queued run waits for there. A `stopped` with `cut: true` was cut off because the device closed: it stays stopped until he goes on with it |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
 | `runner.live {run, step?, text?, from?}` | The current step, or words of the message being written and where in it they begin. The brain holds them in memory, and stores them only when the device goes offline, in case it never comes back. So the device sends all of that message again after `runner.ready`, but no words at all to a brain whose `runner.ready` lacks `live`: that one doesn't know `from`. Only what the agent says to him: never a file, a diff or what a command printed |
@@ -170,7 +170,7 @@ Roll out the Brain guard first. Earlier helpers cannot start new work until upda
 
 | Brain sends | Meaning |
 |---|---|
-| `runner.ready {runner, commands, acked, live}` | Answers `runner.hello`. `live: true` says that it reads `from` in `runner.live` |
+| `runner.ready {runner, commands, acked, live, receipts?}` | Answers `runner.hello`. `live: true` says that it reads `from` in `runner.live` |
 | `runner.command {command}` | `start`, `merge`, `message`, `answer`, `stop`, `close` or `forget`. `files` on `start` and `message` lists what he sent along: `{id, name, type, size}` |
 | `runner.ack {run, seq}` | Reports up to `seq` are stored. 0 answers `runner.begin` |
 | `runner.ask` | Send `runner.hello` again |
@@ -180,7 +180,7 @@ Roll out the Brain guard first. Earlier helpers cannot start new work until upda
 What a runner must do:
 
 1. **Save before sending.** Save a command's id before accepting it and a report before sending it. Give a command seen before the same answer again, and do nothing, also when its run has ended since.
-2. **After `runner.ready`, in this order:** drop reports up to `acked`, accept each of `commands`, send each unanswered `runner.begin`, then the reports that are left. Send no report before `runner.ready`.
+2. **After `runner.ready`, in this order:** drop reports up to `acked`, accept each of `commands`, send each unanswered `runner.begin`, then the reports that are left. A Mac offering `receipts: true` also answers receipt checks before reporting. When its route is blocked, the Brain can ask about a held run’s outstanding message by run and command ID alone, without delivering the message again or stopping that run. Answer from the journal: normal acceptance if already taken (not proof of execution), otherwise an error with `missed: true` so nothing retries it. Send no report before `runner.ready`.
 3. **List honestly.** An active run the brain knows and `runs` leaves out ends as failed. An active run the brain doesn't want gets a `stop`.
 4. **Keep what was written.** When a run ends while its agent writes, for whatever reason, report what there is of that message as `text` before the state. Save it as it grows, so a device that lost its power still has it.
 5. **Stop completely.** Report `stopped` only when the run's processes are gone. For a run it never heard of, report `stopped` and refuse that run from then on.

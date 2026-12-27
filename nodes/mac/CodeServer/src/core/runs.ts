@@ -430,7 +430,7 @@ export class CoreRuns {
         if (at.active && word.queue) return;
         const text = await run.brought.whole(word.key, word);
         if (text === undefined) continue;
-        if (!at.active) begin(given, await this.host.next(at.threadId, { commandId, text, ...choice }));
+        if (!at.active) begin(given, await this.host.next(at.threadId, { commandId, text, accepted: true, ...choice }));
         else {
           try {
             await this.host.steer(at.threadId, commandId, text);

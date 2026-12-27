@@ -48,12 +48,12 @@ const inbound = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
-    merges: on.optional(), pins: on.optional(),
+    merges: on.optional(), pins: on.optional(), receipts: on.optional(),
     codex: z.enum(["managed", "refused", "limited"]).optional(),
     files: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
   }),
-  z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional() }),
+  z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional(), missed: on.optional() }),
   z.object({
     type: z.literal("runner.begin"), run: z.string().regex(/^run_[0-9a-f-]{36}$/), thread: z.string().regex(/^thr_[0-9a-f-]{36}$/), parent: name.optional(), title: line, reason: line.optional(),
     by: z.enum(["me", "agent"]).optional(), text: z.string().min(1).max(64_000).optional(), folder: line.optional(), access: z.enum(["read", "write"]).optional(),
@@ -156,8 +156,9 @@ export class Runners {
     }
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex }: Extract<Sent, { type: "runner.hello" }>): void {
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
+    const checks = new Set<string>();
     const rechecking = this.checking.delete(runner);
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
@@ -178,10 +179,14 @@ export class Runners {
             continue;
           }
         }
-        if (!run.merge && !run.stopping && work.blocked(run) && store.ordersFor(run.id).some((order) =>
-          order.op === "start" || order.op === "message" || order.op === "answer" && ("answers" in order || order.yes))) {
-          work.stopRuns([run.id]);
-          continue;
+        if (!run.merge && !run.stopping && work.blocked(run)) {
+          const check = receipts && kind === "mac" && held.has(run.id);
+          if (store.ordersFor(run.id).some((order) =>
+            order.op === "start" || order.op === "message" && !check || order.op === "answer" && ("answers" in order || order.yes))) {
+            work.stopRuns([run.id]);
+            continue;
+          }
+          if (check) checks.add(run.id);
         }
         if (held.has(run.id)) {
           if (run.lost) store.set("run", run, { lost: undefined });
@@ -205,7 +210,13 @@ export class Runners {
     });
     const orders = store.orders(runner);
     this.sent.set(runner, orders.at(-1)?.n ?? 0);
-    devices.send(runner, { type: "runner.ready", runner, commands: orders.map(({ command }) => command), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
+    const questions: { run: string; command: string }[] = [];
+    const commands = orders.flatMap(({ command }) => {
+      if (command.op !== "message" || !checks.has(command.run)) return [command];
+      questions.push({ run: command.run, command: command.command });
+      return [];
+    });
+    devices.send(runner, { type: "runner.ready", runner, commands, ...(questions.length && { receipts: questions }), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])), live: true });
     if (rechecking) this.hub.agents?.tick();
   }
 
@@ -259,7 +270,7 @@ export class Runners {
     });
   }
 
-  private accept(runner: string, { command: id, waiting, error }: Extract<Sent, { type: "runner.accept" }>): void {
+  private accept(runner: string, { command: id, waiting, error, missed }: Extract<Sent, { type: "runner.accept" }>): void {
     const { store } = this.hub;
     this.hub.change((work) => {
       const command = store.accepted(runner, id);
@@ -273,7 +284,7 @@ export class Runners {
       if (command.op === "message" && command.instruction) work.missed(run, command.instruction, error);
       else if (command.op === "start" || command.op === "merge") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
-      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { agent: run.agent, text: command.text, runner, owed: [id] });
+      else if (command.op === "message" && !missed && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { agent: run.agent, text: command.text, runner, owed: [id] });
       else store.append(run.thread, { type: "step", step: id, title: "That didn't reach the work in progress.", state: "failed", detail: error }, run.id);
     });
   }

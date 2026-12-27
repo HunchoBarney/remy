@@ -638,9 +638,9 @@ export type RunnerReport =
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; codex?: Runner["codex"]; runs: { run: string; active: boolean; begun?: string }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
-  | { type: "runner.accept"; command: string; waiting?: string; error?: string }
+  | { type: "runner.accept"; command: string; missed?: true; waiting?: string; error?: string }
   /**
    * A run that began there: a child agent (`parent`), a fix for a failing check, or one he started on the device
    * (`by: "me"`, with his `text`), perhaps with no connection. It names the run (`run_` and a UUID) and, for a new
@@ -659,7 +659,7 @@ export type RunnerInbound =
 /** Brain → runner. */
 export type RunnerOutbound =
   /** Answers `runner.hello`: its id, the commands it hasn't accepted, and the last report the brain has of each run it named. `live`: it reads `from` in `runner.live`. */
-  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; acked: Record<string, number>; live: true }
+  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; receipts?: { run: string; command: string }[]; acked: Record<string, number>; live: true }
   | { type: "runner.command"; command: RunnerCommand }
   | { type: "runner.ack"; run: string; seq: number }
   /** Say `runner.hello` again: the brain isn't sure what is still going. */

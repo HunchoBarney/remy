@@ -7,15 +7,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { bundle } from "../build.mjs";
+import { coreBrain } from "../../../../runner/test/core-brain.ts";
 import { Journal } from "../src/core/journal.ts";
 
 const outfile = join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), `remy-core-left-${process.pid}.mjs`);
+const brainPath = outfile + ".brain.mjs";
 let harness;
 before(async () => {
   await bundle("test/harness-exports.ts", outfile);
   harness = await import(outfile);
+  await bundle("../../../brain/src/core/core.ts", brainPath);
 });
-after(() => rmSync(outfile, { force: true }));
+after(() => [outfile, brainPath].forEach((file) => rmSync(file, { force: true })));
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const until = async (what) => {
@@ -63,7 +66,7 @@ const open = async (root, { task, saved } = {}) => {
   let id = 0;
   const ask = async (method, params) => (await adapter.dispatch({ id: ++id, method, params }), answers.get(id));
   return {
-    adapter, core, sent, over, back, ask,
+    root, adapter, core, sent, over, back, ask,
     /** What Swift is told waits in the task. */
     waits: async () => (await ask("thread.list", {})).result.threads[0].queue?.map(({ text }) => text),
     state: adapter.harness.state,
@@ -827,7 +830,7 @@ function checkedMac(mac) {
       "orchestration.dispatchCommand": (command) => command,
       "orchestration.launchThread": (command) => command,
       "server.getConfig": () => catalog(gate.cached),
-      "server.refreshProviders": () => catalog(gate.fresh),
+      "server.refreshProviders": () => gate.pending ?? catalog(gate.fresh),
       "provider.auth.logout": () => { account = { status: "unauthenticated" }; return { phase: "idle" }; },
       "provider.auth.start": () => ({ phase: "waiting", flowId: "example", authorizationUrl: "https://auth.openai.com/example" }),
       "provider.auth.subscribe": () => ({}),
@@ -835,8 +838,10 @@ function checkedMac(mac) {
     subscribe: (_, update) => { finish = update; return async () => {}; },
     call: async (command) => {
       if (command.type === "read") return { thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] };
+      if (command.type === "run.interrupt") return gate.active.finish("stopped");
+      if (command.dispatchMode?.type === "steer_active") actual.push(["steer", command.text]);
       if (!command.modelSelection) return command;
-      actual.push([command.initialMessage?.text ?? command.text, command.modelSelection.model, git(mac.state.task("task").path, "rev-parse", "HEAD")]);
+      actual.push([command.initialMessage?.text ?? command.text, command.modelSelection.model, git(mac.state.task(command.threadId).path, "rev-parse", "HEAD")]);
     },
   };
   adapter.call = (go) => go(client);
@@ -847,7 +852,7 @@ function checkedMac(mac) {
     else turn.finish("completed");
   };
   async function otherLimit() {
-    const other = adapter.newTurn("other", mac.state.task("task").root, "readOnly", "second", "elsewhere");
+    const other = adapter.newTurn("other", mac.root, "readOnly", "second", "elsewhere");
     other.finish("limitReached");
     await other.finished;
     assert.equal(mac.state.codexBlock, "limited");
@@ -977,3 +982,149 @@ for (const via of ["Brain", "Code"]) for (const why of ["denied", "other limit"]
       assert.deepEqual(await later.waits(), moved ? ["Words.", "Go on.", "Retry."] : undefined);
     }));
 }
+
+for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "Stop"]) {
+  test(via + " steering over the Brain link during route loss: " + order, () =>
+    trial({ task: undefined }, async (mac, again) => {
+      const brain = await coreBrain(brainPath, "mac", true);
+      const socket = new WebSocket(brain.url);
+      const folder = plainRepo(mac.root), base = git(folder, "rev-parse", "HEAD");
+      const down = [], up = [];
+      let receiver, key, withheld, message;
+      const connect = async (helper) => {
+        receiver = helper;
+        const { result: { projectId } } = await helper.ask("project.open", { path: folder });
+        helper.core.link.context.send = (data) => {
+          const frame = JSON.parse(data);
+          up.push(frame);
+          if (key && frame.command === key && order === "lost receipt" && !withheld) {
+            withheld = data;
+            return;
+          }
+          socket.send(data);
+        };
+        await helper.ask("runner.connect", { name: "Mac", folders: [projectId], app: "app" });
+        await until(() => helper.core.ready);
+      };
+      try {
+        await until(() => socket.readyState === WebSocket.OPEN);
+        socket.onmessage = ({ data }) => {
+          const frame = JSON.parse(data);
+          down.push(frame);
+          if (frame.command?.op === "message") {
+            key = frame.command.command;
+            message = frame;
+            if (order === "not delivered") return;
+          }
+          receiver.core.receive(data, false);
+        };
+        const { gate, actual, otherLimit, reconnect } = checkedMac(mac);
+        gate.hold = true;
+        await connect(mac);
+        const runner = "dev_test";
+        const project = brain.change({ op: "project.create", project: { name: "App", repos: [], folders: [{ runner, folder: brain.get("runner", runner).folders[0].folder, name: "app" }] } }).made;
+        const thread = brain.thread(project, "Begin.");
+        const run = brain.runs(thread)[0].id;
+        await until(() => gate.active && brain.get("run", run).state === "running" && !brain.orders().length);
+        const { threadId } = gate.active;
+        Object.assign(gate.active, { runId: "run-one", begun: Promise.resolve(), sent: true });
+        const local = { threadId, text: "Local.", commandId: "local", delivery: "queue" };
+        const queued = (await mac.ask("turn.message", local)).result;
+        assert.equal(queued.threadId, threadId);
+        let release;
+        gate.pending = new Promise((done) => { release = done; });
+        const text = "After.\n\nStill one.";
+        const group = via === "Group" && brain.change({ op: "run.tell", project, runs: [run], text }).made;
+        if (!group) brain.change({ op: "thread.send", thread, text });
+        await until(() => message);
+        const target = () => brain.get("instruction", group).targets[0];
+        const lost = order === "lost receipt", missed = order === "not delivered";
+        if (lost || missed) {
+          assert.equal(brain.orders()[0].command.command, key);
+          if (group) assert.equal(target().state, "waiting");
+          if (lost) assert.ok(withheld);
+          await otherLimit();
+          await until(() => down.some((frame) => frame.receipts?.some((one) => one.command === key)));
+        } else await until(() => !brain.orders().length);
+        release({ providers: [] });
+        gate.pending = undefined;
+        await until(() => mac.state.codexBlock && !brain.orders().length && (missed || mac.saved(run).said[0]?.given));
+        const words = missed ? [local.text] : [local.text, message.command.text];
+        if (lost) socket.send(withheld);
+        mac.core.receive(JSON.stringify(message), false);
+        await until(() => brain.heard.filter((one) => one.command === key).length >= 2);
+        assert.equal(brain.runs(thread).length, 1);
+        assert.equal(brain.get("run", run).state, "running");
+        assert.equal(brain.get("run", run).stopping, undefined);
+        assert.ok(!down.some((one) => one.command?.op === "stop" || one.commands?.some(({ op }) => op === "stop" || op === "message")));
+        assert.equal(mac.saved(run).said.length, Number(!missed));
+        assert.equal(mac.state.codexBlock, lost || missed ? "limited" : "refused");
+        assert.deepEqual(await mac.waits(), words);
+        if (group) assert.deepEqual(target(), { run, thread, title: "Fix the sum", state: missed ? "missed" : "taken", ...(missed && { reason: target().reason }) });
+        assert.equal(actual.length, 1);
+        assert.deepEqual(actual[0].slice(1), ["m", base]);
+        assert.ok(actual[0][0].endsWith("Begin."));
+        gate.hold = false;
+        if (order === "Stop") {
+          brain.change({ op: "run.stop", thread });
+          await until(() => brain.get("run", run).state === "stopped");
+          assert.equal(await mac.waits(), undefined);
+          assert.equal(actual.length, 1);
+          return;
+        }
+        gate.active.finish("completed");
+        await until(() => brain.get("run", run).state === "done");
+        assert.equal(mac.state.task(threadId).sent, undefined);
+        assert.deepEqual(await mac.waits(), words);
+        assert.equal(actual.length, 1);
+        await reconnect();
+        mac.adapter.connected();
+        await until(() => brain.get("runner", runner).codex === "managed");
+        assert.equal(actual.length, 1);
+        mac.core.shut();
+        const later = await again();
+        const replay = checkedMac(later);
+        await connect(later);
+        assert.deepEqual(await later.waits(), words);
+        assert.equal((await later.ask("turn.message", local)).result.turnId, queued.turnId);
+        assert.deepEqual(replay.actual, []);
+        const retry = { threadId, prompt: "Continue.", commandId: "retry", mode: "readOnly", model: "m" };
+        const result = (await later.ask("turn.start", retry)).result;
+        await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
+        assert.equal((await later.ask("turn.start", retry)).result.turnId, result.turnId);
+        assert.deepEqual(replay.actual, ["Continue.", ...words].map((word) => [word, "m", base]));
+        assert.equal(await later.waits(), undefined);
+      } finally {
+        receiver?.core.shut();
+        socket.close();
+        await brain.down();
+      }
+    }));
+}
+
+for (const withdraw of [false, true]) test("a refused local steer waits as its own turn; withdrawn: " + withdraw, () =>
+  trial({}, async (mac) => {
+    const { base, projectId } = await makePinned(mac);
+    const { gate, actual, reconnect } = checkedMac(mac);
+    mac.adapter.offered.add(projectId);
+    gate.hold = true;
+    mac.ready();
+    await until(() => gate.active);
+    Object.assign(gate.active, { runId: "first", begun: Promise.resolve(), sent: true });
+    gate.fresh = undefined;
+    const say = () => mac.say("Also.", "also");
+    const { result } = await say();
+    assert.notEqual(result.turnId, gate.active.turnId);
+    assert.equal((await say()).result.turnId, result.turnId);
+    assert.deepEqual(await mac.waits(), ["Also."]);
+    if (withdraw) assert.equal((await mac.ask("turn.unqueue", { turnId: result.turnId })).result.removed, true);
+    gate.hold = false;
+    gate.active.finish("completed");
+    await until(() => mac.saved().state === "done");
+    await reconnect();
+    assert.deepEqual(actual, [["Words.", "m", base]]);
+    assert.equal((await say()).result.turnId, result.turnId);
+    await mac.say("Continue.", "go");
+    await mac.rests();
+    assert.deepEqual(actual, ["Words.", "Continue.", ...(withdraw ? [] : ["Also."])].map((word) => [word, "m", base]));
+  }));

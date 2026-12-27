@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import type { RunnerOutbound } from "../../../../../brain/src/core-contract.ts";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder } from "../../../../../runner/src/protocol.ts";
 import { SentFiles } from "./files.ts";
@@ -97,14 +98,27 @@ export class RunLink {
       this.context.host.log("core: dropped a message that isn't JSON");
       return false;
     }
+    const frame = message as RunnerOutbound;
+    const receipts = frame.type === "runner.ready" ? frame.receipts ?? [] : [];
+    if (this.codex !== "managed") {
+      if (frame.type === "runner.command" && frame.command.op === "message") {
+        this.receipt(frame.command.run, frame.command.command);
+        return true;
+      }
+      if (frame.type === "runner.ready") frame.commands = frame.commands.filter((order) => {
+        if (order.op !== "message") return true;
+        receipts.push({ run: order.run, command: order.command });
+        return false;
+      });
+    }
     const { down, up } = this.wire.down(message);
     for (const said of up) this.send(said);
-    for (const one of down) this.hear(one);
+    for (const one of down) this.hear(one, receipts);
     this.arm();
     return true;
   }
 
-  private hear(message: Down) {
+  private hear(message: Down, receipts: { run: string; command: string }[]) {
     switch (message.type) {
       case "again":
         return this.hello();
@@ -124,6 +138,7 @@ export class RunLink {
         this.unsure.clear();
         const stops = commands.filter(({ method }) => method === "run.stop");
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
+        for (const { run, command } of receipts) this.receipt(run, command);
         this.welcomed = true;
         this.places = message.live === true;
         this.context.ready();
@@ -145,7 +160,7 @@ export class RunLink {
     const { name, folders } = this.info;
     const runs = [...this.context.runs.values()].flatMap(({ journal }) => (journal.live ? [{ runId: journal.runId, state: journal.saved.state, seq: journal.seq, seen: journal.saved.seen }] : []));
     const runner = { id: "", kind: "mac" as const, name, os: "", arch: "", cpus: 0, memoryMb: 0, parallel: this.context.host.parallel, engines: [ENGINE] };
-    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send({ ...said, codex: this.codex });
+    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), files: true, runs })) this.send({ ...said, codex: this.codex, receipts: true });
     this.arm();
   }
 
@@ -208,6 +223,12 @@ export class RunLink {
     }
     flush();
     this.arm();
+  }
+
+  private receipt(run: string, command: string) {
+    const taken = this.context.runs.get(run)?.journal.saved.said.some(({ key }) => key === command);
+    if (taken) this.unsure.add(run);
+    this.send({ type: "runner.accept", command, ...(!taken && { missed: true, error: "This didn't reach the task. Reconnect ChatGPT in Create and send it again." }) });
   }
 
   // ---- what the Brain asks

@@ -41,6 +41,7 @@ export interface Standing {
 }
 
 export interface Message {
+  readonly accepted?: true;
   /** Names it once, also after a restart. */
   readonly commandId?: string;
   readonly text: string;

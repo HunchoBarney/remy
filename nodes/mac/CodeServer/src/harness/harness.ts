@@ -14,7 +14,7 @@ import { Checks } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
-import { messageTexts, newTurnId, State, type Check, type Child, type Left, type Queued, type Sent, type Task } from "./state.ts";
+import { messageTexts, newTurnId, paused, State, type Check, type Child, type Left, type Queued, type Sent, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
@@ -883,6 +883,15 @@ export class Harness {
     const launched = launches ? { launched: true, installs: false, updatedAt: new Date().toISOString() } : {};
     // Its command is answered once it is known what became of it.
     this.state.saveTask({ ...task, ...queue, ...launched, sent: [...others, { ...message, ...(first && { checkPin: true as const }), ...(queued?.messageEnds && { messageEnds: queued.messageEnds }), ...(from === undefined ? {} : { from }) }] }, { commandId: undefined, turnId: message.turnId });
+  }
+
+  park(threadId: string, text: string, commandId: string | undefined, messageId?: string) {
+    const task = this.state.task(threadId);
+    if (!task || (messageId && !task.sent?.some((one) => one.messageId === messageId && !one.over))) return fail("stale", "This task was stopped.");
+    const turnId = newTurnId();
+    const held = paused(without(task, (one) => one.messageId === messageId));
+    this.state.saveTask({ ...held, queue: [...(held.queue ?? []), { turnId, text }] }, { commandId, turnId });
+    return { turnId, threadId };
   }
 
   unsent(threadId: string, messageId: string): string[] {

@@ -71,7 +71,7 @@ export function nextQueued(task: Task) {
   return task.turnId !== undefined && (task.outcome === "completed" || next?.turnId === task.turnId) ? next : undefined;
 }
 
-function paused(task: Task) {
+export function paused(task: Task) {
   const { turnId: _, ...held } = task;
   return held;
 }
