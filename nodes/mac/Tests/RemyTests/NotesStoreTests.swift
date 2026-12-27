@@ -136,6 +136,30 @@ struct NotesStoreTests {
         #expect(try await save(reviewed).error == "conflict")
     }
 
+    @Test func deletionClearsInterruptedPublishesButDoesNotRemoveUnknownFiles() async throws {
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        var draft = Document()
+        draft.trashed = true
+        let saved = try await save(draft)
+        let note = try #require(saved.note)
+        let folder = try #require(try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        let directory = folder.appending(path: note.id)
+        let revision = directory.appending(path: "1.json")
+        let link = directory.appending(path: ".\(UUID().uuidString)")
+        let partial = directory.appending(path: ".\(UUID().uuidString)")
+        try files.linkItem(at: revision, to: link)
+        try Data("partial".utf8).write(to: partial)
+        let unknown = directory.appending(path: ".unrelated")
+        try Data("leave me".utf8).write(to: unknown)
+        #expect(try await delete(note).error == "unavailable")
+        #expect(try await list().notes == [note])
+        #expect(try Data(contentsOf: unknown) == Data("leave me".utf8))
+        try files.removeItem(at: unknown)
+        #expect(try await delete(note).deleted == note.id)
+        #expect(!files.fileExists(atPath: directory.path))
+    }
+
     @Test func restoreAndDeleteFromDifferentStoresCannotBothWin() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         var draft = Document()

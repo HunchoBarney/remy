@@ -142,12 +142,16 @@ actor NotesStore {
               reviewed.trashed, try read(directory, version: newest) == reviewed
         else { throw Failure.conflict }
 
-        let revisions = versions.reversed().map { revisionFile(directory, $0) }
-        for file in revisions { _ = try size(file) }
-        for file in revisions {
+        let staged = try files.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix(".") }.map { name in
+            guard canonicalID(String(name.dropFirst())) != nil else { throw Failure.unavailable }
+            return directory.appending(path: name)
+        }
+        let targets = staged + versions.reversed().map { revisionFile(directory, $0) }
+        for file in targets { _ = try size(file) }
+        for file in targets {
             guard unlink(file.path) == 0 else { throw Failure.unavailable }
         }
-        _ = rmdir(directory.path)
+        guard rmdir(directory.path) == 0 else { throw Failure.unavailable }
     }
 
     private func canonicalID(_ value: String?) -> String? {
