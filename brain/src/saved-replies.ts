@@ -77,6 +77,10 @@ export function sameNative({ revisions, copies }: SavedReply, drafts: UnsentDraf
   return revisions?.length === drafts.length && drafts.every(({ id, text, draft, copied, plainTo }) =>
     id && revisions.some((one, i) => one.id === id && one.copied === copied && one.plainTo === plainTo && copies[i] === text && (!draft || draft === one.draft)));
 }
+export function sameBeside(one: UnsentDraft, beside: UnsentDraft): boolean {
+  return !!beside.id && one.id === beside.id && one.text === beside.text && one.copied === beside.copied
+    && one.plainTo === beside.plainTo && (!one.draft || !beside.draft || one.draft === beside.draft);
+}
 export function reviewable(row: SavedReply, to?: string): string | undefined {
   const copy = row.copies[0];
   if (row.state === "native" && row.revisions?.length === 1 && row.revisions[0].id && to && row.revisions[0].plainTo === to.toLowerCase()
@@ -142,9 +146,9 @@ export class SavedReplies {
     const known = row && (picked || (row.composer?.startsWith(AGENT_DRAFT) && row.state !== "native")) ? row : undefined;
     const his = this.active(mailbox, thread, drafts);
     if (row?.state === "native") return picked && his.length === 1 && sameNative(row, his) ? [] : his;
-    const beside = picked && known?.revisions?.[0]?.beside;
+    const beside = picked && known?.revisions?.[0]?.beside && his.some((draft) => this.tracked(known, draft)) ? known.revisions[0].beside : undefined;
     return his.filter((draft) => {
-      if (beside && draft.id === beside.id && draft.text === beside.text && (!draft.draft || draft.draft === beside.draft)) return false;
+      if (beside && sameBeside(draft, beside)) return false;
       if (!known || !this.sameRevision(known, draft) || (known.to && draft.plainTo !== known.to)) return true;
       return !known.copies.some((copy) => unchanged(draft.text, copy) || (known.to && draft.signature && draft.text.slice(0, -draft.signature.length) === copy));
     });
