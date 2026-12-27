@@ -74,13 +74,14 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
   return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
 };
 
-export async function checkDraft(run: MailRun, draft: string, opened?: string, allowMissing = false): Promise<string | undefined> {
+export async function checkDraft(run: MailRun, draft: string, opened?: string, allowMissing = false): Promise<MailMessage | undefined> {
+  const body = opened ? await mailBody(run, opened).catch(() => undefined) : undefined;
   const index = opened || allowMissing ? await draftIndex(run).catch(() => undefined) : undefined;
   if (allowMissing && index?.missing(draft)) return;
-  if (!opened || index?.ids.get(opened) !== draft) {
+  if (!opened || index?.ids.get(opened) !== draft || !body?.labels.includes("DRAFT") || body.labels.includes("TRASH") || body.more || body.hidden || body.clipped) {
     throw new Refusal("You changed this draft somewhere else or Gmail couldn't verify it. Open it again to check its files");
   }
-  return opened;
+  return body;
 }
 
 export interface WrittenDraft { revision: string; files?: MailFile[] }
@@ -99,9 +100,8 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
     await checkDraft(read, mail.draft, mail.opened);
     const updated = await saveDraftCopy(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
     const revision = updated.draft === mail.draft ? updated.revision : undefined;
-    const files = revision && await mailBody(read, revision).then((body) => fileEvidence(body, "DRAFT"), () => undefined);
-    await checkDraft(read, mail.draft, revision);
-    if (revision) written?.({ revision, files: files || undefined });
+    const body = await checkDraft(read, mail.draft, revision);
+    if (body) written?.({ revision: body.id, files: fileEvidence(body, "DRAFT") });
     const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
     return gmailId(thread) ? thread : undefined;
   }

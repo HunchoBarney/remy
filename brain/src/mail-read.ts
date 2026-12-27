@@ -167,13 +167,13 @@ const attached = (raw: Raw): MailFile[] => list(raw.attachmentList).filter((file
 const PART = /^part:(\d{1,4}(?:\.\d{1,4}){0,12})$/;
 const partAt = (raw: Raw, path: string): Raw | undefined => path.split(".").slice(1).reduce<Raw | undefined>((part, n) => list(part?.parts)[Number(n)], raw.payload);
 
-interface Body { html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
+interface Body { incomplete?: true; html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
 
 /** The parts a mail app shows: the richest body, the files beside it, and the pictures its HTML points at. */
 function parts(raw: Raw): Body {
   const found: Body = { files: [], inline: {} };
   const walk = (part: Raw, depth: number, path: string) => {
-    if (depth > 12) return;
+    if (depth > 12) { found.incomplete = true; return; }
     const mime = text(part.mimeType).toLowerCase();
     const of = (name: string) => text(list(part.headers).find((one) => text(one.name).toLowerCase() === name)?.value);
     const name = headerText(part.filename);
@@ -185,9 +185,15 @@ function parts(raw: Raw): Body {
       else found.files.push(file);
       return;
     }
-    if ((mime === "text/html" || mime === "text/plain") && text(part.body?.data)) {
+    if (mime === "text/html" || mime === "text/plain") {
+      const encoded = part.body?.data;
+      const data = typeof encoded === "string" ? bytes(encoded) : undefined;
+      if (!data || (encoded && !data.length) || (part.body?.size != null && Number(part.body.size) !== data.length)) {
+        found.incomplete = true;
+        return;
+      }
       const key = mime === "text/html" ? "html" : "text";
-      const body = decode(bytes(part.body.data), /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
+      const body = decode(data, /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
       found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
     }
     list(part.parts).forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
@@ -207,14 +213,18 @@ function parts(raw: Raw): Body {
   return found;
 }
 
-const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length));
+const hasParts = (raw: Raw) => Boolean(raw.payload && (typeof raw.payload.body?.data === "string" || /^text\/(plain|html)$/i.test(raw.payload.mimeType) || list(raw.payload.parts).length));
 
 function message(raw: Raw, whole: boolean): MailMessage | undefined {
   const id = messageId(raw);
   if (!id) return;
   const labels = [...gmailLabels(raw)];
   const body: Body = hasParts(raw) ? parts(raw) : { files: attached(raw), inline: {} };
-  if (whole && typeof raw.messageText === "string" && body.html === undefined && body.text === undefined) {
+  if (body.html && body.text === "") delete body.text;
+  if (labels.includes("DRAFT") && (body.incomplete || (!body.text && !body.html && hasParts(raw) && text(raw.messageText).trim()))) {
+    delete body.text;
+    delete body.html;
+  } else if (whole && typeof raw.messageText === "string" && (!labels.includes("DRAFT") || raw.messageText.trim()) && body.html === undefined && body.text === undefined) {
     const said = text(raw.messageText);
     body[HTML.test(said) ? "html" : "text"] = said;
   }
@@ -237,6 +247,11 @@ function message(raw: Raw, whole: boolean): MailMessage | undefined {
 export function carries(raw: Raw): boolean {
   const { files, inline } = message(raw, true) ?? { files: [] };
   return files.length > 0 || Boolean(inline) || attached(raw).length > 0;
+}
+
+export function readableDraft(raw: Raw) {
+  const body = message(raw, false);
+  return body?.labels.includes("DRAFT") && !body.labels.includes("TRASH") && !body.more && !body.clipped;
 }
 
 export function plainDraft(raw: Raw, words: string): boolean {

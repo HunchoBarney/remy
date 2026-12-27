@@ -7,7 +7,7 @@ import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type Ma
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { type ApprovedDraft, MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, plainDraft, readableDraft, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, checkDraft, composeOf, deliver, fileOf, saveDraft, saveDraftCopy, sentCopy, type WrittenDraft } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -274,14 +274,12 @@ export class MailDesk {
     const { account, thread = "" } = mail;
     const route = await this.route(account), mailbox = await sha256(route.id);
     if (!mail.draft_files) {
-      const run = this.reader(route);
-      const body = await mailBody(run, revision);
-      if (!body.labels.includes("DRAFT") || body.labels.includes("TRASH") || body.more || body.clipped || body.inline || body.files.length !== (mail.files?.length ?? 0)) return;
+      const body = await checkDraft(this.reader(route), draft, revision);
+      if (!body || body.inline || body.files.length !== (mail.files?.length ?? 0)) return;
       for (const field of ["to", "cc", "bcc"] as const) {
         const people = mail[field] ?? [], previous = body[field] ?? [];
         if (previous.length !== people.length || previous.some(({ email }, i) => email.toLowerCase() !== people[i].toLowerCase())) return;
       }
-      await checkDraft(run, draft, revision);
       if (this.replies.messageIn(draft) !== revision) return;
       const current = thread && this.replies.find(mailbox, thread);
       if (current && (current.state === "native" || (current.draft === draft && (current.state !== "saved" || current.version !== version)))) return;
@@ -362,7 +360,7 @@ export class MailDesk {
           for (const { id, raw, text } of its) {
             const revision = this.replies.messageIn(id);
             const same = revision && messageId(raw) === revision && one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
-            if (same && !carries(raw)) await this.deleteDraft(route, id);
+            if (same && readableDraft(raw) && !carries(raw)) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");
           }
           if (its.length || one.at < Date.now() - LISTED_MS) this.replies.settled(one.id, how);
@@ -406,8 +404,8 @@ export class MailDesk {
     }
   }
 
-  private async nativeDraft(route: Route, thread: string, saved: SavedReply, replacement?: string) {
-    if (!saved.revision || saved.copies[0].length > TEXT_MAX || unchanged(saved.copies[0], "")) return;
+  private async nativeDraft(route: Route, thread: string, saved: SavedReply, replacement?: string, opened?: string) {
+    if (!saved.revision || saved.copies[0].length > TEXT_MAX || (unchanged(saved.copies[0], "") && (saved.copies[0] !== "" || opened !== saved.revision))) return;
     const run = this.reader(route);
     const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]);
     const drafts = messages.filter((one) => gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH") && !(replacement && ids.get(messageId(one)!) === replacement));
@@ -457,7 +455,7 @@ export class MailDesk {
     const mail = reuse ? { ...given, draft: target.draft } : given;
     let native: string | undefined;
     if (his?.state === "native" && (given.draft || (other && his.copies.length === 1))) {
-      const current = await this.nativeDraft(route, thread, his).catch(() => undefined);
+      const current = await this.nativeDraft(route, thread, his, undefined, given.draft ? opened : undefined).catch(() => undefined);
       if (!current || this.replies.find(mailbox, thread)?.version !== his.version ||
           (given.draft && (given.draft !== current.draft || base !== his.version))) throw new Refusal(unverified);
       const direct = given.draft && opened && opened === his.revision;
@@ -471,7 +469,7 @@ export class MailDesk {
       const run = this.reader(route);
       const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw new Refusal(unverified); });
       const current = messages.find((one) => messageId(one) === revision);
-      if (!current || !gmailLabels(current).has("DRAFT") || gmailLabels(current).has("TRASH") || ids.get(revision) !== mail.draft ||
+      if (!current || !readableDraft(current) || ids.get(revision) !== mail.draft ||
           this.replies.find(mailbox, thread)?.version !== his.version || this.replies.messageIn(mail.draft) !== revision) throw new Refusal(unverified);
     }
     const row = (other || hidden) && this.replies.row(mailbox, thread);
@@ -690,10 +688,8 @@ export class MailDesk {
         const route = await this.route(message.account), mailbox = await sha256(route.id);
         if (this.replies.discarded(mailbox, draft, opened)) return send({ type: "ok", id });
         const run = this.reader(route);
-        const body = await mailBody(run, opened).catch(() => undefined);
-        if (!body?.labels.includes("DRAFT") || body.labels.includes("TRASH") || body.more || body.hidden || body.clipped) throw new Refusal("Gmail couldn't verify this draft. Open it again before discarding it");
-        const text = this.replies.threadOf(mailbox, draft) ? undefined : body.text;
-        await checkDraft(run, draft, opened);
+        const body = await checkDraft(run, draft, opened);
+        const text = this.replies.threadOf(mailbox, draft) ? undefined : body?.text;
         const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {
           await this.deleteDraft(route, draft);

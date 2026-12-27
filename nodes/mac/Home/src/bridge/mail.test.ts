@@ -856,6 +856,59 @@ describe("writing", () => {
     expect(t.count("mail.draft.save")).toBe(0)
   })
 
+  for (const reason of ["removed", "reconnected", "chosen"]) for (const attachment of ["none", "upload", "gmail"]) it(`never picks another From on its own: ${reason}, ${attachment}`, async () => {
+    const t = setup()
+    const home = { key: "home", address: "home@example.com", labels: [] }
+    const work = { key: "work", address: "work@example.com", labels: [] }
+    const boxes = async (accounts: typeof work[]) => {
+      void t.desk.accounts(true)
+      t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts })
+      await flush()
+    }
+    await boxes([work, home])
+    const key = t.desk.write({ to: "ana@example.com", account: "work", text: "First" })!
+    const file = { id: "f", name: "lease.pdf", mime: "application/pdf", size: 5 }
+    t.desk.composer(key, { draft: "draft-a", opened: "v1", saved: "saved", ...(attachment === "gmail" && { kept: [file] }), ...(attachment === "upload" && { files: [{ ...file, key: "upload-a" }] }) })
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    stopped.accounts![0].stopped_at = NOW
+    t.sync({ apps: [stopped] })
+    await boxes([home])
+    t.desk.composer(key, { text: "Pending edit", touched: true })
+    const after = gmail("home", "again")
+    after.accounts![1].account = work.address
+    t.sync({ apps: [reason === "removed" ? gmail("home") : after] })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.sent.filter((one) => one.type === "mail.draft.save").map((one) => one.compose.account)).toEqual([])
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(t.count("mail.send")).toBe(0)
+    const current = () => t.desk.snapshot().composers[key]
+    if (reason === "removed") return expect(current()).toBeUndefined()
+    const again = { ...work, key: "again" }
+    await boxes([home, again])
+    t.sync({ apps: [after] })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.draft.save")).toBe(0)
+    expect(current()).toMatchObject({ account: "work", draft: "draft-a", opened: "v1", text: "Pending edit" })
+    if (attachment === "upload") expect(current().files?.[0].key).toBe("upload-a")
+    if (attachment === "gmail") expect(current().kept).toEqual([file])
+    if (reason === "chosen") {
+      t.desk.from(key, "home")
+      await vi.advanceTimersByTimeAsync(2_000)
+      if (attachment === "gmail") expect(current().account).toBe("work")
+      else {
+        expect(t.last("mail.draft.save").compose).toMatchObject({ account: "home", text: "Pending edit" })
+        expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+        if (attachment === "upload") expect(t.last("mail.draft.save").compose.files?.[0].key).toBe("upload-a")
+      }
+    } else {
+      t.desk.removed("gmail", "work")
+      expect(current()).toBeUndefined()
+    }
+    expect(t.count("mail.draft.save")).toBe(Number(reason === "chosen" && attachment !== "gmail"))
+    expect(t.count("mail.draft.discard")).toBe(0)
+  })
+
   it("loses the reply with its mailbox, and moves a new message to one that's left", async () => {
     const t = await reply(["work", "home"])
     void t.desk.accounts().catch(() => {})
@@ -865,7 +918,7 @@ describe("writing", () => {
     const fresh = t.desk.write({ to: "bo@example.com", account: "work" })!
     t.sync({ apps: [gmail("home")] })
     expect(t.writer()).toBeUndefined()
-    expect(t.desk.snapshot().composers[fresh]).toMatchObject({ account: "home", to: ["bo@example.com"] })
+    expect(t.desk.snapshot().composers[fresh]).toBeUndefined()
   })
 })
 
