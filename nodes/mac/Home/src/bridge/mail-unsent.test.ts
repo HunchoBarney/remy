@@ -338,6 +338,37 @@ for (const action of ["remove", "replace"]) it(`keeps the proposal when another 
   for (const type of ["mail.send", "mail.draft.save", "mail.draft.discard"]) expect(next.of(type)).toEqual([])
 })
 
+for (const mode of ["To to Cc", "To to Bcc", "Cc to Bcc", "typed", "remove", "prefix"]) it(`keeps the refusal for ineffective recipients: ${mode}`, async () => {
+  const { desk, say, of, composers } = open("home-a", ["work"], false, true)
+  const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }
+  const read = (seen: string[]) => {
+    const { thread } = inGmail({ text: "Friday", files: [file] })
+    return say("mail.thread", { type: "mail.thread", thread: { ...thread, seen, saved: 1, saved_draft: "d1" } })
+  }
+  const cc = ["group@example.com"], bcc = ["first@example.com"]
+  desk.composer("k1", { ...saved, cc, opened: "m2", base: 1, files: [file] })
+  desk.go({ account: "work", id: "t1" })
+  await read(["m1"])
+  desk.composer("k1", { bcc: mode === "remove" ? [...bcc, ...cc] : bcc, touched: true })
+  await vi.advanceTimersByTimeAsync(1_500)
+  await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
+  await read(["m1", "m3"])
+  if (mode === "typed") desk.composer("k1", { typing: { bcc: cc[0] } })
+  if (mode === "To to Cc") desk.composer("k1", { cc: [...cc, ...saved.to], touched: true })
+  else {
+    const extra = mode === "remove" ? [] : mode === "prefix" ? ["mailto:" + saved.to[0]] : mode === "To to Bcc" ? saved.to : cc
+    desk.composer("k1", { bcc: [...bcc, ...extra], touched: true })
+    desk.composer("k1", { typing: {} })
+  }
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(composers().k1.trouble).toBe(CHECK_REPLY)
+  expect(of("mail.draft.save")).toHaveLength(1)
+  desk.composer("k1", { cc: [...cc, ...bcc], touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(of("mail.draft.save")[1].compose).toMatchObject({ cc: [...cc, ...bcc], shown: ["m1", "m3"] })
+  expect(of("mail.send")).toEqual([])
+})
+
 for (const action of ["add", "cancel"]) for (const proof of ["plain", "reopened", "cold", "wrong", "changed", "unlisted"]) it(`restarts a first upload: ${action}, ${proof}`, async () => {
   const start = () => open("home-a", ["work"], false, true)
   const first = start()
@@ -430,14 +461,14 @@ for (const action of ["unchanged", "add", "swap", "remove"]) for (const source o
   }
 })
 
-for (const mode of ["ack", "refusal", "dismiss", "stale"]) for (const kind of ["all", "reply"] as const) it(`reopens a closing PDF with ${kind}: ${mode}`, async () => {
+for (const mode of ["ack", "same IDs", "refusal", "dismiss", "stale"]) for (const kind of ["all", "reply"] as const) it(`reopens a closing PDF with ${kind}: ${mode}`, async () => {
   const { desk, of, say, composers } = open("home-a", ["work"], false, true)
   const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }
   const cc = ["group@example.com"]
   const read = async (seen: string[]) => {
     const { thread } = inGmail({ text: "Friday", files: [file] })
-    const group = { ...thread, seen, saved_draft: "d1", saved: 1,
-      messages: [{ ...thread.messages[0], cc: [{ email: cc[0] }] }, thread.messages[1]] } as MailThread
+    const group = { ...thread, seen, saved_draft: "d1", saved: 1 } as MailThread
+    group.messages[0].cc = [{ name: "Group", email: cc[0] }]
     await say("mail.thread", { type: "mail.thread", thread: group })
     return group
   }
@@ -455,7 +486,8 @@ for (const mode of ["ack", "refusal", "dismiss", "stale"]) for (const kind of ["
     desk.close("k1")
     expect(saves()).toHaveLength(1)
   } else void desk.thread("work", "t1", true)
-  const current = await read(["m1", "m3"])
+  const shown = mode === "same IDs" ? ["m1"] : ["m1", "m3"]
+  const current = await read(shown)
   expect(desk.answer(current, kind)).toBe("k1")
   expect(composers().k1.cc).toEqual(kind === "all" ? cc : [])
   if (!held) await say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", version: 2 })
@@ -466,7 +498,7 @@ for (const mode of ["ack", "refusal", "dismiss", "stale"]) for (const kind of ["
   await vi.advanceTimersByTimeAsync(2_000)
   expect(saves()).toHaveLength(kind === "all" ? 2 : 1)
   if (kind === "all") {
-    expect(saves()[1].compose).toMatchObject({ cc, draft: "d1", opened: held ? "m2" : "m4", shown: ["m1", "m3"], files: [{ key: "A" }] })
+    expect(saves()[1].compose).toMatchObject({ cc, draft: "d1", opened: held ? "m2" : "m4", shown, files: [{ key: "A" }] })
     if (mode === "stale") {
       await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
       await read(["m1", "m3", "m5"])

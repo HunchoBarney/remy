@@ -69,6 +69,7 @@ export const capture = (ids?: string[]) => ids && { ids, order: ++order }
 function apply(next: Composer, review: Composer["saveShown"]) {
   if (review && review.order > (next.saveShown?.order ?? 0)) {
     next.saveShown = review
+    delete next.reviewRequired
     if (next.trouble === CHECK_REPLY) delete next.trouble
   }
 }
@@ -106,20 +107,27 @@ export const sourceKey = (message: MailMessage | undefined, files?: number) => f
 
 export const reviewed = (message: MailMessage) => !!message.id && !message.more && !message.hidden && !message.clipped && !message.labels.includes("TRASH") && (message.text !== undefined || message.html !== undefined)
 
+function recipients({ to, cc, bcc }: Composer) {
+  const seen = new Set<string>()
+  const address = (value: string) => (/<([^<>]*)>\s*$/.exec(value)?.[1] ?? value.replace(/^[^":]*:/, "")).trim()
+  return JSON.stringify([to, cc, bcc].map((field) => field.map(address)
+    .filter((email) => email && !seen.has(email) && seen.add(email)))).toLowerCase()
+}
+
 export function edited(was: Composer | undefined, change: Partial<Composer>, viewed?: () => string[] | undefined): Composer {
   const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
   if (viewed && was?.thread && (was.files || was.kept)) {
-    const different = (a: Composer, b: Composer) => (["to", "cc", "bcc"] as const).find((field) => !sameAddress(String(a[field]), String(b[field])))
     if (next.typing !== was.typing) {
       const typed = withTyped(next)
       if (typed === next) delete next.typedShown
-      else if (different(typed, withTyped(was))) next.typedShown = capture(viewed() ?? [])
+      else if (recipients(typed) !== recipients(withTyped(was))) next.typedShown = capture(viewed() ?? [])
     }
     if (change.files && was.trouble === CHECK_REPLY) next.trouble = CHECK_REPLY
     if (change.touched) {
-      const field = !was.shut && different(next, was)
-      if (field && sameAddress(String(next[field]), String(withTyped(was)[field]))) apply(next, was.typedShown)
-      else if (field || next.text !== was.text || change.opened && was.other?.review) apply(next, capture(viewed() ?? []))
+      const people = recipients(next), changed = people !== recipients(was)
+      if (changed && people === recipients(withTyped(was))) apply(next, was.typedShown)
+      else if (changed || next.text !== was.text || change.opened && was.other?.review) apply(next, capture(viewed() ?? []))
+      else if (change.to || change.cc || change.bcc) next.touched = was.touched
       else if (change.files && uploaded(next).length < uploaded(was).length) apply(next, capture(viewed()))
       else if (change.files) apply(next, was.files?.[change.files.findIndex((file) => file.key && !was.files?.includes(file))]?.review)
     }

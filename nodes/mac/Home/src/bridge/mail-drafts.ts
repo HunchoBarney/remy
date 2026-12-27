@@ -221,7 +221,7 @@ export class MailDrafts {
 
   private due(composer: Composer) {
     const { key, touched, drafting, other, pressed } = composer
-    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && composer.trouble !== CHECK_REPLY && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !uploading(composer) && !typing(composer)
+    return !this.stopped(composer.account) && this.desk.online(composer.account) && touched && !composer.reviewRequired && !this.desk.checking(key) && !drafting && !other && pressed !== "same" && written(composer) && !uploading(composer) && !typing(composer)
   }
 
   /** The connection is back: what Gmail didn't get is saved now. */
@@ -299,7 +299,7 @@ export class MailDrafts {
           const now = this.desk.composers()[entry.key]
           const refused = JSON.stringify(next.shown)
           if (now && JSON.stringify(now.saveShown?.ids) === refused) {
-            this.desk.composer(entry.key, { saved: "failed", touched: true, shut: undefined, trouble: CHECK_REPLY, ...(JSON.stringify(now.typedShown?.ids) === refused && { typedShown: undefined }) })
+            this.desk.composer(entry.key, { saved: "failed", touched: true, shut: undefined, trouble: CHECK_REPLY, reviewRequired: true, ...(JSON.stringify(now.typedShown?.ids) === refused && { typedShown: undefined }) })
             this.desk.reread(next.account, next.thread)
           } else if (now) this.desk.composer(entry.key, { touched: true, saved: undefined })
           return

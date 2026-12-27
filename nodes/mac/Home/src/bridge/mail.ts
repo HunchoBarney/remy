@@ -1,5 +1,5 @@
 import { toast } from "sonner"
-import { CHECK_REPLY, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
+import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
@@ -1610,7 +1610,7 @@ export class MailDesk {
     let composer = withTyped(was)
     if (composer !== was) { this.composer(key, composer); composer = this.state.composers[key] }
     // He hasn't picked between the two, so both wait here.
-    if (composer.trouble === CHECK_REPLY || composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
+    if (composer.reviewRequired || composer.other && (written(composer) || composer.other.version === undefined)) return this.composer(key, { shut: true })
     if (!written(composer)) {
       this.composer(key, null)
       return void (theirs(composer) ? composer.thread && this.thread(composer.account, composer.thread, true) : composer.cleared && composer.draft && this.discardDraft(composer.account, composer.draft, composer.opened))

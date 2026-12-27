@@ -59,6 +59,7 @@ export interface Composer {
   /** Remy is writing it. */
   drafting?: boolean
   trouble?: string
+  reviewRequired?: true
   /** Closed, but Gmail hasn't got it yet, so his words stay here. */
   shut?: boolean
   /** Shown as the centred card rather than under a conversation. */
@@ -66,7 +67,7 @@ export interface Composer {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, cleared: _____, picked: ______, evidence: _______, saveShown: ________, typedShown: _________, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, cleared: _____, picked: ______, evidence: _______, saveShown: ________, typedShown: _________, reviewRequired: __________, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {
