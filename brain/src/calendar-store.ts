@@ -126,6 +126,8 @@ class CalendarPages {
   generation = 0;
   resets = 0;
   outlook: string | false | undefined;
+  outlookRead = 0;
+  outlookApplied = 0;
 }
 
 /** Each read is reused for FEED_CACHE_MS, like the feed's. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
@@ -164,6 +166,15 @@ export class PlanCache {
     this.calendarPages.resets++;
     this.calendarPages.pages.clear();
     this.calendarPages.refreshing.clear();
+  }
+
+  outlookInventory(): (account: string | false) => void {
+    const pages = this.calendarPages, order = ++pages.outlookRead, resets = pages.resets;
+    return (account) => {
+      if (pages.resets !== resets || (order < pages.outlookApplied && pages.outlook !== account)) throw new Refusal("Your apps changed. Refresh and try again.");
+      pages.outlookApplied = Math.max(order, pages.outlookApplied);
+      this.outlookCalendarAccount(account);
+    };
   }
 
   outlookCalendarAccount(account: string | false): void {
@@ -237,16 +248,17 @@ export class PlanCache {
     if (pending) return pending as Promise<T>;
     const cached = reusable ? pages.get(key) : undefined;
     if (cached && this.now() - cached.at < ttl && !refresh?.(cached.value as T)) return cached.value as T;
-    const current = this.guard(), outlook = this.calendarPages.outlook;
+    const { outlook, generation, resets } = this.calendarPages;
     const started = this.now();
     const work = (async () => {
       const value = await find();
-      current();
-      if (outlookKey && outlook !== this.calendarPages.outlook) throw new Refusal("Your apps changed. Refresh and try again.");
+      if (resets !== this.calendarPages.resets || (outlookKey && outlook !== this.calendarPages.outlook)) {
+        throw new Refusal("Your apps changed. Refresh and try again.");
+      }
       const cutoff = this.now() - FEED_CACHE_MS;
       const at = this.pageTime(value, started);
       if (at <= cutoff) throw new Error("Calendar read expired");
-      if (reusable) {
+      if (reusable && generation === this.calendarPages.generation) {
         pages.set(key, { at, value });
         onSaved?.();
       }
