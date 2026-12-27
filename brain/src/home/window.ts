@@ -51,6 +51,8 @@ export async function handleWindow(host: WindowHost, ws: WebSocket, message: Win
     withdrawal, admission, botLive, inventoryRequest, getOpenMail: () => openMail, feedForWindow,
   };
   switch (message.type) {
+    case "hosted.settings":
+      return hostedSettings(host, ws, message);
     case "history.get": case "history.delete": case "weather.get": case "place.set":
     case "quick.pin": case "quick.remove": case "memory.list": case "memory.remember":
     case "memory.update": case "memory.forget": case "memory.learning": case "did.get":
@@ -67,8 +69,6 @@ export async function handleWindow(host: WindowHost, ws: WebSocket, message: Win
     case "apps.disconnect": case "scan.status": case "scan.retry":
     case "github.status": case "github.connect": case "github.disconnect": case "github.token":
     case "whoop.status": case "whoop.connect": case "whoop.disconnect": case "whoop.day":
-    case "hosted.settings":
-      return hostedSettings(host, ws, message);
     case "usage.get": case "billing.open":
       return handleAppsWindow(host, ctx, message);
     case "feed.get": case "feed.act": case "feed.draft": case "feed.find":
