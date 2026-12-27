@@ -52,16 +52,13 @@ export interface WorkSource {
 
 interface Pending { command: Command; at: number; /** The issue's last comment when he added one. */ last?: string; /** Whether it was taken. */ done?: Promise<boolean> }
 /** The issue or bot a command puts to work, which is told what is saved of it. */
-function startsOn(command: Command, work: Work): { issue?: Issue; agent?: Agent } {
-  const issue = (id?: string) => ({ issue: work.issues.find((i) => i.id === id) })
-  if (command.type === "issue.update") return command.patch.assignee && command.patch.assignee !== "me" ? issue(command.issue) : {}
-  const agent = (id?: string) => ({ agent: work.agents.find((a) => a.id === id) })
-  if (command.type === "thread.start") return { ...issue(command.issue), ...agent(command.agent) }
-  return command.type === "agent.run" ? agent(command.agent) : {}
+function startsOn(command: Command): { issue?: string; agent?: string } {
+  if (command.type === "issue.update" && command.patch.assignee && command.patch.assignee !== "me") return { issue: command.issue, agent: command.patch.assignee }
+  return command.type === "thread.start" || command.type === "agent.run" ? command : {}
 }
 /** Whether `newer` takes back a start that still waits for his words to be saved. */
 function callsOff(newer: Command, older: Command, work: Work): boolean {
-  const issue = "issue" in older ? older.issue : undefined, agent = older.type === "agent.run" || older.type === "thread.start" ? older.agent : undefined
+  const { issue, agent } = startsOn(older)
   // Every start shows its issue in progress, so choosing that again takes nothing back.
   if (newer.type === "issue.update") return newer.issue === issue && ("assignee" in newer.patch || (newer.patch.state ?? "doing") !== "doing")
   if (newer.type === "issue.delete") return newer.issue === issue
@@ -235,14 +232,21 @@ export class WorkStore {
 
   /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. All of it is taken as he presses, so what he writes after that stays his. Rejects when some of it isn't saved. Undefined with nothing to save. */
   private saveFirst(command: Command, generation: number | undefined): Promise<void> | undefined {
-    const { issue, agent } = startsOn(command, this.read()), words = this.words()
+    const target = startsOn(command), work = this.read(), words = this.words()
+    if (!target.issue && !target.agent) return undefined
+    const issue = work.issues.find((i) => i.id === target.issue), agent = work.agents.find((a) => a.id === target.agent)
     const fields = [
       ...(issue ? [{ of: issue.key || "It", place: "issue:" + issue.id + ":title", field: "title", value: issue.title }, { of: issue.key || "It", place: "issue:" + issue.id + ":body", field: "body", value: issue.body ?? "", partial: issue.partial }] : []),
       ...(agent ? [{ of: "What " + agent.name + " does", place: "bot:" + agent.id + ":instructions", field: "instructions", value: agent.instructions }] : []),
     ]
     const drafts = fields.flatMap((at) => { const draft = words.get<Draft>(at.place); return draft ? [{ ...at, draft, text: draft.text.trim() }] : [] })
     const unsaved = drafts.filter(({ draft, text, value, field }) => !draft.sending && text !== value && text !== draft.was.trim() && (text || field === "body"))
-    const going = [...drafts.map(({ draft }) => draft.sending), ...this.pending.map(({ command: c, done }) => ((c.type === "issue.comment" || c.type === "issue.comment.update") && c.issue === issue?.id ? done : undefined))].filter((save) => save !== undefined)
+    const going = drafts.map(({ draft }) => draft.sending).filter((save) => save !== undefined)
+    for (const { command: c, done } of this.pending) {
+      if (!done) continue
+      if ((c.type === "issue.comment" || c.type === "issue.comment.update") && c.issue === issue?.id) going.push(done)
+      if (command.type === "issue.update" && c.type === "agent.update" && c.agent === target.agent && "instructions" in c.patch) going.push(done)
+    }
     const comment = issue && lineAt(words, "comment:" + issue.id)
     if (!going.length && !unsaved.length && !comment?.read().trim()) return undefined
     const stop = (why = "") => { throw new Error(("Nothing started, because what you wrote isn’t saved yet. " + why).trim()) }
@@ -262,6 +266,10 @@ export class WorkStore {
       const rest = Promise.all(going)
       while (comment?.read().trim()) going.push(comment.send(async (text, key) => !(await rest).includes(false) && save({ type: "issue.comment", key, issue: issue!.id, text })))
       if ((await Promise.all(going)).includes(false)) stop(why)
+      if (command.type === "issue.update" && agent && generation === this.source.generation) {
+        const expected = unsaved.find((at) => at.field === "instructions")?.text ?? agent.instructions
+        if (this.source.read().agents.find((a) => a.id === agent.id)?.instructions !== expected) stop("The bot’s instructions changed. Check them and try again.")
+      }
     })()
   }
 

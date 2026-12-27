@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import { Words } from "@/bridge/words"
+import { sendDraft } from "@/lib/draft"
 import { lineAt } from "@/lib/line"
 import { clearSnapshot, homeKey } from "@/bridge/snapshot"
 import type { Inbound, Outbound } from "@/bridge/types"
@@ -536,6 +537,60 @@ describe("Home mutation outbox", () => {
     await vi.waitFor(() => expect(db.pending()).toEqual([]))
     expect(h.changes.map(c => c.key)).toEqual([key, key, key, expect.any(String)])
     expect(h.store.read().issues[0].title).toBe("After")
+  })
+
+  it.each(["refused", "refused on replay", "instructions first", "issue first"])("starts once with both edits or not at all: %s", async (order) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const db = database(), h = open(db)
+    h.online()
+    await vi.advanceTimersByTimeAsync(0)
+    const bot = { id: "bot", name: "Scout", kind: "bot", instructions: "Original", avatar: 1, tools: [], connections: [], revision: 2, created_at: 1, updated_at: 2 }
+    h.push({ type: "core.changed", revision: 2, events: [], changes: [{ kind: "agent", object: bot }] })
+    h.mac.send = () => {}
+    const saving = h.store.run({ type: "agent.update", agent: bot.id, patch: { instructions: "Ask first" } })
+    sendDraft(h.words, "bot:bot:instructions", { text: "Ask first", was: bot.instructions }, saving.then(Boolean))
+    const editing = h.store.run({ type: "issue.update", issue: "REM-1", patch: { title: "Edited" }, was: { title: "Original" } })
+    sendDraft(h.words, "issue:REM-1:title", { text: "Edited", was: "Original" }, editing.then(Boolean))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.changes.map(m => m.command.op)).toEqual(["agent.update", "issue.update"])
+    const [instructions, issue] = h.changes
+    const start: Command = { type: "issue.update", issue: "REM-1", patch: { assignee: bot.id, state: "doing" } }
+    const sent = h.store.run(start)
+    expect(h.store.run({ ...start })).toBe(sent)
+    if (order === "issue first") {
+      h.accept(issue)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.changes).toHaveLength(2)
+    }
+    if (order === "refused on replay") {
+      h.push({ type: "error", id: instructions.id, error: "offline" })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(db.pending()).toMatchObject([{ id: instructions.key }])
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(h.changes[2].key).toBe(instructions.key)
+      h.push({ type: "error", id: h.changes[2].id, code: "refused", error: "No" })
+    } else if (order === "refused") {
+      h.push({ type: "error", id: instructions.id, code: "refused", error: "No" })
+    } else {
+      h.push({ type: "core", id: instructions.id, revision: 3, changes: [{ kind: "agent", object: { ...bot, revision: 3, instructions: "Ask first" } }] })
+    }
+    h.mac.send = h.accept
+    await vi.advanceTimersByTimeAsync(0)
+    expect(db.pending()).toEqual([])
+    if (order !== "issue first") h.accept(issue)
+    const result = await sent
+    const starts = h.changes.filter(m => m.command.op === "thread.create")
+    if (order.startsWith("refused")) {
+      expect(result).toBeUndefined()
+      expect(starts).toEqual([])
+      expect(h.changes.filter(m => m.command.op === "issue.update")).toEqual([issue])
+      expect(h.store.read().issues[0]).toMatchObject({ title: "Edited", state: "todo" })
+      expect(h.error).toHaveBeenCalledWith(expect.stringMatching(/^Nothing started/))
+    } else {
+      expect(result).toBeDefined()
+      expect(starts).toMatchObject([{ command: { agent: bot.id, issue: "REM-1" } }])
+      expect(h.error).not.toHaveBeenCalled()
+    }
   })
 
   it("reconciles a permanent rejection without applying the rejected edit to server revisions", async () => {
