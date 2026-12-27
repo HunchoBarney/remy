@@ -107,7 +107,7 @@ export function previewNotes(): NotesBridge {
         versions.delete(current.id)
         return { deleted: current.id, version: current.version }
       }
-      case "history": return { notes: versions.get(request.id) ?? [] }
+      case "history": return { notes: versions.get(request.id) ?? [], missing: !versions.has(request.id) }
       case "save": {
         const old = versions.get(request.note.id) ?? []
         if (request.note.version !== (old[0]?.version ?? 0)) return { error: "conflict" }

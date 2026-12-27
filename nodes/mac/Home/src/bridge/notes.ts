@@ -17,7 +17,7 @@ export interface Note {
 }
 
 export type NotesRequest = { op: "list" } | { op: "save"; note: Note } | { op: "delete"; note: Note } | { op: "history"; id: string } | { op: "export"; markdown: string }
-export type NotesReply = { notes: Note[]; canDelete?: boolean } | { note: Note } | { deleted: string; version: number } | { exported: boolean } | { error: "conflict" | "unavailable" | "invalid" }
+export type NotesReply = { notes: Note[]; canDelete?: boolean; missing?: boolean } | { note: Note } | { deleted: string; version: number } | { exported: boolean } | { error: "conflict" | "unavailable" | "invalid" }
 export type NotesBridge = (request: NotesRequest) => Promise<NotesReply>
 type SaveState = "saving" | "conflict" | "unavailable" | "invalid"
 type Snapshot = { notes: Note[]; status: "initial" | "loading" | "ready" | "error"; saves: Record<string, SaveState>; canDelete?: boolean; deleting?: string }
@@ -154,9 +154,13 @@ export class Notebook {
     if (!this.current()) return
     if (history && "notes" in history) {
       const latest = history.notes[0]
-      if (!latest || latest.id === id) {
-        this.update({ deleting: undefined, notes: this.snapshot.notes.flatMap(n => n.id !== id ? [n] : latest ? [latest] : []) })
-        if (!latest) return
+      if (!latest && history.missing === true) {
+        this.update({ deleting: undefined, notes: this.snapshot.notes.filter(n => n.id !== id) })
+        if (reply && "error" in reply) return "Couldn’t confirm deletion. This note is no longer on this Mac."
+        return
+      }
+      if (latest?.id === id) {
+        this.update({ deleting: undefined, notes: this.snapshot.notes.map(n => n.id === id ? latest : n) })
         if (!latest.trashed) return "This note was restored."
         if (latest.version !== version) return "This note changed. Review it again."
         return "Couldn’t delete this note."

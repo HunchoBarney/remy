@@ -224,7 +224,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
         if (!e.currentTarget.contains(e.relatedTarget) && saving === "saving") void book.save(id)
       }}>
         <input ref={title} aria-label="Note title" className="mb-2 w-full bg-transparent text-[26px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint focus-visible:underline decoration-ring/40 underline-offset-4" readOnly={trashed} value={note.title} placeholder="Untitled" maxLength={titleLimit} autoFocus={!note.version && !note.body} onChange={e => book.edit(id, { title: e.target.value })} onKeyDown={titleKey} onPaste={titlePaste} />
-        <NoteEditor ref={text} key={generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onTitle={moveTitle} onBack={() => { held.current = true; toTitle(title.current!.value.length) }} onSelection={setSelection} />
+        <NoteEditor ref={text} key={trashed ? `trash:${note.version}:${note.editedAt}` : generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onTitle={moveTitle} onBack={() => { held.current = true; toTitle(title.current!.value.length) }} onSelection={setSelection} />
         {!trashed && <div className="mt-5 flex flex-wrap items-center gap-2">
           <NoteLinks note={note} change={links => book.edit(id, { links })} openCode={openCode} />
         </div>}

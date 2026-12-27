@@ -20,6 +20,7 @@ struct NotesStoreTests {
         let notes: [Document]?
         let error: String?
         let canDelete: Bool?
+        let missing: Bool?
         let deleted: String?
         let version: Int?
     }
@@ -134,6 +135,54 @@ struct NotesStoreTests {
         #expect(try await history(restored.id).notes?.count == 3)
         #expect(try await history(reviewed.id).notes == [])
         #expect(try await save(reviewed).error == "conflict")
+    }
+
+    @Test func preflightsEveryRevisionBeforeRemovingEvenOneFile() async throws {
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        let initial = try await save(Document())
+        let first = try #require(initial.note)
+        let other = try await save(Document())
+        let foreign = try #require(other.note)
+        let second = try await save(first)
+        var draft = try #require(second.note)
+        draft.trashed = true
+        let saved = try await save(draft)
+        let reviewed = try #require(saved.note)
+        let folder = try #require(try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        let directory = folder.appending(path: reviewed.id)
+        let stage = directory.appending(path: ".\(UUID().uuidString)")
+        try Data("partial".utf8).write(to: stage)
+        var wrong = foreign
+        wrong.version = 2
+        let older = directory.appending(path: "2.json")
+        for invalid in [try JSONEncoder().encode(wrong), Data("unrelated".utf8)] {
+            try invalid.write(to: older)
+            #expect(try await list().notes?.contains(reviewed) == true)
+            #expect(try await delete(reviewed).error == "unavailable")
+            #expect(try Data(contentsOf: older) == invalid)
+            #expect(try Data(contentsOf: stage) == Data("partial".utf8))
+            #expect(files.fileExists(atPath: directory.appending(path: "1.json").path))
+            #expect(files.fileExists(atPath: directory.appending(path: "3.json").path))
+            #expect(try await history(foreign.id).notes == [foreign])
+        }
+    }
+
+    @Test func emptyHistoryDoesNotProveTheNoteFolderWasRemoved() async throws {
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        let saved = try await save(Document())
+        let note = try #require(saved.note)
+        let folder = try #require(try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        let directory = folder.appending(path: note.id)
+        try files.removeItem(at: directory.appending(path: "1.json"))
+        let empty = try await history(note.id)
+        #expect(empty.notes == [])
+        #expect(empty.missing == false)
+        try files.removeItem(at: directory)
+        let missing = try await history(note.id)
+        #expect(missing.notes == [])
+        #expect(missing.missing == true)
     }
 
     @Test func deletionClearsInterruptedPublishesButDoesNotRemoveUnknownFiles() async throws {

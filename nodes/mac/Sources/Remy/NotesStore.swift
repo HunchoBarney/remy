@@ -43,6 +43,11 @@ actor NotesStore {
         let canDelete = true
     }
 
+    private struct HistoryReply: Encodable {
+        let notes: [Note]
+        let missing: Bool
+    }
+
     private struct DeleteReply: Encodable {
         let deleted: String
         let version: Int
@@ -104,9 +109,10 @@ actor NotesStore {
             case .history:
                 guard let id = canonicalID(request.id) else { throw Failure.invalid }
                 let directory = folder.appending(path: id)
-                let versions = try entries(folder).contains(id) ? revisions(directory) : []
+                let missing = try !entries(folder).contains(id)
+                let versions = try missing ? [] : revisions(directory)
                 let notes = try versions.map { try read(directory, version: $0) }
-                return try encoder.encode(["notes": notes])
+                return try encoder.encode(HistoryReply(notes: notes, missing: missing))
             case .save:
                 guard var note = request.note, let id = canonicalID(note.id), note.isValid
                 else { throw Failure.invalid }
@@ -146,8 +152,9 @@ actor NotesStore {
             guard canonicalID(String(name.dropFirst())) != nil else { throw Failure.unavailable }
             return directory.appending(path: name)
         }
+        for version in versions.dropFirst() { _ = try read(directory, version: version) }
+        for file in staged { _ = try size(file) }
         let targets = staged + versions.reversed().map { revisionFile(directory, $0) }
-        for file in targets { _ = try size(file) }
         for file in targets {
             guard unlink(file.path) == 0 else { throw Failure.unavailable }
         }

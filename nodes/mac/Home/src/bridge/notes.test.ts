@@ -126,6 +126,22 @@ describe("Mac notebook", () => {
     expect(request.mock.calls.map(([r]) => r.op)).toEqual(["list", "delete", "history", "delete", "history"])
   })
 
+  it("does not report failed cleanup as success just because no versions remain", async () => {
+    const trash = { ...original, trashed: true }
+    const request = vi.fn<NotesBridge>().mockResolvedValueOnce({ notes: [trash], canDelete: true })
+      .mockResolvedValueOnce({ error: "unavailable" }).mockResolvedValueOnce({ notes: [], missing: false })
+      .mockRejectedValueOnce(new Error("lost receipt")).mockResolvedValueOnce({ notes: [] })
+      .mockRejectedValueOnce(new Error("lost receipt")).mockResolvedValueOnce({ notes: [], missing: true })
+    const book = new Notebook("owner", request)
+    await book.load()
+    expect(await book.deletePermanently(trash)).toContain("Couldn’t verify")
+    expect(book.get().notes).toEqual([trash])
+    expect(await book.deletePermanently(trash)).toContain("Couldn’t verify")
+    expect(book.get().notes).toEqual([trash])
+    expect(await book.deletePermanently(trash)).toBeUndefined()
+    expect(book.get().notes).toEqual([])
+  })
+
   it("saves a conflicting edit as a new note if another window deleted the original", async () => {
     const request = vi.fn<NotesBridge>().mockResolvedValueOnce({ notes: [original] })
       .mockResolvedValueOnce({ error: "conflict" }).mockResolvedValueOnce({ notes: [] })

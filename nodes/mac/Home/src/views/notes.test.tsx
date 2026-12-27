@@ -212,12 +212,54 @@ it("restores one of two notes offline and deletes only the confirmed note, never
     await click("Delete permanently")
     expect(deletes()).toHaveLength(1)
     expect(host.textContent).toContain("Trash is empty")
-    expect(await bridge({ op: "history", id: remove })).toEqual({ notes: [] })
+    expect(await bridge({ op: "history", id: remove })).toEqual({ notes: [], missing: true })
     await click("All notes")
     expect(host.textContent).toContain("Keep this")
     expect(book.get().notes.find(n => n.id === keep)?.trashed).toBe(false)
     expect(client.state.facts).toEqual(facts)
     expect(sent.some(m => m.type === "memory.update" || m.type === "memory.forget")).toBe(false)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    client.dispose()
+    delete window.webkit
+    delete window.remyFlushNotes
+  }
+})
+
+it("shows the newer body after another writer restores, edits and trashes the same note before confirmation", async () => {
+  const { client, receive } = setup()
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const old = { id: "same", title: "Packing list", body: "Blue jacket", version: 2, createdAt: 1, editedAt: 2, links: [], pinned: false, trashed: true }
+  const newer = { ...old, version: 5, editedAt: 5, body: "Keep the green jacket" }
+  const sent: NotesRequest[] = []
+  const send = async ({ request }: { request: NotesRequest }): Promise<NotesReply> => {
+    if (request.op === "list") return { notes: [old], canDelete: true }
+    if (request.op === "history") return { notes: [newer, old], missing: false }
+    sent.push(request)
+    if (request.op === "delete" && request.note.version === newer.version) return { deleted: newer.id, version: newer.version }
+    return { error: "conflict" }
+  }
+  const click = async (name: string) => act(async () => [...document.querySelectorAll("button")].find(b => b.textContent === name)!.click())
+  const body = () => host.querySelector(".cm-content")?.textContent
+  window.webkit = { messageHandlers: { remy: { postMessage() {} }, remyNotes: { postMessage: send } } }
+  try {
+    receive({ type: "settings", settings: { epoch: "a", account_key: "a", notes_session: "session", hotkey: "", apps: [] } })
+    await act(async () => root.render(<RemyProvider client={client}><TooltipProvider><NotesView /></TooltipProvider></RemyProvider>))
+    await click("Trash")
+    expect(body()).toBe(old.body)
+    await click("Delete permanently…")
+    await click("Delete permanently")
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(body()).toBe(newer.body)
+    expect(sent).toEqual([{ op: "delete", note: old }])
+    await click("Delete permanently…")
+    expect(body()).toBe(newer.body)
+    expect(sent).toHaveLength(1)
+    await click("Delete permanently")
+    expect(sent).toEqual([{ op: "delete", note: old }, { op: "delete", note: newer }])
+    expect(host.textContent).toContain("Trash is empty")
   } finally {
     act(() => root.unmount())
     host.remove()
