@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { type PlanCache, Refusal } from "./plan-cache.ts";
 import type { CalEvent, InviteAnswer } from "./calendar.ts";
-import { type Kept as Invite, line } from "./feed.ts";
+import type { Kept as Invite } from "./feed.ts";
 
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
@@ -14,8 +14,8 @@ const JUST_READ_MS = 30_000;
 const inviteTitles = new WeakMap<InviteAnswer, string>();
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
-export function rememberTitle(answer: InviteAnswer | undefined, summary: unknown) {
-  if (answer) inviteTitles.set(answer, digest(JSON.stringify(line(summary, 200) ?? "(no title)")));
+export function rememberTitle(answer: InviteAnswer | undefined, title: string, feedTitle: string) {
+  if (answer) inviteTitles.set(answer, digest(JSON.stringify([title, feedTitle])));
   return answer;
 }
 
@@ -38,7 +38,7 @@ export function matchesInvite(event: Omit<CalEvent, "calendar">, shown: Invite, 
   const at = (ms: number) => shown.all_day ? midnight(new Date(ms).toISOString().slice(0, 10)) : ms;
   const title = event.answer && inviteTitles.get(event.answer);
   return event.answer?.status === "pending" && event.answer.series === shown.series
-    && shown.title !== undefined && digest(JSON.stringify(shown.title)) === title
+    && shown.title !== undefined && digest(JSON.stringify([event.title, shown.title])) === title
     && !!event.all_day === !!shown.all_day && shown.due_at !== undefined && event.start === at(shown.due_at)
     && (shown.end_at === undefined || event.end === at(shown.end_at));
 }

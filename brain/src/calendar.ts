@@ -3,7 +3,7 @@ import type { ScanRead } from "./bulk.ts";
 import { cachedCopies, type Check, inviteCheck, matchedCopy, readPage, rememberTitle } from "./calendar-behind.ts";
 import { guestsOn, markOf, markYears } from "./calendar-marks.ts";
 import { CalendarPrep } from "./calendar-prep.ts";
-import { endOfDay, type Execute, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, type Kept, googleCalendarPage, googleEventId, line, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 import { PlanCache, Refusal } from "./plan-cache.ts";
 
@@ -387,8 +387,9 @@ function pinOf(point: any): Pin | undefined {
 
 /** One Google Calendar event as the window shows it, without its calendar. */
 export function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEvent, "calendar"> {
+  const title = text(event.summary, 200) ?? "(no title)";
   return {
-    id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
+    id: `googlecalendar:${event.id}`, title,
     start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
     ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}), ...(event.recurringEventId ? { repeats: true as const } : {}),
     ...guestList(list(event.attendees).filter((attendee) => !attendee.resource).map((attendee) => ({
@@ -398,7 +399,7 @@ export function googleEvent(event: Record<string, any>, timeZone: string): Omit<
     ...optional({
       place: text(event.location), notes: text(event.description, 2000),
       link: text(event.hangoutLink) ?? text(list(event.conferenceData?.entryPoints).find((point) => point.entryPointType === "video")?.uri),
-      answer: rememberTitle(inviteAnswer(event), event.summary),
+      answer: rememberTitle(inviteAnswer(event), title, line(event.summary, 200) ?? "(no title)"),
     }),
   };
 }
