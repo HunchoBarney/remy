@@ -181,8 +181,12 @@ export class WorkStore {
   private starting = new Map<string, { command: Command; answer: Promise<Answer | undefined>; callOff: () => void }>()
   private failed = new WeakMap<Command, "refused" | "unsent">()
   private own = new Words()
+  private readonly onError: WorkNotices
   /** `words` is where what he typed is kept, new for another home. */
-  constructor(readonly source: WorkSource, private onError: WorkNotices = () => {}, private now = () => Date.now(), private words = () => this.own) { this.generation = source.generation }
+  constructor(readonly source: WorkSource, onError: (message: string) => void = () => {}, private now = () => Date.now(), private words = () => this.own) {
+    this.onError = onError
+    this.generation = source.generation
+  }
 
   subscribe = (listener: () => void) => {
     const first = !this.listeners.size
