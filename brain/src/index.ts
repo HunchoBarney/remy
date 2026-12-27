@@ -64,7 +64,7 @@ import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar
 import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TAP_TO_APPROVE, VOICE_NOTE } from "./app-voice.ts";
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
-import { ReplyChecks } from "./reply-checks.ts";
+import { ReplyChecks, UPDATE_REPLY } from "./reply-checks.ts";
 import { cardSend, type CardSend } from "./home-send.ts";
 import { MAIL_CAPABILITY, REPLY_CHECK, type MailAnswer, type MailOut, type MailRequest, ONE_DRAFT } from "./mail-contract.ts";
 import { addresses, draftMade, gmailId, type HisDrafts, mailWords, type Raw, unseen } from "./mail-read.ts";
@@ -2089,6 +2089,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private async mailRequest(ws: WebSocket, message: MailRequest): Promise<void> {
     const send = (answer: Record<string, unknown>) => { if (!(ws.readyState >= 2)) ws.send(JSON.stringify(answer)); };
     const refuse = (error: string) => send({ type: "error", id: message.id, error });
+    if (message.type === "mail.send" && message.compose?.thread && !message.compose.forward) return refuse(UPDATE_REPLY);
     const desk = this.mailDeskFor(attached(ws).home);
     if (!desk) return refuse("Mail isn't available");
     const helping = message.type === "mail.help";

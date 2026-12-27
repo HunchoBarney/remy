@@ -17,7 +17,7 @@ export async function onPress(home: any, message: Record<string, any>, write: (f
   if (type === "mail.send" && message.compose?.thread && !message.compose.forward) {
     const compose = { ...message.compose };
     if (!("shown" in compose) && !compose.seen) compose.shown = displayed;
-    const pending = home.mailDesk?.desk.outbox.replying(compose.account, compose.thread, Date.now());
+    const pending = (await home.homeMailDesk())?.outbox.replying(compose.account, compose.thread, Date.now());
     const body = { id, compose, hold: message.hold, ...(pending === "unsure" && { retry: true }) };
     const ready = await write({ type: "mail.prepare", ...body });
     if (ready?.permit) return write({ type: "mail.commit", ...body, permit: ready.permit });

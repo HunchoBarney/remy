@@ -8,11 +8,11 @@ const review: FeedItem = { id: "github:current", title: "Current review", app: "
 const reply: FeedItem = { id: "mail", connection_key: "work", conversation: "t", from: { name: "Dana", handle: "dana@example.com" }, title: "Lunch?", app: "gmail", kind: "reply", at: 1 }
 const settings = (epoch: string, account_key: string): Inbound => ({ type: "settings", settings: { epoch, account_key, hotkey: "", apps: [] } })
 
-function open() {
+function open(auto = true) {
   let push!: (message: Inbound) => void
   const accept = reviewed((frame) => push(frame))
   const sent: Outbound[] = []
-  const client = new RemyClient({ send: (m) => { sent.push(m); accept(m) }, subscribe: (listener) => { push = listener; return () => {} } })
+  const client = new RemyClient({ send: (m) => { sent.push(m); if (auto) accept(m) }, subscribe: (listener) => { push = listener; return () => {} } })
   const read = () => sent.filter((m) => m.type === "feed.get").at(-1)!.id
   client.start()
   push({ type: "connection", state: "online" })
@@ -290,4 +290,27 @@ it("lets the card he was answering go once he marks it done", () => {
   client.send({ type: "feed.act", id: "done", item: first.id, action: "done" }, "act")
   push({ type: "feed", id: sent.at(-1)!.id, items: [card("2", 2)] })
   expect(client.state.feed.map(({ id }) => id)).toEqual([BOX + "2"])
+})
+
+it.each(["old Brain", "bare ok", "edit", "new session", "other account", "new incoming"])("never converts a delayed press into a send: %s", async (change) => {
+  const { client, push, sent } = open(false)
+  const first = card("1", 1, "Dana", { draft: "Yes" })
+  push({ type: "feed", items: [first] })
+  if (change === "old Brain") push({ type: "features", types: [] })
+  const sending = client.sendReplies([{ item: first.id, text: "Yes" }], "send")
+  await vi.dynamicImportSettled()
+  const request = sent.find((one) => one.type === "feed.prepare")
+  if (change === "old Brain") {
+    expect(request).toBeUndefined()
+    expect(client.state.errors.send).toMatch(/update Remy/)
+  } else {
+    expect(request).toBeDefined()
+    if (change === "edit") client.setReplyDraft(first.id, "No")
+    if (change === "new session") push({ type: "features", types: ["gmail.reply.once"] })
+    if (change === "other account") push({ type: "feed", items: [{ ...first, connection_key: "home" }] })
+    if (change === "new incoming") push({ type: "feed", items: [card("2", 2)] })
+    push({ type: "ok", id: request!.id, ...(change !== "bare ok" && { permit: "one" }) })
+  }
+  await sending
+  expect(sent.filter((one) => one.type === "feed.send" || one.type === "feed.commit")).toEqual([])
 })

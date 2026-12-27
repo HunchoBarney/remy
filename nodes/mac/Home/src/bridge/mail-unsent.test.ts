@@ -91,6 +91,7 @@ it("brings a reply held for a newer message back held, whether the window closed
     expect(next.of("mail.send")).toEqual([])
     next.desk.go({ account: "work", id: "a" })
     next.desk.sendAgain("k1")
+    await flush()
     expect(next.of("mail.send")).toMatchObject([{ compose: { key: "k1", text: words.text, shown: ["a-1", "a-2"] } }])
   }
 })

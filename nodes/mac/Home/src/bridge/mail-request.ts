@@ -1,4 +1,4 @@
-import type { MailAnswer, MailFileIn, MailFileOut, MailRequest } from "@/lib/mail"
+import type { MailAnswer, MailCompose, MailFileIn, MailFileOut, MailRequest } from "@/lib/mail"
 
 export type Said = MailAnswer | MailFileIn
 export type Asking = MailRequest | Exclude<MailFileOut, { type: "mail.attach.stop" }>
@@ -23,3 +23,20 @@ export const UPLOAD = 16 * 60 * SECOND
 /** What does no harm asked twice, so it's given up as soon as the connection drops. */
 export const AGAIN = new Set<Asking["type"]>(["mail.prepare", "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox", "mail.draft.save", "mail.draft.discard"])
 export interface Pending { account?: string; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
+
+export async function sendChecked(
+  compose: MailCompose, hold: number, retry: boolean, preparing: Set<string>, viewed: () => string[] | undefined,
+  current: () => boolean, available: () => boolean, ask: <T extends Said["type"]>(message: Ask, type: T) => Promise<Answer<T>>,
+) {
+  if (!available()) throw new MailError("Reconnect or update Remy to send Gmail replies. Check Sent before trying again.", "answer")
+  const key = compose.key
+  const request = { compose: structuredClone(compose), hold, ...(retry && { retry: true as const }) }
+  const still = JSON.stringify([compose, viewed()])
+  preparing.add(key)
+  try {
+    const ready = await ask({ type: "mail.prepare", ...request }, "mail.ready")
+    if (!current()) return
+    if (!ready.permit || !available() || still !== JSON.stringify([compose, viewed()])) throw new MailError("Review the conversation again before sending.", "answer")
+    return ask({ type: "mail.commit", ...request, permit: ready.permit }, "mail.outbox")
+  } finally { preparing.delete(key) }
+}

@@ -89,7 +89,7 @@ async function deliver(message: CardSend, host: Host, send: (frame: Record<strin
     try { permit = host.session.prepare(scopes, ["feed", batch]); }
     catch (error) {
       if (!(error instanceof Refusal) || error.message !== "Your reply is already on its way.") throw error;
-      return send({ type: "feed", id: message.id, sent: [], failed: batch.map(({ item }) => ({ item, error: error.message })) });
+      return send({ type: "error", id: message.id, error: error.message, sent: [], failed: batch.map(({ item }) => ({ item, error: error.message })) });
     }
     return send({ type: "ok", id: message.id, permit });
   }

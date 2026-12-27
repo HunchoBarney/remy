@@ -43,7 +43,8 @@ export class ReplyChecks {
         return id;
       },
       abandon: (id?: string) => {
-        if (id && this.pending.get(id)?.ws === ws) this.pending.delete(id);
+        const permit = id && this.pending.get(id);
+        if (id && permit && permit.ws === ws && !permit.taken) this.pending.delete(id);
       },
       take: async (id: string | undefined, words: unknown) => {
         const permit = id && this.pending.get(id);

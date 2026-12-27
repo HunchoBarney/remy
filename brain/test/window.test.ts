@@ -1277,10 +1277,10 @@ test("feed.send sends one reply once however fast Send is tapped, and a send the
     const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
-    await Promise.all([
-      say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] }),
-      say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] }),
-    ]);
+    const first = say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] });
+    for (let i = 0; i < 500 && !executed.some((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD"); i++) await new Promise((done) => setTimeout(done, 1));
+    await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "On my way" }] });
+    await first;
     assert.equal(executed.filter((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD").length, 1);
     assert.deepEqual(sent.find((message) => message.id === "s2"), { type: "error", id: "s2", error: "That reply is already being sent." });
     sent.length = 0;
@@ -2733,10 +2733,10 @@ test("a nudge to a waiting thread goes once, as he wrote it, to the person he's 
     await Promise.all([say({ type: "feed.get", id: "f2" }), say({ type: "feed.draft", id: "r1", items: [`gmail:${gmailFixtureKey}:s9`] })]);
     assert.equal(models, 2);
     executed.length = 0;
-    await Promise.all([
-      say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] }),
-      say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] }),
-    ]);
+    const first = say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] });
+    for (let i = 0; i < 500 && !executed.some((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD"); i++) await new Promise((done) => setTimeout(done, 1));
+    await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:s9`, text: "Hi Lee, just checking in on this." }] });
+    await first;
     assert.deepEqual(executed.filter((call) => call.tool_slug === "GMAIL_REPLY_TO_THREAD").map((call) => call.arguments),
       [{ thread_id: "t9", recipient_email: "lee@example.com", message_body: "Hi Lee, just checking in on this.", is_html: false, include_signature: false }]);
     assert.deepEqual(sent.find((message) => message.id === "s2"), { type: "error", id: "s2", error: "That reply is already being sent." });

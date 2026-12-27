@@ -64,6 +64,7 @@ async function window(t: TestContext, accounts: FakeAccount[], env: Record<strin
   sockets.push(ws);
   const say = (message: Record<string, unknown>) => onPress(instance, message, async (frame) => {
     await instance.webSocketMessage(ws as never, JSON.stringify(frame));
+    if (frame.type === "feed.prepare") while (work.size) await Promise.all(work);
     return sent.findLast((one) => one.id === frame.id);
   });
   await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["mail.actions.v1", "scan.progress"] });

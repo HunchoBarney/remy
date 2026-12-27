@@ -1539,6 +1539,7 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
     expect(t.count("mail.draft.save")).toBe(saves)
     t.desk.submit(writer().key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d9", draft_files: true, opened: "a-2" })
     expect(t.last("mail.send").compose.files).toBeUndefined()
   })
@@ -1622,6 +1623,7 @@ describe("sending again", () => {
     const t = await stuck("failed", { thread: "a", compose: mail })
     if (undo) {
       await t.desk.sendAgain("k1")
+      await flush()
       expect(t.last("mail.send").compose).toMatchObject(mail)
       t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...t.item, state: "held" }] })
       await flush()
@@ -1639,6 +1641,7 @@ describe("sending again", () => {
     const { t, writer, mail } = await restoreFailed(base, undo)
     t.desk.unattach(writer.key, writer.files![0].id)
     t.desk.submit(writer.key)
+    await flush()
     const sent = t.last("mail.send").compose
     expect(sent).toMatchObject({ key: writer.key, draft: "d1", opened: "v1", thread: "a", text: mail.text, files: [] })
     expect(sent.base).toBe(base)
@@ -1667,6 +1670,7 @@ describe("sending again", () => {
     const people = edit === "to" ? [...writer.to, ...added] : added
     t.desk.composer(writer.key, { [edit]: people, touched: true })
     t.desk.submit(writer.key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ key: writer.key, draft: "d1", opened: "v1", thread: "a", [edit]: people, files: edit === "cc" ? [] : mail.files })
     expect(t.count("mail.draft.save")).toBe(0)
   })
@@ -1835,7 +1839,9 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
     const from = homeLink.indexOf(name + ": Set<String> = [")
     return new Set([...homeLink.slice(from, homeLink.indexOf("]", from)).matchAll(/"([a-z.]+)"/g)].map((match) => match[1]))
   }
-  expect(sent).toHaveLength(15)
+  expect(sent).toHaveLength(17)
+  expect(sent).toContain("mail.prepare")
+  expect(sent).toContain("mail.commit")
   expect(sent.filter((type) => !set("toBrain").has(type))).toEqual([])
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
 })

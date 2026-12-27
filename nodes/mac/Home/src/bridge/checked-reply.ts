@@ -4,13 +4,16 @@ import type { CardReply } from "./types"
 
 export async function answer(client: RemyClient, shown: RemyState, pressed: CardReply[], target: string, fail: (error: string) => undefined) {
   const review = "Check Sent, then review this reply again before sending."
-  const current = () => client.state.homeGeneration === shown.homeGeneration && client.state.connection === "online" && client.state.features.includes(REPLY_CHECK)
+  const current = () => client.state.homeGeneration === shown.homeGeneration && client.state.connection === "online" && client.state.featuresCurrent && shown.featuresCurrent && client.state.features === shown.features && client.state.features.includes(REPLY_CHECK)
   if (client.state.homeGeneration !== shown.homeGeneration) return
   if (!current()) return fail("Reconnect or update Remy to send Gmail replies. Check Sent before trying again.")
   const view = (state: RemyState): (CardReply | null)[] => pressed.map((reply) => {
     const item = [state.feed, state.mail ?? [], state.foundMail].flat().find(({ id }) => id === reply.item)
     if (item?.app !== "gmail") return reply.item.startsWith("gmail:") ? null : reply
     if (!item.connection_key || !item.conversation || !item.from?.handle) return null
+    if (reply.key && client.mail.desk?.snapshot().composers[reply.key]?.pressed !== "same") return null
+    const old = [shown.feed, shown.mail ?? [], shown.foundMail].flat().find((one) => one.id === reply.item)?.saved_reply
+    if (state !== shown && item.saved_reply?.version !== old?.version && item.saved_reply?.version !== reply.over) return null
     const route = { account: item.connection_key, thread: item.conversation, to: item.from.handle, version: reply.over ?? reply.saved ?? item.saved_reply?.version ?? null }
     return { ...reply, route, seen: state.newerMail[reply.item]?.seen ?? [], ...(item.maybe_sent && { retry: true as const }) }
   })

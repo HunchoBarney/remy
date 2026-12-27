@@ -4102,3 +4102,120 @@ for (const shape of ["old", "current", "composer"]) test(`Home first and repeate
   const keys = [...new Set([...fresh.kv.keys(), ...repeated.kv.keys()])].filter((name) => JSON.stringify(fresh.kv.get(name)) !== JSON.stringify(repeated.kv.get(name)));
   assert.deepEqual(repeated.result, { writes: 1, copies: 1, confirmed: false, warning: true }, JSON.stringify({ tables, keys, fresh: fresh.result, repeated: repeated.result }));
 });
+
+for (const enabled of [false, true]) for (const action of ["done", "snooze"]) test(`a reviewed Home reply is good once after ${action}, Mail ${enabled}`, async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { item, open, wire, replies, out, restart, mine, inside } = await both(t, enabled);
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    if (tool === "GMAIL_ADD_LABEL_TO_EMAIL") return { id: "a1", labelIds: ["INBOX"] };
+    const result = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") result.messages = result.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+    return result;
+  };
+  await open();
+  assert.equal((await wire({ type: "feed.act", action, item, until: now + HOUR })).type, "feed");
+  const raw = { item, text: NEW };
+  const repliesShown = [{ ...raw, seen: [], route: { account: work, thread: "a", to: "dana@acme.example", version: null } }];
+  const prepare = () => wire({ type: "feed.prepare", replies: repliesShown });
+  const commit = (permit: string, replies = repliesShown) => wire({ type: "feed.commit", replies, permit });
+  const stale = await prepare(), active = await prepare();
+  assert.ok(stale.permit && active.permit);
+  assert.match((await commit(stale.permit)).error, /Check Sent/);
+  assert.match((await commit(active.permit, [{ ...repliesShown[0], text: OLD }])).error, /Check Sent/);
+  assert.match((await commit(active.permit)).error, /Check Sent/);
+  const expired = await prepare();
+  now += 30_000;
+  assert.match((await commit(expired.permit)).error, /Check Sent/);
+  const check = await prepare();
+  assert.deepEqual([replies(), out()], [[], []]);
+  const duplicate = await Promise.all([commit(check.permit), commit(check.permit)]);
+  assert.equal(duplicate.filter((one) => one.sent?.includes(item)).length, 1);
+  assert.equal(duplicate.filter((one) => /Check Sent/.test(one.error)).length, 1);
+  assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+  inside.feed.sql.exec("DELETE FROM did WHERE app = 'gmail'");
+  now += 63 * 60_000;
+  restart(!enabled);
+  for (const one of [raw, { ...raw, seen: [] }, { ...raw, seen: [], key: "compose-original" }]) {
+    assert.match((await wire({ type: "feed.send", id: "ios-send-1-A1B2C3D4", replies: [one] })).error, /Update Remy/);
+  }
+  assert.match((await wire({ type: "feed.send", replies: [{ item: "slack:C1:1", text: OLD }, raw] })).error, /Update Remy/);
+  assert.match((await commit(check.permit)).error, /Check Sent/);
+  assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+});
+
+test("Home checks a newer message and a changed draft after the press", async (t) => {
+  const { item, wire, mine, save, open, out, replies, composio } = await both(t);
+  await open();
+  const shown = [{ item, text: NEW, seen: ["a1"], route: { account: work, thread: "a", to: "dana@acme.example", version: null } }];
+  const issue = () => wire({ type: "feed.prepare", replies: shown });
+  const commit = (permit: string) => wire({ type: "feed.commit", replies: shown, permit });
+  const incoming = await issue();
+  mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Wait", at: Date.now() });
+  assert.ok((await commit(incoming.permit)).failed[0].newer.seen.includes("a2"));
+  const older = await issue();
+  assert.ok(older.permit);
+  const draft = await save(OLD);
+  assert.match((await commit(older.permit)).error, /Check Sent/);
+  assert.ok(mine.drafts.has(draft));
+  assert.deepEqual([replies(), out(), composio.of("GMAIL_DELETE_DRAFT")], [[], [], []]);
+});
+
+test("Mail checks the same review once across Home, Undo, other windows and restart", async (t) => {
+  const { item, wire, sent, inside, compose, restart, replies, out, ws, settle } = await both(t);
+  const body = { compose: compose(NEW, { shown: ["a1"] }), hold: 10_000 };
+  const issue = async () => {
+    const ready = await wire({ type: "mail.prepare", ...body });
+    assert.equal(ready.type, "mail.ready");
+    return ready.permit;
+  };
+  const commit = (permit: string) => ({ type: "mail.commit", ...body, permit });
+  const key = body.compose.key;
+  assert.match((await wire({ type: "mail.send", ...body })).error, /Update Remy/);
+  assert.match((await wire({ type: "mail.prepare", ...body, compose: compose(NEW) })).error, /Check Sent/);
+  const fromHome = [{ item, text: NEW, route: { account: work, thread: "a", to: "dana@acme.example", version: null } }];
+  const home = await wire({ type: "feed.prepare", replies: fromHome });
+  const other = { ...ws };
+  inside.ctx.getWebSockets().push(other);
+  const permit = await issue();
+  assert.match((await wire({ type: "feed.commit", replies: fromHome, permit: home.permit })).error, /Check Sent/);
+  await inside.webSocketMessage(other, JSON.stringify({ ...commit(permit), id: "other" }));
+  await settle();
+  assert.match(sent.find((one) => one.id === "other").error, /Check Sent/);
+  for (const change of [{ to: ["sam@example.com"] }, { text: OLD }, { thread: "b" }, { files: [{ key: "another", name: "annex.pdf", size: 2, mime: "application/pdf" }] }]) {
+    const checked = commit(await issue());
+    assert.equal((await wire({ ...checked, compose: { ...body.compose, ...change } })).type, "error");
+    assert.match((await wire(checked)).error, /Check Sent/);
+  }
+  const cancelled = await issue();
+  await wire({ type: "mail.unsend", key });
+  assert.match((await wire(commit(cancelled))).error, /Check Sent/);
+  const used = await issue();
+  const held = await wire(commit(used));
+  assert.equal(held.items.find((one: any) => one.key === key).state, "held");
+  assert.match((await wire(commit(used))).error, /Check Sent/);
+  assert.equal((await wire({ type: "mail.unsend", key })).type, "mail.outbox");
+  assert.match((await wire(commit(used))).error, /Check Sent/);
+  const lost = await issue();
+  restart();
+  assert.match((await wire(commit(lost))).error, /Check Sent/);
+  assert.deepEqual([replies(), out()], [[], []]);
+});
+
+test("Mail prepares without a write, then a deliberate review answers each new question once", async (t) => {
+  const { wire, compose, mailed, replies, out, asksAgain } = await both(t);
+  for (const [key, shown] of [["compose-first", ["a1"]], ["compose-second", ["a1", "a2"]]] as const) {
+    if (shown.length === 2) await asksAgain(Date.now() + 10);
+    const body = { compose: compose(NEW, { key, shown }), hold: 0 };
+    const { permit } = await wire({ type: "mail.prepare", ...body });
+    assert.ok(permit);
+    assert.equal(replies().length, shown.length - 1);
+    const checked = { type: "mail.commit", ...body, permit };
+    assert.equal((await wire(checked)).type, "mail.outbox");
+    await mailed(key);
+    assert.match((await wire(checked)).error, /Check Sent/);
+    assert.match((await wire({ type: "mail.send", ...body })).error, /Update Remy/);
+    assert.deepEqual([replies().length, out().length], [shown.length, shown.length]);
+  }
+});

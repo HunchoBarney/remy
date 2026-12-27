@@ -4,7 +4,7 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, UPLOAD, WAIT } from "./mail-request"
+import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, sendChecked, UPLOAD, WAIT } from "./mail-request"
 export { MailError } from "./mail-request"
 import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailChange, MailCompose, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
@@ -132,7 +132,7 @@ export class MailDesk {
   private stopFallback?: () => void
   private unsent: UnsentMail
   private one = false
-  private checked = false
+  private checked?: string[]
   private preparing = new Set<string>()
   /** What he's writing, on its way to Gmail. */
   readonly writing = new MailDrafts({
@@ -216,12 +216,12 @@ export class MailDesk {
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
-  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { stale?: RemyState["stale"]; mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { featuresCurrent?: boolean; stale?: RemyState["stale"]; mail?: RemyState["mail"]; reading?: string[]; feed?: FeedItem[]; foundMail?: FeedItem[] }) {
     if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
     this.one = home.features.includes(ONE_DRAFT)
-    this.checked = home.features.includes(REPLY_CHECK)
+    this.checked = online && home.featuresCurrent !== false && home.features.includes(REPLY_CHECK) ? home.features : undefined
     if (home.loaded.apps && home.stale?.apps === undefined) this.follow(home.apps)
     else this.writing.inventory(undefined, this.connected)
     if (online !== this.state.online || on !== this.state.on) {
@@ -1255,7 +1255,7 @@ export class MailDesk {
     this.hold(out)
     const saving = this.writing.saving(compose.key)
     if (saving) saving.next = undefined
-    const session = this.session
+    const session = this.session, checked = this.checked
     try {
       if (saving) {
         const current = this.writing.acknowledged(compose, saving, await saving.running)
@@ -1265,21 +1265,13 @@ export class MailDesk {
         if (!current || this.writing.stopped(compose.account)) return this.hold({ ...out, state: lost, due: undefined, error: "Check the draft before sending" })
       }
       const reply = compose.thread && !compose.forward
-      let commit: Ask = { type: "mail.send", compose, hold }
-      if (reply) {
-        if (!this.checked) throw new MailError("Reconnect or update Remy to send Gmail replies. Check Sent before trying again.", "answer")
-        const key = compose.key
-        const request = { compose: structuredClone(compose), hold, ...(lost === "unsure" && { retry: true as const }) }
-        const still = JSON.stringify([compose, this.viewed(compose)])
-        this.preparing.add(key)
-        try {
-          const ready = await this.ask({ type: "mail.prepare", ...request }, "mail.ready")
-          if (this.local.get(key) !== out || session !== this.session || this.takingBack.has(key)) return
-          if (!ready.permit || !this.checked || still !== JSON.stringify([compose, this.viewed(compose)])) throw new MailError("Review the conversation again before sending.", "answer")
-          commit = { type: "mail.commit", ...request, permit: ready.permit }
-        } finally { this.preparing.delete(key) }
-      }
-      const { items, spent } = await this.ask(commit, "mail.outbox")
+      const accepted = reply
+        ? await sendChecked(compose, hold, lost === "unsure", this.preparing, () => this.viewed(compose),
+          () => this.local.get(compose.key) === out && session === this.session && !this.takingBack.has(compose.key),
+          () => !!checked && checked === this.checked, (message, type) => this.ask(message, type))
+        : await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
+      if (!accepted || session !== this.session) return
+      const { items, spent } = accepted
       this.heard = true
       this.takeOutbox(items)
       if (!this.local.has(compose.key)) return
