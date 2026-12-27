@@ -271,6 +271,10 @@ export function onlyTo(raw: Raw, email: string): boolean {
     && shown(raw, "to").every((one) => one.toLowerCase() === email) && !shown(raw, "cc").length && !shown(raw, "bcc").length;
 }
 
+export function peopleProof(mail: MailCompose, { to, bcc }: { to: string[]; bcc: string[] }) {
+  return sha256(JSON.stringify([mail.account, mail.thread, mail.draft, mail.opened, ...[to, bcc].map((list) => list.map((one) => one.toLowerCase()))]));
+}
+
 export function ccProof(mail: MailCompose, cc: string[]) {
   return sha256(JSON.stringify([mail.account, mail.thread, mail.draft, mail.opened, cc.map((one) => one.toLowerCase())]));
 }
@@ -284,18 +288,23 @@ export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, up
   if (mail.opened_files !== undefined && mail.opened_files !== uploaded?.files.length) return false;
   if (uploaded && carries(raw) !== !!uploaded.files.length) return false;
   if (!body || body.text !== copy || body.html || body.clipped || body.inline || (carries(raw) && !mail.draft_files && !uploaded)) return false;
+  const emails = (list: MailAddress[] = []) => list.map(({ email }) => email);
+  const people = { to: emails(body.to), bcc: emails(body.bcc) };
+  if (mail.opened_people !== undefined) {
+    const expected = typeof mail.opened_people === "string" ? mail.opened_people : await peopleProof(mail, mail.opened_people);
+    if (await peopleProof(mail, people) !== expected) return false;
+  }
   for (const key of ["to", "cc", "bcc"] as const) {
     const kept = (body[key] ?? []).map(({ email }) => email.toLowerCase());
     if (shown(raw, key).some((email) => !kept.includes(email.toLowerCase()))) return false;
-    if (uploaded && (key !== "cc" || mail.opened_cc === undefined)) continue;
+    if (key === "cc" ? uploaded && mail.opened_cc === undefined : uploaded || mail.opened_people !== undefined) continue;
     const source = key === "cc" && mail.opened_cc !== undefined ? mail.opened_cc : mail[key] ?? [];
     if (typeof source === "string") {
       if (await ccProof(mail, kept) !== source) return false;
     } else if (kept.length !== source.length || kept.some((email, i) => email !== source[i].toLowerCase())) return false;
   }
   if (!uploaded) return true;
-  const emails = (list: MailAddress[] = []) => list.map(({ email }) => email);
-  return uploaded.source === await savedContent(copy, { to: emails(body.to), cc: emails(body.cc), bcc: emails(body.bcc) });
+  return uploaded.source === await savedContent(copy, { ...people, cc: emails(body.cc) });
 }
 
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });

@@ -8,7 +8,7 @@ import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { editLabel } from "./mail-labels.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, ccProof, draftMade, type Drafts, draftIds, editingDraft, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadId, threadMessages, unseen, unseenIn, type UnsentDraft, unsentDraft } from "./mail-read.ts";
+import { carries, ccProof, peopleProof, draftMade, type Drafts, draftIds, editingDraft, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadId, threadMessages, unseen, unseenIn, type UnsentDraft, unsentDraft } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, DraftSaves, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -358,11 +358,11 @@ export class MailDesk {
     const raw = messages.find((one) => messageId(one) === opened && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
     if (!raw || ids.get(opened) !== draft || (mail.draft_files && !carries(raw))) return true;
     const current = unsentDraft(raw);
-    if (updated) return !!current.bodyIssue || !await editingDraft(raw, mail.text, { ...mail, opened_cc: undefined, opened_files: undefined });
+    if (updated) return !!current.bodyIssue || !await editingDraft(raw, mail.text, { ...mail, opened_cc: undefined, opened_people: undefined, opened_files: undefined });
     const row = this.replies.find(mailbox, thread);
     const uploaded = await this.drafts.uploaded(mail, opened);
     if (carries(raw) && !mail.draft_files && !uploaded) return true;
-    if (row?.draft === draft && (uploaded || (mail.shown && !mail.draft_files) || mail.opened_cc !== undefined || mail.opened_files !== undefined) && !await editingDraft(raw, current.text, mail, uploaded)) return true;
+    if (row?.draft === draft && (uploaded || (mail.shown && !mail.draft_files) || mail.opened_cc !== undefined || mail.opened_people !== undefined || mail.opened_files !== undefined) && !await editingDraft(raw, current.text, mail, uploaded)) return true;
     if (row?.draft === draft) return base !== row.version || row.state !== "saved" || !this.replies.tracked(row, current) || (!!row.to && current.plainTo !== row.to);
     return !!current.bodyIssue || !await editingDraft(raw, current.text, mail, uploaded);
   }
@@ -488,7 +488,7 @@ export class MailDesk {
       if (made) {
         const next = find(made.message);
         if (!next || ids.get(made.message) !== made.draft || unsentDraft(next).bodyIssue
-          || !await editingDraft(next, mail.text, { ...mail, opened_files: undefined, opened_cc: undefined })) throw check;
+          || !await editingDraft(next, mail.text, { ...mail, opened_files: undefined, opened_cc: undefined, opened_people: undefined })) throw check;
         return { ...unsentDraft(next), draft: made.draft };
       }
     };
@@ -650,8 +650,8 @@ export class MailDesk {
     const inMail = new Refusal("Review your unsent reply in Mail before replacing it.");
     const uploaded = await this.drafts.uploaded(given, first.id);
     if (given.draft && carries(raw) && !given.draft_files && !uploaded) throw inMail;
-    if (((given.shown && given.opened) || given.opened_cc !== undefined || given.opened_files !== undefined) && !opened) throw inMail;
-    if ((uploaded || (opened && given.shown && !given.draft_files) || given.opened_cc !== undefined || given.opened_files !== undefined) && !await editingDraft(raw, observed.text, given, uploaded)) throw inMail;
+    if (((given.shown && given.opened) || given.opened_cc !== undefined || given.opened_people !== undefined || given.opened_files !== undefined) && !opened) throw inMail;
+    if ((uploaded || (opened && given.shown && !given.draft_files) || given.opened_cc !== undefined || given.opened_people !== undefined || given.opened_files !== undefined) && !await editingDraft(raw, observed.text, given, uploaded)) throw inMail;
     const retry = other.state === "failed";
     if (retry) {
       if (!first.savedVersion || first.savedVersion !== base || other.composer !== given.key || !given.draft || given.draft !== other.draft
@@ -909,6 +909,7 @@ export class MailDesk {
         if (mail.thread && !mail.forward && mail.draft && mail.opened && mail.files?.length && mail.opened_files === undefined
           && (await this.drafts.uploaded(mail, mail.opened))?.files.length) mail.opened_files = mail.files.length;
         if (Array.isArray(mail.opened_cc)) mail.opened_cc = await ccProof(mail, mail.opened_cc);
+        if (typeof mail.opened_people === "object") mail.opened_people = await peopleProof(mail, mail.opened_people);
         if (connected !== this.revision) throw new Refusal("Check your mailbox before sending");
         this.outbox.hold(mail, message.hold);
         return outbox([mail.key]);

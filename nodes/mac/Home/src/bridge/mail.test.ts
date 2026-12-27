@@ -1372,6 +1372,52 @@ describe("writing", () => {
     expect(t.last("mail.send").compose.draft).toBeUndefined()
   })
 
+  for (const secondary of [false, true]) for (const field of ["to", "bcc"]) for (const when of ["send", "save", "queued", "pending"]) it(`keeps the reviewed ${field} apart from a ${when} edit (secondary: ${secondary})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const draft = { ...conversation.messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Original" }
+    const beside = secondary ? [{ ...draft, id: "m0", draft: "primary" }] : []
+    t.desk.resume({ ...conversation, seen: ["a-1"], saved: 7, saved_draft: secondary ? "primary" : "d1", messages: [...conversation.messages, ...beside, draft] }, draft)
+    const writer = () => Object.values(t.desk.snapshot().composers)[0]
+    const { key } = writer()
+    const original = { to: ["ana@example.com"], bcc: [] }
+    const extra = "pat@example.com"
+    const edit = field === "to" ? { to: [...original.to, extra], bcc: [] } : { to: original.to, bcc: [extra] }
+    const saved = async (n: number) => {
+      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m" + n, ...(!secondary && { version: n + 6 }) })
+      await flush()
+    }
+    t.desk.composer(key, { ...edit, touched: true })
+    const first = { draft: "d1", shown: ["a-1"], opened: "m1", opened_people: original, [field]: edit[field as "to" | "bcc"] }
+    if (when !== "send") {
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(t.last("mail.draft.save").compose).toMatchObject(first)
+      if (when === "save") await saved(2)
+      t.desk.composer(key, { ...original, text: "Final", touched: true })
+      if (when === "queued") {
+        await vi.advanceTimersByTimeAsync(1_500)
+        await saved(2)
+        expect(t.last("mail.draft.save").compose).toMatchObject({ opened: "m2", opened_people: edit, text: "Final" })
+        await saved(3)
+      }
+    }
+    t.desk.submit(key)
+    if (when === "pending") {
+      expect(t.count("mail.send")).toBe(0)
+      await saved(2)
+    }
+    const press = t.last("mail.send").compose
+    if (when === "send") expect(press).toMatchObject(first)
+    else {
+      expect(press).toMatchObject({ draft: "d1", shown: ["a-1"], text: "Final", to: original.to })
+      expect(press.bcc).toBeUndefined()
+      if (when === "queued") expect(press.opened_people).toBeUndefined()
+      else expect(press).toMatchObject({ opened: "m2", opened_people: edit })
+    }
+  })
+
   for (const cc of [[], ["sam@example.com"]]) it(`changes a visible Cc separately from the one reviewed (${cc.length} original)`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

@@ -76,9 +76,14 @@ const uploaded = (composer: Composer): MailUpload[] => (composer.files ?? []).fl
 export const filesOf = (files: MailUpload[] = []) => files.map((file) => ({ ...file, id: newKey() }))
 export const uploading = (composer: Composer) => (composer.files ?? []).some((file) => !file.key && !file.error)
 
-export const ccEdit = (source: Composer["sourceCc"], cc: string[] = []) =>
-  source && (typeof source.cc === "string" || source.cc.length !== cc.length || source.cc.some((one, i) => !sameAddress(one, cc[i])))
-    ? { opened: source.id, opened_cc: source.cc } : {}
+const changed = (source: string[], proposed: string[]) => source.length !== proposed.length || source.some((one, i) => !sameAddress(one, proposed[i]))
+
+export const recipientEdit = (source: Composer["sourceRecipients"], { to, cc = [], bcc = [] }: Pick<MailCompose, "to" | "cc" | "bcc">) => {
+  if (!source) return {}
+  const copies = source.cc !== undefined && (typeof source.cc === "string" || changed(source.cc, cc))
+  const people = source.people && (typeof source.people === "string" || changed(source.people.to, to) || changed(source.people.bcc, bcc))
+  return { ...((copies || people) && { opened: source.id }), ...(copies && { opened_cc: source.cc }), ...(people && { opened_people: source.people }) }
+}
 
 export const fileEdit = (source: Composer["sourceFiles"], files?: MailUpload[]) =>
   source && files && files.length !== source.count ? { opened: source.id, opened_files: source.count, files } : {}
@@ -87,7 +92,7 @@ export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
   ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && (composer.opened || composer.reviewed) && { opened: composer.opened ?? composer.reviewed ?? undefined }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
-  ...(composer.draft && composer.thread && ccEdit(composer.sourceCc, composer.cc)),
+  ...(composer.draft && composer.thread && recipientEdit(composer.sourceRecipients, composer)),
   ...(composer.draft && composer.thread && fileEdit(composer.sourceFiles, composer.files?.every((file) => file.key) ? uploaded(composer) : undefined)),
   ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
 })

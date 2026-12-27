@@ -1,7 +1,7 @@
 import { toast } from "sonner"
 import { DRAFT_CHANGED, MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
 import { MailDrafts } from "./mail-drafts"
-import { type Composer, type ComposerFile, missingFile, shownRevision, UnsentMail } from "./mail-unsent"
+import { type Composer, type ComposerFile, missingFile, shownRevision, sourceRecipients, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
 import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, savedDraft, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailCompose, MailFileOut, MailMessage, MailOut, MailRequest, MailThread } from "@/lib/mail"
@@ -359,7 +359,7 @@ export class MailDesk extends MailReader {
         && pending.draft === compose.draft && pending.thread === thread && pending.base === compose.base
         && original.account === account && original.thread === thread && original.draft === compose.draft && original.base === compose.base) {
         const saved = { ...original, shown, draft, base: saving.version, reviewed: undefined, opened: saving.opened,
-          discardRevision: saving.opened, sourceCc: saving.sourceCc, sourceFiles: saving.sourceFiles }
+          discardRevision: saving.opened, sourceRecipients: saving.sourceRecipients, sourceFiles: saving.sourceFiles }
         this.sentFrom.set(key, saved)
         compose = { ...composeOf(saved), shown }
         out.compose = compose
@@ -469,7 +469,7 @@ export class MailDesk extends MailReader {
         composer.reviewed = undefined
         composer.opened = compose.opened
         if (composer.sourceFiles?.id !== compose.opened) composer.sourceFiles = compose.opened && compose.opened_files ? { id: compose.opened, count: compose.opened_files } : undefined
-        if (composer.sourceCc?.id !== compose.opened) composer.sourceCc = compose.opened && compose.opened_cc !== undefined ? { id: compose.opened, cc: compose.opened_cc } : undefined
+        if (composer.sourceRecipients?.id !== compose.opened) composer.sourceRecipients = compose.opened && (compose.opened_cc !== undefined || compose.opened_people !== undefined) ? { id: compose.opened, cc: compose.opened_cc, people: compose.opened_people } : undefined
         composer.base = compose.base
       }
       if (review) composer.other = { version: 0, fresh: true }
@@ -553,10 +553,10 @@ export class MailDesk extends MailReader {
     // A save still going when he pressed Send: Undo brings the message back on top of it.
     const sent = this.sentFrom.get(key)
     if (!was && !("kind" in change)) {
-      if (sent && change.base !== undefined && change.draft === sent.draft) this.sentFrom.set(key, { ...sent, base: change.base, opened: change.opened, reviewed: undefined, sourceCc: change.sourceCc, sourceFiles: change.sourceFiles, discardRevision: change.discardRevision })
+      if (sent && change.base !== undefined && change.draft === sent.draft) this.sentFrom.set(key, { ...sent, base: change.base, opened: change.opened, reviewed: undefined, sourceRecipients: change.sourceRecipients, sourceFiles: change.sourceFiles, discardRevision: change.discardRevision })
       return
     }
-    if (was && ("opened" in change || "base" in change || "draft" in change)) change = { reviewed: undefined, sourceCc: undefined, sourceFiles: undefined, ...change }
+    if (was && ("opened" in change || "base" in change || "draft" in change)) change = { reviewed: undefined, sourceRecipients: undefined, sourceFiles: undefined, ...change }
     if (was?.reviewed === null && change.touched && !("draft" in change)) change = { ...change, other: { version: 0 } }
     if (was && (was.kind === "reply" || was.kind === "all") && change.text !== undefined && change.text !== was.text) {
       change = { ...change, cleared: Boolean(change.touched && !change.text.trim() && (was.text.trim() || was.cleared)) }
@@ -683,7 +683,7 @@ export class MailDesk extends MailReader {
     const files = prior?.account === thread.account && (alone || (prior.thread === thread.id && prior.opened === message.id)) ? prior.files : undefined
     this.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: alone ? message.id : shownRevision(message), ...(!alone && shownRevision(message) && { sourceCc: { id: message.id, cc: message.cc.map((one) => one.email) } }), ...(!alone && !shownRevision(message) && { other: { version: 0 } }), discardRevision: shownRevision(message), saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
+      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: alone ? message.id : shownRevision(message), ...(!alone && !message.html && shownRevision(message) && { sourceRecipients: sourceRecipients(message) }), ...(!alone && !shownRevision(message) && { other: { version: 0 } }), discardRevision: shownRevision(message), saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
       ...(message.files.length && (files?.length === message.files.length ? { files: filesOf(files), ...(!alone && shownRevision(message) && { sourceFiles: { id: message.id, count: files.length } }) } : { kept: message.files })),
     })
   }

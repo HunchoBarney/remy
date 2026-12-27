@@ -137,6 +137,7 @@ export interface MailCompose {
   draft?: string;
   opened?: string;
   opened_cc?: string[] | string;
+  opened_people?: { to: string[]; bcc: string[] } | string;
   opened_files?: number;
   /** On mail.send, the version of the conversation's reply these words build on. A later one from another window stays. */
   base?: number;
