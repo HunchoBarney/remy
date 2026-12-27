@@ -1006,8 +1006,8 @@ for (const homeFirst of [false, true]) for (const scenario of [
   });
 }
 
-for (const enabled of [false, true]) for (const seconds of [false, true]) {
-  test("a dismissed standalone send cannot become a Home receipt: " + JSON.stringify({ enabled, seconds }), async (t) => {
+for (const enabled of [false, true]) for (const unreadable of [false, true]) for (const seconds of [false, true]) {
+  test("a dismissed standalone send cannot become a Home receipt: " + JSON.stringify({ enabled, seconds, unreadable }), async (t) => {
     let now = Math.floor(Date.now() / 1000) * 1000;
     t.mock.method(Date, "now", () => now);
     const { item, say, mine, composio, restart, replies, out, open, compose, desk, inside } = await both(t, enabled);
@@ -1033,10 +1033,18 @@ for (const enabled of [false, true]) for (const seconds of [false, true]) {
     assert.ok(draft && opened);
     const box = desk().outbox;
     box.recheckMs = 0;
-    composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    let failedReads = 0;
+    composio.fault = (tool, _account, args) => {
+      if (tool === "GMAIL_SEND_EMAIL") return "lost";
+      if (unreadable && tool === "GMAIL_FETCH_EMAILS" && args.query?.startsWith("in:sent")) {
+        failedReads++;
+        return { status: 503 };
+      }
+    };
     await say({ type: "mail.send", compose: { ...mail, draft, opened }, hold: 0 });
     await box.run();
     assert.equal((await say({ type: "mail.outbox" })).items[0].state, "unsure");
+    if (unreadable) assert.ok(failedReads >= 2);
     assert.deepEqual((await say({ type: "mail.outbox.clear", key: mail.key })).items, []);
     restart(true);
     hidden = false;
@@ -1047,6 +1055,11 @@ for (const enabled of [false, true]) for (const seconds of [false, true]) {
       [[mail.text], [mail.text], 1, opened, 0]);
     now += 3000;
     hidden = true;
+    if (unreadable) composio.fault = (tool) => {
+      if (tool !== "GMAIL_REPLY_TO_THREAD") return;
+      hidden = false;
+      return "lost";
+    };
     const fresh = await say(fromHome(item, "Later", { key: "compose-later" }));
     assert.deepEqual([fresh.sent, replies(), out()], [[item], [mail.text, "Later"], [mail.text, "Later"]]);
   });
