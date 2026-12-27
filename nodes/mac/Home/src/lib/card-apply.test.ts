@@ -56,6 +56,17 @@ describe("one yes", () => {
     expect(client.sent).toHaveLength(2)
   })
 
+  it.each(["calendar", "list"])("holds both checked steps without a writable %s", async (missing) => {
+    const client = fake(() => undefined)
+    const done = await applyCard(client as never, "s1", card, new Set(["flights", "pack"]), {
+      calendars: [cal("home", "remy", { writable: missing !== "calendar" })],
+      lists: [list("reminders", "remy", { writable: missing !== "list" })], tasks: [],
+    })
+    expect(client.sent).toEqual([])
+    expect(done.steps).toHaveLength(2)
+    expect(done.steps.every((step) => step.error && !step.made.length)).toBe(true)
+  })
+
   it("never writes when there is nowhere to put it", async () => {
     const client = fake(() => undefined)
     const done = await applyCard(client as never, "s1", card, new Set(["flights", "pack"]), { calendars: [cal("mac:family", "mac", { writable: false })], lists: [], tasks: [] })

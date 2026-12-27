@@ -46,6 +46,15 @@ export function pickList(lists: TaskList[]): TaskList | undefined {
   return writable.find((l) => l.source === "mac" && l.default) ?? writable.find((l) => l.source === "mac") ?? writable.find((l) => l.source === "remy")
 }
 
+export function cardTargets(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] }) {
+  const steps = card.steps.filter((step) => chosen.has(step.id))
+  const needsCalendar = steps.some((step) => step.kind === "event")
+  const needsList = steps.some((step) => step.kind === "task")
+  const calendar = needsCalendar ? pickCalendar(where.calendars) : undefined
+  const list = needsList ? pickList(where.lists) : undefined
+  return { steps, needsCalendar, needsList, calendar, list }
+}
+
 /**
  * Open to-dos that already say the same thing for the same minute, so a second yes doesn't add a copy. With a card's
  * ref, only one carrying that ref counts, so two cards' generic "Pay a bill" for the same minute stay two to-dos.
@@ -78,8 +87,7 @@ const madeFrom = (response: Inbound | undefined): CardMade | undefined =>
 export async function applyCard(client: CardClient, suggestion: string, card: TypedCard, chosen: Set<string>,
   where: { calendars: CalendarSource[]; lists: TaskList[]; tasks: Task[] }, now = Date.now(), scope: ApplyScope = {}): Promise<Applied> {
   const generation = client.state?.homeGeneration
-  const calendar = pickCalendar(where.calendars)
-  const list = pickList(where.lists)
+  const { steps: selected, needsCalendar, needsList, calendar, list } = cardTargets(card, chosen, where)
   const steps: AppliedStep[] = []
   const applied: Applied = { suggestion, at: now, steps, ...(scope.account ? { account: scope.account } : {}) }
   const current = () => client.state?.homeGeneration === generation
@@ -96,7 +104,15 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     done.error = "Stopped: your Remy account changed."
     return true
   }
-  for (const step of card.steps.filter((one) => chosen.has(one.id))) {
+  if (needsCalendar && needsList && (!calendar || !list)) {
+    for (const step of selected) {
+      const error = step.kind === "event" && !calendar ? "No calendar Remy can add to."
+        : step.kind === "task" && !list ? "No reminders list Remy can add to." : "Not added. Check the other destination."
+      steps.push({ step: step.id, label: step.label, made: [], error })
+    }
+    return applied
+  }
+  for (const step of selected) {
     if (!current()) break
     if (steps.some((one) => one.error === "Stopped: your Remy account changed.")) break
     const done: AppliedStep = { step: step.id, label: step.label, made: [] }
@@ -152,9 +168,7 @@ export const hasExact = (card: TypedCard, chosen: Set<string>) =>
 
 /** Where a yes would put this card's items, named on the card before the tap. */
 export function destinations(card: TypedCard, chosen: Set<string>, where: { calendars: CalendarSource[]; lists: TaskList[] }): string[] {
-  const steps = card.steps.filter((one) => chosen.has(one.id))
-  const calendar = steps.some((one) => one.kind === "event") ? pickCalendar(where.calendars) : undefined
-  const list = steps.some((one) => one.kind === "task") ? pickList(where.lists) : undefined
+  const { calendar, list } = cardTargets(card, chosen, where)
   const named = (name: string, kind: string, account?: string) => name + " " + kind + (account && account !== name ? " (" + account + ")" : "")
   return [calendar && named(calendar.name, "calendar", calendar.account), list && named(list.name, "list", list.account)].filter((one): one is string => Boolean(one))
 }

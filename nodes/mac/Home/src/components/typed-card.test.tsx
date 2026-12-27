@@ -4,8 +4,8 @@ import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import { mockCardOffers } from "@/bridge/mock-cards"
-import type { Bridge, CalendarSource, Suggestion, TaskList } from "@/bridge/types"
-import { applyCard } from "@/lib/card-apply"
+import type { Bridge, CalendarSource, Inbound, Suggestion, TaskList } from "@/bridge/types"
+import { applyCard, loadApplied, saveApplied } from "@/lib/card-apply"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { TypedCardView } from "./typed-card"
@@ -15,13 +15,12 @@ import { TypedCardView } from "./typed-card"
 const roots: (() => void)[] = []
 afterEach(() => roots.splice(0).forEach((unmount) => unmount()))
 
-function mount(s: Suggestion) {
-  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} } satisfies Bridge)
+function mount(s: Suggestion, client = new RemyClient({ send: () => {}, subscribe: () => () => {} } satisfies Bridge)) {
   const el = document.createElement("div")
   document.body.append(el)
   const root = createRoot(el)
   act(() => root.render(<RemyProvider client={client}><TooltipProvider><TypedCardView s={s} card={s.card!} feedback={null} /></TooltipProvider></RemyProvider>))
-  roots.push(() => { act(() => root.unmount()); el.remove() })
+  roots.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
   return el
 }
 
@@ -40,6 +39,42 @@ async function written(s: Suggestion, exact: boolean) {
   await applyCard(client as never, s.id, card, new Set(card.steps.filter((step) => step.checked).map((step) => step.id)), where, 0, { exact })
   return sent.map((m) => m.type === "calendar.create" ? "“" + m.event.title + "”" + (m.event.place ? " at " + m.event.place : "") : "“" + m.task.title + "”")
 }
+
+it.each(["calendar", "list"])("waits for an absent %s and a new Add before submitting both steps", async (missing) => {
+  localStorage.clear()
+  const s = mockCardOffers(Date.now()).find((offer) => offer.card?.type === "appointment")!
+  const writes: string[] = []
+  let receive!: (message: Inbound) => void
+  const client = new RemyClient({
+    subscribe(listener) { receive = listener; return () => {} },
+    send(message) {
+      if (message.type !== "tasks.create" && message.type !== "calendar.create") return
+      writes.push(message.type === "tasks.create" ? message.task.list : message.event.calendar)
+      receive({ type: "ok", id: message.id, made: { id: message.id, verified: true, undo: false } })
+    },
+  })
+  client.start()
+  receive({ type: "connection", state: "online" })
+  const tasks = { type: "tasks", part: "mac", lists: where.lists, tasks: [] } satisfies Inbound
+  const from = new Date().setHours(0, 0, 0, 0)
+  const calendar = { type: "calendar", part: "mac", from, to: from + 3 * 86_400_000, calendars: where.calendars, events: [] } satisfies Inbound
+  receive(missing === "calendar" ? tasks : calendar)
+  expect(client.state.stale[missing === "calendar" ? "calendar" : "tasks"]).toBeUndefined()
+  const el = mount(s, client)
+  roots.push(() => saveApplied({ suggestion: s.id, remove: true }))
+  const add = () => [...el.querySelectorAll("button")].find((button) => button.textContent === "Add 2 items")!
+  expect(el.textContent).toContain(missing === "calendar" ? "Waiting for a calendar" : "Waiting for a reminders list")
+  expect(add().disabled).toBe(true)
+  await act(async () => add().click())
+  expect(writes).toEqual([])
+  expect(loadApplied()[s.id]).toBeUndefined()
+  act(() => receive(missing === "calendar" ? calendar : tasks))
+  expect(writes).toEqual([])
+  expect(add().disabled).toBe(false)
+  await act(async () => add().click())
+  expect(writes).toEqual(["mac:home", "mac:reminders"])
+  expect(loadApplied()[s.id].steps).toHaveLength(2)
+})
 
 describe("a typed card shows what its yes writes (KAR-376)", () => {
   it("keeps quoted facts above the detail target and shows their source on focus", async () => {
