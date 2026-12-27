@@ -463,9 +463,13 @@ export class MailDesk {
         this.host.saved?.();
         return { draft: "", changed: { version: changed.version } };
       }
-      if (other || (!his.to && !given.draft && base === undefined)) this.drafts.delete(given.key);
+      if (given.draft || other || (!his.to && base === undefined)) this.drafts.delete(given.key);
     } else if (given.draft && !this.replies.ended(given.draft)) {
-      throw new Refusal("Open the conversation again and check your draft before saving.");
+      if (base !== undefined || his?.draft !== given.draft || !this.retired.has(`${given.account}:${given.draft}`)) {
+        throw new Refusal("Open the conversation again and check your draft before saving.");
+      }
+      this.drafts.delete(given.key);
+      given = { ...given, draft: undefined };
     }
     const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
     const row = other && this.replies.row(mailbox, thread);

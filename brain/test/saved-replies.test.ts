@@ -1624,6 +1624,20 @@ for (const kind of ["native", "secondary", "tracked"]) test(`only a complete Gma
   assert.deepEqual([next.text, next.cc, next.bcc], [NEW, cc[0], bcc[0]]);
 });
 
+test("an earlier save for the same composer cannot redirect a reviewed reply update", async (t) => {
+  const { say, compose, composio, mine } = await both(t);
+  const save = (text: string, extra: Record<string, unknown>) => say({ type: "mail.draft.save", compose: compose(text, extra) });
+  const first = await save(OLD, {});
+  const next = await save(NEW, { key: "compose-2" });
+  assert.ok(first.draft && next.draft && next.opened && first.draft !== next.draft);
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: first.draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  const changed = mine.drafts.get(first.draft);
+  assert.ok(changed && changed !== first.opened);
+  const edited = await save("A final edit", { draft: next.draft, opened: next.opened });
+  assert.deepEqual(composio.of("GMAIL_UPDATE_DRAFT").map(({ args }) => args.draft_id), [next.draft]);
+  assert.deepEqual([edited.draft, edited.opened, mine.drafts.get(first.draft)], [next.draft, mine.drafts.get(next.draft), changed]);
+});
+
 test("discarding the primary cannot authorize a stale save to the remaining draft", async (t) => {
   const { say, compose, mine, composio, inside } = await both(t);
   const mail = { thread_id: "a", recipient_email: "lawyer@law.example", body: "To the lawyer" };
