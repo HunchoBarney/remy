@@ -251,10 +251,41 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
     vi.advanceTimersByTime(1000)
     client.dispose()
     const raw = JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!)
-    expect(raw.calendar.at).toBe(Math.min(checked, checked + 20_000 - age))
+    expect(raw.calendar.at).toBe(checked - age)
     vi.setSystemTime(checked + 3_610_000)
     expect(open().client.state.calendar).toBeNull()
     expect(localStorage.getItem(SNAPSHOT_KEY)).not.toContain("Delayed")
+  })
+
+  it("includes the spread of two Google reads and the delivery delay in the oldest read's hour", () => {
+    const from = today(), to = from + 3 * 86_400_000, first = from + 10 * 3_600_000
+    vi.setSystemTime(first + 7000)
+    const { client, push } = open()
+    const answer = {
+      type: "calendar", from, to,
+      calendars: ["early", "late"].map(id => ({ id, name: id, source: "googlecalendar", shown: true })),
+      events: ["early", "late"].map(id => ({ id, calendar: id, title: id, start: from, end: to })),
+    }
+    const checks = (checked_at: number) => [{ slug: "googlecalendar", status: "ok", checked_at }]
+    push({ type: "feed", items: [item("keep")] })
+    push({ ...answer, age: 5000, checks: checks(first + 5000) })
+    vi.advanceTimersByTime(1000)
+    client.dispose()
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_KEY)!).calendar.at).toBe(first)
+    vi.setSystemTime(first + 3_599_999)
+    const prior = open()
+    expect(prior.client.state.calendar?.events).toHaveLength(2)
+    prior.client.dispose()
+    vi.setSystemTime(first + 3_601_000)
+    const next = open()
+    expect(next.client.state.calendar).toBeNull()
+    expect(next.client.state.feed).toHaveLength(1)
+    next.push({ type: "connection", state: "online" })
+    next.push({ ...answer, age: 0, checks: checks(Date.now()) })
+    expect(next.client.state.calendar?.events).toHaveLength(2)
+    vi.advanceTimersByTime(1000)
+    next.client.dispose()
+    expect(open().client.state.calendar?.events).toHaveLength(2)
   })
 
   it("ignores a v2 calendar's shared receipt time without losing other Home rows", () => {
