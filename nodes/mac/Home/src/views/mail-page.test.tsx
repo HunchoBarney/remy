@@ -261,7 +261,7 @@ async function opened(messages = 1, change?: (message: Inbound) => Inbound) {
   return { desk, row, of, changes: () => of("mail.change").flatMap(({ threads, change }) => threads.map((id: string) => [id, change])) }
 }
 
-test("a focused address typed before a held save does not accept the reread on blur", async () => {
+for (const action of ["blur", "same paste", "changed paste", "backspace", "reopen"]) test(`reviewing a held PDF after a reread: ${action}`, async () => {
   let newer = false
   let release: (() => void) | undefined
   const { client, of } = await open((message) => {
@@ -287,7 +287,9 @@ test("a focused address typed before a held save does not accept the reread on b
   })
   await see(() => expect(named("Cc Bcc")).toBeTruthy())
   act(() => named("Cc Bcc")!.click())
-  const field = page.querySelectorAll<HTMLInputElement>("[data-mail-writer] input[role=combobox]")[1]
+  const held = action === "backspace" || action === "reopen"
+  const fields = page.querySelectorAll<HTMLInputElement>("[data-mail-writer] input[role=combobox]")
+  const field = fields[held ? 2 : 1]
   const type = (text: string) => act(async () => {
     field.focus()
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
@@ -296,16 +298,38 @@ test("a focused address typed before a held save does not accept the reread on b
   await type("first@example.com")
   act(() => field.blur())
   await see(() => expect(release).toBeTruthy())
-  await type("second@example.com")
+  if (!held) await type("second@example.com")
   act(() => release!())
   await see(() => expect(desk.threadOf(row).thread?.seen).toEqual(["m1", "m2"]))
-  expect(document.activeElement).toBe(field)
-  act(() => field.blur())
-  expect(desk.snapshot().composers[reply].cc).toEqual(["first@example.com", "second@example.com"])
-  await pass(1_700)
-  expect(of("mail.draft.save")).toHaveLength(1)
-  await type("third@example.com")
-  act(() => field.blur())
+  if (held) {
+    act(() => {
+      if (action === "reopen") {
+        desk.close(reply)
+        expect(desk.answer(desk.threadOf(row).thread!, "reply")).toBe(reply)
+      } else {
+        fields[1].focus()
+        fields[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }))
+      }
+    })
+    expect(desk.snapshot().composers[reply].bcc).toEqual(["first@example.com"])
+  } else {
+    expect(document.activeElement).toBe(field)
+    if (action === "blur") act(() => field.blur())
+    else act(() => {
+      field.select()
+      const event = new Event("paste", { bubbles: true, cancelable: true })
+      Object.defineProperty(event, "clipboardData", { value: { getData: () => action === "same paste" ? "second@example.com" : "third@example.com" } })
+      field.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    })
+    expect(desk.snapshot().composers[reply].cc).toEqual(["first@example.com", action === "changed paste" ? "third@example.com" : "second@example.com"])
+  }
+  if (action !== "changed paste") {
+    await pass(1_700)
+    expect(of("mail.draft.save")).toHaveLength(1)
+    expect(desk.snapshot().composers[reply].trouble).toBe(CHECK_REPLY)
+    act(() => desk.composer(reply, { text: "Saturday", touched: true }))
+  }
   await see(() => expect(of("mail.draft.save")).toHaveLength(2))
   expect(of("mail.draft.save")[1].compose.shown).toEqual(["m1", "m2"])
   expect(of("mail.send")).toEqual([])

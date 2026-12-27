@@ -2737,6 +2737,19 @@ for (const field of ["to", "cc", "bcc"] as const) test(`a reopened Home PDF stil
   assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
 });
 
+for (const change of ["same", "phone", "cold"]) test(`reopening a plain reply identifies only its acknowledged copy: ${change}`, async (t) => {
+  const { say, compose, mine, restart, out, composio } = await both(t);
+  const saved = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  if (change === "phone") mine.run("GMAIL_UPDATE_DRAFT", { thread_id: "a", draft_id: saved.draft, body: OLD });
+  if (change === "cold") restart();
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const message = thread.messages.find((one: any) => one.draft === saved.draft);
+  assert.equal(message.id === saved.revision, change !== "phone");
+  assert.equal(message.plain_key, change === "same" ? "compose-1" : undefined);
+  assert.equal(message.upload_key, undefined);
+  assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
+});
+
 for (const change of ["same", "phone", "cold"]) test(`reopening an upload identifies only its acknowledged copy: ${change}`, async (t) => {
   const { say, mine, draft, saved, key, restart, out, composio } = await uploadedReply(t, true);
   if (change === "phone") mine.run("GMAIL_UPDATE_DRAFT", { thread_id: "a", draft_id: draft, body: OLD });
@@ -2744,6 +2757,7 @@ for (const change of ["same", "phone", "cold"]) test(`reopening an upload identi
   const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
   const message = thread.messages.find((one: any) => one.draft === draft);
   assert.equal(message.id === saved.revision, change !== "phone");
+  assert.equal(message.plain_key, undefined);
   assert.equal(message.upload_key, change === "same" ? key : undefined);
   assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
 });
