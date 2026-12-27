@@ -996,7 +996,9 @@ export class Calendar {
     const before = current?.cached;
     if (app === "outlook" && copies.some(({ guests }) => guests)) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
     const live = route && source && reread ? liveCheck(this.cache, this.now, changed.id, prefix, calendar, reread, source) : undefined;
-    const check = initial.current?.check ?? live;
+    const review = initial.current?.check ?? live;
+    const clear = app === "outlook" && noGuests(this.cache, this.now, changed.id, calendar);
+    const check = review && clear ? () => review() && clear() : review;
     if ((route || app === "outlook") && (!check?.() || (initial.current && !current))) throw new Refusal("Refresh the calendar first.");
     if (check) guard?.(check);
     const execute: Execute = (tool, args) => {

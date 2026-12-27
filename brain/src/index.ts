@@ -6142,13 +6142,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           this.undos.claim(key);
         } : undefined;
         if (key && !recheck) this.undos.claim(key);
-        let current: (() => boolean) | undefined = message.type === "calendar.update" ? this.calendar.inviteCheck(String(message.event?.id ?? "")) : undefined;
+        const current = message.type === "calendar.update" ? this.calendar.inviteCheck(String(message.event?.id ?? "")) : undefined;
+        let dispatch: (() => boolean) | undefined;
         const allowed = () => message.type !== "calendar.update" || (this.reachable(ws) && admission?.live() !== false
-          && calendarPress?.() !== false && current?.() !== false);
+          && calendarPress?.() !== false && current?.() !== false && dispatch?.() !== false);
         const { apps, run, google } = await this.cloudReads(home, true, allowed);
         if (!allowed()) throw new Refusal("Refresh the calendar first.");
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google, (check) => { current ??= check; });
+          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google, (check) => { dispatch = check; });
         const action = this.undos.peek(item.id);
         const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
         const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
