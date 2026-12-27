@@ -224,8 +224,11 @@ export class GridRead {
     for (const [key, move] of this.moves) {
       if (kept.has(key) || (move.answer && move.answer !== "missing" && move.answer.home)) continue
       if (move.answer && clock() - move.at <= FRESH_FOR) continue
-      if (!move.answer && move.preview && calendar && this.home.readingToday() && move.start < calendar.to && move.end > calendar.from &&
-          calendar.calendars.some(c => c.id === move.calendar && c.connection_key === move.account)) continue
+      if (calendar && move.start < calendar.to && move.end > calendar.from &&
+          calendar.calendars.some(c => c.id === move.calendar && c.connection_key === move.account)) {
+        if (move.answer === "missing" && calendar.events.some(e => occurrence(e) === key)) continue
+        if (!move.answer && move.preview && this.home.readingToday()) continue
+      }
       this.moves.delete(key)
     }
   }
@@ -440,7 +443,8 @@ export class GridRead {
     for (const [key, move] of this.moves) {
       if (move.calendar.startsWith("mac:") !== (part === "mac")) continue
       if (move.answer && move.answer !== "missing" && move.answer.home) expired.add(key)
-      if (!move.answer && !this.seen.events.some(e => occurrence(e) === key)) this.moves.delete(key)
+      const rejected = move.answer === "missing" && clock() - move.at > FRESH_FOR
+      if ((!move.answer || rejected) && !this.seen.events.some(e => occurrence(e) === key)) this.moves.delete(key)
     }
     if (expired.size) this.retire(expired)
     if (!grid || !this.borrowed.has(part) && !expired.size) return

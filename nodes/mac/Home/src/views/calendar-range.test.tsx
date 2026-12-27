@@ -385,6 +385,43 @@ it.each(["pending", "confirmed", "local only"])("doesn't borrow an in-range move
   expect(titles()).toEqual([])
 })
 
+it.each(["failed", "older", "newer"])("keeps a provider rejection through local Undo until a newer confirmation (%s)", reply => {
+  const { client, go, asked, pass, push, titles } = home()
+  const remy = { ...work, id: "remy", source: "remy" }
+  const calendars = [work, remy]
+  const local = { ...event("Local", at(23, 10)), calendar: remy.id }
+  const moved = { ...standup, start: at(23, 15), end: at(23, 16) }
+  const fail = () => push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+  go(MONTH)
+  fail()
+  act(() => { client.edits.saved(standup, moved); client.refreshCalendar() })
+  const [today, month] = asked().slice(-2)
+  const check = { slug: work.source, status: "ok" as const, checked_at: Date.now() }
+  const older = { ...check, checked_at: check.checked_at - MIN }
+  push({ ...today, type: "calendar", calendars, events: [moved, local], checks: [older] })
+  push({ ...month, type: "calendar", part: "brain", calendars, events: [local], checks: [check] })
+  go(THIS)
+  fail()
+  expect(titles()).toEqual(["Local"])
+  pass(6 * MIN)
+  push({ type: "calendar", from: today.from, to: today.to, calendars, events: [],
+    checks: [{ ...check, status: "partial", checked_at: Date.now() }] })
+  expect(titles()).toEqual([])
+  const [retry, grid] = asked().slice(-2)
+  push({ type: "error", id: grid.id, error: "Not available" })
+  if (reply === "failed") push({ type: "error", id: retry.id, error: "Not available" })
+  else push({ ...retry, type: "calendar", calendars, events: [{ ...moved, notes: reply }],
+    checks: [reply === "older" ? older : { ...check, checked_at: Date.now() }] })
+  go(THIS)
+  fail()
+  expect(titles()).toEqual(reply === "newer" ? ["Standup"] : [])
+  if (reply === "newer") {
+    const days = client.shown.calendarGrid!
+    expect(days.events[0].notes).toBe("newer")
+    expect(client.grid.held(days.events[0], days.calendars, days.saved)).toBe(false)
+  }
+})
+
 it.each([-1, 1])("orders a late Home confirmation against the grid check (%i)", delta => {
   const { client, go, asked, push, titles } = home()
   go(MONTH)
