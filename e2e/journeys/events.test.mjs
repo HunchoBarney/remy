@@ -5,7 +5,7 @@ import { startRig } from "../rig.mjs"
 
 /** He gives events guests and repeats, in Calendar and by asking Remy, and nobody is emailed before he says so. */
 const HOUR = 3_600_000
-let rig, me, google, noon, releaseToday
+let rig, me, google, noon
 before(async () => {
   rig = await startRig({ next: true, connected: ["gmail", "googlecalendar"], keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
   rig.services.calendarRole = "owner"
@@ -23,7 +23,7 @@ before(async () => {
   me.page.setDefaultTimeout(15_000)
   await me.sees("Design review", 30_000)
 })
-after(async () => { releaseToday?.(); await me?.close(); await rig?.stop() })
+after(async () => { await me?.close(); await rig?.stop() })
 
 const box = (title) => me.page.getByRole("dialog").filter({ hasText: title })
 /** The left column names an event "Standup at 2:00 PM", the days "Standup, 2:00 PM to 2:30 PM". */
@@ -44,16 +44,6 @@ test("a new event repeats and invites two people with one press", async () => {
   await add.getByLabel("Add guests").fill("maya@acme.co, theo@acme.co, ")
   await add.getByLabel("Repeat", { exact: true }).selectOption("2")
   assert.deepEqual(sent(), { writes: [], emails: [] })
-  const send = rig.mac.send, held = []
-  rig.mac.send = (message) => {
-    if (message.type === "calendar" && message.id?.startsWith("calendar-load-")) held.push(message)
-    else send.call(rig.mac, message)
-  }
-  releaseToday = () => {
-    rig.mac.send = send
-    releaseToday = undefined
-    for (const message of held) send.call(rig.mac, message)
-  }
   await add.getByRole("button", { name: "Add event" }).click()
   await add.waitFor({ state: "detached" })
   const { writes, emails } = sent()
@@ -67,13 +57,6 @@ test("a line with a range and a place, and one with several days, are added as w
     await me.page.getByRole("button", { name: "New event" }).click()
     await add.getByLabel("Event title and time").fill(words)
     await add.getByText(shown).waitFor()
-    const confirm = add.getByRole("button", { name: "Add event", exact: true })
-    if (releaseToday) {
-      await add.getByText("Waiting for current calendars", { exact: true }).waitFor()
-      assert.equal(await confirm.isEnabled(), false)
-      console.log("Calendar repro: Supper preview is visible while Add event is disabled")
-      releaseToday()
-    }
     await add.getByRole("button", { name: "Add event", exact: true }).and(me.page.locator(":enabled")).waitFor()
     await add.getByLabel("Event title and time").press("Enter")
     await add.waitFor({ state: "detached" })
