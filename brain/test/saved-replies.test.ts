@@ -851,6 +851,72 @@ for (const add of [true, false]) for (const autosave of [false, true]) test(`a v
   assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, mine.messages.filter((one) => one.labels.includes("SENT")).map(({ to, cc, bcc }) => [to, cc, bcc])], [Number(autosave), [["dana@acme.example", cc[0], undefined]]]);
 });
 
+async function reviewedFile(t: TestContext) {
+  const fixture = await both(t);
+  const { mine, say, compose, inside } = fixture;
+  const original = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD, attachment: { s3key: "one", name: "terms.pdf", mimetype: "application/pdf" } };
+  const { id: draft } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", original) as { id: string };
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = mine.drafts.get(draft)!;
+  const files = thread.messages.find((one: { id: string }) => one.id === opened).files;
+  const mail = compose(NEW, { draft, opened, base: thread.saved, draft_files: true, draft_evidence: files, shown: thread.seen });
+  const send = async (current: typeof inside, copy: unknown) => {
+    await say({ type: "mail.send", compose: copy, hold: 10_000 });
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+    const box = current.mailDesk.desk.outbox;
+    box.recheckMs = 1;
+    await box.run();
+    return box.item(mail.key);
+  };
+  return { ...fixture, mail, send, draft, opened, thread, original };
+}
+
+for (const when of ["before", "mapping", "written", "final"]) for (const change of ["remove", "swap", "resize", "same"]) test(`kept files through Send: ${when} ${change}`, async (t) => {
+  const { mine, mail, send, draft, opened, composio, inside, out } = await reviewedFile(t);
+  const alter = () => {
+    const one = mine.get(mine.drafts.get(draft)!)!;
+    if (change === "remove") one.files = [];
+    if (change === "swap") one.files![0].id = "another";
+    if (change === "resize") one.files![0].size = 12;
+  };
+  if (when === "before") alter();
+  const run = mine.run.bind(mine);
+  mine.run = (tool, args) => {
+    const data = run(tool, args);
+    if (tool === "GMAIL_UPDATE_DRAFT" && when === "written") alter();
+    if (tool === "GMAIL_LIST_DRAFTS" && when === (mine.drafts.get(draft) === opened ? "mapping" : "final")) alter();
+    return data;
+  };
+  const result = await send(inside, mail);
+  const sent = mine.messages.find((one) => one.labels.includes("SENT"));
+  const ok = change === "same", updated = ok || when === "written" || when === "final";
+  assert.deepEqual([result.state, out(), sent?.files?.map((one) => one.id), mine.drafts.has(draft)], ok ? ["sent", [NEW], ["one"], false] : ["failed", [], undefined, true]);
+  assert.deepEqual(["GMAIL_UPDATE_DRAFT", "GMAIL_SEND_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_CREATE_EMAIL_DRAFT"].map((tool) => composio.of(tool).length), [Number(updated), Number(ok), 0, 0]);
+  if (!ok) assert.equal(result.compose.opened, opened);
+});
+
+for (const reason of ["refused", "changed", "removed", "swapped", "unknown", "lost", "save refused"]) test(`Send again after a kept-file reply: ${reason}`, async (t) => {
+  const { say, mine, mail, send, draft, opened, thread, composio, inside, out, restart, original } = await reviewedFile(t);
+  const ack = await say({ type: "mail.draft.save", compose: mail, opened, base: thread.saved });
+  assert.equal(ack.draft, draft);
+  const fail = reason === "save refused" ? "GMAIL_UPDATE_DRAFT" : "GMAIL_SEND_DRAFT";
+  composio.fault = (tool) => tool === fail ? reason === "lost" ? "lost" : { status: reason === "unknown" ? 500 : 429 } : undefined;
+  const result = await send(inside, { ...mail, base: ack.version, opened: ack.revision });
+  composio.fault = undefined;
+  if (reason === "lost") return assert.deepEqual([result.state, out(), composio.of("GMAIL_SEND_DRAFT").length], ["sent", [NEW], 1]);
+  const written = mine.drafts.get(draft)!;
+  const current = restart(true);
+  const { item } = await say({ type: "mail.outbox.item", key: mail.key });
+  assert.deepEqual([result.state, item.compose.opened, item.compose.base], [reason === "unknown" ? "unsure" : "failed", reason === "unknown" ? ack.revision : written, ack.version]);
+  if (reason === "changed") mine.run("GMAIL_UPDATE_DRAFT", { ...original, body: "Other", draft_id: draft });
+  if (reason === "removed") mine.get(written)!.files = [];
+  if (reason === "swapped") mine.get(written)!.files![0].id = "other";
+  const retry = await send(current, { ...item.compose, shown: ["a1"] });
+  const ok = reason === "refused" || reason === "save refused";
+  assert.deepEqual([retry.state === "sent", out(), composio.of("GMAIL_SEND_DRAFT").length, composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT")], [ok, ok ? [NEW] : [], reason === "refused" ? 2 : 1, ok ? 3 : 2, []]);
+  if (ok) assert.deepEqual(mine.messages.find((one) => one.labels.includes("SENT"))?.files?.map((one) => one.id), ["one"]);
+});
+
 for (const change of ["none", "revision", "during lookup", "hidden", "missing file", "without kept", "wrong base", "different file", "MIME", "HTML", "missing data"]) test(`save a reviewed native PDF reply before Send: ${change}`, async (t) => {
   const { say, mine, compose, composio, inside, out } = await both(t);
   const original = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD, attachment: { s3key: "one", name: "terms.pdf", mimetype: "application/pdf" } };
@@ -2384,6 +2450,43 @@ for (const second of ["lost", "refused"]) test(`replaying the first Home approva
   hidden = false;
   const replay = await press("compose-1");
   assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies().length], second === "lost" ? [[], true, 2] : [[item], undefined, 2], JSON.stringify({ counts, replay: [replay.type, replay.sent, replay.failed] }));
+});
+
+for (const enabled of [false, true]) for (const mode of ["seconds", "summary", "detail", "precise", "later second"]) test(`a Home receipt across a new Mail question: ${mode}, Mail ${enabled}`, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, "now", () => now);
+  const { mine, inside, item, say, compose, composio, restart, replies, out } = await both(t, enabled);
+  const run = mine.run.bind(mine);
+  let hidden = true;
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as { messages?: { labelIds: string[] }[]; labelIds?: string[] };
+    if (hidden && data.messages) data.messages = data.messages.filter((one) => !one.labelIds.includes("SENT"));
+    if (!hidden) for (const one of data.messages ?? [data]) {
+      if (!one.labelIds?.includes("SENT")) continue;
+      const precise = mode === "precise" || (mode === "summary" && !data.messages) || (mode === "detail" && data.messages);
+      Object.assign(one, { messageTimestamp: precise ? new Date(start + (mode === "precise" ? 5 : 32)).toISOString() : start / 1000 });
+    }
+    return data;
+  };
+  const start = now;
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+  assert.equal((await say(fromHome(item, "Yes", { key: "compose-home" }))).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And tomorrow?", at: start + (mode === "later second" ? 1019 : 19) });
+  now += 5 * 60_000;
+  hidden = false;
+  const key = "compose-fresh", mail = compose("Yes", { key, shown: ["a1", "a2"] });
+  const send = async () => {
+    const current = restart(true);
+    await say({ type: "mail.send", compose: mail, hold: 10_000 });
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", now);
+    const box = current.mailDesk.desk.outbox;
+    await box.run();
+    return box.item(key);
+  };
+  const answer = await send();
+  if (mode === "precise" || mode === "later second") return assert.deepEqual([answer.state, out(), replies()], ["sent", ["Yes", "Yes"], ["Yes", "Yes"]]);
+  assert.deepEqual([answer.state, answer.compose?.shown, (await send()).state, out(), replies()], ["unsure", ["a1", "a2"], "unsure", ["Yes"], ["Yes"]]);
 });
 
 for (const enabled of [false, true]) for (const view of ["hidden", "visible", "delay", "newline", "aliases", "dismiss", "new question"]) test(`Mail checks an earlier Home press without making another: Mail ${enabled}, ${view}`, async (t) => {

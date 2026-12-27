@@ -1170,7 +1170,7 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(1)
   })
 
-  for (const pause of [false, true]) it(`replaces an upload before the next autosave: pause ${pause}`, async () => {
+  for (const early of [true, false]) for (const pause of [false, true]) it(`replaces an upload before the next autosave: pause ${pause}, early ${early}`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
@@ -1178,9 +1178,14 @@ describe("files", () => {
     await flush()
     t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "A" })
     await vi.advanceTimersByTimeAsync(1_500)
+    if (early) {
+      t.desk.attach(t.key, [file("B.pdf")])
+      await flush()
+      expect(t.attaches()).toHaveLength(1)
+    }
     t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", revision: "v1", version: 1 })
     await flush()
-    t.desk.attach(t.key, [file("B.pdf")])
+    if (!early) t.desk.attach(t.key, [file("B.pdf")])
     await flush()
     const next = t.attaches()[1]
     expect(next).toMatchObject({ source: { thread: "a", draft: "d1", opened: "v1" } })
@@ -1199,6 +1204,16 @@ describe("files", () => {
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
+  it("carries the reviewed files and incoming IDs on a direct reply", () => {
+    const t = setup(["work"])
+    const whole = thread("a")
+    const files = [{ id: "one", name: "terms.pdf", mime: "application/pdf", size: 10 }]
+    const draft = { ...whole.messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }], files }
+    t.desk.resume({ ...whole, seen: ["a1", "a2"], saved: 1, messages: [...whole.messages, draft] }, draft)
+    t.desk.submit(Object.keys(t.desk.snapshot().composers)[0])
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", draft_files: true, draft_evidence: files, shown: ["a1", "a2"], opened: "v1" })
+  })
+
   for (const action of ["pause", "close", "send"]) it(`keeps the native PDF through a reply save: ${action}`, async () => {
     const t = setup(["work"])
     t.sync({ features: ["mail.v1", "mail.one_draft"] })
@@ -1212,6 +1227,7 @@ describe("files", () => {
     else await vi.advanceTimersByTimeAsync(1_500)
     const save = t.last("mail.draft.save")
     expect(save).toMatchObject({ base: 1, compose: { draft: "d1", opened: "v1", draft_files: true, text: "Updated" } })
+    expect(save.compose).toMatchObject({ draft_evidence: files })
     if (action === "send") t.desk.submit(key)
     expect(t.count("mail.send")).toBe(0)
     t.say({ type: "mail.draft", id: save.id, draft: "d1", revision: "v2", version: 2 })
@@ -1468,6 +1484,17 @@ describe("sending again", () => {
     await flush()
     return { ...t, item }
   }
+
+  for (const compact of [true, false]) it(`uses the checked revision from a refused reply on Send again: compact ${compact}`, async () => {
+    const mail = { ...compose({ thread: "a", draft: "d1", opened: "v3", draft_files: true, shown: ["a1"], base: 47 }), draft_evidence: "0".repeat(64) }
+    const t = await stuck("failed", { thread: "a", ...(compact ? { more: true, compose: undefined } : { compose: mail }) })
+    void t.desk.sendAgain("k1")
+    if (compact) t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...t.item, more: undefined, compose: mail } })
+    await flush()
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a1"] } })
+    await flush()
+    expect(t.last("mail.send").compose).toEqual(mail)
+  })
 
   for (const compact of [false, true]) it(`keeps the mailbox that holds the file after restart, compact: ${compact}`, async () => {
     const mail = compose({ draft: "d1", draft_files: true, opened: "v1" })
