@@ -493,7 +493,7 @@ export class RemyClient {
     const was = this.state
     this.state = { ...was, ...patch }
     keepReplies(this.words, was, this.state)
-    if (patch.connection || patch.features || patch.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
+    if (patch.connection || patch.features || patch.apps || was.stale.apps !== this.state.stale.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
     this.replies.follow()
     this.listeners.forEach((listener) => listener())
     this.session.saveTimer ??= setTimeout(() => { this.session.saveTimer = undefined; this.save() }, SAVE_MS)

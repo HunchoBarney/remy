@@ -75,6 +75,45 @@ test("a new conversation knows what he had open, and one whose thread is gone is
   assert.equal(threads().length, 2);
 });
 
+for (const via of ["typed", "voice"]) {
+  test(`a ${via} request to draft to Alex needs a separate choice for each proposed address`, async (t) => {
+    const north = "alex.north@example.test", south = "alex.south@example.test";
+    const draft = (to: string, cc?: string) => use("gmail", { action: "draft", to, cc, subject: "Lunch", body: "At noon?" });
+    const { it, looks, speak } = await talking(t, ({ input, all }) => {
+      const news = last(input);
+      if (input.at(-1)?.role === "user") return use("ask_him", { questions: [{ text: "Which Alex should I leave off?", options: [north, south] }] });
+      if (news.includes("He answered:")) return draft(north);
+      if (news.includes("He said yes")) return draft(south, north);
+      if (news.includes("He said no")) return all.includes("He said yes") ? say("Done.") : draft(south);
+      return say("Waiting.");
+    }, { MAIL_VIEW: "on" });
+    it.onApp(async (tool) => Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@example.test" } : { id: "draft" }, successful: true } }));
+    const writes = () => it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT");
+    const text = "Draft an email to Alex about lunch.";
+    if (via === "voice") { await looks(null); await speak(text); }
+    else await it.change({ op: "thread.create", text });
+    const [choice] = await it.asked();
+    await it.change({ op: "request.answer", request: choice.id, answers: { q1: [north] } });
+    const [wrong] = await it.asked();
+    assert.equal(wrong.yes, "Save draft");
+    assert.equal(wrong.details.find(({ label }) => label === "To")?.value, north);
+    if (via === "voice") assert.match((await speak("Yes")).text, /needs a tap/);
+    assert.deepEqual(writes(), []);
+    await it.change({ op: "request.answer", request: wrong.id, yes: false });
+    const [right] = await it.asked();
+    assert.notEqual(right.id, wrong.id);
+    assert.deepEqual(right.details.map(({ value }) => value), ["me@example.test", south, "Lunch", "At noon?"]);
+    assert.deepEqual(writes(), []);
+    await it.change({ op: "request.answer", request: right.id, yes: true });
+    const [changed] = await it.asked();
+    assert.equal(changed.details.find(({ label }) => label === "Cc")?.value, north);
+    await it.change({ op: "request.answer", request: changed.id, yes: false });
+    await it.ended(right.thread!);
+    assert.deepEqual(writes().map(({ args }) => [args.recipient_email, args.cc, args.body]), [[south, undefined, "At noon?"]]);
+    assert.ok(!it.ran.some(({ tool }) => tool === "GMAIL_SEND_EMAIL"));
+  });
+}
+
 test("a spoken yes approves nothing and leaves the card, a spoken no turns it down, and a tap still works", async (t) => {
   const { it, looks, speak } = await talking(t, (ask) => {
     const told = last(ask.input);

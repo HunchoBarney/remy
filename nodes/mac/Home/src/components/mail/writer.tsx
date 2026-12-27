@@ -64,12 +64,13 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const [over, setOver] = useState(false)
   const takes = composer.kind !== "forward" && !composer.kept
   const from = accounts.find((account) => account.key === composer.account)
+  const paused = useMail((_, mail) => !mail.writable(composer.account))
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
   const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
-  const able = ready(composer) && online && !composer.other
+  const able = ready(composer) && online && !composer.other && !paused
 
   useLayoutEffect(() => {
     const el = area.current
@@ -124,10 +125,10 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} {...half("bcc")} />}
       {!reply && (
         <>
-          {accounts.length > 1 && (
+          {(paused || accounts.length > 1) && (
             <div className="flex h-8 items-center gap-2">
               <label htmlFor={key + "-from"} className="w-9 shrink-0 text-small text-muted-foreground">From</label>
-              {composer.forward || composer.thread ? <span className="truncate">{from?.address}</span> : (
+              {paused || composer.forward || composer.thread ? <span className="truncate">{desk.address(composer.account) ?? "Mailbox unavailable"}</span> : (
                 <select id={key + "-from"} value={composer.account} onChange={(e) => desk.from(key, e.target.value)} className="h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
                   {accounts.filter((account) => !account.error).map((account) => <option key={account.key} value={account.key}>{account.address}</option>)}
                 </select>
@@ -157,14 +158,14 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         <Button variant="primary" size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
         {reply ? <RemyLine composer={composer} /> : <span className="flex-1" />}
         {composer.before !== undefined && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => edit({ text: composer.before, before: undefined })}><Undo2 /> Mine</Button>}
-        <span role="status" className={cn("shrink-0 text-small text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
+        <span role="status" className={cn("shrink-0 text-small text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : paused ? "Saving paused" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
         {takes && (
           <>
             <input ref={picker} type="file" multiple hidden onChange={(e) => { desk.attach(key, [...e.target.files ?? []]); e.target.value = "" }} />
             <Act label="Attach" onClick={() => picker.current?.click()}><Paperclip /></Act>
           </>
         )}
-        <Act label="Discard" onClick={() => { desk.discard(key); if (card) onClose() }}><Trash2 /></Act>
+        <Act label="Discard" disabled={paused} onClick={() => { desk.discard(key); if (card) onClose() }}><Trash2 /></Act>
       </div>
     </div>
   )

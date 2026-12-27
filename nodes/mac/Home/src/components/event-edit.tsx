@@ -203,9 +203,11 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
   const target = `event-save-${event.id}`
   const saving = Boolean(writing[target])
   const shown = details ?? asDetails(event)
-  const plan = planOf(words, shown)
+  const [lastDuration, setLastDuration] = useState<number>()
+  const plan = planOf(words, shown, lastDuration)
   const half = words.half !== undefined
   const change = (part: Partial<EventWords>) => {
+    if (part.from || part.to) setLastDuration(plan.all_day || part.all_day ? undefined : plan.duration)
     client.clearError(target)
     const now = client.words.get<EventWords>(wordsPlace(event.id))
     const next = Object.fromEntries(Object.entries({ ...now, ...part }).filter(([, value]) => value !== undefined && !(Array.isArray(value) && !value.length))) as EventWords
@@ -219,7 +221,7 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
   const save = async () => {
     if (!details || client.state.writing[target] || !line.current?.settle() && invites) return
     const now = client.words.get<EventWords>(wordsPlace(event.id)) ?? {}
-    const { change: next, wrong, scope, told } = planOf(now, details)
+    const { change: next, wrong, scope, told } = planOf(now, details, lastDuration)
     if (wrong || (!Object.keys(next).length && !now.half)) return
     const press = now.press ?? crypto.randomUUID()
     keep({ ...now, press })

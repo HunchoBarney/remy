@@ -174,7 +174,7 @@ const ends = { done: "Finished", failed: "Couldn’t finish", stopped: "Stopped"
 const DRAFT = "Plan this goal:\n"
 /** The conversation about a goal, with what its team did in between. Things that happen together are one line. */
 export function conversation(entries: Entry[], goal: Goal, told: Told[] = []): Said[] {
-  const ours = told.filter((one) => one.targets.some((t) => goal.team.some(({ id }) => id === t.thread)))
+  const ours = told.filter((one) => one.project === goal.project && one.targets.some((t) => goal.team.some(({ id }) => id === t.thread)))
   /** What he told several is one line here, not a second one in the lead's own words. */
   const line = (text: string) => text.replace(/\s+/g, " ").trim()
   const same = (text: string, told: string) => (told.endsWith("…") ? line(text).startsWith(line(told.slice(0, -1))) : line(text) === line(told))

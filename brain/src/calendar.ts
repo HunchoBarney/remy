@@ -157,7 +157,7 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
-type CalendarRead = { checked_at?: number; oldest_at?: number; incomplete?: boolean; error?: unknown };
+type CalendarRead = { checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; incomplete?: boolean; error?: unknown };
 type CalendarPage<T> = CalendarRead & { rows: T[] };
 type CachedPage<T> = CalendarPage<T> & { outdated?: true } | T[];
 
@@ -428,8 +428,9 @@ export class Calendar {
   private readonly undos: Undos;
   private readonly prep: CalendarPrep;
 
-  constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string) {
-    this.cache = new PlanCache(sql, now, scope);
+  constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string, homeCache?: PlanCache) {
+    this.cache = new PlanCache(sql, now, scope, homeCache);
+    if (!homeCache) this.cache.retireLegacyCalendarEvents();
     this.undos = new Undos(sql, now);
     this.prep = new CalendarPrep(sql, now, this.cache);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
@@ -473,7 +474,7 @@ export class Calendar {
   /** The calendars, and the events between `from` and `to` on the shown ones. With `later` they don't wait for the Gmail searches for meetings that have none kept: those come to it. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
     primaryRead?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void,
-    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at?: number; calendar_evidence?: Record<string, { list_at?: number; events_at?: number }> }> {
+    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at?: number; calendar_evidence?: Record<string, { list_at?: number; events_from?: number; events_at?: number }> }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
     const current = this.cache.guard();
@@ -507,7 +508,8 @@ export class Calendar {
     const pages = new Map(read.map((calendar, i) => [calendar.id, results[i].check]));
     const calendar_evidence = googleList && !("error" in googleList) ? Object.fromEntries(calendars.filter(c => c.source === "googlecalendar").map(c => {
       const page = pages.get(c.id);
-      return [c.id, { list_at: googleList.oldest_at ?? googleList.checked_at, events_at: page && !("error" in page) ? page.oldest_at ?? page.checked_at : undefined }];
+      return [c.id, { list_at: googleList.oldest_at ?? googleList.checked_at,
+        ...(page && !("error" in page) ? { events_from: page.oldest_at ?? page.read_at ?? page.checked_at, events_at: page.checked_at } : {}) }];
     })) : undefined;
     const key = google && lists.has("googlecalendar") ? await connectionKey("googlecalendar", google.account.id) : undefined;
     current();
@@ -542,12 +544,14 @@ export class Calendar {
       else for (const [id, rows] of await found) prep.set(id, rows);
     }
     current();
+    const cutoff = this.now() - this.cache.keeps;
+    if (results.some(({ check }) => (check.oldest_at ?? check.read_at ?? Infinity) <= cutoff)) throw new Refusal("Calendar read expired. Refresh and try again.");
     const incomplete = new Set(checks.filter(check => check.status !== "ok").map(check => CALENDAR_APPS[check.slug].name));
     for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some(c => c.source === app)) incomplete.add(CALENDAR_APPS[app].name);
     if (end < to && calendars.some(c => c.shown && c.source === REMY)) incomplete.add("Remy");
-    const age = Math.max(0, ...results.map(({ check }) => this.now() - (check.checked_at ?? this.now())));
+    const age = Math.max(0, ...results.map(({ check }) => this.now() - (check.rows_at ?? check.checked_at ?? this.now())));
     const reads = [...lists.values(), ...results.map(({ check }) => check)];
-    const oldest_at = Math.min(...reads.map((read) => read.oldest_at ?? read.checked_at ?? NaN));
+    const oldest_at = Math.min(...reads.map((read) => read.oldest_at ?? read.read_at ?? read.checked_at ?? NaN));
     return { age, ...(Number.isFinite(oldest_at) ? { oldest_at } : {}), ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...(reads.some((check) => "behind" in check) ? { behind: true as const } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
       calendar.source === "googlecalendar" && key ? { ...calendar, connection_key: key } : calendar),
       ...(calendar_evidence ? { calendar_evidence } : {}), events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
@@ -559,14 +563,15 @@ export class Calendar {
     const scope = google ? googleScope(google) : "";
     const id = google ? calendar.id.slice(scope.length) : native(calendar.id);
     let page: ReturnType<typeof googleCalendarPage> | undefined;
-    let cut = false, read: Omit<CalEvent, "calendar">[] = [];
+    let cut = false, readAt = 0, read: Omit<CalEvent, "calendar">[] = [];
     return readPage(this.cache, this.now, `${eventKey(calendar.source, google)}${id}:${from}:${to}`, async (partial) => {
+      readAt = this.now();
       const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : undefined, () => { cut = true; partial(); }, Boolean(checkToday));
       if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end))) { cut = true; partial(); }
       read = events;
       return google ? events.map(({ answer, ...event }) => ({ ...event, ...(answer && calendar.default ? { answer } : {}), id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events.map(({ answer: _, ...event }) => event);
     }, { check: checkToday, retry, onSaved: () => {
-      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, { from, to, events: read.map((event) => markOf(calendar, event)), cut });
+      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, { from, to, events: read.map((event) => markOf(calendar, event)), cut, at: readAt });
       if (!page || !onFresh) return;
       const evidence = new Map<string, CalendarInviteEvidence>();
       for (const row of page.rows) {

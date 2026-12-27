@@ -113,6 +113,7 @@ export interface RemyState {
   partial: string[]
   /** Apps whose first read is still running; Home gets the feed again as each lands. */
   reading: string[]
+  feedCurrent: boolean
   place: Place | null
   weather: Weather | null
   link: { name?: string; error?: ConnectError; url?: string; at: number } | null
@@ -208,6 +209,7 @@ export const initial: RemyState = {
   unavailableFeedDetails: {},
   partial: [],
   reading: [],
+  feedCurrent: false,
   place: null,
   weather: null,
   link: null,
@@ -381,10 +383,10 @@ export function clearedHomePatch(state: RemyState): Partial<RemyState> {
     homeGeneration: state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
     catchups: {}, errands: {}, travel: {}, link: null,
     turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-    feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
+    feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], feedCurrent: false, mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
     hosted: null, deviceCode: null, deviceStates: {}, features: state.features.filter((type) => type !== "devices.link" && type !== "device.nickname" && type !== "hosted.settings"),
-    did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
-    loaded: { ...state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
+    did: null, activity: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
+    loaded: { ...state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false, activity: false },
   }
 }
 

@@ -1,6 +1,7 @@
 import type { FolderSpec } from "../../../../../runner/src/protocol.ts";
 import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer, Question } from "../harness/publish.ts";
+import type { Queued } from "../harness/state.ts";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
 import type { Used } from "../t3results.ts";
 import type { Pull } from "./journal.ts";
@@ -36,6 +37,7 @@ export interface Standing {
   readonly why: string | undefined;
   /** The run whose words that its agent never read are dealt with in this task. */
   readonly carries?: string | undefined;
+  readonly firstPinnedTurn?: string;
 }
 
 export interface Message {
@@ -62,7 +64,7 @@ export interface Host {
   /** Whether this message is with its task already. */
   had(commandId: string): boolean;
   /** `listed` is the repository that the Brain was told its folder has. */
-  begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
+  begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "pinned" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
   /** A turn of its own in a task that has none now. */
   next(threadId: string, message: Message): Promise<Begun>;
   /** Adds to the turn that works now. */
@@ -70,13 +72,15 @@ export interface Host {
   /** Settles what the engine was given and goes on with what waits. */
   advance(threadId: string): Promise<void>;
   /** Settles that without going on. What it never read stays with the task until `take`. Throws while the engine can't say. Undefined when he went on there himself. */
-  unread(threadId: string): Promise<ReadonlyArray<{ readonly turnId: string; readonly text: string }> | undefined>;
+  unread(threadId: string): Promise<readonly Queued[] | undefined>;
   take(threadId: string, turnIds: readonly string[]): void;
+  retirePin(threadId: string, left?: { readonly run: string; readonly words: readonly string[]; readonly turns: readonly { readonly turnId: string }[] }): void;
   /** False when nobody waits for that answer any more, or it didn't arrive. */
   answer(params: { readonly turnId: string; readonly approvalId: string; readonly allow?: boolean; readonly answers?: Record<string, string[]> }): Promise<boolean>;
   /** Ends everything the task does. True once nothing of it runs. */
   stop(threadId: string): Promise<boolean>;
   changes(threadId: string): Promise<Changes | undefined>;
+  checkout(threadId: string): Promise<{ folder: string; head: string | null } | undefined>;
   diff(threadId: string): Promise<string>;
   /** What there is to see of one thing its agent did, so far if that still goes on. Undefined when the engine doesn't have it. */
   step(threadId: string, id: string): Promise<string | undefined>;

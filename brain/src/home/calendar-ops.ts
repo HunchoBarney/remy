@@ -34,6 +34,7 @@ export async function cloudReads(host: CalendarHost, home: string | undefined, c
   apps: string[]; feedApps: string[]; run?: Execute; gmail: MailSource[]; gmailCurrent?: () => boolean; outlook?: MailSource[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
 }> {
   const current = host.feed.current();
+  const outlookInventory = checkCalendar ? host.calendar.cache.outlookInventory() : undefined;
   const unchanged = () => current();
   const check = host.mailboxCheck(home);
   const read = host.gmailInventoryRead;
@@ -68,6 +69,10 @@ export async function cloudReads(host: CalendarHost, home: string | undefined, c
   const calendarUnavailable = checkCalendar && calendars.length > 0 && !route;
   const googleKey = route && await sha256(route.id);
   if (!unchanged()) throw new Refusal("A connection changed. Refresh and try again.");
+  if (outlookInventory) {
+    const outlookAccounts = active.filter(({ app }) => app === "outlook");
+    outlookInventory(outlookAccounts.length === 1 ? outlookAccounts[0].id : false);
+  }
   const apps = [...new Set(active.map(({ app }) => app))].filter((app) => app !== "googlecalendar" || route);
   return {
     apps, gmail, gmailCurrent, outlook, calendarUnavailable,
@@ -156,15 +161,17 @@ export async function acceptShown(host: CalendarHost, ws: WebSocket, home: strin
 export async function answerShown(host: CalendarHost, coreSockets: () => WebSocket[], ws: WebSocket, home: string | undefined, message: Rsvp, timeZone: string, live?: () => boolean): Promise<void> {
   if (!host.coreOn || !attached(ws).core) throw new Refusal("Answering an invite this way isn't on.");
   const press = invitePress(message, Date.now());
-  const client = await host.apps(home);
-  const accounts = await client?.activeAccounts(AbortSignal.timeout(ACCEPT_MS.read)).catch(() => undefined);
-  if (!client || !accounts) throw new Refusal("Couldn't check Google Calendar, so nothing was sent. Try again.");
-  const keys = await Promise.all(accounts.map(async ({ app, id }) => app === "googlecalendar" ? sha256(id) : undefined));
-  const account = accounts[keys.indexOf(press.key)];
-  if (!account) throw new Refusal("That Google Calendar account isn't connected, so nothing was sent.");
-  const google: GoogleCalendarRoute = { account, key: press.key, writable: true, run: (tool, args, deadline) => client.execute(tool, args, deadline, account) };
+  const route = async (): Promise<GoogleCalendarRoute> => {
+    const client = await host.apps(home);
+    const accounts = await client?.activeAccounts(AbortSignal.timeout(ACCEPT_MS.read)).catch(() => undefined);
+    if (!client || !accounts) throw new Refusal("Couldn't check Google Calendar, so nothing was sent. Try again.");
+    const keys = await Promise.all(accounts.map(async ({ app, id }) => app === "googlecalendar" ? sha256(id) : undefined));
+    const account = accounts[keys.indexOf(press.key)];
+    if (!account) throw new Refusal("That Google Calendar account isn't connected, so nothing was sent.");
+    return { account, key: press.key, writable: true, run: (tool, args, deadline) => client.execute(tool, args, deadline, account) };
+  };
   const reread = () => host.feed.moved("googlecalendar", press.key).catch(() => {});
-  const sent = await answerInvite(host.calendar, google, press, timeZone, () => ws.readyState >= 2 || live?.() === false).catch((error) => {
+  const sent = await answerInvite(host.calendar, route, press, timeZone, () => ws.readyState >= 2 || live?.() === false).catch((error) => {
     if (error instanceof InviteMoved) host.homeCtx.waitUntil(reread().then(() => host.feedChanged(home)));
     throw error;
   });

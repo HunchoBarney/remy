@@ -213,6 +213,8 @@ export function unknownOutcome(error: unknown): boolean {
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError || error instanceof UnconfirmedWrite);
 }
 
+export class DraftNotStarted extends Error {}
+
 export class UnconfirmedWrite extends Error {
   override name = "UnconfirmedWrite";
   constructor() { super("The app didn't say whether it went through. Check before trying again."); }
@@ -517,19 +519,27 @@ export class ComposioApps implements Apps {
 
   /** Calls the home's session, starting a new one once if Composio has dropped it. */
   private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, account?: AccountRoute): Promise<T> {
+    const tool = (body as { tool_slug?: unknown } | undefined)?.tool_slug;
+    const setupFailed = (error: unknown): never => {
+      if (path === "/execute" && (tool === "GMAIL_CREATE_EMAIL_DRAFT" || tool === "GMAIL_UPDATE_DRAFT") &&
+          (unknownOutcome(error) || (error instanceof ComposioError && error.status === 404))) {
+        throw new DraftNotStarted("The draft wasn't saved. Gmail's connection couldn't be opened.", { cause: error });
+      }
+      throw error;
+    };
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw stoppedBeforeDispatch();
-      const quarantined = () => method === "POST" && path === "/execute" && this.quarantined((body as { tool_slug?: unknown } | undefined)?.tool_slug, account);
+      const quarantined = () => method === "POST" && path === "/execute" && this.quarantined(tool, account);
       if (quarantined()) throw new ComposioError(409, path, "That connection is being removed.");
       const session = await (account ? this.accountSession(account, signal) : this.session(signal)).catch((error) => {
         if (signal?.aborted) throw stoppedBeforeDispatch();
-        throw error;
+        return setupFailed(error);
       });
       if (signal?.aborted) throw stoppedBeforeDispatch();
       if (quarantined()) throw new ComposioError(409, path, "That connection is being removed.");
       const reply = await this.request(method, `/tool_router/session/${session}${path}`, body, signal);
       if ((!account || this.store.accounts) && (reply.status === 404 || reply.status === 410) && attempt === 0) {
-        if (account) await this.dropAccountSession(account);
+        if (account) await this.dropAccountSession(account).catch(setupFailed);
         else await this.store.put(undefined);
         continue;
       }
@@ -951,6 +961,15 @@ export class ComposioApps implements Apps {
       result?.execution_guidance && !/\bWHOOP(?:_|\b)/i.test(result.execution_guidance) ? `Guidance: ${result.execution_guidance.slice(0, 500)}` : "",
       missing.length ? `Not connected yet: ${missing.join(", ")}. Use connect first.` : "",
     ].filter(Boolean).join("\n");
+  }
+
+  async gmailLabelFields(tool: string, signal: AbortSignal): Promise<string[]> {
+    if (!/^GMAIL_(CREATE|PATCH|DELETE)_LABEL$/.test(tool)) return [];
+    const reply = await this.request("GET", `/tools/${tool}`, undefined, signal);
+    if (!reply.ok) return [];
+    const schema = await reply.json() as { slug?: string; toolkit?: { slug?: string }; input_parameters?: { properties?: Record<string, unknown> } };
+    if (schema.slug !== tool || schema.toolkit?.slug !== "gmail") return [];
+    return Object.keys(schema.input_parameters?.properties ?? {});
   }
 
   async appOf(tool: string): Promise<App | undefined> {

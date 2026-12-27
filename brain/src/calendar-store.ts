@@ -116,6 +116,20 @@ export class Undos {
 export const REMY_DELETE_EVENT = "REMY_DELETE_EVENT";
 export const REMY_DELETE_GOOGLE_EVENT = "REMY_DELETE_GOOGLE_EVENT";
 
+const calendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[^:]+:)?|outlook:(?:~[^~]*~:)?)events:/;
+const outlookEvent = /^cal:outlook:(?:~[^~]*~:)?events:/;
+const legacyCalendarEvents = /^cal:(?:googlecalendar:(?:~[^~]*~:)?(?:(?:view:)?[0-9a-f]{64}:)?|outlook:(?:~[^~]*~:)?)events:[^]+:(?:\d+:\d+(?::year)?|today:\d+-\d+)$/;
+type EventRead = { at: number; value: unknown };
+class CalendarPages {
+  readonly pages = new Map<string, EventRead>();
+  readonly refreshing = new Map<string, Promise<unknown>>();
+  generation = 0;
+  resets = 0;
+  outlook: string | false | undefined;
+  outlookRead = 0;
+  outlookApplied = 0;
+}
+
 /** Each read is reused for FEED_CACHE_MS, like the feed's. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
 export class PlanCache {
   /** Bumped by every drop, so a read that started before it doesn't put back what was dropped. */
@@ -126,24 +140,69 @@ export class PlanCache {
   /** How long a read is reused, in ms. */
   readonly keeps = FEED_CACHE_MS;
 
+  private readonly calendarPages: CalendarPages;
+
   /** `scope`: the accounts an agent was given. What was read with them is kept apart from what every account shows. */
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "") {
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "", home?: PlanCache) {
+    this.calendarPages = home?.calendarPages ?? new CalendarPages();
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
   }
 
+  retireLegacyCalendarEvents(): void {
+    const rows = this.sql.exec("SELECT key FROM plan_cache WHERE key GLOB 'cal:googlecalendar:*' OR key GLOB 'cal:outlook:*'").toArray();
+    for (const row of rows) {
+      const key = String(row.key);
+      if (legacyCalendarEvents.test(key)) this.sql.exec("DELETE FROM plan_cache WHERE key = ?", key);
+    }
+  }
+
+  expireCalendarEvents(): void {
+    const cutoff = this.now() - FEED_CACHE_MS;
+    for (const [key, page] of this.calendarPages.pages) if (page.at <= cutoff) this.calendarPages.pages.delete(key);
+  }
+
+  clearCalendarEvents(): void {
+    this.calendarPages.generation++;
+    this.calendarPages.resets++;
+    this.calendarPages.pages.clear();
+    this.calendarPages.refreshing.clear();
+  }
+
+  outlookInventory(): (account: string | false) => void {
+    const pages = this.calendarPages, order = ++pages.outlookRead, resets = pages.resets;
+    return (account) => {
+      if (pages.resets !== resets || (order < pages.outlookApplied && pages.outlook !== account)) throw new Refusal("Your apps changed. Refresh and try again.");
+      pages.outlookApplied = Math.max(order, pages.outlookApplied);
+      this.outlookCalendarAccount(account);
+    };
+  }
+
+  outlookCalendarAccount(account: string | false): void {
+    const pages = this.calendarPages;
+    if (pages.outlook === account) return;
+    const first = pages.outlook === undefined;
+    pages.outlook = account;
+    if (first && ![...pages.pages.keys(), ...pages.refreshing.keys()].some((key) => outlookEvent.test(key))) return;
+    pages.generation++;
+    pages.refreshing.clear();
+    for (const key of pages.pages.keys()) if (outlookEvent.test(key)) pages.pages.delete(key);
+  }
+
   guard(): () => void {
-    const started = this.generation;
+    const started = this.generation, events = this.calendarPages.generation;
     return () => {
-      if (started !== this.generation) throw new Refusal("Your apps changed. Refresh and try again.");
+      if (started !== this.generation || events !== this.calendarPages.generation) throw new Refusal("Your apps changed. Refresh and try again.");
     };
   }
 
   /** Runs a read again if a change to his events dropped what it was reading, so he isn't told to refresh what Remy can. A disconnect still ends it. */
   async settled<T>(read: (current: () => void) => Promise<T>): Promise<T> {
     for (let again = 2; ; again--) {
-      const [started, apps] = [this.generation, this.apps];
+      const [started, apps, events, resets] = [this.generation, this.apps, this.calendarPages.generation, this.calendarPages.resets];
       try { return await read(this.guard()); }
-      catch (error) { if (!again || started === this.generation || apps !== this.apps) throw error; }
+      catch (error) {
+        if (!again || (started === this.generation && events === this.calendarPages.generation) || apps !== this.apps || resets !== this.calendarPages.resets) throw error;
+      }
     }
   }
 
@@ -153,6 +212,7 @@ export class PlanCache {
 
   async read<T>(name: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     const key = this.own(name);
+    if (calendarEvents.test(key)) return this.readCalendarPage(key, find, ttl, onSaved, refresh);
     const pending = this.refreshing.get(key);
     if (pending) return pending as Promise<T>;
     const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
@@ -167,38 +227,102 @@ export class PlanCache {
     try { value = await work; }
     finally { if (this.refreshing.get(key) === work) this.refreshing.delete(key); }
     if (started !== this.generation) return value;
-    this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", this.now() - FEED_CACHE_MS);
-    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
+    const now = this.now(), cutoff = now - FEED_CACHE_MS;
+    const at = key.startsWith("cal:") ? this.pageTime(value, now) : now;
+    this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", cutoff);
+    if (at <= cutoff) return value;
+    this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, at, JSON.stringify(value));
     onSaved?.();
     return value;
   }
 
-  /** What one read saved, however old. */
+  private async readCalendarPage<T>(key: string, find: () => Promise<T>, ttl: number, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+    this.expireCalendarEvents();
+    const { pages, refreshing } = this.calendarPages;
+    const outlookKey = outlookEvent.test(key);
+    const provider = outlookKey ? "outlook" : "googlecalendar";
+    const grants = this.scope.split(",").filter((grant) => grant.startsWith(provider + "="));
+    const bound = !this.scope || (grants.length === 1 && grants[0] !== provider + "=");
+    const reusable = bound && (!outlookKey || this.calendarPages.outlook !== false);
+    const pending = reusable ? refreshing.get(key) : undefined;
+    if (pending) return pending as Promise<T>;
+    const cached = reusable ? pages.get(key) : undefined;
+    if (cached && this.now() - cached.at < ttl && !refresh?.(cached.value as T)) return cached.value as T;
+    const { outlook, generation, resets } = this.calendarPages;
+    const started = this.now();
+    const work = (async () => {
+      const value = await find();
+      if (resets !== this.calendarPages.resets || (outlookKey && outlook !== this.calendarPages.outlook)) {
+        throw new Refusal("Your apps changed. Refresh and try again.");
+      }
+      const cutoff = this.now() - FEED_CACHE_MS;
+      const at = this.pageTime(value, started);
+      if (at <= cutoff) throw new Error("Calendar read expired");
+      if (reusable && generation === this.calendarPages.generation) {
+        pages.set(key, { at, value });
+        onSaved?.();
+      }
+      return value;
+    })();
+    if (refresh && reusable) refreshing.set(key, work);
+    try { return await work; }
+    finally { if (refreshing.get(key) === work) refreshing.delete(key); }
+  }
+
+  private pageTime(value: unknown, at: number): number {
+    return value && typeof value === "object" && "oldest_at" in value && typeof value.oldest_at === "number"
+      ? Math.min(value.oldest_at, at) : at;
+  }
+
+  /** What one read saved. Provider pages are available only while fresh. */
   saved<T>(name: string): T | undefined {
-    const [row] = this.sql.exec("SELECT value FROM plan_cache WHERE key = ?", this.own(name)).toArray();
+    const key = this.own(name);
+    if (calendarEvents.test(key)) {
+      this.expireCalendarEvents();
+      return this.calendarPages.pages.get(key)?.value as T | undefined;
+    }
+    const [row] = this.sql.exec("SELECT value FROM plan_cache WHERE key = ?", key).toArray();
     return row && JSON.parse(String(row.value)) as T;
   }
 
   /** Forgets one read, so the next asks again. */
   forget(name: string): void {
-    this.sql.exec("DELETE FROM plan_cache WHERE key = ?", this.own(name));
+    const key = this.own(name);
+    if (calendarEvents.test(key)) this.calendarPages.pages.delete(key);
+    else this.sql.exec("DELETE FROM plan_cache WHERE key = ?", key);
   }
 
   /** Replaces what one read saved, and leaves its age. */
   rewrite(name: string, value: unknown): void {
-    this.sql.exec("UPDATE plan_cache SET value = ? WHERE key = ?", JSON.stringify(value), this.own(name));
+    const key = this.own(name);
+    if (calendarEvents.test(key)) {
+      this.expireCalendarEvents();
+      const old = this.calendarPages.pages.get(key);
+      if (old) {
+        const at = this.pageTime(value, old.at);
+        if (at <= this.now() - FEED_CACHE_MS) this.calendarPages.pages.delete(key);
+        else this.calendarPages.pages.set(key, { at, value });
+      }
+    } else this.sql.exec("UPDATE plan_cache SET value = ? WHERE key = ?", JSON.stringify(value), key);
   }
 
   /** The cached keys and values whose keys start with `prefix`. */
   entries<T>(name: string): [string, T][] {
     const prefix = this.own(name);
-    return this.sql.exec("SELECT key, value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => [String(row.key), JSON.parse(String(row.value)) as T]);
+    if (calendarEvents.test(prefix)) {
+      this.expireCalendarEvents();
+      return [...this.calendarPages.pages].filter(([key]) => key.startsWith(prefix)).map(([key, page]) => [key, page.value as T]);
+    }
+    return this.sql.exec("SELECT key, value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().filter(({ key }) => !calendarEvents.test(String(key)))
+      .map((row) => [String(row.key), JSON.parse(String(row.value)) as T]);
   }
 
   /** The cached values whose keys start with `prefix`. */
   values<T>(name: string): T[] {
     const prefix = this.own(name);
-    return this.sql.exec("SELECT value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => JSON.parse(String(row.value)) as T);
+    if (calendarEvents.test(prefix)) return this.entries<T>(name).map(([, value]) => value);
+    return this.sql.exec("SELECT key, value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray()
+      .filter(({ key }) => !calendarEvents.test(String(key))).map((row) => JSON.parse(String(row.value)) as T);
   }
 
   /** Forgets what starts with `prefix`, and what any agent's accounts showed of that app. */
@@ -207,6 +331,16 @@ export class PlanCache {
     if (!prefix.includes(":events:")) this.apps++;
     this.refreshing.clear();
     const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
-    for (const start of [prefix, `${scoped}:~`]) this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
+    const starts = [prefix, `${scoped}:~`];
+    if (prefix.startsWith("cal:")) {
+      const { pages, refreshing } = this.calendarPages;
+      this.calendarPages.generation++;
+      if (!prefix.includes(":events:")) this.calendarPages.resets++;
+      refreshing.clear();
+      for (const key of pages.keys()) if (key.replace(/^(cal:\w+:)~[^~]*~:/, "$1").startsWith(prefix)) pages.delete(key);
+    }
+    if (!calendarEvents.test(prefix)) for (const start of starts) {
+      this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
+    }
   }
 }

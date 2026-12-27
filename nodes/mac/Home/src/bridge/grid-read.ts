@@ -87,7 +87,10 @@ function evidenceFor(source: CalendarSource, reply: Reply, check: ReturnType<typ
   }
   if (reply.calendar_evidence) {
     const evidence = reply.calendar_evidence[source.id]
-    return { checkedAt: evidence?.list_at, placement: exactPlacement(evidence?.events_at) }
+    const latest = evidence?.events_at
+    const earliest = evidence?.events_from ?? latest
+    return { checkedAt: evidence?.list_at,
+      placement: earliest === undefined || latest === undefined ? undefined : { earliest: Math.min(earliest, latest), latest } }
   }
   const oldest = reply.oldest_at
   const latest = checked ?? ageAt ?? oldest

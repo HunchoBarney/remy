@@ -1,9 +1,10 @@
 import type { MailRow } from "@/lib/mail"
 import { clock } from "@/lib/clock"
 import { FRESH_MS, type ContactDirectory, type Read } from "./contacts"
+import type { MailDeadline } from "./mail-find"
 import type { CalEvent, Inbound } from "./types"
 
-export type FindMail = (query: string, limit?: number) => Promise<{ rows: MailRow[]; errors: string[] }>
+export type FindMail = (query: string, limit?: number, deadline?: MailDeadline) => Promise<{ rows: MailRow[]; errors: string[] }>
 type Ask = { kind: "photo" | "chat"; key: string } | { kind: "meetings"; from: number; to: number; at: number; timer: ReturnType<typeof setTimeout> }
 
 const DAY = 86_400_000
@@ -75,8 +76,15 @@ export class ContactSources {
     const { epoch } = this
     save({ rows: prior?.rows ?? [], state: "loading", at: Date.now() })
     let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<never>((_, reject) => { timer = setTimeout(reject, ANSWER_MS) })
-    const found = await Promise.race([Promise.resolve().then(() => find(query, limit)), late]).catch(() => undefined)
+    const deadline: MailDeadline = { expired: false }
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        deadline.expired = true
+        if (deadline.stop) deadline.stop()
+        else reject()
+      }, ANSWER_MS)
+    })
+    const found = await Promise.race([Promise.resolve().then(() => find(query, limit, deadline)), late]).catch(() => undefined)
     clearTimeout(timer)
     if (epoch !== this.epoch) return
     const at = Date.now()

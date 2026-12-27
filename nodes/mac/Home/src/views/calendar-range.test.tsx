@@ -551,7 +551,7 @@ it.each([false, true].flatMap(evidence => [false, true].map(split => ({ evidence
   },
 )
 
-const retries = ["moved", "stayed", "still ambiguous", "stale complete omission", "partial omission", "partial omission, Mac first", "partial with the move"]
+const retries = ["moved", "stayed", "still ambiguous", "stale complete omission", "partial omission", "partial omission, Mac first", "partial with the move", "current-wire mixed placement"]
 it.each(retries)("checks overlapping legacy placement bounds once: %s", result => {
   const { client, go, asked, push, pass } = home()
   const later = [at(34), at(41)] as const
@@ -569,7 +569,11 @@ it.each(retries)("checks overlapping legacy placement bounds once: %s", result =
   pass(3 * MIN)
   go(later)
   const cached = asked().at(-1)!
-  push({ ...cached, type: "calendar", part: "brain", calendars: [work], events: [b], ...proof })
+  const mixed = result === "current-wire mixed placement"
+  push({ ...cached, type: "calendar", part: "brain", calendars: [work], events: [b], ...proof,
+    ...(mixed && { checks: [{ ...proof.checks[0], status: "partial" }], calendar_evidence: { [work.id]: {
+      list_at: checked_at, events_from: oldest_at, events_at: checked_at,
+    } } }) })
   expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: true, loading: true })
   const retry = asked().at(-1)!
   expect(retry.id).not.toBe(cached.id)
@@ -577,8 +581,8 @@ it.each(retries)("checks overlapping legacy placement bounds once: %s", result =
   push({ ...cached, type: "calendar", part: "mac", calendars: [], events: [] })
   expect(client.shown.calendarGrid?.loading).toBe(true)
 
-  const partial = result.startsWith("partial"), stale = result === "stale complete omission"
-  const unresolved = stale || result.startsWith("partial omission")
+  const partial = mixed || result.startsWith("partial"), stale = result === "stale complete omission"
+  const unresolved = mixed || stale || result.startsWith("partial omission")
   const moved = result === "moved" || result === "partial with the move"
   const macFirst = result === "partial omission, Mac first"
   const fresh = (status: "ok" | "partial") => ({

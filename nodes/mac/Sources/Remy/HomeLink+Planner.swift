@@ -19,9 +19,11 @@ extension HomeLink {
         refreshLocalPlanner()
     }
 
-    func addReminder(_ id: String, task: [String: Any]?, epoch: String, key: String?) async {
-        let open = await eventKit.openReminders()
-        guard epoch == homeEpoch else {
+    func addReminder(_ id: String, epoch: String, key: String?, owner: String?,
+                     load: @MainActor () async -> [[String: Any]],
+                     add: @MainActor ([[String: Any]]) throws -> HomeEventKit.Made) async {
+        let open = await load()
+        guard epoch == homeEpoch, let owner, acceptsWork(owner) else {
             window.send(["type": "error", "id": id, "error": "Your Remy account changed, so Remy didn't add it."])
             return
         }
@@ -29,7 +31,7 @@ extension HomeLink {
             window.send(["type": "ok", "id": id, "made": prior])
             return
         }
-        made(id, app: "Reminders", key: key) { try self.eventKit.addTaskMade(task ?? [:], open: open) }
+        made(id, app: "Reminders", key: key) { try add(open) }
     }
 
     /// What Home's adds on this Mac made, by activity id, so Undo removes
@@ -82,7 +84,7 @@ extension HomeLink {
                 let receipt: [String: Any] = ["id": "mac-" + UUID().uuidString, "at": Int(now * 1000), "app": kind == "event" ? "Calendar" : "Reminders",
                                               "text": text, "undoable": false, "undone": true, "verified": true]
                 rememberActivity(receipt)
-                window.send(["type": "activity", "item": receipt])
+                window.send(activityFrame(receipt))
             } catch {
                 failed.append(activity)
             }
@@ -111,7 +113,7 @@ extension HomeLink {
                 let item: [String: Any] = ["id": activity, "at": Int(Date().timeIntervalSince1970 * 1000), "app": app, "text": made.text,
                                            "undoable": false, "verified": made.verified]
                 rememberActivity(item)
-                window.send(["type": "activity", "item": item])
+                window.send(activityFrame(item))
             }
         } catch {
             window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "That didn't work."])
@@ -126,7 +128,7 @@ extension HomeLink {
             let item: [String: Any] = ["id": "mac-" + UUID().uuidString, "at": now, "app": app, "text": text,
                                        "undoable": false, "verified": true]
             rememberActivity(item)
-            window.send(["type": "activity", "item": item])
+            window.send(activityFrame(item))
         } catch {
             window.send(["type": "error", "id": id, "error": (error as? HomeError)?.message ?? "\(app) didn't save that: \(error.localizedDescription)"])
         }

@@ -6307,7 +6307,9 @@ test("a non-default Calendar is read-only and its ids and cache cannot write thr
     assert.notEqual(alternate.id, "googlecalendar:shared-event");
     assert.equal(alternate.attendees, undefined);
     assert.deepEqual(alternate.guest_list.map((one: any) => one.email), ["calendar@example.test", "organizer@example.test"]);
-    assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE key LIKE 'cal:googlecalendar:%'").toArray().map(({ key }) => String(key).split(":")[2]), ["view", "view"]);
+    const stored = sql.exec("SELECT key, value FROM plan_cache WHERE key GLOB 'cal:googlecalendar:*'").toArray();
+    assert.deepEqual(stored.map(({ key }) => String(key).split(":").slice(2).filter((_, i) => i !== 1)), [["view", "calendars"]]);
+    assert.doesNotMatch(JSON.stringify(stored), /shared-event|Fixture meeting/);
     await say({ type: "calendar.show", id: "hide", calendar: alternate.calendar, shown: false });
     assert.deepEqual(frame("hide")?.events, []);
     await say({ type: "calendar.show", id: "show", calendar: alternate.calendar, shown: true });
@@ -6852,6 +6854,30 @@ test("an invite is answered in the Google account it came to, also when another 
   provider.removeGmail("ca-b");
   assert.match((await press("maybe")).error, /isn't connected/);
   assert.equal(writes.length, 2);
+});
+
+test("a second series answer cannot overtake the first while its account is being looked up", async (t) => {
+  const { instance, ws, work, events: [event], shown, press, sent, sentTo } = await answering(t, { rows: weekly });
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  const apps = instance.apps.bind(instance);
+  t.mock.method(instance, "apps", async (...args: Parameters<typeof apps>) => {
+    await release.promise;
+    return apps(...args);
+  }, { times: 1 });
+
+  const request = { type: "event.rsvp", id: "first", event: event.id, answer: "yes", scope: "all", shown: shown(event) };
+  await instance.webSocketMessage(ws as never, JSON.stringify(request));
+  const first = work.shift();
+  const again = await press("yes", { scope: "all" });
+  release.resolve();
+  await first;
+
+  assert.deepEqual(sentTo(), [["weekly", "accepted"]]);
+  assert.match(again.error, /already being answered/);
+  assert.equal(sent.find((frame) => frame.id === "first").type, "event.answered");
+  const receipts = sent.filter((frame) => frame.type === "activity" && frame.item.app === "googlecalendar");
+  assert.deepEqual(receipts.map(({ item }) => [item.text, item.verified]), [['Accepted every "Standup"', true]]);
 });
 
 test("two quick presses send one answer, also on two events of one series", async (t) => {

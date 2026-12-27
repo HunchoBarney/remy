@@ -23,9 +23,19 @@ enum HomeContacts {
         case unavailable
     }
 
-    static var allowed: Bool {
-        CNContactStore.authorizationStatus(for: .contacts) == .authorized
+    enum Access: String {
+        case ready, off, denied, restricted, unavailable
     }
+
+    static func access(_ status: CNAuthorizationStatus = CNContactStore.authorizationStatus(for: .contacts)) -> Access {
+        if status == .authorized { return .ready }
+        if status == .notDetermined { return .off }
+        if status == .denied { return .denied }
+        if status == .restricted { return .restricted }
+        return .unavailable
+    }
+
+    static var allowed: Bool { access() == .ready }
 
     static func read(requestAccess: Bool) async -> Result {
         await Task.detached(priority: .userInitiated) { () -> Result in

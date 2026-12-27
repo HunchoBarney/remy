@@ -74,7 +74,7 @@ function applyConnectionFrame(host: ClientHost, message: Extract<Inbound, { type
   const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
   const stale = session.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: session.freshAt.apps }
   clearTimeout(session.feedTimer)
-  host.set({ connection, featuresCurrent: false, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+  host.set({ connection, featuresCurrent: false, feedCurrent: false, stale, hosted: null, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
   if (s.connection === "online" && client.state.calendarGrid && !hello) client.browseCalendar(client.state.calendarGrid.from, client.state.calendarGrid.to, true)
   const year = client.state.calendarYear
   if (s.connection === "online" && year && !hello) host.year.open(year.from, year.to, true)
@@ -320,6 +320,7 @@ function applyFeedFrame(host: ClientHost, message: Extract<Inbound, { type: "fee
     newerMail,
     partial,
     reading,
+    feedCurrent: s.connection === "online" && (s.feedCurrent || Array.isArray(message.items)),
     loaded: { ...s.loaded, feed: s.loaded.feed || Array.isArray(message.items) },
   })
 }
@@ -345,6 +346,7 @@ function applySettingsFrame(host: ClientHost, message: Extract<Inbound, { type: 
   }
   const { tv: previous, ...others } = s.deviceStates
   const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host || tv.revision !== s.settings?.tv?.revision)
+  client.contacts.permission(settings.contacts_access)
   const appOnly = s.appOnly || settings.appOnly === true
   host.set({ settings, appOnly, voice: appOnly && (!s.appOnly || (s.settings?.talk && !settings.talk)) ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}), ...(changed ? { updates: [] } : {}) })
 }
@@ -367,8 +369,7 @@ function applyAppsFrame(host: ClientHost, message: Extract<Inbound, { type: "app
       && ![...session.pending].some(([id, target]) => target === "load-apps" && !session.priorUpdateRequests.has(id))) client.loadApps()
   }
   if (session.updatesBlocked) host.set({ updates: [] })
-  if (listed(message)) applyInventory(host, message)
-  if (recovering && !session.updatesBlocked && s.connection === "online") client.refreshFeed(true)
+  if (listed(message)) applyInventory(host, message, recovering && !session.updatesBlocked)
   if (s.scan) client.scanStatus()
 }
 
@@ -488,6 +489,8 @@ function applySimpleFrame(host: ClientHost, message: Inbound): boolean {
       host.set({ agenda: list(message.items, s.agenda), loaded: { ...s.loaded, node: true } })
       return true
     case "activity":
+      if (message.home !== undefined && message.home !== client.words.key) return true
+      if (!("item" in message) && s.homeGeneration > 0 && !message.home) return true
       if ("item" in message) { if (message.item) host.set({ activity: [message.item, ...s.activity.filter((a) => a.id !== message.item.id)].sort((a, b) => b.at - a.at), loaded: { ...s.loaded, activity: true } }) }
       else host.set({ activity: list(message.items, s.activity), loaded: { ...s.loaded, activity: s.loaded.activity || Array.isArray(message.items) } })
       return true

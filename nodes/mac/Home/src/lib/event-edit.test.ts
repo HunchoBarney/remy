@@ -1,4 +1,4 @@
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
 import type { CalEvent } from "@/bridge/types"
 import { type EventDetails, fieldsOf, follow, isShared, namesOf, planOf, startAt, startsOn, switchDay, takesGuests } from "./event-edit"
 
@@ -38,6 +38,19 @@ it("keeps the event as long as it was when its start moves, over a day too", () 
   expect(planOf(startAt({}, planOf({}, trip), ["2027-01-10", "00:00"]), trip).change).toEqual({ start: at(10), end: at(13), all_day: true })
   expect(planOf({ from: ["2027-01-05", "11:00"] }, once).wrong).toBe("It ends before it starts.")
   expect(planOf({ to: ["", "10:00"] }, once).wrong).toBe("Choose a date and time.")
+})
+
+it("keeps the known second occurrence of a repeated hour when changing the end or moving away", () => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const start = Date.parse("2027-11-07T01:30-08:00"), end = Date.parse("2027-11-07T02:30-08:00")
+    const later = { ...weekly, start, end, day: "2027-11-02" }
+    expect(planOf({ to: ["2027-11-07", "03:00"] }, later).change).toEqual({ start, end: Date.parse("2027-11-07T11:00Z"), all_day: false })
+    const moved = startAt({}, planOf({}, later), ["2027-11-08", "01:30"])
+    expect(planOf(moved, later)).toMatchObject({ on: later.day, scope: "one", to: ["2027-11-08", "02:30"] })
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 it("asks which dates only where Google can do it", () => {
