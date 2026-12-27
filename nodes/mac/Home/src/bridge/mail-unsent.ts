@@ -118,7 +118,7 @@ export class UnsentMail {
         this.parked.set(key, composer)
         continue
       }
-      const compare = draft !== undefined && !pressed && !composer.other && composer.files?.length !== 0
+      const compare = draft !== undefined && !composer.other && composer.files?.length !== 0
       back[key] = composer.kept && !draft ? { ...composer, other: { review: null, missing: true } } : compare ? { ...composer, other: { review: null } } : composer
       if (compare) this.changed.push(composer)
     }

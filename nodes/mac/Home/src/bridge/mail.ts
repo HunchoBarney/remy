@@ -1312,7 +1312,7 @@ export class MailDesk {
   }
 
   private wordsOf(out: MailOut) {
-    const from = this.sentFrom.get(out.key)
+    const from = out.more ? undefined : this.sentFrom.get(out.key)
     return out.compose ?? (from && composeOf(from))
   }
 
@@ -1320,6 +1320,7 @@ export class MailDesk {
   private async askWords(out: MailOut) {
     if (!out.more) return
     const { item } = await this.ask({ type: "mail.outbox.item", key: out.key }, "mail.outbox.item")
+    if (!item.compose || item.key !== out.key || item.account !== out.account || item.compose.key !== out.key || item.compose.account !== out.account || item.compose.thread !== out.thread) throw new MailError("Check this message again", "answer")
     this.set({ outbox: this.state.outbox.map((one) => one.key === out.key ? { ...one, more: undefined, compose: item.compose } : one) })
     return item.compose
   }
@@ -1383,26 +1384,23 @@ export class MailDesk {
   }
 
   /** Sends a message that didn't go once more, as it is and with its own key: the brain looks in Sent first for one that may have gone, so there's nothing to undo. */
-  sendAgain(key: string) {
+  async sendAgain(key: string) {
     const out = this.stuck(key)
     if (!out) return
-    const compose = this.wordsOf(out)
-    if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
-    const { thread, shown, account } = compose, { open } = this.state
-    const away = thread && shown && out.state === "failed" && !(open && !open.auto && mailKey(open) === mailKey({ account, id: thread }))
-    if (!away) return this.sendStuck(key, compose)
-    // Someone may have written since. He sees that first, and this message waits there for his next press.
-    void this.thread(account, thread).then((read) => {
-      const his = read?.messages.filter((one) => one.labels.includes("SENT") || one.labels.includes("DRAFT")).map((one) => one.id)
-      if ((read?.seen ?? read?.messages.map((one) => one.id))?.some((id) => !shown.includes(id) && !his?.includes(id))) openMail({ account, thread })
-      else if (this.stuck(key)) this.sendStuck(key, compose)
+    const reviewed = this.viewed(out), session = this.session
+    const compose = this.wordsOf(out) || await this.askWords(out).catch((error: MailError) => {
+      if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message })
     })
-  }
-
-  private sendStuck(key: string, compose: MailCompose) {
-    const unsure = this.stuck(key)?.state === "unsure"
+    if (!compose || session !== this.session || !this.stuck(key)) return
+    const { thread, shown, account } = compose
+    if (!reviewed && thread && shown && out.state === "failed") {
+      const read = await this.thread(account, thread)
+      const his = read?.messages.filter((one) => one.labels.includes("SENT") || one.labels.includes("DRAFT")).map((one) => one.id)
+      if ((read?.seen ?? read?.messages.map((one) => one.id))?.some((id) => !shown.includes(id) && !his?.includes(id))) return openMail({ account, thread })
+      if (session !== this.session || !this.stuck(key)) return
+    }
     this.sends.delete(key)
-    void this.sendMail(this.withShown(compose), unsure ? 0 : undefined)
+    void this.sendMail(reviewed ? { ...compose, shown: reviewed } : compose, out.state === "unsure" ? 0 : undefined)
   }
 
   /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */
@@ -1665,24 +1663,23 @@ export class MailDesk {
   }
 
   /** A reply says which messages he had on screen, so the brain holds it when someone has written since. */
-  private withShown(compose: MailCompose, before = compose.shown): MailCompose {
-    if (!compose.thread) return compose
+  private viewed({ account, thread }: Pick<MailCompose, "account" | "thread">) {
     const { open } = this.state
-    const shown = (open && !open.auto && mailKey(open) === mailKey({ account: compose.account, id: compose.thread }) ? this.threadOf(open).thread?.seen : undefined) ?? before
-    return shown ? { ...compose, shown: [...shown] } : compose
+    const seen = thread && open && !open.auto && mailKey(open) === mailKey({ account, id: thread }) ? this.threadOf(open).thread?.seen : undefined
+    return seen && [...seen]
   }
 
   submit(at: string) {
     const was = this.state.composers[at]
     if (!was || was.other || !this.allows(was.account) || this.writing.stopped(was.account)) return
-    const key = was.pressed === "changed" ? newKey() : at
-    const composer = { ...was, key, pressed: undefined }
+    const key = this.writing.submissionKey(was)
+    const composer = { ...was, key, pressed: undefined }, shown = this.viewed(was) ?? was.shown?.slice()
     this.sentFrom.set(key, composer)
     this.composer(at, null)
     this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
     const compose = composeOf(composer)
-    void this.sendMail(this.withShown(compose, composer.shown), undefined, was.pressed === "same")
+    void this.sendMail(compose.thread && shown ? { ...compose, shown } : compose, undefined, was.pressed === "same")
   }
 
   discardDraft(account: string, draft: string, opened?: string) {

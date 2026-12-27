@@ -745,6 +745,28 @@ describe("writing", () => {
     else expect(t.last("mail.send").compose.shown).toEqual(["a-1"])
   })
 
+  it("takes the IDs on screen before retrieving an abbreviated reply", async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
+    t.desk.submit(t.key)
+    const { compose, id } = t.last("mail.send")
+    const failed = out(t.key, "failed", { thread: "a", more: true })
+    t.say({ type: "mail.outbox", id, items: [failed] })
+    await flush()
+    const read = (seen: string[]) => t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen } })
+    read(["a-1", "a-2"])
+    await flush()
+    t.desk.sendAgain(t.key)
+    expect(t.count("mail.send")).toBe(1)
+    void t.desk.thread("work", "a", true)
+    read(["a-1", "a-2", "a-3"])
+    await flush()
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...failed, more: undefined, compose } })
+    await flush()
+    expect(t.count("mail.send")).toBe(2)
+    expect(t.last("mail.send").compose.shown).toEqual(["a-1", "a-2"])
+  })
+
   it("doesn't take a conversation that opened by itself for one he has read, sending again or for the first time", async () => {
     vi.mocked(openMail).mockClear()
     const t = await reply()

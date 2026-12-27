@@ -121,6 +121,16 @@ export class MailDrafts {
 
   saving(key: string) { return this.saves.get(key) }
 
+  submissionKey({ key, pressed }: Composer) {
+    if (pressed !== "changed") return key
+    const next = newKey(), saving = this.saves.get(key)
+    if (saving) {
+      this.saves.delete(key)
+      this.saves.set(next, Object.assign(saving, { key: next, next: undefined }))
+    }
+    return next
+  }
+
   acknowledged(compose: MailCompose, saving: Saving, draft?: string): MailCompose | undefined {
     const { saved } = saving
     if (!draft || !saved || saved.draft !== draft || !saved.revision || saving.key !== compose.key || saving.account !== compose.account) return
@@ -363,7 +373,7 @@ export class MailDrafts {
     const card = composer.other && composer.other.version === undefined ? composer.other.text : undefined
     if (card !== undefined && composer.touched) return
     if (composer.touched) {
-      const text = forItem(composer, item) ? draft ?? (!composer.draft ? saved.alternative : undefined) : undefined
+      const text = forItem(composer, item) ? draft || (!composer.draft ? saved.alternative : undefined) : undefined
       return this.desk.composer(composer.key, { other: { version, ...(text && { text }), ...(!text && composer.draft && { review: null }) } })
     }
     if (fits) return this.desk.composer(composer.key, { text: draft, base: version })

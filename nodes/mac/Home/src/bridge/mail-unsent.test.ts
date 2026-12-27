@@ -326,7 +326,9 @@ for (const restore of [true, false]) for (const undo of [true, false]) it(`an ed
     await t.outbox([])
     expect(t.composers().k1.opened).toBeUndefined()
     expect(t.of("mail.list").some((one) => one.view.label === "DRAFT")).toBe(true)
-    await t.say("mail.list", { type: "mail.page", left: 0, page: { account: "work", rows: [{ account: "work", id: "t1", draft: true, subject: "Dinner" }] } })
+    const page = t.of("mail.list").find((one) => one.view.label === "DRAFT")!
+    t.desk.receive({ id: page.id, type: "mail.page", left: 0, page: { account: "work", rows: [{ account: "work", id: "t1", draft: true, subject: "Dinner" }] } } as unknown as Inbound)
+    await flush()
     await t.say("mail.thread", inGmail({ text: words.text }))
     expect(t.composers().k1.other?.review?.opened).toBe("m2")
     t.desk.writing.settle("k1", false)
