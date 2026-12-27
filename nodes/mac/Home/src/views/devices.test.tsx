@@ -126,6 +126,29 @@ describe("Devices", () => {
     update({ syncing: true })
     expect(group("Active tasks")?.textContent).toContain(longTitle + "Progress unconfirmed")
     expect(el.textContent).not.toContain("Checking the folder")
+
+    const capacity = "Waiting for other work on Production Mac to finish."
+    const paused = "This bot is paused."
+    const failure = "The folder is no longer available."
+    update({
+      syncing: false,
+      codingDevices: { [here]: { ...runner, online: false }, [pc]: other },
+      threads: [
+        { ...queued, title: "At capacity", step: capacity },
+        { ...queued, id: "paused", title: "Paused task", step: paused },
+        { ...queued, id: "failed", title: "Failed task", state: "failed", step: failure },
+        { ...queued, id: "lost", title: "Lost task", state: "running", lost: true, step: "Production Mac is offline" },
+      ],
+    })
+    expect(group("Active tasks")?.textContent).toContain("At capacity" + capacity)
+    expect(group("Active tasks")?.textContent).toContain("Paused task" + paused)
+    expect(group("Active tasks")?.textContent).toContain("Lost taskProgress unconfirmed · Production Mac is offline")
+    expect(group("Recent tasks")?.textContent).toContain("Failed task" + failure)
+    expect(group("Active tasks")?.textContent).not.toContain("Waiting for this computer")
+    update({ syncing: true })
+    expect(group("Active tasks")?.textContent).toContain("At capacityLast reported: " + capacity)
+    expect(group("Active tasks")?.textContent).toContain("Paused taskLast reported: " + paused)
+    expect(group("Recent tasks")?.textContent).toContain("Failed taskLast reported: " + failure)
   })
 
   it.each(["cold", "restored"])("waits for a successful directory retry before naming a %s PC", (start) => {

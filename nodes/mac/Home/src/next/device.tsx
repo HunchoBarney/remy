@@ -1,4 +1,5 @@
 import { ChevronRight, Folder } from "lucide-react"
+import { useCallback, useLayoutEffect, useRef } from "react"
 import type { Device } from "@/bridge/types"
 import { deviceRunner } from "@/lib/computer-names"
 import { ago } from "@/lib/format"
@@ -21,15 +22,49 @@ export function Devices({ route }: { route: Route }) {
 }
 
 function taskStatus(task: Thread, current: boolean, online: boolean) {
+  const reported = task.step && (current ? task.step : "Last reported: " + task.step)
+  if (task.state === "running" && (!current || !online || task.lost)) {
+    return reported && (task.lost || task.stopping) ? "Progress unconfirmed · " + reported : "Progress unconfirmed"
+  }
+  if (reported) return reported
   if (task.state === "queued" && current && !online) return "Waiting for this computer"
-  if (task.state === "running" && (!current || !online || task.lost)) return "Progress unconfirmed"
-  if (task.state === "running" && task.step) return task.step
   return task.state && stateWords[task.state]
+}
+
+const row = "flex w-full items-center gap-3 px-3.5 py-2.5 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted first:rounded-t-[16px] last:rounded-b-[16px]"
+
+type TaskFocus = { moved?: string; rows: Map<string, HTMLButtonElement> }
+
+function TaskRow({ id, title, status, open, focus }: { id: string; title: string; status: string; open: () => void; focus: TaskFocus }) {
+  const attach = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return
+    focus.rows.set(id, button)
+    return () => {
+      if (button.ownerDocument.activeElement === button) focus.moved = id
+      if (focus.rows.get(id) === button) focus.rows.delete(id)
+    }
+  }, [focus, id])
+  return (
+    <button ref={attach} onClick={open} className={row}>
+      <span className="min-w-0 flex-1">
+        <span className="block wrap-anywhere text-body font-medium">{title}</span>
+        <span className="block wrap-anywhere text-small text-muted-foreground">{status}</span>
+      </span>
+      <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
+    </button>
+  )
 }
 
 function Work({ here, route, showConnection }: { here: string; route: Route; showConnection: boolean }) {
   const work = useWork()
   const now = useMinute()
+  const focus = useRef<TaskFocus>({ rows: new Map() })
+  useLayoutEffect(() => {
+    const { moved, rows } = focus.current
+    focus.current.moved = undefined
+    const next = moved && rows.get(moved)
+    if (next && next.ownerDocument.activeElement === next.ownerDocument.body) next.focus()
+  })
   const computer = work.computers.find((c) => c.id === here)
   const device = work.codingDevices?.[here] ?? computer
   const threads = work.threads.filter((t) => t.runner_id === here).sort((a, b) => b.at - a.at)
@@ -44,16 +79,8 @@ function Work({ here, route, showConnection }: { here: string; route: Route; sho
   const seen = current && !online && device?.seen_at ? "Last seen " + ago(device.seen_at, now) : undefined
   const reconnect = connection === "Offline" && (device?.kind === "mac" ? "Wake this Mac and open Remy." : device?.kind === "pc" ? "Wake this PC and make sure Docker Desktop is running." : undefined)
   const folders = work.codingDevices?.[here]?.folders ?? []
-  const row = "flex w-full items-center gap-3 px-3.5 py-2.5 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted first:rounded-t-[16px] last:rounded-b-[16px]"
-
   const task = (t: Thread) => (
-    <button key={t.id} onClick={() => route.go(threadPlace(t))} className={row}>
-      <span className="min-w-0 flex-1">
-        <span className="block wrap-anywhere text-body font-medium">{t.title}</span>
-        <span className="block wrap-anywhere text-small text-muted-foreground">{taskStatus(t, current, online) ?? ago(t.at, now)}</span>
-      </span>
-      <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint" />
-    </button>
+    <TaskRow key={t.id} id={t.id} title={t.title} status={taskStatus(t, current, online) ?? ago(t.at, now)} open={() => route.go(threadPlace(t))} focus={focus.current} />
   )
 
   return (

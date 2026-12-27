@@ -368,3 +368,85 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
     assert.ok(await reachable(button("Send")))
   } finally { runner.write = write; await who.close() }
 })
+
+test("Devices shows why work waits or fails and keeps keyboard focus as tasks finish in a wide and narrow window", async () => {
+  const name = "開発室" + "NorthwestBuildHost".repeat(3)
+  const folder = "長い名前" + "UnbrokenWorkspace".repeat(8)
+  const first = "確認" + "UnbrokenTaskTitle".repeat(9)
+  const second = "点検" + "AnotherUnbrokenTaskTitle".repeat(7)
+  const third = "Check the archive"
+  const reason = "The test fixture is missing."
+  const pc = await addPc(rig, name)
+  pc.folders = [{ folder: "layout-fixture", name: folder }]
+  pc.hello()
+  const who = await person(rig, { width: 1263, height: 686, dark: true })
+  try {
+    const page = who.page
+    await who.go("Devices")
+    const device = page.getByRole("navigation", { name: "Your devices" }).getByRole("button").filter({ hasText: name })
+    await device.click()
+    const group = (label) => page.getByRole("region", { name: label, exact: true })
+    const active = (title) => group("Active tasks").getByRole("button").filter({ hasText: title })
+    const recent = (title) => group("Recent tasks").getByRole("button").filter({ hasText: title })
+    const focused = (row) => row.and(page.locator(":focus"))
+    const heading = page.getByRole("heading", { name, exact: true })
+    const folderLabel = group("Folders").getByText(folder, { exact: true })
+    await folderLabel.waitFor()
+    assert.ok(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches))
+
+    const begin = async (title) => {
+      const { made, error } = await change({ op: "thread.create", runner: pc.id, title, text: title })
+      assert.ok(made, error)
+      return made
+    }
+    const started = (id) => until("the PC never started " + id, () => pc.started.find((run) => run.thread === id))
+    const one = await started(await begin(first))
+    const two = await started(await begin(second))
+    const three = await begin(third)
+    const waiting = active(third).getByText("Waiting for other work on " + name + " to finish.", { exact: true })
+    await waiting.waitFor()
+
+    const fits = async (label, width) => {
+      await label.waitFor()
+      assert.ok(await label.evaluate((el, width) => {
+        const bounds = el.getBoundingClientRect()
+        const text = document.createRange()
+        text.selectNodeContents(el)
+        const lines = [...text.getClientRects()]
+        return innerWidth === width && bounds.left >= 0 && bounds.right <= width + 1 &&
+          el.scrollWidth <= el.clientWidth + 1 && (width !== 392 || lines.length > 1) &&
+          lines.every((line) => line.left >= bounds.left - 1 && line.right <= bounds.right + 1)
+      }, width), "name or title did not fit at " + width + "px: " + await label.textContent())
+    }
+    await fits(heading, 1263)
+    await fits(folderLabel, 1263)
+    await fits(active(first).getByText(first, { exact: true }), 1263)
+    await active(first).focus()
+    await focused(active(first)).waitFor()
+    pc.report(one.run, { type: "state", state: "failed", reason })
+    await recent(first).getByText(reason, { exact: true }).waitFor()
+    await focused(recent(first)).waitFor()
+
+    const last = await started(three)
+    await page.setViewportSize({ width: 392, height: 686 })
+    await fits(heading, 392)
+    await fits(folderLabel, 392)
+    await fits(active(second).getByText(second, { exact: true }), 392)
+    await fits(recent(first).getByText(first, { exact: true }), 392)
+    await active(second).focus()
+    await focused(active(second)).waitFor()
+    pc.report(two.run, { type: "state", state: "done" })
+    await recent(second).waitFor()
+    await focused(recent(second)).waitFor()
+
+    await device.focus()
+    await focused(device).waitFor()
+    pc.report(last.run, { type: "state", state: "done" })
+    await recent(third).waitFor()
+    await focused(device).waitFor()
+    await group("Active tasks").waitFor({ state: "hidden" })
+  } finally {
+    pc.close()
+    await who.close()
+  }
+})
