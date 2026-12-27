@@ -48,11 +48,15 @@ it("keeps a returned draft readable but out of a replacement's composer actions"
   await open("i218")
   const submit = () => act(async () => { field("Comment")!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
   await type("Comment", "Original only")
-  source.failing = true
+  let refuse!: () => void
+  const run = source.run
+  source.run = () => new Promise((_, reject) => { refuse = () => reject(new Error("No reply")) })
   await submit()
+  expect(field("Comment")?.value).toBe("")
+  source.run = run
   target++
-  await answered()
-  source.failing = false
+  await act(async () => { await source.run({ type: "issue.update", issue: "i218", patch: { title: "Replacement" } }) })
+  await act(async () => { refuse() })
   expect(field("Comment")?.value).toBe("Original only")
   expect(field("Comment")?.readOnly).toBe(true)
   expect(button("Start with Patch")?.disabled).toBe(true)
