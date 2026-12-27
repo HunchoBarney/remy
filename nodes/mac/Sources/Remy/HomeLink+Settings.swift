@@ -19,6 +19,7 @@ extension HomeLink {
         guard held?() != true, let token = localSignIn() else { return nil }
         let signIn = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
         if defaults.string(forKey: Self.savedHomeSignInName) != signIn {
+            clearActivity()
             defaults.removeObject(forKey: Self.savedHomeKeyName)
             defaults.removeObject(forKey: Self.savedHomeAccountName)
             defaults.set(signIn, forKey: Self.savedHomeSignInName)
@@ -27,6 +28,14 @@ extension HomeLink {
         let key = UUID().uuidString
         defaults.set(key, forKey: Self.savedHomeKeyName)
         return key
+    }
+
+    func activityFrame(_ item: [String: Any]? = nil) -> [String: Any] {
+        guard held?() != true, let key = defaults.string(forKey: Self.savedHomeKeyName) else {
+            return ["type": "activity", "items": []]
+        }
+        if let item { return ["type": "activity", "home": key, "item": item] }
+        return ["type": "activity", "home": key, "items": activity]
     }
 
     func acceptsWork(_ key: String) -> Bool {
@@ -44,10 +53,12 @@ extension HomeLink {
     /// The brain says which account this Mac is signed in to: a saved Home from
     /// another account is forgotten before it could show.
     func savedHome(account: String) {
+        let previous = defaults.string(forKey: Self.savedHomeKeyName)
         let replacing = defaults.string(forKey: Self.savedHomeAccountName).map { $0 != account } ?? false
         if replacing { forgetSavedHome() }
         if let key = savedHomeKey() {
             window.sendHomeKey(key)
+            if key != previous { window.send(activityFrame()) }
             if replacing, brain.connected, features != nil { sendHandshake() }
         }
         defaults.set(account, forKey: Self.savedHomeAccountName)

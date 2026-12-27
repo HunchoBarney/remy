@@ -180,7 +180,7 @@ final class HomeLink {
         runOrder = []
         sessionChat = []
         made = []
-        activity = []
+        clearActivity()
         typed = [:]
         asked = [:]
         question = nil
@@ -851,7 +851,7 @@ final class HomeLink {
         watchEventKit()
         window.send(["type": "settings", "settings": settings()])
         if talk != nil { sendTalk() }
-        window.send(["type": "activity", "items": activity])
+        window.send(activityFrame())
         if let place { window.send(place) }
         made.forEach(window.send)
         confirmations = confirmations.filter { ($0.value["expires_at"] as? NSNumber)?.intValue ?? 0 > now }
@@ -1055,6 +1055,10 @@ final class HomeLink {
 
     private func forwardRead(_ message: [String: Any]) {
         forward(message) {}
+    }
+
+    func clearActivity() {
+        activity = []
     }
 
     func rememberActivity(_ item: [String: Any]) {

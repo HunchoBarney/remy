@@ -279,6 +279,28 @@ struct HomeLinkTests {
         #expect(HomeWindow.savedHomeKeyScript(home.savedHomeKey()).source == "window.remyHomeKey = null;")
     }
 
+    @Test func activityReplayFollowsTheSavedHomeKey() {
+        let home = home()
+        let a = home.savedHomeKey()
+        home.rememberActivity(["id": "mac-a", "at": 1, "app": "Calendar"])
+        let replay = home.activityFrame()
+        #expect(replay["home"] as? String == a)
+        #expect((replay["items"] as? [[String: Any]])?.count == 1)
+        #expect(home.savedHomeKey() == a)
+        #expect(home.activity.count == 1)
+
+        home.localSignIn = { "other-sign-in" }
+        let b = home.savedHomeKey()
+        #expect(b != nil && b != a)
+        #expect(home.activity.isEmpty)
+        let item: [String: Any] = ["id": "mac-b", "at": 2, "app": "Reminders"]
+        home.rememberActivity(item)
+        #expect(home.activityFrame(item)["home"] as? String == b)
+        let next = home.activityFrame()
+        #expect(next["home"] as? String == b)
+        #expect((next["items"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["mac-b"])
+    }
+
     @Test func anotherLocalSignInNeverGetsTheOldKey() {
         let home = home()
         let a = home.savedHomeKey()
