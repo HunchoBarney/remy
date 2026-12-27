@@ -1546,6 +1546,42 @@ for (const route of ["native", "secondary", "standalone"]) for (const format of 
   if (!valid) assert.equal(mine.drafts.get(draft), opened);
 });
 
+for (const changed of [true, false]) test(`saving the second draft after the primary was discarded, changed: ${changed}`, async (t) => {
+  const { say, compose, mine, composio } = await both(t);
+  const args = { thread_id: "a", recipient_email: "lawyer@law.example", body: "First" };
+  mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+  const [[draft, opened]] = mine.drafts;
+  const primary = await say({ type: "mail.draft.save", compose: compose(NEW), base: 0 });
+  if (changed) mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft, body: "Newer" });
+  const before = mine.drafts.get(draft);
+  assert.equal((await say({ type: "mail.draft.discard", account: work, draft: primary.draft, opened: primary.revision })).type, "ok");
+  const result = await say({ type: "mail.draft.save", compose: compose("Local", { key: "compose-2", to: [args.recipient_email], draft, opened }) });
+  assert.deepEqual([result.type, composio.of("GMAIL_UPDATE_DRAFT").length, draftsOf(mine)], changed ? ["error", 0, ["Newer"]] : ["mail.draft", 1, ["Local"]]);
+  if (changed) assert.equal(mine.drafts.get(draft), before);
+});
+
+for (const prune of [true, false]) test(`Home's reply cannot settle an independent new message after restart, pruned: ${prune}`, async (t) => {
+  const { say, compose, mine, composio, sent, inside, reply, out, restart } = await both(t);
+  const mail = compose(OLD, { thread: undefined });
+  const { draft, revision } = await say({ type: "mail.draft.save", compose: mail });
+  const press = () => say({ type: "mail.send", compose: { ...mail, draft, opened: revision }, hold: 0 });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+  await press();
+  await until(() => sent.some((one) => one.items?.some((item: any) => item.state === "unsure")));
+  composio.fault = undefined;
+  await reply(OLD);
+  assert.deepEqual(out(), [OLD]);
+  const sql = inside.feed.sql;
+  if (prune) sql.exec("UPDATE mail_from_home SET at = at - 991000");
+  await say({ type: "mail.outbox" });
+  assert.equal(sql.exec("SELECT id FROM mail_from_home").toArray().length, prune ? 0 : 1);
+  restart();
+  sent.length = 0;
+  await press();
+  await until(() => sent.some((one) => one.items?.some((item: any) => ["unsure", "sent", "failed"].includes(item.state))));
+  assert.deepEqual([(await say({ type: "mail.outbox" })).items[0].state, composio.of("GMAIL_SEND_EMAIL").length, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", 1, revision, 0]);
+});
+
 for (const pinned of [true, false]) test(`saving another reply needs the version he read: ${pinned}`, async (t) => {
   const { say, compose, mine, row } = await both(t);
   const args = { thread_id: "a", recipient_email: "lawyer@law.example", body: "First" };

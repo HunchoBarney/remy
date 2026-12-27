@@ -856,6 +856,23 @@ describe("writing", () => {
     expect(t.count("mail.draft.save")).toBe(0)
   })
 
+  it("checks a temporary stop again when the armed autosave fires", async () => {
+    const t = setup()
+    await vi.advanceTimersByTimeAsync(5_000)
+    const key = t.desk.write({ to: "ana@example.com", account: "work", text: "First" })!
+    t.desk.composer(key, { text: "Pending edit", touched: true })
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    stopped.accounts![0].stopped_at = NOW
+    t.sync({ apps: [stopped] })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.count("mail.draft.save")).toBe(0)
+    expect(t.desk.snapshot().composers[key]).toMatchObject({ account: "work", touched: true, text: "Pending edit" })
+    t.sync({ apps: [gmail("work", "home")] })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.sent.filter((one) => one.type === "mail.draft.save").map((one) => one.compose.account)).toEqual(["work"])
+  })
+
   for (const reason of ["removed", "reconnected", "chosen"]) for (const attachment of ["none", "upload", "gmail"]) it(`never picks another From on its own: ${reason}, ${attachment}`, async () => {
     const t = setup()
     const home = { key: "home", address: "home@example.com", labels: [] }
@@ -1060,6 +1077,25 @@ describe("files", () => {
     t.say(changed ? { type: "error", id, error: "Changed" } : { type: "ok", id })
     await flush()
     expect(t.desk.threadOf({ account: "work", id: "a" }).thread?.messages[0]?.id).toBe(changed ? "v2" : undefined)
+  })
+
+  for (const wait of [0, 2_000]) it(`undo before the Gmail-file save returns after ${wait} ms`, async () => {
+    const t = setup(["work"])
+    const key = "compose-1"
+    const kept = [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }]
+    t.desk.composer(key, { key, kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "Lease", text: "Attached", draft: "d1", opened: "v1", kept })
+    void t.desk.saveDraft(composeOf(t.desk.snapshot().composers[key]))
+    const first = t.last("mail.draft.save")
+    t.desk.discard(key)
+    const action = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    action.onClick()
+    await vi.advanceTimersByTimeAsync(wait)
+    t.say({ type: "mail.draft", id: first.id, draft: "d1", revision: "v2" })
+    await flush()
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(t.count("mail.draft.discard")).toBe(0)
+    expect(Object.values(t.desk.snapshot().composers)[0]).toMatchObject({ draft: "d1", opened: "v2", kept, text: "Attached" })
+    expect(t.sent.filter((one) => one.type === "mail.draft.save" && one.id !== first.id).every((one) => one.opened === "v2")).toBe(true)
   })
 
   for (const undo of [true, false]) it(`waits to discard the revision still saving, undo: ${undo}`, async () => {

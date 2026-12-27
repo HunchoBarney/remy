@@ -432,6 +432,26 @@ test("Home: a draft he has emptied doesn't hold his reply, but one with only a f
   }
 });
 
+for (const extra of [{ mimeType: "text/html", body: {} }, { body: { data: "SGk" } }, undefined]) test(`Home holds an incomplete draft despite blank summaries: ${extra?.mimeType ?? (extra ? "untyped" : "absent")}`, async (t) => {
+  const it = await kay(t);
+  const payload = extra && { mimeType: "multipart/alternative", parts: [{ mimeType: "text/plain", body: { data: extra.mimeType ? "Tm90IGZpbmlzaGVk" : "" } }, extra] };
+  answering(t, { messages: [{ messageId: "a1", threadId: "a", sender: DANA, labelIds: ["INBOX"], messageText: "Can you confirm?", messageTimestamp: new Date(Date.now() - HOUR).toISOString() },
+    { messageId: "d1", threadId: "a", sender: "kay@work.example", labelIds: ["DRAFT"], messageText: "", preview: { body: "" }, payload, messageTimestamp: new Date().toISOString() }] });
+  assert.equal((await it.card(["a1"])).failed[0]?.error, HIS);
+  assert.deepEqual(it.replies(), []);
+});
+
+test("Home does not confirm opposite words when the reply got no answer", async (t) => {
+  const it = await kay(t);
+  it.composio.fault = (tool) => {
+    if (tool !== "GMAIL_REPLY_TO_THREAD") return;
+    it.mine.add({ thread: "a", from: it.mine.address, to: "dana@acme.example", labels: ["SENT"], text: "Do not approve", at: Date.now() });
+    return { status: 503 };
+  };
+  assert.equal((await it.card(["a1"], it.item, "Approve")).failed[0]?.maybe_sent, true);
+  assert.equal(it.replies().length, 1);
+});
+
 test("Home: a draft whose words Gmail gives only among its parts holds his reply", async (t) => {
   const it = await kay(t);
   const payload = { mimeType: "multipart/alternative", parts: [{ mimeType: "text/plain", body: { data: Buffer.from("Not finished").toString("base64url") } }] };

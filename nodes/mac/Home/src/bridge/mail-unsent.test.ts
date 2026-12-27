@@ -302,6 +302,51 @@ it("keeps a saved reply for next time when Gmail can't be read, and never hides 
   expect(open().composers().k1.text).toBe("Friday at seven")
 })
 
+for (const offline of [false, true]) it(`removing the last upload survives another restart before autosave, offline: ${offline}`, async () => {
+  const first = open()
+  const compose = { key: "k1", account: "work", to: words.to, subject: words.subject, text: words.text, draft: "d1", opened: "m1", files: [{ name: "lease.pdf", mime: "application/pdf", size: 5, key: "A" }] }
+  await first.outbox([], { key: compose.key, state: "failed", compose })
+  first.desk.reopen(compose.key)
+  await flush()
+  const [writer] = Object.values(first.composers())
+  if (offline) first.desk.sync({ connection: "offline", features: ["mail.v1"], apps: [gmail("work", "home")], loaded: { apps: true } as never, settings: null as never })
+  first.desk.unattach(writer.key, writer.files![0].id)
+  first.desk.dispose()
+  const next = open()
+  await vi.advanceTimersByTimeAsync(6_000)
+  const save = next.of("mail.draft.save")
+  expect(save).toHaveLength(1)
+  expect([save[0].compose.draft, save[0].compose.files]).toEqual([undefined, undefined])
+  await next.say("mail.draft.save", { type: "mail.draft", draft: "d2", revision: "m3" })
+  expect(next.of("mail.draft.discard")).toEqual([])
+  expect(next.composers()[writer.key]).toMatchObject({ draft: "d2", opened: "m3" })
+})
+
+for (const reply of [false, true]) for (const keep of [true, false]) it(`waits for a choice on pending edits, reply: ${reply}, keep: ${keep}`, async () => {
+  const first = open()
+  first.desk.composer("k1", { ...(reply ? saved : words), draft: "d1", opened: "m1", saved: "saved", touched: true, text: "Pending" })
+  first.desk.dispose()
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(next.of("mail.draft.save")).toEqual([])
+  if (!reply) {
+    const asked = next.of("mail.list").find((message) => message.view.label === "DRAFT")!
+    next.desk.receive({ id: asked.id, type: "mail.page", left: 0, page: { account: "work", rows: [{ id: "t1", subject: "Dinner", draft: true }] } } as unknown as Inbound)
+    await flush()
+  }
+  await next.say("mail.thread", inGmail({ text: "In Gmail" }))
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.composers().k1).toMatchObject({ text: "Pending", other: { text: "In Gmail" } })
+  next.desk.submit("k1")
+  expect(next.of("mail.send")).toEqual([])
+  expect(next.of("mail.draft.save")).toEqual([])
+  next.desk.writing.settle("k1", keep)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.composers().k1).toMatchObject({ text: keep ? "Pending" : "In Gmail", opened: "m2" })
+  expect(next.of("mail.draft.save").map((one) => [one.compose.text, one.opened])).toEqual(keep ? [["Pending", "m2"]] : [])
+  expect(next.of("mail.draft.discard")).toEqual([])
+})
+
 it("finds a new message Gmail had saved among the drafts", async () => {
   const page = { type: "mail.page", left: 0, page: { account: "work", rows: [{ id: "t1", account: "work", subject: "Dinner", people: [], snippet: "", at: NOW, unread: false, starred: false, labels: ["DRAFT"], messages: ["m2"], draft: true }] } }
   open().desk.composer("k1", { ...saved, kind: "new", thread: undefined, subject: "Dinner" })
