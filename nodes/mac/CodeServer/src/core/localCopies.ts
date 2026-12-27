@@ -10,7 +10,7 @@ export interface LocalCopy {
   readonly sha256: string;
 }
 
-const identity = (info: BigIntStats, sha256: string): LocalCopy => ({
+export const identity = (info: BigIntStats, sha256: string): LocalCopy => ({
   volume: String(info.dev), inode: String(info.ino), createdNs: String(info.birthtimeNs), sha256,
 });
 
@@ -61,6 +61,7 @@ export function download(journal: Journal, id: string, coming: string, path: str
       recorded = true;
       linkSync(coming, path);
       published = true;
+      return saved;
     },
     close() {
       closeSync(fd);
