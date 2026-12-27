@@ -1944,6 +1944,41 @@ describe("files", () => {
     return { ...t, key, attaches, writer: () => t.desk.snapshot().composers[key], names: () => t.desk.snapshot().composers[key]?.files?.map((one) => one.name) }
   }
 
+  for (const more of [true, false]) it(`keeps the last file removal through Send and Undo (shortened: ${more})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    const key = t.key
+    const attach = async (key: string, name: string) => {
+      t.desk.attach(key, [file(name)])
+      await flush()
+      t.say({ type: "mail.attached", id: t.attaches().at(-1)!.id, key: name })
+      await flush()
+    }
+    t.desk.composer(key, { text: "Answer", touched: true })
+    await attach(key, "A.pdf")
+    await vi.advanceTimersByTimeAsync(1_500)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m2", version: 8 })
+    await flush()
+    t.desk.unattach(key, t.writer().files![0].id)
+    t.desk.submit(key)
+    const press = t.last("mail.send")
+    const plain = { draft: "d1", base: 8, opened: "m2", opened_files: 1, files: [] }
+    expect(press.compose).toMatchObject(plain)
+    expect(press.compose.draft_files).toBeUndefined()
+    expect(t.count("mail.draft.save")).toBe(1)
+    t.say({ type: "mail.outbox", id: press.id, items: [{ key, account: "work", state: "held", at: NOW, subject: "Reply", to: press.compose.to, thread: "a", ...(more ? { more } : { compose: press.compose }) }] })
+    await flush()
+    const back = t.desk.takeBack(key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    const next = Object.values(t.desk.snapshot().composers)[0].key
+    expect(next).not.toBe(key)
+    t.desk.submit(next)
+    expect(t.last("mail.send").compose).toMatchObject({ key: next, ...plain })
+    expect(t.last("mail.send").compose.draft_files).toBeUndefined()
+    expect(t.count("mail.send")).toBe(2)
+  })
+
   for (const more of [true, false]) it(`keeps an acknowledged draft through Undo before a file and Cc edit (shortened: ${more})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

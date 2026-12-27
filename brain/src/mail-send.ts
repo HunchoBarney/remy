@@ -56,7 +56,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
   const bcc = emails(from.bcc, "Bcc").filter((one) => !to.includes(one) && !cc.includes(one));
   const files = uploads(from.files);
   const count = from.opened_files;
-  if (count !== undefined && (!from.thread || from.forward || !from.draft || !gmailId(from.opened) || !files.length
+  if (count !== undefined && (!from.thread || from.forward || !from.draft || !gmailId(from.opened) || from.draft_files || !from.files || (draft && !files.length)
     || !Number.isSafeInteger(count) || count < 1 || count > FILES_MAX)) throw new Refusal("Check the files on this draft");
   let opened_cc: MailCompose["opened_cc"];
   if (from.opened_cc !== undefined) {
@@ -73,7 +73,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
-    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...((draft || from.draft_files || (from.thread && !from.forward)) && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(opened_cc !== undefined ? { opened_cc } : {}), ...(count !== undefined ? { opened_files: count } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
+    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length || count !== undefined ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...((draft || from.draft_files || (from.thread && !from.forward)) && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(opened_cc !== undefined ? { opened_cc } : {}), ...(count !== undefined ? { opened_files: count } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
 const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};
@@ -83,7 +83,7 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
 };
 
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
-export async function deliver(run: MailRun, mail: MailCompose, timezone?: string): Promise<string | undefined> {
+export async function deliver(run: MailRun, mail: MailCompose, timezone?: string, accepted?: () => void): Promise<string | undefined> {
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
     await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
@@ -96,6 +96,7 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
     : mail.thread
       ? run("GMAIL_REPLY_TO_THREAD", { thread_id: mail.thread, ...people(mail), message_body: mail.text, ...(timezone ? { timezone } : {}), ...said })
       : run("GMAIL_SEND_EMAIL", { ...people(mail), subject: mail.subject, body: mail.text, ...said })) as Raw | undefined;
+  if (mail.thread && !mail.forward && sent && threadId(sent) === mail.thread && messageId(sent)) accepted?.();
   const thread = threadId(sent ?? {}) ?? mail.thread;
   return gmailId(thread) ? thread : undefined;
 }

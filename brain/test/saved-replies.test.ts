@@ -1646,6 +1646,110 @@ for (const later of ["unchanged", "saved", "approved", "removed"]) test(`replaci
   assert.deepEqual([mine.drafts.get(primary.draft), mine.drafts.get(plain.draft)], [primary.opened, plain.opened]);
 });
 
+for (const later of ["unchanged", "same words", "evicted", "unknown", "different thread", "missing list", "unread", "wrong mailbox", "claimed", "incomplete", "receipt lost"]) {
+  test(`retiring an accepted secondary reply: ${later}`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, mailed, out } = await both(t);
+    const primary = await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
+    const args = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD };
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+    await say({ type: "mail.thread", account: work, thread: "a" });
+    const saved = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened: message.id }) });
+    assert.ok(saved.opened && saved.draft === draft && saved.version === undefined);
+    const mail = compose("Final", { draft, opened: saved.opened, shown: ["a1"] });
+    const desk = inside.mailDesk.desk;
+    if (later === "receipt lost") composio.fault = unclear("lost");
+    const run = mine.run.bind(mine);
+    let revision = saved.opened;
+    mine.run = (tool, request) => {
+      const result = run(tool, request) as any;
+      if (tool === "GMAIL_REPLY_TO_THREAD") {
+        if (later === "same words") revision = run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft, body: NEW }).message.id;
+        if (later === "evicted") desk.drafts.clear();
+        if (later === "unknown") return { threadId: "a" };
+        if (later === "different thread") return { ...result, threadId: "b" };
+        if (later === "missing list") composio.fault = (name) => name === "GMAIL_LIST_DRAFTS" ? { status: 403 } : undefined;
+        if (later === "unread") composio.fault = (name) => name === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 403 } : undefined;
+        composio.delay = async (name) => {
+          if (name !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return;
+          if (later === "wrong mailbox") await desk.forget();
+          if (later === "claimed") desk.outbox.hold({ ...mail, key: "compose-3" }, 30_000);
+        };
+      }
+      if (later === "incomplete" && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && out().length) {
+        result.messages = result.messages.map((one: any) => one.messageId === saved.opened ? { messageId: saved.opened, threadId: "a", labelIds: ["DRAFT"] } : one);
+      }
+      return result;
+    };
+    await say({ type: "mail.send", compose: mail, hold: 30_000 });
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ? WHERE key = ?", Date.now() - 5, mail.key);
+    await desk.outbox.run();
+    await settle();
+    if (later !== "receipt lost") await mailed();
+    assert.deepEqual(out(), ["Final"]);
+    assert.deepEqual(composio.of("GMAIL_DELETE_DRAFT").map(({ args }) => args.draft_id), later === "unchanged" ? [draft] : []);
+    assert.equal(mine.drafts.get(primary.draft), primary.opened);
+    assert.equal(mine.messages.some((one) => one.id === revision), later !== "unchanged");
+  });
+}
+
+for (const secondary of [false, true]) for (const action of ["send", "undo", "omitted", "unproved", "wrong count", "evicted", "changed", "wrong scope"]) {
+  test(`remove the last acknowledged upload: ${action} (secondary: ${secondary})`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, mailed, out } = await both(t);
+    const primary = secondary && await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
+    const args = { thread_id: "a", recipient_email: "dana@acme.example", body: NEW };
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", args);
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const files = [{ key: "a", name: "a.pdf", mime: "application/pdf", size: 10 }];
+    const a = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, opened: message.id, files }), base: secondary ? undefined : thread.saved });
+    assert.ok(a.opened && a.opened !== message.id && a.draft === draft);
+    const before = mutations(composio);
+    const desk = inside.mailDesk.desk, box = desk.outbox;
+    const change = () => mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft }).message.id;
+    const opened = action === "wrong scope" ? change() : a.opened;
+    const mail = compose("Final", { draft, opened, base: a.version, shown: ["a1"], files: action === "omitted" ? undefined : [],
+      opened_files: action === "unproved" ? undefined : action === "wrong count" ? 2 : 1 });
+    const send = (compose: unknown) => say({ type: "mail.send", compose, hold: 30_000 });
+    const answer = await send(mail);
+    let key = mail.key;
+    const run = async (due: number) => {
+      inside.feed.sql.exec("UPDATE mail_outbox SET due = ? WHERE key = ?", due, key);
+      await box.run();
+      await settle();
+    };
+    if (action === "omitted") assert.equal(answer.type, "error");
+    else {
+      if (action === "undo") {
+        await run(1);
+        const retry = box.item(key).compose;
+        assert.deepEqual([retry.files, retry.opened_files, retry.opened], [[], 1, a.opened]);
+        await send(retry);
+        const held = box.item(key).compose;
+        await say({ type: "mail.unsend", key });
+        assert.deepEqual([mine.drafts.get(draft), mutations(composio)], [a.opened, before]);
+        key = "compose-3";
+        await send({ ...held, key });
+      }
+      if (action === "changed") change();
+      if (action === "evicted") desk.drafts.clear();
+      const current = mine.drafts.get(draft);
+      await run(Date.now() - 5);
+      if (action === "send" || action === "undo") {
+        await mailed(key);
+        assert.deepEqual(out(), ["Final"]);
+        assert.equal(composio.of("GMAIL_REPLY_TO_THREAD")[0].args.attachment, undefined);
+        assert.deepEqual(mine.messages.find((one) => one.labels.includes("SENT"))?.files ?? [], []);
+        assert.deepEqual(composio.of("GMAIL_DELETE_DRAFT").map(({ args }) => args.draft_id), [draft]);
+        assert.equal(mine.drafts.has(draft), false);
+      } else {
+        assert.equal(box.item(key).state, "failed");
+        assert.equal(mine.drafts.get(draft), current);
+      }
+    }
+    if (action !== "send" && action !== "undo") assert.deepEqual([out(), mutations(composio)], [[], before]);
+    if (primary) assert.equal(mine.drafts.get(primary.draft), primary.opened);
+  });
+}
+
 for (const secondary of [false, true]) for (const action of ["append", "remove", "save", "unproved", "replace", "change", "duplicate", "remove and add", "external", "unread"]) {
   test(`editing acknowledged reply uploads: ${action} (secondary: ${secondary})`, async (t) => {
     const { say, compose, mine, inside, composio, settle, mailed, out } = await both(t);
@@ -1704,6 +1808,8 @@ for (const secondary of [false, true]) for (const action of ["append", "remove",
       await mailed(key);
       assert.deepEqual(out(), ["Final"]);
       assert.deepEqual(mine.messages.find((one) => one.labels.includes("SENT"))?.files?.map((one) => one.id), files.map((one) => one.key));
+      assert.deepEqual(composio.of("GMAIL_DELETE_DRAFT").map(({ args }) => args.draft_id), [draft]);
+      assert.equal(mine.drafts.has(draft), false);
     } else {
       assert.equal(box.item(key).state, "failed");
       assert.deepEqual([out(), mine.drafts.get(draft), mutations(composio)], [[], current, before]);
