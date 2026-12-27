@@ -355,8 +355,7 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
     return hit
   }
 
-  await sidebar.getByRole("button", { name: "Find a goal" }).click()
-  await main.getByRole("button", { name: /^(Northstar|Project)$/ }).first().click()
+  await main.locator("[data-box]").filter({ has: composer }).getByRole("button", { name: /^(Northstar|Project|notes-api)$/ }).click()
   await page.getByRole("option", { name: "New project" }).click()
   const projectName = main.getByRole("textbox", { name: "Project name" })
   await projectName.and(page.locator(":focus")).waitFor()
@@ -368,7 +367,7 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
 
   await sidebar.getByRole("button", { name: /Check the launch plan/ }).first().click()
   await projectName.waitFor({ state: "hidden" })
-  await sidebar.getByRole("button", { name: "Find a goal" }).click()
+  await search.click()
   await search.and(page.locator(":focus")).waitFor()
   await page.keyboard.press("Meta+[")
   await composer.waitFor()
