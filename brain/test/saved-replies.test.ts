@@ -1330,7 +1330,7 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
   });
 }
 
-for (const enabled of [false, true]) for (const mode of ["immediate", "checked", "both checked", "unverified", "competing"]) {
+for (const enabled of [false, true]) for (const mode of ["immediate", "checked", "both checked", "second alias", "unverified", "competing"]) {
   test("two questions after Mail observes Home without a Home replay: " + JSON.stringify({ enabled, mode }), async (t) => {
     let now = Math.floor(Date.now() / 1000) * 1000 + 100;
     t.mock.method(Date, "now", () => now);
@@ -1366,6 +1366,14 @@ for (const enabled of [false, true]) for (const mode of ["immediate", "checked",
     hide = mode !== "immediate";
     await submit(first, ["a1"]);
     if (hide) assert.deepEqual(await states(), ["unsure", undefined]);
+    const alias = "compose-third";
+    const status = async (check?: string) => (await say({ type: "mail.outbox", check })).items.find((one: any) => one.key === alias)?.state;
+    if (mode === "second alias") {
+      restart(true);
+      now += 20;
+      await submit(alias, ["a1"]);
+      assert.equal(await status(), "unsure");
+    }
     restart(true);
     hide = mode === "unverified";
     const held = hide || mode === "competing";
@@ -1375,7 +1383,7 @@ for (const enabled of [false, true]) for (const mode of ["immediate", "checked",
     now += 300_000;
     mine.add({ id: "a2", thread: "a", from: "Dana <dana@acme.example>", text: "And tomorrow?", at: now - 1000 });
     second = true;
-    hide = mode === "both checked";
+    hide = mode === "both checked" || mode === "second alias";
     lost();
     await submit(last, ["a1", "a2"]);
     const before = await states();
@@ -1386,7 +1394,18 @@ for (const enabled of [false, true]) for (const mode of ["immediate", "checked",
     restart(true);
     const expected = [one, held ? "unsure" : "sent"];
     assert.deepEqual([before, after, await states(), replies().length, out(), composio.of("GMAIL_DELETE_DRAFT").length],
-      [[one, mode === "both checked" ? "unsure" : expected[1]], expected, expected, mode === "competing" ? 3 : 2, ["Yes", "Yes"], 0]);
+      [[one, mode === "both checked" || mode === "second alias" ? "unsure" : expected[1]], expected, expected, mode === "competing" ? 3 : 2, ["Yes", "Yes"], 0]);
+    if (mode === "second alias") {
+      const original = mine.messages.find((one) => one.labels.includes("SENT"))!;
+      original.labels = [];
+      assert.equal(await status(alias), "unsure");
+      original.labels = ["SENT"];
+      restart(true);
+      assert.equal(await status(alias), "sent");
+      restart(true);
+      assert.deepEqual([await states(), await status(), replies().length, out(), composio.of("GMAIL_DELETE_DRAFT").length],
+        [expected, "sent", 2, ["Yes", "Yes"], 0]);
+    }
   });
 }
 
@@ -1665,6 +1684,38 @@ test("a reply that may have gone isn't sent again from her next email, also when
     assert.deepEqual(replies(), [NEW]);
   }
 });
+
+for (const enabled of [false, true]) for (const change of ["incoming", "draft", "unreadable", "none"]) {
+  test("Home reviews Gmail after reading an earlier reply: " + JSON.stringify({ enabled, change }), async (t) => {
+    const { item, say, mine, composio, asksAgain, replies, out } = await both(t, enabled);
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+    assert.equal((await say(fromHome(item, "Yes"))).failed[0].maybe_sent, true);
+    composio.fault = undefined;
+    const at = Date.now();
+    const other = mine.add({ from: mine.address, thread: "a", to: "dana@acme.example", text: "Other", at, labels: ["SENT"] });
+    const next = await asksAgain(at + 10);
+    let reads = 0, reviews = 0;
+    composio.fault = (tool, _account, args) => {
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === other.id && args.format === "full" && ++reads === 1) {
+        if (change === "incoming") mine.add({ id: "a3", thread: "a", from: "dana@acme.example", text: "Wait", at: at + 20 });
+        if (change === "draft") mine.add({ id: "d3", thread: "a", from: mine.address, text: "Not yet", at: at + 20, labels: ["DRAFT"] });
+      }
+      if (reads && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && replies().length === 1) {
+        reviews++;
+        if (change === "unreadable") return { status: 503 };
+      }
+    };
+    const { sent, failed } = await say(fromHome(next.id, "Yes", { seen: ["a1", "a2"], key: "compose-2" }));
+    const safe = change === "none";
+    assert.deepEqual([sent, replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length],
+      safe ? [[next.id], ["Yes", "Yes"], ["Other", "Yes"], 0] : [[], ["Yes"], ["Other"], 0]);
+    assert.equal(reads, 1);
+    assert.equal(reviews, 1);
+    if (change === "incoming") assert.ok(failed[0].newer.seen.includes("a3"));
+    if (change === "draft") assert.match(failed[0].error, /unsent draft/);
+    if (change === "unreadable") assert.match(failed[0].error, /couldn't be read/);
+  });
+}
 
 test("a reply that may have gone but isn't in Sent goes from her next email", async (t) => {
   for (const drafted of [false, true]) {
