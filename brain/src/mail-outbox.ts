@@ -65,6 +65,10 @@ export class MailOutbox {
     }));
   }
 
+  updated(mail: MailCompose): void {
+    this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ? AND state = 'sending'", JSON.stringify(mail), mail.key);
+  }
+
   private row(key: string) { return this.rows("key = ?", key)[0]; }
 
   /** Which of these keys are used up: their message went or was dealt with, so there's nothing left to send. One he took back isn't: its words are still his. */
@@ -188,6 +192,12 @@ export class MailOutbox {
     const now = this.now();
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const previous = before?.mail;
+    if (previous?.updated_from) {
+      const approval = (one: MailCompose) => JSON.stringify([one.account, one.thread, one.draft, one.base, one.opened, one.draft_files,
+        one.shown, one.seen, one.subject, one.text, one.signed, one.to, one.cc, one.bcc, one.opened_people, one.opened_cc]);
+      if (approval(previous) !== approval(mail)) throw new Refusal("Open this draft again before sending.");
+      mail = previous;
+    }
     if (previous?.shown && !mail.shown && !mail.seen && previous.account === mail.account && previous.thread === mail.thread && !mail.forward)
       mail = { ...mail, shown: previous.shown };
     if (previous && (mail.draft !== previous.draft || mail.base !== previous.base || mail.opened !== previous.opened))

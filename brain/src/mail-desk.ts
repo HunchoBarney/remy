@@ -266,7 +266,10 @@ export class MailDesk {
       if (unsent) throw new Refusal(unsent.why);
     }
     const kept = thread && !mail.forward && mail.draft_files && mail.draft ? { mailbox: await sha256(route.id), thread, draft: mail.draft } : undefined;
-    const version = kept && this.replies.find(kept.mailbox, kept.thread)?.version;
+    const prior = kept && this.replies.find(kept.mailbox, kept.thread);
+    const version = prior?.version;
+    if (mail.updated_from && (!kept || this.replies.messageIn(kept.draft) !== mail.opened
+      || (mail.updated_from.tracked && prior?.draft !== kept.draft))) throw new Refusal(DRAFT_CHANGED);
     let receipt: ReturnType<typeof draftMade>;
     if (thread && !mail.forward && (mail.draft || mail.base) && await this.rewritten(route, mail)) throw new Refusal(DRAFT_CHANGED);
     const approved = () => {
@@ -279,6 +282,26 @@ export class MailDesk {
       if (kept && tool === "GMAIL_SEND_DRAFT") {
         if (!receipt || receipt.draft !== kept.draft || receipt.message === mail.opened
           || await this.rewritten(route, mail, receipt.message)) throw new Refusal(DRAFT_CHANGED);
+        try {
+          return await write(tool, args);
+        } catch (error) {
+          if (error instanceof ComposioError && !unknownOutcome(error) && mail.opened && mail.shown) {
+            const tracked = prior?.draft === kept.draft;
+            const next: MailCompose = { ...mail, opened: receipt.message,
+              updated_from: mail.updated_from ?? { opened: mail.opened, base: mail.base, tracked } };
+            next.opened_cc = await ccProof(next, next.cc ?? []);
+            next.opened_people = await peopleProof(next, { to: next.to, bcc: next.bcc ?? [] });
+            approved();
+            if (tracked) {
+              if (!prior || prior.state !== "saved" || prior.version !== mail.base || prior.revisions?.[0]?.id !== mail.opened) throw new Refusal(DRAFT_CHANGED);
+              next.base = this.replies.saving(kept.mailbox, kept.thread, next);
+              this.replies.saved(kept.mailbox, kept.thread, next.base, kept.draft, next.text, prior.revisions?.[0]?.beside, true, receipt);
+            }
+            this.outbox.updated(next);
+            if (tracked) this.host.saved?.();
+          }
+          throw error;
+        }
       }
       return write(tool, args);
     }, mail, timeZone, (id) => {

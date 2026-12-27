@@ -2069,6 +2069,23 @@ describe("files", () => {
     expect(next).toMatchObject({ ...compose, ...edit, key: writer.key })
   })
 
+  it("keeps the original question on Send again after a kept draft was updated", async () => {
+    const t = await reply()
+    t.desk.close(t.key)
+    const key = "refused1"
+    const compose = { key, account: "work", thread: "a", to: ["ana@example.com"], subject: "Re: Hello", text: "Answer", shown: ["a-1"],
+      draft: "d1", opened: "m2", base: 8, updated_from: { opened: "m1", base: 7, tracked: true }, draft_files: true as const }
+    const failed: MailOut = { key, account: "work", thread: "a", to: compose.to, subject: compose.subject, at: NOW, state: "failed", compose }
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [failed] })
+    await flush()
+    void t.desk.thread("work", "a", true)
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a-1", "a-2"] } })
+    await flush()
+    await t.desk.sendAgain(key)
+    expect(t.last("mail.send").compose).toMatchObject(compose)
+  })
+
   for (const secondary of [false, true]) for (const undo of [false, true]) for (const pause of [false, true]) it(`edits a copy after restoring an upload (pause: ${pause}, secondary: ${secondary}, Undo: ${undo})`, async () => {
     const count = 1
     const t = await reply()

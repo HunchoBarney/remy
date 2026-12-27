@@ -514,7 +514,7 @@ export class MailDesk extends MailReader {
     if (!compose || !current() || compose.key !== key || compose.account !== out.account || (out.thread && compose.thread !== out.thread)) return
     const { thread, account } = compose
     const here = thread && visible?.id === thread
-    const shown = (here ? visible?.seen : undefined) ?? compose.shown?.slice()
+    const shown = (here && !compose.updated_from ? visible?.seen : undefined) ?? compose.shown?.slice()
     if (thread && !compose.forward && out.more && !shown) return openMail({ account, thread })
     if (thread && shown && out.state === "failed" && !here) {
       const read = await this.thread(account, thread)

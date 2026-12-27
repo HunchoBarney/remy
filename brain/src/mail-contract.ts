@@ -136,6 +136,7 @@ export interface MailCompose {
   /** The Gmail draft it was saved as, deleted once it's sent. */
   draft?: string;
   opened?: string;
+  updated_from?: { opened: string; base?: number; tracked: boolean };
   opened_cc?: string[] | string;
   opened_people?: { to: string[]; bcc: string[] } | string;
   opened_files?: number;
