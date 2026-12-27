@@ -119,7 +119,7 @@ export class MailDesk {
   private readonly labelling = new Map<string, string | undefined>();
   private readonly changingLabels = new Set<{ account: string; label: string }>();
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
-  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number; uploads?: { scope: string; files: string[]; source: string } }>();
+  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number; uncertain?: string; uploads?: { scope: string; files: string[]; source: string } }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
   private readonly accepted = new WeakMap<MailCompose, { revision: number; id: string }>();
@@ -359,8 +359,10 @@ export class MailDesk {
   }
 
   private async uploaded(mail: MailCompose, revision: string) {
-    if (mail.draft_files || !mail.draft || (mail.opened && mail.opened !== revision)) return;
+    if (!mail.draft || (mail.opened && mail.opened !== revision)) return;
     const { scope, files: next } = await this.fileProof(mail, mail.draft, revision);
+    if ([...this.drafts.values()].some((entry) => entry.uncertain === scope)) throw new Refusal(DRAFT_CHANGED);
+    if (mail.draft_files) return;
     const distinct = new Set((mail.files ?? []).map((file) => file.key)).size === next.length;
     return [...this.drafts.values()].find(({ uploads }) => {
       if (uploads?.scope !== scope) return false;
@@ -405,9 +407,25 @@ export class MailDesk {
     const kept = this.drafts.get(key);
     // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
     const earlier = kept?.files && !files && !mail.draft ? undefined : kept?.id;
+    const uncertain = async () => {
+      if (!mail.thread || !mail.draft || !mail.opened) return;
+      const scope = await this.uploadScope(mail, mail.draft, mail.opened);
+      const entry = this.drafts.get(key);
+      if (entry?.id === saving) {
+        entry.uploads = undefined;
+        entry.uncertain = scope;
+      }
+    };
     const write: MailRun = async (tool, args) => {
-      const data = await run(tool, args);
+      const data = await run(tool, args).catch(async (error) => {
+        if (tool === "GMAIL_UPDATE_DRAFT" && unknownOutcome(error)) await uncertain();
+        throw error;
+      });
       const made = draftMade(data);
+      if (tool === "GMAIL_UPDATE_DRAFT" && (!made || made.draft !== args.draft_id || made.message === mail.opened)) {
+        await uncertain();
+        return data;
+      }
       const uploads = mail.thread && made && !mail.draft_files ? await this.uploadProof(mail, made.draft, made.message) : undefined;
       const entry = this.drafts.get(key);
       if (entry?.id === saving) entry.uploads = uploads;
@@ -422,7 +440,7 @@ export class MailDesk {
         return saveDraft(write, { ...mail, draft: undefined });
       });
     })();
-    this.drafts.set(key, { id: saving, files, version, uploads: kept?.uploads });
+    this.drafts.set(key, { id: saving, files, version, uploads: kept?.uploads, uncertain: kept?.uncertain });
     if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!);
     return saving;
   }
@@ -549,6 +567,7 @@ export class MailDesk {
         const next = find(made.message);
         if (!next || ids.get(made.message) !== made.draft || unsentDraft(next).bodyIssue
           || !await editingDraft(next, mail.text, { ...mail, opened_files: undefined, opened_cc: undefined })) throw check;
+        return { ...unsentDraft(next), draft: made.draft };
       }
     };
     await read();
@@ -572,7 +591,7 @@ export class MailDesk {
     if (!receipt || next !== receipt.draft || next === draft || next === his?.draft || receipt.message === opened) throw check;
     const made = receipt;
     const uploads = await this.uploadProof(mail, next, made.message);
-    await read(made);
+    const replacement = await read(made);
     const ready = () => {
       guard();
       if (this.replies.messageIn(next) !== made.message || this.free(mail, next) !== next || this.outbox.approved(route.key, next)) throw check;
@@ -582,6 +601,10 @@ export class MailDesk {
     ready();
     const version = primary ? this.replies.saving(mailbox, thread, { ...mail, draft: next }) : undefined;
     if (version !== undefined) this.replies.saved(mailbox, thread, version, next, mail.text, his?.revisions?.[0]?.beside, false, made);
+    if (his?.state === "native" && his.revisions && replacement) {
+      const drafts = his.revisions.map((one, i) => one.draft === draft ? replacement : { ...one, text: his.copies[i] });
+      this.replies.seen(mailbox, thread, drafts, Date.now());
+    }
     this.drafts.delete(name);
     this.drafts.set(primary ? key : `draft:${route.key}:${next}`, { id: Promise.resolve(next), files: false, version, uploads });
     this.host.saved?.();
@@ -624,6 +647,9 @@ export class MailDesk {
       return { draft, ...(receipt?.draft === draft && receipt.message === this.replies.messageIn(draft) && { opened: receipt.message }) };
     }
     const before = base === undefined ? undefined : his;
+    const confirmed = before?.state === "saved" && before.version === base && before.composer === given.key && given.shown
+      && given.draft && given.draft === before.draft && given.opened && given.opened === before.revisions?.[0]?.id;
+    const prior = confirmed ? this.drafts.get(given.key) : undefined;
     // One he pressed Send on is a message in the outbox by now, and these words come after it.
     const other = before && (before.composer === given.key
       ? before.state === "saved" && before.version !== base
@@ -651,7 +677,7 @@ export class MailDesk {
       given = { ...given, draft: undefined };
     }
     const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
-    const row = other && this.replies.row(mailbox, thread);
+    const row = (other || confirmed) ? this.replies.row(mailbox, thread) : undefined;
     const native = other?.state === "native" && other.revisions?.length === 1 ? other.revisions[0] : undefined;
     const beside = native?.id && other && !given.draft && !(mail.to.length === 1 && reviewable(other, mail.to[0]))
       ? { ...native, text: other.copies[0] }
@@ -661,9 +687,17 @@ export class MailDesk {
     try {
       const write = this.writer(route, mail.key.startsWith(AGENT_DRAFT), (made) => { receipt = made; });
       draft = await this.saveDraft(write, mail, version);
+    } catch (error) {
+      if (confirmed && row && !receipt && (error instanceof DraftNotStarted || (error instanceof ComposioError && !unknownOutcome(error)))
+        && revision === this.revision && this.replies.find(mailbox, thread)?.version === version && this.drafts.get(mail.key)?.version === version
+        && mail.draft && this.replies.messageIn(mail.draft) === mail.opened && this.free(mail) === mail.draft && !this.outbox.approved(route.key, mail.draft, mail.key)) {
+        this.replies.restore(row, version);
+        if (prior && prior.version === base) this.drafts.set(mail.key, prior);
+      }
+      throw error;
     } finally {
       // Until Gmail has this one, the other is still his, so trying again takes its place then.
-      if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
+      if (other && row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other.draft ? mail.text : undefined);
       else this.replies.saved(mailbox, thread, version, draft, mail.text, beside, draft === mail.draft || draft === his?.draft, receipt);
       this.host.saved?.();
     }

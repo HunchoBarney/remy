@@ -2091,6 +2091,51 @@ describe("files", () => {
     expect(t.count("mail.send")).toBe(2)
   })
 
+  for (const secondary of [false, true]) for (const undo of [false, true]) it(`remembers removing A before its first receipt (secondary: ${secondary}, undo: ${undo})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const draft = { ...conversation.messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Original" }
+    const beside = secondary ? [{ ...draft, id: "m0", draft: "primary" }] : []
+    t.desk.resume({ ...conversation, seen: ["a-1"], saved: 7, saved_draft: secondary ? "primary" : "d1", messages: [...conversation.messages, ...beside, draft] }, draft)
+    const writer = () => Object.values(t.desk.snapshot().composers)[0]
+    const { key } = writer()
+    const add = async (name: string) => {
+      t.desk.attach(key, [file(name)])
+      await flush()
+      t.say({ type: "mail.attached", id: t.attaches().at(-1)!.id, key: name })
+      await vi.advanceTimersByTimeAsync(1_500)
+    }
+    const saved = async (n: number) => {
+      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m" + n, ...(!secondary && { version: n + 6 }) })
+      await flush()
+    }
+    await add("A.pdf")
+    t.desk.unattach(key, writer().files![0].id)
+    await vi.advanceTimersByTimeAsync(1_500)
+    await saved(2)
+    const request = t.last("mail.draft.save")
+    expect(request.compose).toMatchObject({ draft: "d1", opened: "m2", files: [], opened_files: 1, shown: ["a-1"] })
+    expect(request.base).toBe(secondary ? undefined : 8)
+    t.desk.submit(key)
+    const back = undo ? t.desk.takeBack(key) : undefined
+    expect(t.count("mail.send")).toBe(0)
+    t.say({ type: "mail.draft", id: request.id, draft: "d2", opened: "m3", ...(!secondary && { version: 9 }) })
+    await flush()
+    if (back) {
+      await back
+      expect(t.count("mail.unsend") + t.count("mail.send")).toBe(0)
+      expect(writer()).toMatchObject({ draft: "d2", files: [], discardRevision: "m3" })
+      t.desk.submit(writer().key)
+    }
+    const sent = t.last("mail.send").compose
+    expect(sent).toMatchObject({ draft: "d2", opened: "m3", shown: ["a-1"] })
+    expect(sent.files ?? []).toEqual([])
+    expect(sent.opened_files).toBeUndefined()
+    expect(sent.draft_files).toBeUndefined()
+  })
+
   for (const secondary of [false, true]) for (const action of ["send", "undo", "held", "retry", "queued", "later", "resave", "resave queued", "resave send", "resave undo", "missing", "stale", "removed", "expired", "changed"]) it(`hands off the saved replacement for ${action} (secondary: ${secondary})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

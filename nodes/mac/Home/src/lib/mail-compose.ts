@@ -89,7 +89,7 @@ export const composeOf = (composer: Composer): MailCompose => ({
   ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && (composer.opened || composer.reviewed) && { opened: composer.opened ?? composer.reviewed ?? undefined }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
   ...(composer.draft && composer.thread && ccEdit(composer.sourceCc, composer.cc)),
   ...(composer.draft && composer.thread && fileEdit(composer.sourceFiles, composer.files?.every((file) => file.key) ? uploaded(composer) : undefined)),
-  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
+  ...((uploaded(composer).length || (composer.thread && composer.draft && composer.files?.length === 0)) && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
 })
 
 /** His words back on screen from what the brain still holds of them. */
