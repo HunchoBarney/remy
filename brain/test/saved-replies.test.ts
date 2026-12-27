@@ -1213,6 +1213,90 @@ for (const mail of [false, true]) for (const seconds of [false, true]) for (cons
   }
 }
 
+for (const enabled of [false, true]) for (const mode of ["newline", "spaces", "two checks", "dismiss first", "dismiss last", "separate write"]) {
+  test("Mail observations of one Home attempt: " + JSON.stringify({ enabled, mode }), async (t) => {
+    const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, enabled);
+    await open();
+    const text = mode === "newline" ? NEW + "\n" : mode === "spaces" ? " \t" + NEW + "\r\n " : NEW;
+    const thread = mine.thread.bind(mine);
+    const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+    const home = () => say(fromHome(item, text));
+    assert.equal((await home()).failed[0].maybe_sent, true);
+    restart(true);
+    composio.fault = undefined;
+    const submit = async (key: string) => {
+      const box = desk().outbox;
+      box.recheckMs = 0;
+      await say({ type: "mail.send", compose: compose(text, { key, shown: ["a1"] }), hold: 0 });
+      await box.run();
+    };
+    const first = "compose-1", last = "compose-2";
+    const state = async (key: string, check = false) => (await say({ type: "mail.outbox", ...(check && { check: key }) })).items.find((one: any) => one.key === key)?.state;
+    const immediate = mode === "spaces";
+    if (immediate) hidden.mock.restore();
+    await submit(first);
+    assert.deepEqual([await state(first), replies(), out()], [immediate ? "sent" : "unsure", [NEW], [NEW]]);
+    const keys = [first];
+    if (mode.startsWith("dismiss") || mode === "two checks") {
+      restart(true);
+      await submit(last);
+      assert.deepEqual([await state(last), replies()], ["unsure", [NEW]]);
+      keys.push(last);
+      if (mode.startsWith("dismiss")) await say({ type: "mail.outbox.clear", key: keys.splice(mode === "dismiss first" ? 0 : 1, 1)[0] });
+    }
+    const competing = mode === "separate write";
+    if (competing) {
+      composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
+      const box = desk().outbox;
+      box.recheckMs = 0;
+      await say({ type: "mail.send", compose: compose(NEW, { thread: undefined, key: last }), hold: 0 });
+      await box.run();
+      assert.equal(await state(last), "unsure");
+      await say({ type: "mail.outbox.clear", key: last });
+    }
+    if (!immediate) hidden.mock.restore();
+    for (const key of keys) {
+      restart(true);
+      assert.equal(await state(key, true), competing ? "unsure" : "sent");
+    }
+    restart(true);
+    const replay = await home();
+    assert.deepEqual([replay.sent, replay.failed?.[0]?.maybe_sent], competing ? [[], true] : [[item], undefined]);
+    assert.deepEqual([replies(), out(), composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], [NEW], Number(competing), 0]);
+  });
+}
+
+for (const enabled of [false, true]) for (const mode of ["quote", "multipart", "no summary", "changed words", "other recipient", "attachment"]) {
+  test("a quoted Sent copy is possible, not proof: " + JSON.stringify({ enabled, mode }), async (t) => {
+    const { item, say, mine, composio, restart, replies, open } = await both(t, enabled);
+    await open();
+    const thread = mine.thread.bind(mine);
+    const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+    assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+    hidden.mock.restore();
+    const copy = mine.messages.find((one) => one.labels.includes("SENT"))!;
+    const quoted = (mode === "changed words" ? "Other" : NEW) + "\n\nOn Dec 27, Dana wrote:\n> Can you confirm the 60 day exit?";
+    copy.bytes = new TextEncoder().encode(quoted);
+    if (mode === "multipart") copy.html = "<p>" + NEW + "</p><blockquote>Can you confirm?</blockquote>";
+    if (mode === "other recipient") copy.to = "sam@acme.example";
+    if (mode === "attachment") copy.files = [{ id: "file", name: "extra.pdf", mime: "application/pdf", size: 10 }];
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (mode === "no summary" && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const row of data.messages) if (row.messageId === copy.id) delete row.messageText;
+      return data;
+    });
+    restart(enabled);
+    composio.fault = undefined;
+    const possible = ["quote", "multipart", "no summary"].includes(mode);
+    const next = await say(fromHome(item, possible ? NEW : "Later", { key: "compose-2" }));
+    assert.deepEqual([next.sent, next.failed?.[0]?.maybe_sent, replies(), composio.of("GMAIL_DELETE_DRAFT").length],
+      possible ? [[], true, [NEW], 0] : [[item], undefined, [NEW, "Later"], 0]);
+  });
+}
+
 for (const enabled of [false, true]) for (const delayed of [false, true]) {
   test("Mail checks Home's approval across activation and restart: " + JSON.stringify({ enabled, delayed }), async (t) => {
     const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, enabled);
