@@ -582,10 +582,7 @@ export class Adapter extends TurnEngine {
     const unmade = harness.unmade(task);
     const plan = unmade && (await harness.stillThere(unmade));
     const waiting = () => asked.run || !this.core?.drives(threadId) ? this.core?.left(threadId) : undefined;
-    const pinnedHead = () => {
-      const head = harness.task(threadId)?.queue?.[0];
-      return head?.checkPin && head.turnId !== message.turnId ? head : undefined;
-    };
+    const pinnedHead = () => harness.task(threadId)?.queue?.find((one) => one.checkPin && one.turnId !== message.turnId);
     const folder = () => {
       try {
         return harness.folder(task);
@@ -604,7 +601,10 @@ export class Adapter extends TurnEngine {
     const left = waiting();
     const head = pinnedHead();
     const joined = head?.from?.at(-1);
-    const taken = head ? (harness.task(threadId)?.queue ?? []).filter((one) => one === head || (joined && one.from?.at(-1) === joined)) : [];
+    const queue = harness.task(threadId)?.queue ?? [];
+    const at = head ? queue.indexOf(head) : -1;
+    const taken = at < 0 ? [] : [...queue.slice(at), ...queue.slice(0, at)].filter((one) =>
+      one.turnId !== message.turnId && (one === head || (joined && one.from?.at(-1) === joined)));
     const words = [...(left?.words ?? []), ...taken.flatMap(messageTexts)].filter((text) => asked.run || text !== message.text);
     let offset = 0;
     const messageEnds = words.map((text) => (offset += text.length + 2) - 2);

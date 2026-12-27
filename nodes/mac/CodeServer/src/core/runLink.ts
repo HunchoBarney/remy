@@ -110,7 +110,7 @@ export class RunLink {
       const journal = this.context.runs.get(run)?.journal;
       const spec = journal?.saved.spec;
       const newFolder = spec && !spec.workspace;
-      if (this.missed.has(command) || (journal?.saved.state === "failed" && (!journal.saved.started || (newFolder && !spec.branch)))) {
+      if (this.missed.has(command) || (journal?.saved.state === "failed" && !journal.launched)) {
         receipts.push({ run, command });
         return false;
       }

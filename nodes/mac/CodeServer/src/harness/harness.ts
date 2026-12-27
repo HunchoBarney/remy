@@ -905,11 +905,15 @@ export class Harness {
     const task = this.state.task(threadId);
     const message = task?.sent?.find((one) => one.messageId === messageId);
     if (!task || !message || message.over) return [];
-    const held = messageTexts(message).map((text, i) => ({
-      turnId: newTurnId(), text, from: [...(message.from ?? []), message.turnId],
-      ...(i === 0 && message.checkPin && { checkPin: true as const }),
+    const pending = task.sent?.filter((one) => one.turnId === message.turnId && one !== message && !one.over) ?? [];
+    const receipts: { commandId: string | undefined; turnId: string }[] = [];
+    const held = [message, ...pending].flatMap((one) => messageTexts(one).map((text, i) => {
+      const turnId = newTurnId();
+      if (i === 0) receipts.push({ commandId: one.commandId, turnId });
+      return { turnId, text, from: [...(one.from ?? []), one.turnId], ...(i === 0 && one.checkPin && { checkPin: true as const }) };
     }));
-    this.state.saveTask({ ...without(task, (one) => one.messageId === messageId), queue: [...held, ...(task.queue ?? [])] });
+    const rest = without(task, (one) => one.turnId === message.turnId);
+    this.state.saveTask({ ...paused(rest), queue: [...held, ...(task.queue ?? [])] }, ...receipts);
     return held.map((one) => one.turnId);
   }
 

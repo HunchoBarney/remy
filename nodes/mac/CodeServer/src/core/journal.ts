@@ -142,6 +142,7 @@ export class Journal {
   readonly begun = new Map<string, { readonly seq: number; readonly title: string }>();
   /** The last thing the agent said. */
   words = "";
+  launched = false;
   private readonly folder: string;
 
   private constructor(folder: string, runId: string, saved: Saved) {
@@ -226,6 +227,7 @@ export class Journal {
 
   private note({ seq, kind, data }: RunEvent) {
     this.seq = Math.max(this.seq, seq);
+    if (kind === "state" && data.state === "running") this.launched = true;
     if (data.id !== undefined) this.told.add(data.id);
     if (kind === "step" && data.started === true) {
       const id = String(data.id);

@@ -372,6 +372,13 @@ export class Runners {
     if (!isActive(run) && !["result", "workspace", "usage"].includes(report.type)) return;
     switch (report.type) {
       case "state":
+        if (work.billing && report.state === "failed" && run.state === "queued" && run.runner && store.get("runner", run.runner)?.kind === "mac") {
+          for (const order of store.ordersFor(run.id)) {
+            if (order.op !== "message" || order.instruction) continue;
+            store.accepted(run.runner, order.command);
+            store.append(run.thread, { type: "step", step: order.command, title: "That message couldn't start.", state: "failed", detail: report.reason ?? "Check your plan and model in Create, then send it again." }, run.id);
+          }
+        }
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
         if (report.state === "failed" && report.pin_refused && !run.merge && store.need("thread", run.thread).pin?.runner === run.runner) {
           store.set("run", store.need("run", run.id), { pin_refused: true });
