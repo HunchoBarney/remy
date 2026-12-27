@@ -195,11 +195,18 @@ export class Home extends ConnectedHome implements HomeRPC {
     receipts.tellCutOff(this, this.unheard);
   }
 
+  private phonePaused() {
+    return !phoneSetup(this.env) || this.wiped || usageOps.hostedState(this.ctx.storage).paused;
+  }
+
+  async phoneModel(request: Request): Promise<Response | "hosted_paused"> {
+    if (request.url !== `${this.env.KEYS_URL}/v1/responses` || this.phonePaused()) return "hosted_paused";
+    return keysFetch(this.env)(request);
+  }
+
   fetch(request: Request): Promise<Response> {
-    if (request.url === `${this.env.KEYS_URL}/v1/live/phone` || request.url === `${this.env.KEYS_URL}/v1/responses`) {
-      if (!phoneSetup(this.env) || this.wiped || usageOps.hostedState(this.ctx.storage).paused) {
-        return Promise.resolve(refusal("hosted_paused"));
-      }
+    if (request.url === `${this.env.KEYS_URL}/v1/live/phone`) {
+      if (this.phonePaused()) return Promise.resolve(refusal("hosted_paused"));
       return keysFetch(this.env)(request);
     }
     return access.fetch(this, () => this.phoneSocket(), request);

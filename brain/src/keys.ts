@@ -263,7 +263,7 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
 
 interface ClientOptions {
   paused?: () => boolean | Promise<boolean>;
-  send?: ReturnType<typeof keysFetch>;
+  send?: (request: Request) => Promise<Response | "hosted_paused">;
   line?: ModelLine;
   rank?: Rank | (() => Rank);
   ms?: number;
@@ -279,7 +279,7 @@ interface ClientOptions {
 }
 
 interface Client {
-  send: ReturnType<typeof keysFetch>;
+  send: NonNullable<ClientOptions["send"]>;
   line: ModelLine;
   work: string;
   cacheCalls: number;
@@ -423,8 +423,12 @@ async function sendOnce(client: Client, queued: Queued, input: Parameters<typeof
       options?.dispatch?.(queued.dispatched);
       queued.dispatched = true;
       queued.outstanding = !!options?.settled;
-      sent = true;
       let reply = await send(request);
+      if (reply === "hosted_paused") {
+        if (!sent) leave(0);
+        return refusal(reply);
+      }
+      sent = true;
       if (reply.ok) line.learn(reply.headers);
       const month = Number(reply.headers.get("x-remy-month-percent"));
       if (month) options?.month?.(month, Number(reply.headers.get("x-remy-month-limit")));
