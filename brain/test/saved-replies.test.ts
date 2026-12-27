@@ -994,7 +994,8 @@ for (const whole of [true, false]) for (const cc of [true, false]) test("Home ch
   restart();
   const checked = await press();
   assert.deepEqual([checked.sent, checked.failed?.[0]?.maybe_sent, replies()], [cc ? [] : [item], cc ? true : undefined, [NEW]]);
-  assert.ok(composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").some(({ args }) => args.message_id === copy.id && args.format === "full"));
+  const full = composio.of("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").filter(({ args }) => args.message_id === copy.id && args.format === "full");
+  assert.equal(full.length, whole && cc ? 0 : 1);
 });
 
 test("a refused second approval doesn't erase the first while Gmail's Sent copy is delayed", async (t) => {

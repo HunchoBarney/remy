@@ -228,7 +228,7 @@ export const SOURCES: Record<string, {
       const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as MessagePage;
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
       const copies = list(data.messages).filter((message: Raw) => labelled(message, "SENT") && sameWords(message, text));
-      return await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, undefined, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
+      return await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;

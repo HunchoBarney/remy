@@ -20,7 +20,7 @@ const UNDONE = "undone";
 const AMBIGUOUS = "Another send could match this copy. Check Sent in Gmail.";
 const NO_ANSWER = "Gmail didn't say whether it sent";
 
-type Receipt = { thread?: string; id?: string };
+type Receipt = { thread?: string; id?: string; at?: number };
 
 export interface MailCourier {
   /** Sends it, once. */
@@ -122,6 +122,7 @@ export class MailOutbox {
     return {
       at: Number(row.at), text: mail.text,
       disputed: () => row.unsure != null && (this.sql.exec("SELECT unsure FROM mail_from_home WHERE id = ?", id).toArray()[0]?.unsure === 2
+        || this.sql.exec("SELECT 1 FROM mail_from_home WHERE id != ? AND key IS NULL AND unsure IS NOT NULL AND account = ? AND thread = ? AND person = ? AND text = ? LIMIT 1", id, mail.account, mail.thread!, mail.to[0], mail.text).toArray().length > 0
         || this.pending(mail).some(({ mail: other, tried }) => tried !== undefined && other && this.possible(mail, other))),
       confirm: () => {
         this.markCompeting(mail);
@@ -229,9 +230,16 @@ export class MailOutbox {
     return mail.to.some((to) => other.to.some((person) => person.toLowerCase() === to.toLowerCase()));
   }
 
-  private async available(mail: MailCompose, { thread, id }: Receipt): Promise<boolean> {
-    if (this.row(mail.key)?.tried === undefined && this.homeSent(mail, this.now())) return true;
-    if (this.row(mail.key)?.error === AMBIGUOUS) return false;
+  private disputedHome(mail: MailCompose) {
+    return mail.thread && this.unsureFromHome(mail.account, mail.thread, mail.to[0], mail.text)?.disputed();
+  }
+
+  private async available(mail: MailCompose, { thread, id, at }: Receipt): Promise<boolean> {
+    const row = this.row(mail.key);
+    if (row?.error === AMBIGUOUS) return false;
+    if (row?.tried === undefined && this.homeSent(mail, this.now())) return !this.disputedHome(mail);
+    if (at && row?.tried && at <= row.tried && this.sql.exec(`SELECT 1 FROM mail_outbox WHERE account = ? AND key != ? AND state IN ('sent', 'gone')
+      AND tried IS NOT NULL AND tried <= ? AND at >= ? AND (thread IS NULL OR ? IS NULL OR thread IS ?) LIMIT 1`, mail.account, mail.key, row.tried, at, thread ?? null, thread ?? null).toArray().length) return false;
     if (thread && this.sql.exec("SELECT account, thread, person, text FROM mail_from_home WHERE account = ? AND thread = ? AND key IS NULL", mail.account, thread).toArray().some((row) => this.possible(this.homeMail(row), mail))) return false;
     const matches = id && this.pending(mail).length ? await this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
     if (this.row(mail.key)?.error === AMBIGUOUS) return false;
@@ -323,7 +331,7 @@ export class MailOutbox {
     if (home) {
       const found = await this.courier.sent(mail, home.at, home.asked).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
-      if (!found || (!found.copy && home.unsure)) {
+      if (!found || (home.unsure && (!found.copy || (found.copy !== "earlier" && this.disputedHome(mail))))) {
         // Tried again, it's looked for as the same reply, however long after.
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,

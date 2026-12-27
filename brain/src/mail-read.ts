@@ -586,15 +586,16 @@ export function sameWords(raw: Raw, words: string) {
   return typeof raw.messageText === "string" && raw.messageText.replace(/\r\n/g, "\n") === words.replace(/\r\n/g, "\n");
 }
 
-export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run?: MailRun, after = 0, stamp = messageAt) {
+export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt) {
   if (!sentProof(copies, mail, since, after, stamp)) return;
   let found: Raw | undefined;
   for (const copy of copies) {
     const at = stamp(copy);
-    if (at && (at < (at % 1000 ? since : Math.floor(since / 1000) * 1000) || at < after)) continue;
+    const seconds = /^\d{10}$/.test(String(copy.messageTimestamp));
+    if (at && (at < (seconds ? Math.floor(since / 1000) * 1000 : since) || at < after)) continue;
     const id = messageId(copy);
     if (!id || !at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't identify that copy");
-    const raw = run ? answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" })) : copy;
+    const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
     const match = matchesMessage(raw, id, mail.forward ? { ...mail, subject: String(copy.subject), text: String(copy.messageText) } : mail, copy);
     if (match === false) continue;
     if (!match || found) throw new Error("Gmail didn't identify a single matching copy");

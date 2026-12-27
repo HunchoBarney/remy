@@ -599,6 +599,15 @@ for (const timing of ["visible", "delayed", "cleared", "later success", "same in
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
 });
 
+test("reusing a key with no draft fields continues its successful save on the same Brain", async () => {
+  const { mine, ask, composio } = setup();
+  const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "One" };
+  const first = await ask({ type: "mail.draft.save", compose: original });
+  const saved = await ask({ type: "mail.draft.save", compose: { ...original, draft: first.draft, opened: first.opened, text: "In Gmail" } });
+  const continued = await ask({ type: "mail.draft.save", compose: { ...original, text: "Local edits" } });
+  assert.deepEqual([continued.draft, mine.drafts.size, mine.get(continued.opened)?.text, composio.of("GMAIL_UPDATE_DRAFT").length], [saved.draft, 1, "Local edits", 2]);
+});
+
 test("a detached local copy creates another draft even if the previous autosave finished on this Brain", async () => {
   const { mine, ask, composio } = setup();
   const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "One" };

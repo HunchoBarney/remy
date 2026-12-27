@@ -259,17 +259,20 @@ async function precheckFeedReply(
   const marker = approval && host.feed.unsent(`approval:${approval}`);
   const replay = marker ? { at: marker.at, text: reply.text, confirm: undefined, disputed: undefined }
     : approval ? desk?.outbox.homeAttempt(approval) : undefined;
+  const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
+  const thread = item.ref?.thread;
   const earlier = replay ?? unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
     const read = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
     const conflict = replay && (replay.text !== reply.text || (unsent && unsent.text !== replay.text) || (marker && marker.text !== await sha256(reply.text)));
-    if (!found || (replay && !found.proof) || conflict || (found.proof && replay?.disputed?.())) {
+    const attempt = replay ?? (unsent && mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", unsent.text) : undefined);
+    if (!found || (replay && !found.proof) || conflict || (found.proof && attempt?.disputed?.())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
     }
     if (found.proof) {
-      replay?.confirm?.();
+      attempt?.confirm?.();
       const his = host.feed.savedFor(item);
       answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text);
       if (earlier.text !== reply.text) {
@@ -280,8 +283,6 @@ async function precheckFeedReply(
     }
     if (!approval) host.feed.sure(item.id);
   }
-  const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
-  const thread = item.ref?.thread;
   const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
     { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }, (drafts) => host.feed.hisDrafts(item, reply, drafts)) : undefined;
   const saved = host.feed.savedFor(item);

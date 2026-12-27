@@ -585,8 +585,10 @@ export class MailDesk extends MailReader {
           description: open.kept ? "Keep your words separately. The files stay with Gmail’s draft." : "Keep your changes separately and open Gmail’s draft.",
           action: { label: "Keep both", onClick: () => {
             if (session !== this.session || this.state.composers[open.key] !== open || this.writing.saving(open.key)) return
-            this.composer(open.key, { draft: undefined, opened: undefined, kept: undefined, thread: undefined, base: undefined, shown: undefined,
-              removedUploads: undefined, saved: undefined, touched: true, shut: undefined })
+            const key = newKey()
+            const { [open.key]: local, ...others } = this.state.composers
+            this.set({ composers: { ...others, [key]: { ...local, key, draft: undefined, opened: undefined, kept: undefined, thread: undefined, base: undefined, shown: undefined,
+              removedUploads: undefined, saved: undefined, touched: true, shut: undefined } } })
             this.resume(thread, message, text)
           } },
         })
