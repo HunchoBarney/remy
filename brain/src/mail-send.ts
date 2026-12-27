@@ -2,7 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { same } from "./feed.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailFile, MailMessage, MailUpload } from "./mail-contract.ts";
-import { addresses, draftIndex, draftMade, gmailId, jsonBytes, mailBody, forwardSource, type MailRun, messageAt, messageId, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, draftIndex, draftMade, gmailId, jsonBytes, mailBody, forwardSource, type MailRun, messageAt, messageId, sentMessage, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -137,7 +137,7 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
     const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
     const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
     const copies = all.filter((raw) => later(messageAt(raw)) && possible(raw));
-    const found = sentProof(copies, { ...mail, revision: written?.revision }, since);
+    const found = await sentMessage(run, copies, { ...mail, revision: written?.revision }, since);
     await verifyFiles(run, mail, found, written);
     return found ? { thread: mail.thread } : undefined;
   }
@@ -151,7 +151,7 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   }
   const copies = data.messages.filter((raw: Raw) => raw && possible(raw) && (typeof raw.subject !== "string" ||
     (topic(raw.subject) === about && (!mail.forward || /^\s*fwd?\s*:/i.test(raw.subject)))));
-  const found = sentProof(copies, { ...mail, revision: written?.revision, forwarded: source?.text }, since);
+  const found = await sentMessage(run, copies, { ...mail, revision: written?.revision, forwarded: source?.text }, since);
   await verifyFiles(run, mail, found, written);
   return found ? { ...(threadId(found) ? { thread: threadId(found) } : {}) } : undefined;
 }

@@ -109,11 +109,13 @@ export class MailOutbox {
     const key = `${account}:${thread}`;
     this.fromHome.add(key);
     const id = crypto.randomUUID();
-    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, 1)", id, account, thread, person.toLowerCase(), text, draft ?? null, this.now());
+    const prior = this.unsureFromHome(account, thread, person, text);
+    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, this.now(), prior ? 2 : 1);
     return (refused, unsure = false) => {
       this.fromHome.delete(key);
       if (refused) this.sql.exec("DELETE FROM mail_from_home WHERE id = ?", id);
       else {
+        prior?.settle(false);
         this.dispute({ account, thread, to: [person], text, subject });
         if (!unsure) this.sql.exec("UPDATE mail_from_home SET unsure = NULL WHERE id = ?", id);
       }
@@ -140,10 +142,10 @@ export class MailOutbox {
 
 
   /** When Home first sent these words here without Gmail saying whether they went. Call `settle` once Gmail's Sent has told. */
-  unsureFromHome(account: string, thread: string, person: string, text: string): { at: number; text: string; settle(went: boolean): void } | undefined {
-    const rows = this.sql.exec("SELECT id, at, text FROM mail_from_home WHERE key IS NULL AND unsure = 1 AND account = ? AND thread = ? AND person = ? ORDER BY at", account, thread, person.toLowerCase()).toArray()
+  unsureFromHome(account: string, thread: string, person: string, text: string): { at: number; text: string; disputed: boolean; settle(went: boolean): void } | undefined {
+    const rows = this.sql.exec("SELECT id, at, text, unsure FROM mail_from_home WHERE key IS NULL AND unsure IS NOT NULL AND account = ? AND thread = ? AND person = ? ORDER BY at", account, thread, person.toLowerCase()).toArray()
       .filter((row) => unchanged(row.text, text));
-    return rows[0] && { at: Number(rows[0].at), text: String(rows[0].text), settle: (went) => {
+    return rows[0] && { disputed: rows.length > 1 || rows[0].unsure === 2, at: Number(rows[0].at), text: String(rows[0].text), settle: (went) => {
       for (const { id } of rows) this.sql.exec(went ? "UPDATE mail_from_home SET unsure = NULL WHERE id = ?" : "DELETE FROM mail_from_home WHERE id = ?", String(id));
     } };
   }
@@ -160,7 +162,7 @@ export class MailOutbox {
 
   private homeSent(mail: Pending, pressed: number): { at: number; asked: number } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
-    const row = this.sql.exec(`SELECT at, draft, asked FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND text = ? AND (at > ? OR unsure = 1))
+    const row = this.sql.exec(`SELECT at, draft, asked FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND text = ? AND (at > ? OR unsure IS NOT NULL))
       ORDER BY key IS NULL, draft IS ? DESC, at LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), mail.text.trim(), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
     if (!row) return undefined;
     const at = Number(row.at);
@@ -291,6 +293,10 @@ export class MailOutbox {
     if (earlier !== undefined) {
       const found = await this.courier.sent(mail, earlier, home?.asked).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
+      if (home && mail.thread && found?.copy && this.unsureFromHome(mail.account, mail.thread, mail.to[0], mail.text)?.disputed) {
+        this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ?", JSON.stringify({ ...mail, disputed: true }), mail.key);
+        return this.set(mail.key, "unsure", NO_ANSWER);
+      }
       if (!found || (tried !== undefined && this.contested(mail, tried, found.copy?.thread))) {
         // Tried again, it's looked for as the same reply, however long after.
         if (home && !this.unchecked(mail.key)) this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), mail.account, mail.thread!, mail.to[0].toLowerCase(), mail.text.trim(), home.at, mail.key, home.asked);

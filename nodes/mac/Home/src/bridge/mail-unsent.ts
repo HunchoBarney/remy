@@ -46,6 +46,7 @@ export interface Composer {
   saved?: "saving" | "saved" | "failed"
   /** The version of the conversation's reply these words build on, 0 when there was none. */
   base?: number
+  picked?: number
   /** He has since saved this reply somewhere else, and picks between the two. No `text` when only Gmail can show it; no `version` when it was typed on this Mac. */
   other?: { version?: number; text?: string; draft?: string; review?: Partial<Composer> | null }
   /** Changed since it was last saved to Gmail. */
@@ -61,7 +62,7 @@ export interface Composer {
 }
 
 /** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, cleared: _____, ...composer }: Composer, pressed: boolean): Composer | undefined {
+function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, cleared: _____, picked: ______, ...composer }: Composer, pressed: boolean): Composer | undefined {
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {
@@ -191,7 +192,10 @@ export class UnsentMail {
     const current = composers[key]
     if (this.desk.saving(key) || !current || current.account !== composer.account || current.draft !== draft || current.other?.review !== null) return
     if (now) {
-      this.desk.show({ ...composers, [key]: { ...current, other: { text: now.text, review: now } } })
+      const sameReply = current.thread && now.base && now.base === current.base && now.opened && current.to.length === 1 && now.to?.length === 1 && current.to[0] === now.to[0] &&
+        !current.cc.length && !current.bcc.length && !now.cc?.length && !now.bcc?.length && !current.kept && !now.kept && !current.files?.length
+      const change = sameReply ? { opened: now.opened, other: undefined } : { other: { text: now.text, review: now } }
+      this.desk.show({ ...composers, [key]: { ...current, ...change } })
       return
     }
     if (!composer.thread || current.kept) return

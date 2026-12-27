@@ -388,6 +388,22 @@ for (const outcome of ["stopped", "connected", "removed"]) it(`a cached connecti
   else expect(next.composers().k1.text).toBe(words.text)
 })
 
+for (const change of ["none", "new version", "new Cc", "another draft"]) it(`resumes only a verified unchanged plain primary: ${change}`, async () => {
+  const first = open()
+  first.desk.composer("k1", { ...saved, opened: "m2", base: 7, touched: true, text: "More locally" })
+  first.desk.dispose()
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  const answer = inGmail({ text: "Friday", ...(change === "new Cc" && { cc: [{ email: "other@example.com" }] }) })
+  Object.assign(answer.thread, { saved: change === "new version" ? 8 : 7, saved_draft: change === "another draft" ? "d2" : "d1" })
+  if (change === "another draft") answer.thread.messages.push({ ...answer.thread.messages[1], id: "m3", draft: "d2" } as never)
+  await next.say("mail.thread", answer)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.composers().k1.text).toBe("More locally")
+  expect(next.of("mail.draft.save").map(({ compose }) => [compose.draft, compose.opened, compose.text])).toEqual(change === "none" ? [["d1", "m2", "More locally"]] : [])
+  if (change !== "none") expect(next.composers().k1.other?.text).toBe("Friday")
+})
+
 it("detaches the unreviewed target after switching away and back before autosave", async () => {
   const first = open()
   first.desk.composer("k1", { ...words, draft: "d1", opened: "m1", saved: "saved", touched: true, text: "More locally" })

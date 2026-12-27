@@ -226,7 +226,8 @@ export class MailDrafts {
         const editing = this.desk.composers()[entry.key]
         const removed = draft && (this.uploads(next.account, draft, opened)?.length ?? editing?.files?.length === 0)
         const old: string | undefined = removed && !next.files?.length && !next.draft_files ? draft : undefined
-        const revision = old ? undefined : opened
+        const picked = this.desk.one() && editing?.picked && editing.picked === editing.base && plain(editing)
+        const revision = old || picked ? undefined : opened
         const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, opened: revision }, old ? undefined : editing?.base, revision)
         const { key } = entry
         if (answer.changed) {
@@ -401,7 +402,7 @@ export class MailDrafts {
     }
     const { version, text, draft } = composer.other
     const base = version ?? composer.base
-    if (keep) return this.desk.composer(key, { cleared: !written(composer), other: undefined, base, touched: true })
+    if (keep) return this.desk.composer(key, { cleared: !written(composer), other: undefined, base, picked: text !== undefined ? version : undefined, touched: true })
     if (text !== undefined) return this.desk.composer(key, { other: undefined, base, text, touched: version === undefined, saved: version === undefined ? undefined : "saved", ...(draft && { draft }) })
     this.desk.composer(key, null)
     if (composer.thread) this.desk.reread(composer.account, composer.thread)

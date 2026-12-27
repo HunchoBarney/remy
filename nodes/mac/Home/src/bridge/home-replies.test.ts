@@ -413,6 +413,27 @@ it("keeps the card's words for his pick whatever becomes of the reply in Mail", 
   }
 })
 
+it("uses the newer plain reply he picked over, not the version he originally opened", async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", opened: "v1", base: 1, touched: true })
+  t.push(elsewhere(9))
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  expect(t.composers()[0].other).toMatchObject({ text: "Rewritten elsewhere", version: 9 })
+  t.client.settleReply(t.client.state.feed[0], true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  const next = t.last("mail.draft.save")
+  expect(next).toMatchObject({ base: 9, compose: { draft: "d1", text: "From Mail" } })
+  expect([next.opened, next.compose.opened]).toEqual([undefined, undefined])
+  t.push({ type: "mail.draft", id: next.id, draft: "d1", revision: "v10", version: 10 } as never)
+  await flush()
+  desk.composer("mail-key-1", { text: "A newer local edit", touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 10, compose: { draft: "d1", opened: "v10" } })
+})
+
 it("never deletes a draft another window has put newer words in, unless he turned them down", async () => {
   for (const how of ["close", "discard", "from", "kept"] as const) for (const picked of [false, true]) {
     localStorage.clear()

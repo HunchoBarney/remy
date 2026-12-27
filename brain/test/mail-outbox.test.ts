@@ -302,6 +302,13 @@ for (const timing of ["before", "during"]) test(`a plain draft changed ${timing}
   }
 });
 
+test("an independent standalone press doesn't retire a draft by its old local key", async () => {
+  const { ask, mine, send, rest, composio } = setup();
+  const { draft, revision } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, subject: "Lunch", to: ["priya@acme.example"], text: "V2" } });
+  await send({ text: "Independent" });
+  assert.deepEqual([(await rest())[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["sent", revision, 0]);
+});
+
 test("a detached standalone save cannot claim the last acknowledged draft by local key", async () => {
   const { ask, mine, composio } = setup();
   const save = (text: string, target: Partial<MailCompose> = {}) => ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, subject: "Lunch", to: ["priya@acme.example"], text, ...target } });

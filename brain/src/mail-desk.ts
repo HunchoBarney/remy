@@ -272,7 +272,7 @@ export class MailDesk {
   private approval(mail: MailCompose): ApprovedDraft | undefined {
     const held = this.drafts.get(mail.key);
     const own = held?.account === mail.account && held.thread === mail.thread ? held.saved : undefined;
-    const draft = mail.draft ?? own?.draft;
+    const draft = mail.draft ?? (mail.thread ? own?.draft : undefined);
     const revision = this.replies.messageIn(draft) ?? (own?.draft === draft ? own?.revision : undefined);
     if (!draft || !revision || mail.forward || (mail.opened && mail.opened !== revision)) return;
     if (own?.draft === draft && own.revision !== revision && !mail.opened) return;
@@ -310,7 +310,7 @@ export class MailDesk {
     const files = Boolean(mail.files?.length || mail.draft_files);
     const kept = checked ? undefined : this.drafts.get(mail.key);
     // Gmail keeps a draft's files when it's saved without any, so once he has removed them all Mail asks for a new one.
-    const earlier = kept?.account === mail.account && kept.thread === mail.thread && !(kept.files && !files && !mail.draft) ? kept.saving : undefined;
+    const earlier = kept?.account === mail.account && kept.thread === mail.thread && (!kept.saved || mail.thread) && !(kept.files && !files && !mail.draft) ? kept.saving : undefined;
     const saving = (async () => {
       const previous = earlier && await earlier.catch(() => undefined);
       let draft = this.free(mail, previous?.draft ?? mail.draft);

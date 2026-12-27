@@ -9,7 +9,7 @@ import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { draftChoices, messageAt, type Raw, sentProof, threadId, type UnsentDraft } from "./mail-read.ts";
+import { draftChoices, messageAt, type Raw, sentMessage, threadId, type UnsentDraft } from "./mail-read.ts";
 import { type HomeReply, SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -528,7 +528,7 @@ export const SOURCES: Record<string, {
       const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as any;
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
       const copies = list(data.messages).filter((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT") && (typeof message.messageText !== "string" || same(message.messageText, text)));
-      return sentProof(copies, { to: [item.from.handle], text }, since, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
+      return await sentMessage(run, copies, { to: [item.from.handle], thread: item.ref.thread, text }, since, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;

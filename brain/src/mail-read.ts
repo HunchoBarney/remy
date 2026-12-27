@@ -155,12 +155,23 @@ export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial
         if (lower(mail[field]).some((email) => !found.includes(email))) return false;
       }
     }
-    // Gmail stamps some mail to the second.
-    return at >= (at % 1000 ? since : Math.floor(since / 1000) * 1000) && at >= after
+    return at >= since && at >= after
       && [...to, ...lower(shown(raw, "cc")), ...lower(shown(raw, "bcc"))].every((email) => meant.includes(email)) && (!to.length || lower(mail.to).every((email) => to.includes(email)));
   });
   if (!proof && near.length) throw new Error("Nothing says which email that is");
   return proof;
+}
+
+export async function sentMessage(run: MailRun, ...args: Parameters<typeof sentProof>): Promise<Raw | undefined> {
+  const found = sentProof(...args);
+  if (!found) return;
+  const [, mail, ...timing] = args;
+  const id = messageId(found);
+  const full = header(found, "to") ? found : answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  if (!id || !full || messageId(full) !== id || !gmailLabels(full).has("SENT") || !header(full, "to") ||
+      (threadId(found) && threadId(full) !== threadId(found)) || (mail.thread && !mail.forward && threadId(full) !== mail.thread) ||
+      (found.subject !== undefined && full.subject !== found.subject) || !sentProof([full], mail, ...timing)) throw new Error("Gmail didn't confirm the sent message");
+  return full;
 }
 
 function snippet(raw: Raw): string {
