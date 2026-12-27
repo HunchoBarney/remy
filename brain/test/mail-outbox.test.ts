@@ -384,7 +384,7 @@ for (const delayed of [false, true]) test(`a new message keeps a different Remy 
   }
 });
 
-for (const mode of ["page", "unidentified", "preview", "unreadable", "truncated", "partial"]) {
+for (const mode of ["page", "last page", "unidentified", "preview", "unreadable", "truncated", "partial"]) {
   test("Check Sent requires complete standalone results: " + mode, async (t) => {
     const { ask, send, mine, composio, restart, rest } = setup();
     const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
@@ -412,11 +412,12 @@ for (const mode of ["page", "unidentified", "preview", "unreadable", "truncated"
     restart();
     hidden = false;
     const copy = mine.messages.find((one) => one.labels.includes("SENT"))!;
-    if (mode === "page") for (let i = 1; i < 20; i++) mine.add({ ...copy, id: "other" + i, text: "Elsewhere", at: copy.at + i });
+    if (mode.endsWith("page")) for (let i = 1; i <= (mode === "page" ? 19 : 20); i++) mine.add({ ...copy, id: "other" + i, text: "Elsewhere", at: copy.at + i });
     if (["page", "unidentified", "unreadable"].includes(mode)) mine.add({ ...copy, id: "second", at: copy.at + 25 });
     composio.fault = (tool, _account, args) => mode === "unreadable" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.message_id === "second" ? { status: 503 } : undefined;
     const checked = await ask({ type: "mail.outbox", check: reopened.key });
-    const verified = mode === "preview" || mode === "truncated";
+    if (mode.endsWith("page")) assert.ok(composio.of("GMAIL_FETCH_EMAILS").some(({ args }) => args.page_token === "20"));
+    const verified = mode === "preview" || mode === "truncated" || mode === "last page";
     assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, composio.of("GMAIL_SEND_EMAIL").length],
       [verified ? "sent" : "unsure", verified ? undefined : opened, verified ? 1 : 0, 1]);
   });

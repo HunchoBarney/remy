@@ -2,7 +2,7 @@ import { type AppRead, automated, DAY, type Detail, endOfDay, type Execute, feed
   type Kept, line, list, mailbox, type Message, own, person, type Proof, recipient, type Related, same, sender, type SlackMatch, type SlackSearch, slackUser, time } from "./feed-core.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, marketingAddress } from "./gmail-metadata.ts";
 import { gmailMailKind } from "./mail-kind.ts";
-import { DisputedCopy, gmailId, type Raw, sameWords, uniqueSent, sentReceipt, type UnsentDraft } from "./mail-read.ts";
+import { DisputedCopy, gmailId, type Raw, couldMatchWords, sentRows, uniqueSent, sentReceipt, type UnsentDraft } from "./mail-read.ts";
 import { type IncomingMail, mailBody, MAIL_HISTORY_DAYS, mailSettled, type MailSource } from "./mail-source.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
@@ -225,9 +225,8 @@ export const SOURCES: Record<string, {
     },
     async sent(run, item, text, since, disputed) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
-      const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as Raw | null;
-      if (!Array.isArray(data?.messages) || [data.nextPageToken, data.next_page_token].some((token) => token != null && token !== "")) throw new Error("Gmail didn't list the thread.");
-      const copies = list(data.messages).filter((message: Raw) => labelled(message, "SENT") && sameWords(message, text));
+      const rows = await sentRows(run, { thread: item.ref.thread });
+      const copies = rows.filter((message) => labelled(message, "SENT") && couldMatchWords(message, text));
       const found = await uniqueSent(copies, { key: item.id, account: item.gmailAccount ?? "", thread: item.ref.thread, subject: "", text, to: [item.from.handle] }, since, run, item.at, (message) => time(message.messageTimestamp, 0));
       if (!found) return;
       const through = time(found.messageTimestamp, 0) + (/^\d{10}$/.test(String(found.messageTimestamp)) ? 999 : 0);

@@ -649,32 +649,70 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
 
 export const deliveryText = (text: string) => text.replace(/\r\n/g, "\n");
 
-export function sameWords(raw: Raw, words: string) {
-  return typeof raw.messageText === "string" && deliveryText(raw.messageText) === deliveryText(words);
+export async function sentRows(run: MailRun, scope: { thread: string } | { to: string }) {
+  const thread = "thread" in scope;
+  const tool = thread ? "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" : "GMAIL_FETCH_EMAILS";
+  const args = thread ? { thread_id: scope.thread } : { query: `in:sent to:${scope.to}`, max_results: 20, include_payload: false, verbose: true };
+  const rows: Raw[] = [];
+  const seen = new Set<string>();
+  let cursor = "";
+  for (let page = 0; page < 5; page++) {
+    const data = await run(tool, { ...args, ...(cursor && { page_token: cursor }) }) as Raw | null;
+    const tokens = [data?.nextPageToken, data?.next_page_token].filter((value) => value != null && value !== "");
+    if (tokens.some((value) => typeof value !== "string" || !value.trim() || value !== tokens[0])) break;
+    const next = tokens[0];
+    if (!Array.isArray(data?.messages)) {
+      if (!thread && !page && !next && (data?.resultSizeEstimate ?? data?.result_size_estimate) === 0) return [];
+      break;
+    }
+    for (const row of data.messages) {
+      if (!isGmailRow(row) || (!thread && !gmailLabels(row).has("SENT"))) throw new Error("Gmail didn't identify that message");
+      rows.push(row);
+    }
+    if (!next) return rows;
+    if (seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
+  }
+  throw new Error("Gmail didn't list all matching messages");
 }
 
-export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>) {
-  if (!sentProof(copies, mail, since, after, stamp)) return;
+export function couldMatchWords(raw: Raw, words: string) {
+  return typeof raw.messageText !== "string" || !raw.messageText || deliveryText(raw.messageText) === deliveryText(words);
+}
+
+export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, forwarded?: string) {
+  const earliest = Math.max(0, since - SLACK_MS);
+  const near = copies.filter((copy) => !stamp(copy) || stamp(copy) >= earliest);
+  if (!sentProof(near, mail, earliest, 0, stamp)) return;
+  let earlier = false;
   const verified = new Set<string>();
   let found: Raw | undefined;
-  for (const copy of copies) {
+  for (const copy of near) {
     const at = stamp(copy);
     const seconds = /^\d{10}$/.test(String(copy.messageTimestamp));
-    if (at && (at < (seconds ? Math.floor(since / 1000) * 1000 : since) || at < after)) continue;
     const id = messageId(copy);
     if (!id || !at || at >= Date.now() + 86_400_000) throw new Error("Gmail didn't identify that copy");
     const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
-    const match = matchesMessage(raw, id, mail.forward ? { ...mail, subject: String(copy.subject), text: String(copy.messageText) } : mail, copy);
+    const expected = mail.forward ? { ...mail, subject: String(copy.subject) } : mail;
+    let match = matchesMessage(raw, id, expected, copy);
+    if (match === false && forwarded !== undefined) match = matchesMessage(raw, id, { ...expected, text: forwarded }, copy);
     if (match === false) continue;
-    if (match && eligible) {
+    if (!match || verified.has(id)) throw new Error("Gmail did not identify a single matching copy");
+    sentProof([copy], mail, earliest, 0, stamp);
+    if (at < (seconds ? Math.floor(since / 1000) * 1000 : since) || at < after) {
+      earlier = true;
+      continue;
+    }
+    if (eligible) {
       const thread = threadId(raw!);
       if (!thread || (threadId(copy) && threadId(copy) !== thread)) throw new Error("Gmail didn't identify the conversation");
       if (!await eligible(thread, at)) continue;
     }
-    if (!match || verified.has(id)) throw new Error("Gmail didn't identify a single matching copy");
     verified.add(id);
     found = eligible ? raw : copy;
   }
+  if (!found && earlier) throw new DisputedCopy("That copy could belong to an earlier send");
   if (verified.size > 1) throw new DisputedCopy("More than one Sent copy matches this reply");
   return found;
 }
