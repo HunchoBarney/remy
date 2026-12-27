@@ -43,6 +43,25 @@ extension TaskFileCopies {
 
         let spec: Spec
         let said: [Message]
+        var inputs: [Input] { (spec.files ?? []) + said.flatMap { $0.files ?? [] } }
+    }
+
+    func hasRemainingPictures() throws -> Bool {
+        guard let shown = try helper.child("userdata")?.child("attachments") else { return false }
+        let images = Set(try shown.names().compactMap { name -> String? in
+            let image = name as NSString
+            guard ["png", "jpg", "gif", "webp"].contains(image.pathExtension) else { return nil }
+            let suffix = image.deletingPathExtension.suffix(37)
+            guard suffix.first == "-", UUID(uuidString: String(suffix.dropFirst())) != nil else { return nil }
+            return "fil_" + suffix.dropFirst()
+        })
+        guard !images.isEmpty, let runs = try harness.child("runs") else { return false }
+        for run in try runs.names() where run.hasPrefix("run_") && UUID(uuidString: String(run.dropFirst(4))) != nil {
+            guard let data = try runs.child(run, entry: true)?.journalData(),
+                  let journal = try? JSONDecoder().decode(Journal.self, from: data), journal.spec.runId == run else { continue }
+            if journal.inputs.contains(where: { images.contains($0.id) }) { return true }
+        }
+        return false
     }
 
     func retireRecordedCopies() throws {
@@ -57,7 +76,7 @@ extension TaskFileCopies {
                   UUID(uuidString: String(workspace.dropFirst(4))) != nil else { continue }
             let work = try files.child(workspace, entry: true)
             let count = copies.count
-            for input in (journal.spec.files ?? []) + journal.said.flatMap({ $0.files ?? [] }) {
+            for input in journal.inputs {
                 guard let value = copies[input.id] as? [String: String],
                       let proof = try? JSONDecoder().decode(Proof.self, from: JSONSerialization.data(withJSONObject: value)) else { continue }
                 if try retire(input, work: work, proof: proof) { copies.removeValue(forKey: input.id) }

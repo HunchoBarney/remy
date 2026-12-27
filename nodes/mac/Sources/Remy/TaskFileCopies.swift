@@ -46,7 +46,7 @@ struct TaskFileCopies {
                 if !(try copy.names()).isEmpty { return true }
             }
         }
-        return false
+        return try hasRemainingPictures()
     }
 
     final class Folder {

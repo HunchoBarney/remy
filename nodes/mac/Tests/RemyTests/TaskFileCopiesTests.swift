@@ -420,7 +420,7 @@ struct TaskFileCopiesTests {
         #expect(!fm.fileExists(atPath: otherRoot.path))
     }
 
-    @Test(arguments: ["source", "shown", "staged", "singleton", "retry", "replaced"])
+    @Test(arguments: ["source", "shown", "staged", "singleton", "retry", "replaced", "neighbor"])
     func changedBytesRetireOnlyTheirRecord(_ step: String) throws {
         defer { try? fm.removeItem(at: root) }
         let link = try home("two", account: "same")
@@ -436,6 +436,8 @@ struct TaskFileCopiesTests {
         try cache.mark()
         let folder = copy.picture.deletingLastPathComponent()
         let stage = folder.deletingLastPathComponent().appending(path: "fil_\(id).1.2")
+        let neighbor = folder.appending(path: "another.png")
+        if step == "neighbor" { try fm.linkItem(at: copy.picture, to: neighbor) }
         var target = step == "shown" ? copy.image : copy.picture
         if ["staged", "singleton", "replaced"].contains(step) {
             try fm.moveItem(at: copy.image, to: stage)
@@ -461,7 +463,8 @@ struct TaskFileCopiesTests {
         _ = try fresh.finish()
         #expect(try !recorded())
         #expect(try Data(contentsOf: target) == Data([step == "replaced" ? 1 : 9]))
-        if ["source", "shown", "staged"].contains(step) {
+        if step == "neighbor" { #expect(try Data(contentsOf: neighbor) == Data([9])) }
+        if ["source", "shown", "staged", "neighbor"].contains(step) {
             #expect(try Data(contentsOf: copy.picture) == Data([9]))
             #expect(try Data(contentsOf: step == "staged" ? stage : copy.image) == Data([9]))
         }

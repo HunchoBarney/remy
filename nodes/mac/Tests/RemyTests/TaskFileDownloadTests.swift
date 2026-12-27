@@ -3,7 +3,7 @@ import Testing
 @testable import Remy
 
 struct TaskFileDownloadTests {
-    @Test(arguments: ["unchanged", "edited", "replaced", "renamed", "legacy", "missing"])
+    @Test(arguments: ["unchanged", "linked", "linkedOnly", "legacyLink", "edited", "replaced", "renamed", "legacy", "missing"])
     func realDownloadAfterRestart(_ action: String) throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
@@ -14,6 +14,8 @@ struct TaskFileDownloadTests {
         let id = "fil_" + UUID().uuidString.lowercased()
         let files = base.appending(path: "harness/files")
         let source = files.appending(path: "\(run)/\(id)/note.txt")
+        let linked = ["linked", "linkedOnly", "legacyLink"].contains(action)
+        let image = base.appending(path: "userdata/attachments/test-\(id.dropFirst(4)).gif")
         let renamed = source.deletingLastPathComponent().appending(path: "another.txt")
         let journal = base.appending(path: "harness/runs/\(run)/run.json")
         let server = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -25,19 +27,23 @@ struct TaskFileDownloadTests {
             import { join } from "node:path";
             import { Journal } from "./src/core/journal.ts";
             import { SentFiles } from "./src/core/files.ts";
-            const [,base,runId,id] = process.argv;
-            const files = [{ id, name: "note.txt", type: "text/plain", size: 1 }];
+            const [,base,runId,id,kind] = process.argv;
+            const data = kind === "image" ? Buffer.from("GIF89a") : Buffer.from([1]);
+            const files = [{ id, name: "note.txt", type: kind === "image" ? "image/gif" : "text/plain", size: data.length }];
             const journal = Journal.create(join(base,"harness","runs"), runId, { runId, files });
             const store = new SentFiles({ root: join(base,"harness","files"), shown: join(base,"userdata","attachments"),
-              journal: () => journal, ask: request => queueMicrotask(() => store.got({ ...request, data: "AQ==" })) });
-            await store.bring({runId, work: runId, files, text: "", signal: new AbortController().signal});
-            """, base.path, run, id]
+              journal: () => journal, ask: request => queueMicrotask(() => store.got({ ...request, data: data.toString("base64") })) });
+            const text = await store.bring({runId, work: runId, files, text: "", signal: new AbortController().signal});
+            if (kind === "image") store.attach("test", text);
+            """, base.path, run, id, linked ? "image" : "text"]
         try helper.run()
         helper.waitUntilExit()
         try #require(helper.terminationStatus == 0)
         let saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any])
         let proofs = try #require(saved["localCopies"] as? [String: [String: String]])
         #expect(proofs[id]?.count == 4)
+        try #require(fm.fileExists(atPath: image.path) == linked)
+        if ["linkedOnly", "legacyLink"].contains(action) { try fm.removeItem(at: source) }
         let cache = try #require(try TaskFileCopies(in: root, account: owner))
         try cache.mark()
         switch action {
@@ -51,7 +57,7 @@ struct TaskFileDownloadTests {
         case "renamed":
             try fm.moveItem(at: source, to: renamed)
             try Data([9]).write(to: source)
-        case "legacy":
+        case "legacy", "legacyLink":
             var old = saved
             old.removeValue(forKey: "localCopies")
             try JSONSerialization.data(withJSONObject: old).write(to: journal)
@@ -59,10 +65,12 @@ struct TaskFileDownloadTests {
         default: break
         }
         let fresh = try #require(try TaskFileCopies(in: root, account: owner))
-        _ = try fresh.finish()
+        let incomplete = try fresh.finish()
+        if action == "legacyLink" { #expect(incomplete) }
+        #expect(fm.fileExists(atPath: image.path) == (action == "legacyLink"))
         #expect(try fresh.pending() == nil)
         #expect(!fm.fileExists(atPath: renamed.path))
-        if ["unchanged", "missing"].contains(action) {
+        if linked || ["unchanged", "missing"].contains(action) {
             #expect(!fm.fileExists(atPath: source.path))
         } else {
             #expect(try Data(contentsOf: source) == Data([action == "edited" || action == "renamed" ? 9 : 1]))

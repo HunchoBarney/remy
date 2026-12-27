@@ -76,7 +76,7 @@ test("a new helper cannot present a leftover as an attachment for the next login
   const fresh = fixture("GIF89a");
   assert.ok(!(await bring(fresh)).includes(path));
   assert.deepEqual(fresh.attach("thread", text), []);
-  fresh.reconcile(journal);
+  assert.ok(!Journal.all(join(base, "runs"))[0].saved.localCopies);
   assert.ok(!journal.saved.localCopies);
   assert.equal(readFileSync(path, "utf8"), "GIF87a");
   assert.equal(existsSync(shown), false);

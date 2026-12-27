@@ -15,16 +15,26 @@ const uuidOf = (id: string) => /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.ex
 /** The files he sent to this computer's tasks. T3 shows a model only pictures in a folder of its own, so each is there too, under a name that leads back to it. */
 export class SentFiles extends FileStore {
   private readonly shown: string;
+  private readonly journal: (id: string) => Journal | undefined;
 
   constructor({ root, shown, ask, journal }: { journal: (id: string) => Journal | undefined; root: string; shown: string; ask: ConstructorParameters<typeof FileStore>[1] }) {
     super(root, ask);
     this.shown = shown;
+    this.journal = journal;
     this.startCopy = (runId, id, coming, path) => {
       const run = journal(runId);
       if (!run) throw new Error("The task is no longer available.");
-      if (run.saved.localCopies?.[id]) this.reconcile(run, [id]);
       return download(run, id, coming, path);
     };
+  }
+
+  override async bring(input: Parameters<FileStore["bring"]>[0]) {
+    if (input.files?.length) {
+      this.checkAccess();
+      const run = this.journal(input.runId);
+      if (run?.saved.localCopies) this.reconcile(run, input.files.map((file) => file.id));
+    }
+    return super.bring(input);
   }
 
   reconcile(journal: Journal, ids?: readonly string[]) {

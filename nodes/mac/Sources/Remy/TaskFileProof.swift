@@ -30,14 +30,14 @@ extension TaskFileCopies {
                 let image = name as NSString
                 guard image.deletingPathExtension.hasSuffix(suffix),
                       ["png", "jpg", "gif", "webp"].contains(image.pathExtension) else { continue }
-                try shown.removeVerified(name, proof: proof)
+                _ = try shown.verified(name, proof: proof, remove: true)
             }
         }
         guard let work else { return true }
         for name in try work.names() where name.hasPrefix(id + ".") {
             let parts = name.split(separator: ".", omittingEmptySubsequences: false)
             if parts.count == 3, UInt(parts[1]) != nil, UInt(parts[2]) != nil {
-                try work.removeVerified(name, proof: proof)
+                _ = try work.verified(name, proof: proof, remove: true)
             }
         }
         if let copy {
@@ -45,10 +45,12 @@ extension TaskFileCopies {
                 if let info = try copy.file(name) { return proof.matches(info) }
                 return false
             }
-            if matches.count > 1 { return false }
             if let name = matches.first {
-                try copy.removeVerified(name, proof: proof)
-                try work.unlink(id, emptyFolder: true)
+                let ambiguous = matches.count > 1
+                if try copy.verified(name, proof: proof, remove: !ambiguous) {
+                    if ambiguous { return false }
+                    try work.unlink(id, emptyFolder: true)
+                }
             }
         }
         return true
@@ -56,8 +58,8 @@ extension TaskFileCopies {
 }
 
 extension TaskFileCopies.Folder {
-    func removeVerified(_ name: String, proof: TaskFileCopies.Proof) throws {
-        guard let original = try file(name), proof.matches(original) else { return }
+    func verified(_ name: String, proof: TaskFileCopies.Proof, remove: Bool) throws -> Bool {
+        guard let original = try file(name), proof.matches(original) else { return false }
         let handle = openat(fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard handle >= 0 else { throw CocoaError(.fileReadUnknown) }
         let stream = FileHandle(fileDescriptor: handle, closeOnDealloc: true)
@@ -70,7 +72,8 @@ extension TaskFileCopies.Folder {
         guard let latest = try file(name), proof.matches(latest),
               info.st_ctimespec.tv_sec == latest.st_ctimespec.tv_sec,
               info.st_ctimespec.tv_nsec == latest.st_ctimespec.tv_nsec else { throw CocoaError(.fileReadUnknown) }
-        guard actual == proof.sha256 else { return }
-        try unlink(name)
+        guard actual == proof.sha256 else { return false }
+        if remove { try unlink(name) }
+        return true
     }
 }
