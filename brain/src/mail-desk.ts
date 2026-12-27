@@ -113,7 +113,7 @@ export class MailDesk {
   private revision = 0;
   get mailboxRevision() { return this.revision; }
   /** The Gmail draft each message he's writing was last saved as, and whether with files, so saves of one message follow each other. */
-  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number; uploads?: string }>();
+  private readonly drafts = new Map<string, { id: Promise<string>; files: boolean; version?: number; uploads?: string[] }>();
   /** Drafts being deleted, by mailbox: what he saves meanwhile goes in a new one. */
   private readonly retired = new Set<string>();
   /** Whom he has written to lately and when, by mailbox. Never stored. */
@@ -298,14 +298,24 @@ export class MailDesk {
     }
   }
 
-  private uploadProof(mail: MailCompose, draft: string, revision: string) {
-    return sha256(JSON.stringify([mail.account, mail.thread, draft, revision, mail.files]));
+  private async uploadProof(mail: MailCompose, draft: string, revision: string) {
+    const scope = [mail.account, mail.thread, draft, revision];
+    return Promise.all((mail.files ?? []).map((file) => sha256(JSON.stringify([...scope, file]))));
   }
 
   private async uploaded(mail: MailCompose, revision: string): Promise<boolean> {
     if (!mail.files?.length || !mail.draft || (mail.opened && mail.opened !== revision)) return false;
-    const proof = await this.uploadProof(mail, mail.draft, revision);
-    return [...this.drafts.values()].some((entry) => entry.uploads === proof);
+    const next = await this.uploadProof(mail, mail.draft, revision);
+    const distinct = new Set(mail.files.map((file) => file.key)).size === next.length;
+    return [...this.drafts.values()].some(({ uploads: saved }) => {
+      if (!saved?.length) return false;
+      if (mail.opened_files === undefined) return saved.length === next.length && saved.every((id, i) => next[i] === id);
+      if (!distinct || mail.opened !== revision || mail.opened_files !== saved.length) return false;
+      if (saved.length < next.length) return saved.every((id, i) => next[i] === id);
+      let kept = 0;
+      for (const id of saved) if (next[kept] === id) kept++;
+      return kept === next.length;
+    });
   }
 
   private async rewritten(route: Route, mail: MailCompose): Promise<boolean> {
@@ -325,7 +335,7 @@ export class MailDesk {
     const row = this.replies.find(mailbox, thread);
     const uploaded = await this.uploaded(mail, opened);
     if (carries(raw) && !mail.draft_files && !uploaded) return true;
-    if (row?.draft === draft && mail.opened_cc !== undefined && !await editingDraft(raw, current.text, mail, uploaded)) return true;
+    if (row?.draft === draft && (mail.opened_cc !== undefined || mail.opened_files !== undefined) && !await editingDraft(raw, current.text, mail, uploaded)) return true;
     if (row?.draft === draft) return base !== row.version || row.state !== "saved" || !this.replies.tracked(row, current) || (!!row.to && current.plainTo !== row.to);
     return !!current.bodyIssue || !await editingDraft(raw, current.text, mail, uploaded);
   }
@@ -553,7 +563,7 @@ export class MailDesk {
     const inMail = new Refusal("Review your unsent reply in Mail before replacing it.");
     const uploaded = await this.uploaded(given, first.id);
     if (given.draft && carries(raw) && !given.draft_files && !uploaded) throw inMail;
-    if (given.opened_cc !== undefined && (!opened || !await editingDraft(raw, observed.text, given, uploaded))) throw inMail;
+    if ((given.opened_cc !== undefined || given.opened_files !== undefined) && (!opened || !await editingDraft(raw, observed.text, given, uploaded))) throw inMail;
     const retry = other.state === "failed";
     if (retry) {
       if (!first.savedVersion || first.savedVersion !== base || other.composer !== given.key || !given.draft || given.draft !== other.draft

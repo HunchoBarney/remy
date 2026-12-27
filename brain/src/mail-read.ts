@@ -277,6 +277,7 @@ export function ccProof(mail: MailCompose, cc: string[]) {
 
 export async function editingDraft(raw: Raw, copy: string, mail: MailCompose, uploaded = false): Promise<boolean> {
   const body = message(raw, false);
+  if (mail.opened_files !== undefined && (!uploaded || !carries(raw))) return false;
   if (!body || body.text !== copy || body.html || body.clipped || body.inline || (carries(raw) && !mail.draft_files && !uploaded)) return false;
   for (const key of ["to", "cc", "bcc"] as const) {
     const kept = (body[key] ?? []).map(({ email }) => email.toLowerCase());

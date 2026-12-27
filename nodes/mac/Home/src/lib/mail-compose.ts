@@ -80,11 +80,15 @@ export const ccEdit = (source: Composer["sourceCc"], cc: string[] = []) =>
   source && (typeof source.cc === "string" || source.cc.length !== cc.length || source.cc.some((one, i) => !sameAddress(one, cc[i])))
     ? { opened: source.id, opened_cc: source.cc } : {}
 
+export const fileEdit = (source: Composer["sourceFiles"], files: MailUpload[] = []) =>
+  source && files.length && files.length !== source.count ? { opened: source.id, opened_files: source.count } : {}
+
 export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
   ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && (composer.opened || composer.reviewed) && { opened: composer.opened ?? composer.reviewed ?? undefined }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
   ...(composer.draft && composer.thread && ccEdit(composer.sourceCc, composer.cc)),
+  ...(composer.draft && composer.thread && fileEdit(composer.sourceFiles, uploaded(composer))),
   ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
 })
 

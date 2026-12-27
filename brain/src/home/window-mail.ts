@@ -281,17 +281,17 @@ async function precheckFeedReply(
   const thread = item.ref?.thread;
   const seen = [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])];
   const his = { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, draft: before?.state === "native" || before?.state === "saved" };
-  const incoming = () => item.app !== "gmail" || !thread ? undefined : snapshot
-    ? unseenIn(snapshot, seen, his, (drafts) => host.feed.hisDrafts(item, reply, drafts))
-    : unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, seen, undefined, his, (drafts) => host.feed.hisDrafts(item, reply, drafts));
-  const unshown = await incoming();
+  const incoming = () => snapshot && unseenIn(snapshot, seen, his, (drafts) => host.feed.hisDrafts(item, reply, drafts));
+  const unshown = await incoming() ?? (item.app === "gmail" && thread
+    ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, seen, undefined, his, (drafts) => host.feed.hisDrafts(item, reply, drafts))
+    : undefined);
   const saved = host.feed.savedFor(item);
   const shown = saved && host.feed.reply(item).draft;
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
   const outdated = () => {
     if (item.app === "gmail" && desk?.mailboxRevision !== revision) return "Check your mailbox before sending.";
     const opened = before?.revisions?.[0]?.id;
-    if (snapshot && his.draft && opened && !snapshot.some((raw) => gmailMessageId(raw) === opened && gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH"))) return "Review your unsent reply in Mail before sending.";
+    if (snapshot && his.draft && (before?.state === "saved" || reply.over !== undefined || reply.saved !== undefined) && opened && !snapshot.some((raw) => gmailMessageId(raw) === opened && gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH"))) return "Review your unsent reply in Mail before sending.";
     const over = mine && host.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = host.feed.savedFor(item);
     if (now?.version !== before?.version || now?.revisions?.[0]?.id !== before?.revisions?.[0]?.id) return "Your reply changed in Mail. Check it, then send.";
     return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && host.feed.reply(item).draft, host.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined, item.from?.handle);

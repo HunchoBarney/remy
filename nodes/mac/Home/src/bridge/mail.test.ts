@@ -1762,6 +1762,50 @@ describe("files", () => {
     return { ...t, key, attaches, writer: () => t.desk.snapshot().composers[key], names: () => t.desk.snapshot().composers[key]?.files?.map((one) => one.name) }
   }
 
+  for (const secondary of [false, true]) for (const queued of [true, false]) it(`uses the saved uploads before each edit including Undo (secondary: ${secondary}, queued: ${queued})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const draft = { ...conversation.messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Original" }
+    const beside = secondary ? [{ ...draft, id: "m0", draft: "primary" }] : []
+    t.desk.resume({ ...conversation, saved: 7, saved_draft: secondary ? "primary" : "d1", messages: [...conversation.messages, ...beside, draft] }, draft)
+    const writer = () => Object.values(t.desk.snapshot().composers)[0]
+    const { key } = writer()
+    const add = async (name: string) => {
+      t.desk.attach(key, [file(name)])
+      await flush()
+      t.say({ type: "mail.attached", id: t.attaches().at(-1)!.id, key: name })
+      await vi.advanceTimersByTimeAsync(1_500)
+    }
+    const saved = async (n: number) => {
+      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m" + n, ...(!secondary && { version: n + 6 }) })
+      await flush()
+    }
+    await add("A.pdf")
+    if (!queued) await saved(2)
+    await add("B.pdf")
+    if (queued) await saved(2)
+    const both = { draft: "d1", opened: "m2", opened_files: 1, files: [{ key: "A.pdf" }, { key: "B.pdf" }] }
+    expect(t.last("mail.draft.save").compose).toMatchObject(both)
+    await saved(3)
+    t.desk.unattach(key, writer().files![0].id)
+    await vi.advanceTimersByTimeAsync(1_500)
+    const one = { draft: "d1", opened: "m3", opened_files: 2, files: [{ key: "B.pdf" }] }
+    expect(t.last("mail.draft.save").compose).toMatchObject(one)
+    t.desk.submit(key)
+    const press = t.last("mail.send")
+    expect(press.compose).toMatchObject(one)
+    t.say({ type: "mail.outbox", id: press.id, items: [{ key, account: "work", state: "held", at: NOW, subject: "Reply", to: press.compose.to, thread: "a", compose: press.compose }] })
+    await flush()
+    const back = t.desk.takeBack(key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    t.desk.submit(writer().key)
+    expect(t.last("mail.send").compose).toMatchObject(one)
+    expect(t.count("mail.send")).toBe(2)
+  })
+
   for (const secondary of [false, true]) it(`keeps an acknowledged local upload through another save and Send (secondary: ${secondary})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

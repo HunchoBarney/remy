@@ -1646,6 +1646,72 @@ for (const later of ["unchanged", "saved", "approved", "removed"]) test(`replaci
   assert.deepEqual([mine.drafts.get(primary.draft), mine.drafts.get(plain.draft)], [primary.opened, plain.opened]);
 });
 
+for (const secondary of [false, true]) for (const action of ["append", "remove", "save", "unproved", "replace", "change", "duplicate", "remove and add", "external", "unread"]) {
+  test(`editing acknowledged reply uploads: ${action} (secondary: ${secondary})`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, mailed, out } = await both(t);
+    const primary = secondary && await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const file = (key: string) => ({ key, name: key + ".pdf", mime: "application/pdf", size: 10 });
+    const a = file("a"), b = file("b"), c = file("c");
+    const save = (mail: unknown, base?: number) => say({ type: "mail.draft.save", compose: mail, base });
+    const first = await save(compose(NEW, { draft, opened: message.id, files: [a] }), secondary ? undefined : thread.saved);
+    assert.ok(first.opened && first.opened !== message.id);
+    const edit = (receipt: any, files: typeof a[], count?: number) => compose("Final", { draft, opened: receipt.opened, base: receipt.version, files, opened_files: count, shown: ["a1"] });
+    let latest = first;
+    if (["remove", "save", "remove and add"].includes(action)) {
+      latest = await save(edit(first, [a, b], 1), first.version);
+      assert.ok(latest.opened && latest.opened !== first.opened);
+      assert.deepEqual(mine.messages.find((one) => one.id === latest.opened)?.files?.map((one) => one.id), ["a", "b"]);
+    }
+    const files = action === "remove and add" ? [a, c, b] : action === "replace" ? [b] : action === "duplicate" ? [a, a]
+      : action === "change" ? [{ ...a, size: 11 }, b] : latest === first ? [a, b] : [b];
+    let mail = edit(latest, files, action === "unproved" ? undefined : latest === first ? 1 : 2);
+    const before = mutations(composio);
+    const ok = ["append", "remove", "save"].includes(action);
+    if (action === "unread") composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
+    if (action === "save" || (!ok && action !== "external")) {
+      const saved = await save(mail, latest.version);
+      if (ok) {
+        assert.ok(saved.opened && saved.opened !== latest.opened);
+        mail = edit(saved, files);
+      } else {
+        assert.ok(saved.error || saved.changed);
+        assert.deepEqual([mutations(composio), mine.drafts.get(draft)], [before, latest.opened]);
+      }
+    }
+    const send = (compose: unknown) => say({ type: "mail.send", compose, hold: 30_000 });
+    const box = inside.mailDesk.desk.outbox;
+    await send(mail);
+    let key = mail.key;
+    if (ok) {
+      inside.feed.sql.exec("UPDATE mail_outbox SET due = 1 WHERE key = ?", key);
+      await box.run();
+      const retry = box.item(key).compose;
+      assert.deepEqual(retry.files, files);
+      await send(retry);
+      const back = box.item(key).compose;
+      await say({ type: "mail.unsend", key });
+      key = "compose-3";
+      await send({ ...back, key });
+    }
+    if (action === "external") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
+    const current = mine.drafts.get(draft);
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ? WHERE key = ?", Date.now() - 5, key);
+    await box.run();
+    await settle();
+    if (ok) {
+      await mailed(key);
+      assert.deepEqual(out(), ["Final"]);
+      assert.deepEqual(mine.messages.find((one) => one.labels.includes("SENT"))?.files?.map((one) => one.id), files.map((one) => one.key));
+    } else {
+      assert.equal(box.item(key).state, "failed");
+      assert.deepEqual([out(), mine.drafts.get(draft), mutations(composio)], [[], current, before]);
+    }
+    if (primary) assert.equal(mine.drafts.get(primary.draft), primary.opened);
+  });
+}
+
 for (const secondary of [false, true]) for (const scenario of ["save again", "replacement", "before save", "while held"]) {
   test(`uploaded reply: ${scenario} (secondary: ${secondary})`, async (t) => {
     const { say, compose, mine, inside, composio, settle, out, mailed } = await both(t);
