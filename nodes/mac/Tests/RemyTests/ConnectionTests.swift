@@ -47,6 +47,35 @@ struct HomeHandshakeTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func suspendedReminderOnlyWritesForTheSameHome(rotate: Bool) async throws {
+        let suite = "Reminder-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let home = HomeLink(brain: Rig().link, defaults: defaults, eventKit: HomeEventKit(defaults: defaults, access: false))
+        home.localSignIn = { "install-one" }
+        let first = try #require(home.savedHomeKey())
+        var adds = 0
+        let pending = home.addReminder("add", key: "card", open: {
+            await withCheckedContinuation { resume in
+                Task { @MainActor in
+                    if rotate { home.localSignIn = { "install-two" } }
+                    let current = home.savedHomeKey()
+                    #expect(current != nil)
+                    #expect((current != first) == rotate)
+                    resume.resume(returning: [])
+                }
+            }
+        }) { _ in
+            adds += 1
+            return .init(text: "Check dates", id: "", existing: false, verified: true)
+        }
+        await pending.value
+        #expect(adds == (rotate ? 0 : 1))
+        #expect(home.activity.compactMap { $0["text"] as? String } == (rotate ? [] : ["Check dates"]))
+        #expect((defaults.dictionary(forKey: HomeLink.receiptKey)?["card"] != nil) == !rotate)
+    }
+
     @Test func receiptsStayWithTheirHomeAcrossKeyAndAccountChanges() throws {
         let rig = Rig()
         let home = rig.home

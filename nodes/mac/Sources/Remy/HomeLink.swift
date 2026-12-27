@@ -1114,16 +1114,8 @@ final class HomeLink {
         let task = message["task"] as? [String: Any]
         let card = (type == "calendar.create" || type == "tasks.create") && message["dedupe"] as? Bool == true
         let key = card ? (message["key"] as? String) : nil
-        let epoch = homeEpoch
         if card {
-            guard message["epoch"] as? String == epoch else {
-                window.send(["type": "error", "id": id, "error": "Your Remy account changed, so Remy didn't add it."])
-                return true
-            }
-            if let key, let prior = receipt(key) {
-                window.send(["type": "ok", "id": id, "made": prior])
-                return true
-            }
+            if answeredCard(id, key: key, current: message["epoch"] as? String == homeEpoch) { return true }
             if let key, HomeEventKit.isMac((type == "calendar.create" ? event?["calendar"] : task?["list"]) as? String) {
                 guard !claimed.contains(key) else {
                     window.send(["type": "error", "id": id, "error": "Remy is still waiting to hear whether this was added. Check before adding it again."])
@@ -1156,18 +1148,8 @@ final class HomeLink {
             sendCalendar(id: id)
             Task { await sendAgenda() }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String) && message["dedupe"] as? Bool == true:
-            let owner = defaults.string(forKey: Self.savedHomeKeyName)
-            Task {
-                let open = await self.eventKit.openReminders()
-                guard epoch == self.homeEpoch, owner == self.defaults.string(forKey: Self.savedHomeKeyName) else {
-                    self.window.send(["type": "error", "id": id, "error": "Your Remy account changed, so Remy didn't add it."])
-                    return
-                }
-                if let key, let prior = self.receipt(key) {
-                    self.window.send(["type": "ok", "id": id, "made": prior])
-                    return
-                }
-                self.made(id, app: "Reminders", key: key) { try self.eventKit.addTaskMade(task ?? [:], open: open) }
+            _ = addReminder(id, key: key, open: eventKit.openReminders) { rows in
+                try self.eventKit.addTaskMade(task ?? [:], open: rows)
             }
         case "tasks.create" where HomeEventKit.isMac(task?["list"] as? String):
             write(id, app: "Reminders") { try self.eventKit.addTask(task ?? [:]) }
@@ -1205,6 +1187,27 @@ final class HomeLink {
     /// What each card write on this Mac answered, by the write's key, for a
     /// day, so a retry after a lost reply gets that answer and adds nothing.
     static let receiptKey = "home.cardReceipts"
+
+    private func answeredCard(_ id: String, key: String?, current: Bool) -> Bool {
+        guard current else {
+            window.send(["type": "error", "id": id, "error": "Your Remy account changed, so Remy didn't add it."])
+            return true
+        }
+        guard let key, let prior = receipt(key) else { return false }
+        window.send(["type": "ok", "id": id, "made": prior])
+        return true
+    }
+
+    func addReminder(_ id: String, key: String?, open: @escaping @MainActor () async -> [[String: Any]],
+                     add: @escaping @MainActor ([[String: Any]]) throws -> HomeEventKit.Made) -> Task<Void, Never> {
+        let epoch = homeEpoch, owner = defaults.string(forKey: Self.savedHomeKeyName)
+        return Task {
+            let rows = await open()
+            let current = epoch == homeEpoch && owner == defaults.string(forKey: Self.savedHomeKeyName)
+            guard !answeredCard(id, key: key, current: current) else { return }
+            made(id, app: "Reminders", key: key) { try add(rows) }
+        }
+    }
 
     private func receipt(_ key: String) -> [String: Any]? {
         let kept = (defaults.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
