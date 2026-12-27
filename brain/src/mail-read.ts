@@ -218,8 +218,6 @@ export async function sentMessage(run: MailRun, possible: (one: Raw) => boolean,
 
 export class DisputedSent extends Error {}
 
-export class DisputedSent extends Error {}
-
 export async function sentReply(
   run: MailRun, mail: { to: string[]; thread: string; text: string }, since: number, after: number,
   same: (copy: string, text: string) => boolean, stamp: (message: Raw) => number, receipt?: { page?: Raw },
