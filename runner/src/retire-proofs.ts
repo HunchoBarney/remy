@@ -36,6 +36,10 @@ export class Proofs {
   read(work: string): Record<string, LocalCopy> {
     const file = this.path(work);
     if (!this.available() || !regular(file)) return {};
+    return this.parse(file);
+  }
+
+  private parse(file: string): Record<string, LocalCopy> {
     const copies = JSON.parse(readFileSync(file, "utf8"));
     if (!copies || typeof copies !== "object" || Array.isArray(copies) || Object.entries(copies).some(([id, value]) => {
       const copy = value as LocalCopy;
@@ -62,12 +66,13 @@ export class Proofs {
     let complete = true;
     try {
       if (!this.available()) return true;
-      for (const work of readdirSync(this.dir)) {
+      const works = new Set(readdirSync(this.dir).map((name) => name.replace(/\.next$/, "")));
+      for (const work of works) {
         try {
           const file = this.path(work);
-          if (regular(file + ".next")) throw invalid();
-          this.read(work);
-          unlinkSync(file);
+          const records = [file, file + ".next"].filter(regular);
+          for (const record of records) this.parse(record);
+          for (const record of records) unlinkSync(record);
         } catch { complete = false; }
       }
     } catch { return false; }

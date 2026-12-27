@@ -70,7 +70,7 @@ export class PcFiles extends FileStore {
     };
   };
 
-  private reconcile(work: string, id: string, remove: boolean) {
+  private reconcile(work: string, id: string, remove: boolean, retiring = false) {
     if (!/^[\w-]+$/.test(work) || !/^fil_[0-9a-f-]{36}$/.test(id)) throw unconfirmed();
     const proof = this.proofs.read(work)[id];
     const folder = join(this.root, work);
@@ -85,7 +85,7 @@ export class PcFiles extends FileStore {
         unlinkSync(path);
       } else outstanding = true;
     }
-    if (proof) this.proofs.set(work, id);
+    if (proof && !retiring) this.proofs.set(work, id);
     if (remove && names.includes(id) && !entries(dir).length) rmdirSync(dir);
     if (remove && outstanding) throw unconfirmed();
   }
@@ -120,7 +120,7 @@ export class PcFiles extends FileStore {
       let ids: string[];
       try { ids = Object.keys(this.proofs.read(place)); } catch { continue; }
       for (const id of ids) {
-        try { this.reconcile(place, id, true); } catch { continue; }
+        try { this.reconcile(place, id, true, !work); } catch { continue; }
       }
     }
     if (!work && !this.proofs.retire()) throw unconfirmed();

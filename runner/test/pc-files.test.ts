@@ -228,3 +228,36 @@ for (const recover of [false, true]) {
     assert.equal(readFileSync(second, "utf8"), "other");
   });
 }
+
+test("retirement checks a staged-only record and leaves unrelated files alone", (t) => {
+  const { root, record, path, begin } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const next = record + ".next";
+  renameSync(record, next);
+  const other = record + ".backup";
+  writeFileSync(other, "keep");
+  assert.equal(retireProofs(root), false);
+  assert.equal(existsSync(next), false);
+  assert.equal(readFileSync(other, "utf8"), "keep");
+  assert.equal(readFileSync(path, "utf8"), "first");
+});
+
+test("an uncertain staged record is never overwritten during retirement", (t) => {
+  const { root, record, path, begin, restart } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  const next = record + ".next";
+  linkSync(record, next);
+  assert.equal(retireProofs(root), false);
+  assert.ok(existsSync(record) && existsSync(next));
+  rmSync(next);
+  writeFileSync(next, "{");
+  writeFileSync(path, "edits");
+  assert.throws(() => restart().clear(), /confirm/);
+  assert.equal(readFileSync(next, "utf8"), "{");
+  assert.ok(existsSync(record));
+  assert.equal(readFileSync(path, "utf8"), "edits");
+});
