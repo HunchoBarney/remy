@@ -224,7 +224,11 @@ async function connectedReply() {
   await page.type("Reply", "And the fare?")
   const timeout = () => act(async () => { await vi.advanceTimersByTimeAsync(20_001) })
   const answer = (index: number, code?: string) => act(async () => { deliver(frames[index].id, code) })
-  return { ...page, frames, deliver, answer, press, timeout }
+  const disconnect = () => act(async () => {
+    page.client.state = { ...page.client.state, connection: "offline", features: [] }
+    receive({ type: "connection", state: "offline" })
+  })
+  return { ...page, frames, deliver, answer, press, timeout, disconnect }
 }
 
 it.each(["limit", "refused", "invalid"])("a retry rejected before lookup (%s) is not a refusal of the first press", async (code) => {
@@ -327,6 +331,80 @@ it("editing the next draft does not extend a prior reply beyond its own lifetime
     await later.press("Send")
     expect(later.run.mock.calls).toEqual([[expect.objectContaining({ text: "And the weekend fare?" })]])
   } finally { clock.mockRestore() }
+})
+
+it("anchors an undated saved reply to its original entry before retrying it", async () => {
+  const start = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(start)
+  try {
+    const sent = { type: "thread.say", thread: "one", text: "Which train?", key: "old-press" }
+    new Words("home-a").set("ask:thread:one", { text: sent.text, sent })
+    clock.mockReturnValue(start + 60 * 86_400_000)
+    const page = await reply()
+    let fail!: (error: Error) => void
+    page.run.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    await page.press("Send")
+    expect(page.run.mock.calls[0][0]).toEqual({ ...sent, at: start })
+    await page.type("Reply", "And the fare?")
+    await act(async () => fail(new Error("No answer")))
+    expect(page.button("Try again")).toBeTruthy()
+    clock.mockReturnValue(start + 101 * 86_400_000)
+    const later = await reply()
+    expect(later.button("Try again")).toBeUndefined()
+    expect(later.text()).toBe("And the fare?")
+    await later.press("Send")
+    expect(later.run.mock.calls).toEqual([[expect.objectContaining({ text: "And the fare?" })]])
+  } finally { clock.mockRestore() }
+})
+
+it("expires just the earlier reply in an open window, including after visiting another chat", async () => {
+  const start = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(start)
+  try {
+    const first = await reply()
+    first.run.mockImplementationOnce(() => new Promise(() => {}))
+    await first.type("Reply", "Which train?")
+    await first.press("Send")
+    await first.type("Reply", "And the fare?")
+    clock.mockReturnValue(start + 89 * 86_400_000)
+    const page = await reply()
+    expect(page.button("Try again")).toBeTruthy()
+    await page.visit("two")
+    clock.mockReturnValue(start + 91 * 86_400_000)
+    await page.visit("one")
+    expect(page.text()).toBe("And the fare?")
+    expect(page.button("Try again")).toBeUndefined()
+    await page.type("Reply", "And the weekend fare?")
+    expect(page.button("Send")!.disabled).toBe(false)
+    await page.press("Send")
+    expect(page.run.mock.calls).toEqual([[expect.objectContaining({ text: "And the weekend fare?" })]])
+  } finally { clock.mockRestore() }
+})
+
+it("unlocks the next draft when the earlier reply expires on screen", async () => {
+  vi.useFakeTimers()
+  const earlier = { type: "thread.say", thread: "one", text: "Which train?", key: "old-press", at: Date.now() - 90 * 86_400_000 + 1_000 }
+  new Words("home-a").set("ask:thread:one", { text: "And the fare?", earlier })
+  const page = await reply()
+  expect(page.button("Try again")).toBeTruthy()
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_001) })
+  expect(page.button("Try again")).toBeUndefined()
+  expect(page.button("Send")!.disabled).toBe(false)
+  expect(page.text()).toBe("And the fare?")
+  expect(page.run).not.toHaveBeenCalled()
+})
+
+it("settles the first refusal even after a retry was held on this device", async () => {
+  const page = await connectedReply()
+  await page.timeout()
+  await page.disconnect()
+  await page.press("Try again")
+  expect(page.run).toHaveBeenCalledTimes(2)
+  expect(page.frames).toHaveLength(1)
+  expect(document.body.textContent).toContain("didn’t confirm")
+  await page.answer(0, "refused")
+  expect(document.body.textContent).toContain("wasn’t sent")
+  expect(page.text()).toBe("And the fare?")
+  expect(page.client.words.get<{ earlier?: { key?: string } }>("ask:thread:one")?.earlier?.key).toBeUndefined()
+  expect(page.frames).toHaveLength(1)
 })
 
 const mail: FeedItem = { id: "gmail:a", connection_key: "work", app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Contract", at: Date.now(), reply_expected: true }

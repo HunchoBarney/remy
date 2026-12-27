@@ -1,8 +1,13 @@
 import type { Words } from "@/bridge/words"
 import type { Command } from "./model"
 
-type Watch = { retry: boolean; timedOut?: string; settle: (accepted: boolean) => void }
+type Watch = { retry: boolean; expires?: number; timedOut?: string; settle: (accepted: boolean) => void }
 export const chatReceipts = new WeakMap<Command, Watch>()
+
+export function expiredReply(chat?: Command) {
+  const expires = chat && chatReceipts.get(chat)?.expires
+  return expires !== undefined && expires <= Date.now()
+}
 
 type Draft = { sent?: Command; earlier?: Command; going?: { sent?: Command } }
 

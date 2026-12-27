@@ -35,11 +35,28 @@ export class Words {
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
 
-  get<T>(place: string) { return this.now.get(place)?.value as T | undefined }
+  get<T>(place: string) {
+    const item = this.now.get(place)
+    if (!item || !place.startsWith("ask:thread:")) return item?.value as T | undefined
+    const kept = current(place, item, Date.now() - WORDS_MAX_AGE_MS)
+    if (!kept) this.now.delete(place)
+    else if (kept !== item) this.now.set(place, kept)
+    return kept?.value as T | undefined
+  }
+
+  expireReply(place: string) {
+    this.get(place)
+    this.write()
+    this.listeners.forEach((listener) => listener())
+  }
 
   /** Everything kept at the places that start with `prefix`, by the rest of the place. */
   all<T>(prefix: string) {
-    return [...this.now].flatMap(([place, { value }]): [string, T][] => place.startsWith(prefix) ? [[place.slice(prefix.length), value as T]] : [])
+    return [...this.now.keys()].flatMap((place): [string, T][] => {
+      if (!place.startsWith(prefix)) return []
+      const value = this.get<T>(place)
+      return value === undefined ? [] : [[place.slice(prefix.length), value]]
+    })
   }
 
   /** Keeps what is at a place, or nothing. `next` is what the place opens with next time, when that differs: words on their way are out of their box here, and back in it there. */
@@ -75,6 +92,13 @@ export class Words {
       const entries = new Map<string, Kept>()
       for (const [place, item] of Object.entries(saved.places as Record<string, Kept>)) {
         if (!(item?.at > old) || item.value == null) continue
+        if (place.startsWith("ask:thread:")) {
+          type Reply = { type: string; key?: string; at?: number; files?: unknown[]; held?: boolean }
+          const { sent, earlier } = item.value as { sent?: Reply; earlier?: Reply }
+          for (const reply of [sent, earlier]) {
+            if (reply?.type === "thread.say" && reply.key && !reply.files?.length && !reply.held && reply.at === undefined) reply.at = item.at
+          }
+        }
         const kept = current(place, item, old)
         if (kept) entries.set(place, kept)
       }

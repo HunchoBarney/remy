@@ -159,6 +159,18 @@ function useAskDraft(client: RemyClient, place: string) {
   const kept = useMemo(() => drafts(client), [client])
   const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
   const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
+  const at = (draft.earlier ?? draft.sent)?.at
+  useEffect(() => {
+    if (at === undefined) return
+    let timer: ReturnType<typeof setTimeout>
+    const check = () => {
+      const left = at + WORDS_MAX_AGE_MS - Date.now()
+      if (left <= 0) client.words.expireReply("ask:" + place)
+      else timer = setTimeout(check, Math.min(left, 2_000_000_000))
+    }
+    check()
+    return () => clearTimeout(timer)
+  }, [client, place, at])
   // An early press lasts only while its box stays on screen. After that it is words for him to send.
   useEffect(() => () => {
     const now = kept.get(place)
@@ -246,27 +258,31 @@ function useAskComposer({
   const expired = (reply?: Sent) => reply?.at !== undefined && reply.at <= Date.now() - WORDS_MAX_AGE_MS
   const discard = () => edit(draft.earlier ? { earlier: undefined } : { text: "" })
   const send = async (held = waits, retry = false) => {
-    if (expired(draft.earlier ?? draft.sent)) return discard()
-    const words = draft.earlier?.text ?? text.trim()
-    if (sending || attach.adding || no || (retry ? !draft.earlier || !retryable : !ready || draft.earlier)) return
+    if (expired(draft.sent) || (retry && expired(draft.earlier))) return client.words.expireReply("ask:" + place)
+    const earlier = expired(draft.earlier) ? undefined : draft.earlier
+    const words = earlier?.text ?? text.trim()
+    if (sending || attach.adding || no || (retry ? !earlier || !retryable : !ready || earlier)) return
     // The app is still opening: this goes once it is ready, unless he changes it first.
     if (opening) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID(), sends = files.length ? { files } : {}
-    const current: Kept = draft.earlier ? { text: draft.earlier.text, sent: draft.earlier.key ? draft.earlier : undefined } : draft
+    const current: Kept = earlier ? { text: earlier.text, sent: earlier.key ? earlier : undefined } : { ...draft, earlier: undefined }
     const command: Sent = current.sent ?? (thread ? { type: "thread.say", thread, text: words, ...(personal && { at: Date.now() }), ...sends, ...(held && { held: true as const }), key } : splits ? { type: "plan.create", project: project!.id, goal: words, ...sends, key } : { type: "thread.start", text: words, ...sends, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, ...(codes && shown.effort && { effort: shown.effort }), ...(codes && shown.looks && { looks: true as const }), key })
-    if (personal) chatReceipts.set(command, {
-      retry: Boolean(current.sent),
+    if (personal && !chatReceipts.get(command)?.timedOut) chatReceipts.set(command, {
+      retry: Boolean(current.sent), expires: command.at === undefined ? undefined : command.at + WORDS_MAX_AGE_MS,
       settle: (accepted) => {
         const now = kept.get(place)
-        if (now.going?.sent === command && accepted) setDraft({ ...now, going: undefined })
+        if (now.going?.sent === command) {
+          const settled = accepted ? now : restore({ text: now.going.text }, now, true, command)
+          setDraft({ ...settled, going: undefined })
+        }
         else if (now.earlier === command) setDraft({ ...now, earlier: accepted ? undefined : { ...now.earlier, key: undefined } })
         else if (now.sent === command) setDraft({ ...now, text: accepted ? "" : now.text, sent: undefined, pressed: undefined })
       },
     })
     setSending(true)
     const going = { ...current, pressed: undefined, going: undefined, sent: command, personal }
-    setDraft(draft.earlier ? { ...draft, earlier: undefined, going } : { text: "", going })
+    setDraft(earlier ? { ...draft, earlier: undefined, going } : { text: "", going })
     const answer = await run(command)
     setSending(false)
     if (personal && kept.get(place).going?.sent !== command) return

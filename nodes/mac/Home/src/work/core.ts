@@ -5,7 +5,7 @@ import { isShown, onShown } from "@/hooks/use-awake"
 import { share } from "@/lib/share"
 import type { About, Contact, CoreCommand, CoreEvent, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { Carrier } from "./carry"
-import { chatReceipts, LateReplies, uncertainRetry } from "./chat-replies"
+import { chatReceipts, expiredReply, LateReplies, uncertainRetry } from "./chat-replies"
 import { Copy } from "./copy"
 import { CONTACTS, CORE, neededBy, REMINDERS, RUNNERS } from "./features"
 import { WorkLocalCache } from "./local-cache"
@@ -564,7 +564,8 @@ export class CoreSource implements WorkSource {
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       const { features } = this.client.state
-      this.drop(({ message }) => {
+      this.drop(({ message, chat }) => {
+        if (expiredReply(chat)) return true
         const needed = message.type === "core.change" && neededBy(message.command)
         return Boolean(needed && !features.includes(needed))
       }, UNSURE)
@@ -841,7 +842,7 @@ export class CoreSource implements WorkSource {
     }, this.reload, this.retryOutbox)
   }
   private ask<S extends Sent>(sent: S, limit = ANSWER_MS, durable = false, chat?: Command) {
-    if (!this.ready) return Promise.reject(new Refused(OFFLINE, "unsent"))
+    if (!this.ready || expiredReply(chat)) return Promise.reject(new Refused(OFFLINE, "unsent"))
     return new Promise<Answered<S>>((done, fail) => {
       const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
       const timer = setTimeout(() => {
@@ -850,7 +851,10 @@ export class CoreSource implements WorkSource {
         fail(new Refused(UNSURE))
       }, limit)
       this.waiting.set(message.id, { message, done, fail, timer, durable, chat })
+      const watch = chat && chatReceipts.get(chat)
+      if (chat && watch?.timedOut) chatReceipts.set(chat, { ...watch, timedOut: undefined, retry: true })
       try { this.post(message) } catch (error) {
+        if (chat && watch) chatReceipts.set(chat, watch)
         this.waiting.delete(message.id)
         clearTimeout(timer)
         fail(error)
