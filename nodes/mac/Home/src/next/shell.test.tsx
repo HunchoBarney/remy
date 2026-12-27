@@ -742,6 +742,50 @@ it.each([false, true])("returns from search to a scrolled note before its Mac sa
   expect(document.activeElement).toBe(view().contentDOM)
 })
 
+it("keeps the local Memory tab on Back even when the entry opened a note", async () => {
+  const { b, key, pick, route, title } = await noteShell(true)
+  await pick(b)
+  const memory = () => [...document.querySelectorAll<HTMLElement>("[role=tab]")].find(t => t.textContent.startsWith("Memory"))!
+  await act(async () => { memory().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })) })
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  await key("1")
+  await key("7")
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  await key("[")
+  expect(route.read().area).toBe("home")
+  await key("[")
+  expect(route.read().id).toBe(b.id)
+  expect(memory().getAttribute("aria-selected")).toBe("true")
+  expect(title()).toBeNull()
+})
+
+it.each(["Walking", "missing"])("restores the local Search notes filter after another visit (%s)", async later => {
+  const { a, chooseA, key, route, title } = await noteShell(true)
+  const search = () => document.querySelector<HTMLInputElement>('[aria-label="Search notes"]')!
+  const filter = (value: string) => act(async () => {
+    search().focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), value)
+    search().dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await filter("Walking")
+  await chooseA()
+  expect(route.read().id).toBeUndefined()
+  await key("1")
+  await key("7")
+  expect(search().value).toBe("Walking")
+  if (later !== "Walking") await filter(later)
+  await key("[")
+  expect(route.read().area).toBe("home")
+  await key("[")
+  expect(title().value).toBe(a.title)
+  expect(search().value).toBe("Walking")
+  await key("]")
+  await key("]")
+  expect(search().value).toBe(later)
+  if (later === "missing") expect(title()).toBeNull()
+})
+
 it("returns to Memory after resuming it and opening a note from search", async () => {
   const { b, route, pass, button, key, pick, title } = await noteShell(true)
   const memory = () => expect([...document.querySelectorAll('[role=tab][aria-selected=true]')].find(t => t.textContent?.startsWith("Memory"))?.textContent).toMatch(/^Memory/)

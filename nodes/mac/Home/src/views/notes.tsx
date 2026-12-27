@@ -13,6 +13,17 @@ import { NoteDocument, type NotePosition } from "./note-document"
 
 const MemoryGraph = lazy(() => import("./memory-graph").then(m => ({ default: m.MemoryGraph })))
 type Target = { id: string; tab?: "notes" | "memory"; query?: string }
+type Visit = {
+  tab: string
+  query: string
+  trash: boolean
+  expanded: boolean
+  id?: string
+  graph: boolean
+  focus?: string
+  fact?: { id: string }
+  position: NotePosition
+}
 type Props = { entry?: { resumeNotes?: true }; target?: Target; openCode?: () => void }
 
 function section(note: Note) {
@@ -55,18 +66,23 @@ function Workspace({ entry, target, openCode }: Props) {
     setTab("memory")
     setGraph(false)
   }
-  const [positions] = useState(() => new WeakMap<object, NotePosition>())
+  const [visits] = useState(() => new WeakMap<object, Visit>())
   const [opened, setOpened] = useState<{ destination?: object; position?: NotePosition }>({})
   const destination = entry ?? target
   const { position } = opened
   if (opened.destination !== destination) {
-    const saved = entry && positions.get(entry)
-    const resume = !saved && entry?.resumeNotes && opened.destination
-    setOpened({ destination, position: entry && (saved ?? (resume ? { ...positions.get(resume) } : {})) })
-    if (saved?.id && notes.some(n => n.id === saved.id && !n.trashed)) {
-      openNote(saved.id)
-      setQuery(target?.query ?? "")
-      setExpanded(!!saved.expanded)
+    const saved = entry && visits.get(entry)
+    const resume = entry?.resumeNotes && opened.destination
+    setOpened({ destination, position: entry && (saved?.position ?? (resume ? { ...position } : {})) })
+    if (saved) {
+      setTab(saved.tab)
+      setQuery(saved.query)
+      setTrash(saved.trash)
+      setExpanded(saved.expanded)
+      select(saved.id)
+      setGraph(saved.graph)
+      setFocus(saved.focus)
+      setFact(saved.fact)
     } else if (!resume && target) {
       if (target.tab === "notes") {
         openNote(target.id)
@@ -75,14 +91,10 @@ function Workspace({ entry, target, openCode }: Props) {
       } else showFacts(target.id)
     }
   }
-  const id = note?.id
+  const id = note?.id ?? selected
   useLayoutEffect(() => {
-    if (!entry || !position) return
-    if (tab !== "notes" || trash || !id) return void positions.set(entry, {})
-    position.id = id
-    position.expanded = expanded
-    positions.set(entry, position)
-  }, [entry, positions, position, tab, trash, id, expanded])
+    if (entry && position) visits.set(entry, { tab, query, trash, expanded, id, graph, focus, fact, position })
+  }, [entry, visits, position, tab, query, trash, expanded, id, graph, focus, fact])
   const create = (text = "") => {
     if (status !== "ready") return
     const current = notes.find(n => n.id === selected && !n.trashed)

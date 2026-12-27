@@ -45,8 +45,6 @@ function Revisions({ book, note, restore }: { book: Notebook; note: Note; restor
 }
 
 export type NotePosition = {
-  id?: string
-  expanded?: boolean
   view?: { id: string; top: number; title?: [number, number]; cursor?: { anchor: number; head: number } }
 }
 
