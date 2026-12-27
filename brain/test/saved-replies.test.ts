@@ -2367,6 +2367,60 @@ for (const secondary of [false, true]) for (const scenario of ["save again", "re
   });
 }
 
+for (const action of ["plain", "save", "send", "kept", "incoming", "held", "wrong", "hidden"]) {
+  test(`reply after overlapping To, Cc and Bcc: ${action}`, async (t) => {
+    const { say, compose, mine, composio, inside, settle, out, mailed } = await both(t);
+    const to = ["dana@acme.example"], sam = "sam@acme.example", pat = "pat@acme.example";
+    const shown = ["a1"];
+    const plain = action === "plain";
+    const copies = plain ? { bcc: to } : { cc: [...to, sam], bcc: [...to, sam, pat] };
+    const native = action === "kept" && mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: to[0], body: OLD,
+      ...copies, attachment: { s3key: "terms", name: "Terms.pdf", mimetype: "application/pdf" } });
+    const thread = native && (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+    const original = native && thread.messages.find((one: any) => one.draft === native.id);
+    const file = original ? { draft_files: true, opened_kept: original.files } : {};
+    const first = await say({ type: "mail.draft.save", base: thread ? thread.saved : 0, compose: compose(OLD, {
+      shown, ...copies, ...file, ...(original && { draft: original.draft, opened: original.id, opened_cc: copies.cc, opened_people: { to, bcc: copies.bcc } }),
+    }) });
+    assert.ok(first.opened && first.draft);
+    const copy = mine.get(first.opened)!;
+    assert.deepEqual([copy.to, copy.cc ?? "", copy.bcc ?? ""], [to[0], plain ? "" : sam, plain ? "" : pat]);
+    const before = mutations(composio);
+    const edit = plain ? {} : { opened: first.opened, opened_cc: [sam], opened_people: { to, bcc: action === "wrong" ? copies.bcc : [pat] }, bcc: [sam] };
+    let mail = compose(NEW, { draft: first.draft, base: first.version, shown, ...edit, ...file });
+    if (action === "incoming") mine.add({ id: "a2", thread: "a", from: to[0], subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+    if (action === "hidden") copy.headers = { Bcc: "else@acme.example" };
+    const invalid = ["wrong", "hidden", "incoming"].includes(action);
+    if (action === "save" || invalid) {
+      const saved = await say({ type: "mail.draft.save", compose: mail, base: mail.base });
+      if (invalid) {
+        assert.ok(saved.error || saved.changed);
+        assert.deepEqual([mine.drafts.get(first.draft), mutations(composio)], [first.opened, before]);
+      } else {
+        assert.ok(saved.opened && saved.draft === first.draft);
+        const updated = mine.get(saved.opened)!;
+        assert.deepEqual([updated.to, updated.cc ?? "", updated.bcc], [to[0], "", sam]);
+        mail = compose(NEW, { draft: saved.draft, base: saved.version, shown, bcc: [sam] });
+      }
+    }
+    await say({ type: "mail.send", compose: mail, hold: 30_000 });
+    if (action === "held") mine.run("GMAIL_UPDATE_DRAFT", { thread_id: "a", draft_id: first.draft, recipient_email: to[0], body: OLD });
+    const current = mine.drafts.get(first.draft);
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+    await inside.mailDesk.desk.outbox.run();
+    await settle();
+    if (invalid || action === "held") {
+      assert.equal(inside.mailDesk.desk.outbox.item(mail.key).state, "failed");
+      assert.deepEqual([out(), mine.drafts.get(first.draft), mutations(composio)], [[], current, before]);
+    } else {
+      await mailed();
+      const sent = mine.messages.find((one) => one.labels.includes("SENT"))!;
+      assert.deepEqual([out(), sent.to, sent.cc ?? "", sent.bcc ?? "", sent.files?.map((one) => one.name) ?? []],
+        [[NEW], to[0], "", plain ? "" : sam, original ? ["Terms.pdf"] : []]);
+    }
+  });
+}
+
 for (const secondary of [false, true]) for (const field of ["to", "bcc"]) for (const action of ["send", "save", "remove", "undo", "hidden", "missing", "wrong", "held", "incoming", "500"]) {
   test(`visible ${field} edit on a native reply: ${action}, secondary: ${secondary}`, async (t) => {
     const { say, compose, mine, composio, inside, out, settle, mailed } = await both(t);

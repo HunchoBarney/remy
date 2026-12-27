@@ -1,4 +1,4 @@
-import { written, recipientEdit, fileEdit, composeOf, newKey, replySubject, sameAddress, savedDraft, uploading } from "@/lib/mail-compose"
+import { written, replyRecipients, recipientEdit, fileEdit, composeOf, newKey, replySubject, sameAddress, savedDraft, uploading } from "@/lib/mail-compose"
 import { DRAFT_INCOMING, OVER_ERROR, type MailAnswer, type MailCompose, type MailThread, type MailUpload } from "@/lib/mail"
 import { missingFile, withoutKept, type Composer } from "./mail-unsent"
 import type { FeedItem } from "./types"
@@ -161,6 +161,10 @@ export class MailDrafts {
 
   /** Saves a message to Gmail. One save at a time for each, and only the latest words wait their turn. */
   save(compose: MailCompose): Promise<string | undefined> {
+    if (compose.thread && !compose.forward && (compose.to.length > 1 || compose.cc || compose.bcc)) {
+      const { to, cc, bcc } = replyRecipients(compose)
+      compose = { ...compose, to, cc: cc.length ? cc : undefined, bcc: bcc.length ? bcc : undefined }
+    }
     const held = this.saves.get(compose.key)
     const current = this.desk.composers()[compose.key]
     if (current && this.deferred(current)) return held?.running ?? Promise.resolve(undefined)
@@ -232,7 +236,7 @@ export class MailDrafts {
         entry.version = answer.version
         entry.opened = answer.opened
         entry.sourceFiles = answer.opened && next.files?.length ? { id: answer.opened, count: next.files.length, original: next.files } : undefined
-        entry.sourceRecipients = answer.opened ? { id: answer.opened, cc: next.cc ?? [], people: { to: next.to, bcc: next.bcc ?? [] } } : undefined
+        entry.sourceRecipients = answer.opened ? { id: answer.opened, cc: request.cc ?? [], people: { to: request.to, bcc: request.bcc ?? [] } } : undefined
         draft = answer.draft || (old ? undefined : draft)
         const cleanup = active() && !this.desk.sent(key)
         if (cleanup && old && draft && old !== draft) this.desk.discard(next.account, old)
@@ -403,7 +407,7 @@ export class MailDrafts {
     }
     const composer = this.desk.composers()[key]
     if (!composer || composer.other) return
-    const changed = !plain(composer) || !sameAddress(before.to[0], composer.to[0]) || composer.subject !== before.subject || composer.text !== before.text
+    const changed = !plain({ ...composer, ...replyRecipients(composer) }) || !sameAddress(before.to[0], composer.to[0]) || composer.subject !== before.subject || composer.text !== before.text
     const typing = this.typing(composer)
     this.desk.composer(key, { pressed: changed || typing ? "changed" : "same", pressedTo: before.to[0], touched: changed || typing, fragment: !changed && typing ? "clean" : undefined })
     return composer

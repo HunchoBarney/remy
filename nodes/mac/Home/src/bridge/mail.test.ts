@@ -1372,6 +1372,50 @@ describe("writing", () => {
     expect(t.last("mail.send").compose.draft).toBeUndefined()
   })
 
+  for (const action of ["queued", "pending", "saved", "close"]) it(`keeps the actual copies and file across Reply all: ${action}`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const to = ["ana@example.com"], bo = "bo@example.com", pat = "pat@example.com"
+    const people = (emails: string[]) => emails.map((email) => ({ name: email, email }))
+    const files = [{ id: "f", name: "Terms.pdf", mime: "application/pdf" }]
+    const first = { ...conversation.messages[0], to: [], cc: people([bo]) }
+    const draft = { ...first, id: "m1", draft: "d1", to: people(to), cc: people(to), bcc: people([...to, bo, pat]), files, text: "Original" }
+    const opened = { ...conversation, seen: ["a-1"], saved: 7, saved_draft: "d1", messages: [first, draft] }
+    t.desk.resume(opened, draft)
+    const key = t.writer()!.key
+    t.desk.answer(opened, "all", first)
+    await vi.advanceTimersByTimeAsync(1_500)
+    const save = () => t.last("mail.draft.save")
+    const kept = { to, draft_files: true, opened_kept: files, shown: ["a-1"] }
+    expect(save().compose).toMatchObject({ ...kept, cc: [bo], bcc: [pat], opened: "m1", opened_cc: to, opened_people: { to, bcc: [...to, bo, pat] } })
+    const ack = async () => {
+      t.say({ type: "mail.draft", id: save().id, draft: "d1", version: 8, opened: "m2" })
+      await flush()
+    }
+    if (action === "close") {
+      t.desk.composer(key, { bcc: [pat], touched: true })
+      t.desk.close(key)
+      await ack()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(t.count("mail.draft.save")).toBe(1)
+      expect(t.writer()).toBeUndefined()
+      return
+    }
+    if (action === "saved") await ack()
+    t.desk.composer(key, { cc: [], bcc: [bo], touched: true })
+    if (action === "queued") await vi.advanceTimersByTimeAsync(1_500)
+    else t.desk.submit(key)
+    if (action !== "saved") {
+      expect(t.count("mail.send")).toBe(0)
+      await ack()
+    }
+    const next = action === "queued" ? save().compose : t.last("mail.send").compose
+    expect(next).toMatchObject({ ...kept, opened: "m2", bcc: [bo], opened_people: { to, bcc: [pat] }, opened_cc: [bo] })
+    expect(next.cc).toBeUndefined()
+  })
+
   for (const secondary of [false, true]) for (const field of ["to", "bcc"]) for (const when of ["send", "save", "queued", "pending"]) it(`keeps the reviewed ${field} apart from a ${when} edit (secondary: ${secondary})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

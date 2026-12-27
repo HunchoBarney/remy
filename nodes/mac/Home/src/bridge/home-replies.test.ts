@@ -737,6 +737,64 @@ it.each(["to", "add", "swap", "remove", "id only", "refused"])("reviews the late
   expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
 })
 
+it.each(["send", "save", "close", "pending", "home"])("removes only a redundant Bcc after a reply save: %s", async (action) => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  const key = desk.answer(thread(), "reply")!
+  const email = "ana@example.com"
+  desk.composer(key, { text: "Noon", touched: true })
+  const waiting = action === "pending" || action === "home"
+  if (waiting) await vi.advanceTimersByTimeAsync(1_500)
+  const sending = action === "home" && t.client.sendReplies([{ item: ana.id, text: "Noon" }], "send")
+  await flush()
+  const { el, unmount } = mountWriter(t)
+  const button = (label: string) => Array.from(el.querySelectorAll("button")).find((one) => one.textContent?.startsWith(label))!
+  const ack = () => act(async () => { await t.saved({ draft: "d1", version: 1, opened: "r1" }) })
+  try {
+    act(() => button("Cc Bcc").click())
+    act(() => {
+      const box = el.querySelectorAll<HTMLInputElement>("input[role=combobox]")[2]
+      box.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, email + ",")
+      box.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    expect(t.composers()[0].bcc).toEqual([email])
+    if (action !== "pending") await ack()
+    expect(t.last("mail.draft.save").compose.bcc).toBeUndefined()
+    expect(t.composers()[0].sourceRecipients?.people).toEqual(action === "pending" ? undefined : { to: [email], bcc: [] })
+    act(() => el.querySelectorAll<HTMLButtonElement>('[aria-label="Remove ana@example.com"]')[1].click())
+    expect(t.composers()[0].bcc).toEqual([])
+    if (action === "send") {
+      act(() => button("Send").click())
+      const press = t.last("mail.send").compose
+      expect(press).toMatchObject({ draft: "d1", base: 1, shown: ["m1"], to: [email] })
+      expect([press.bcc, press.opened_people]).toEqual([undefined, undefined])
+    } else if (action === "save") {
+      act(() => desk.composer(key, { text: "Later", touched: true }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+      const next = t.last("mail.draft.save").compose
+      expect(next).toMatchObject({ text: "Later", opened: "r1", shown: ["m1"], to: [email] })
+      expect([next.bcc, next.opened_people]).toEqual([undefined, undefined])
+    } else if (action === "home") {
+      expect(t.composers()[0].pressed).toBe("same")
+      await act(async () => {
+        t.push({ type: "feed", id: t.last("feed.send").id, sent: [ana.id], items: [] } as never)
+        await sending
+      })
+    } else {
+      act(() => el.querySelector<HTMLButtonElement>('[aria-label="Close reply"]')!.click())
+      if (waiting) await ack()
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(t.count("mail.draft.save")).toBe(action === "save" ? 2 : 1)
+    if (action !== "save") expect(t.composers()).toEqual([])
+    if (action === "home") expect(t.client.words.get("mail:" + key)).toBeUndefined()
+  } finally {
+    unmount()
+  }
+})
+
 it.each(["close", "sent", "early", "across", "after", "body", "file"])("cancels only an erased Bcc fragment: %s", async (when) => {
   const t = open()
   await flush()

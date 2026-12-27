@@ -85,6 +85,22 @@ export const recipientEdit = (source: Composer["sourceRecipients"], { to, cc = [
   return { ...((copies || people) && { opened: source.id }), ...(copies && { opened_cc: source.cc }), ...(people && { opened_people: source.people }) }
 }
 
+type Recipients = Pick<MailCompose, "to" | "cc" | "bcc">
+
+export function replyRecipients({ to, cc, bcc }: Recipients) {
+  const seen = new Set<string>()
+  const take = (list: string[] = []) => list.map((one) => one.trim()).filter((one) => one !== "" && !seen.has(one) && Boolean(seen.add(one)))
+  return { to: take(to), cc: take(cc), bcc: take(bcc) }
+}
+
+export function changesRecipients(composer: Composer, change: Partial<Recipients>) {
+  const before = replyRecipients(composer)
+  const after = replyRecipients({ ...composer, ...change })
+  if (changed(before.to, after.to) || changed(before.cc, after.cc) || changed(before.bcc, after.bcc)) return true
+  const source = composer.sourceRecipients
+  return source?.reviewed === true && !!recipientEdit(source, before).opened
+}
+
 export const fileEdit = (source: Composer["sourceFiles"], files?: MailUpload[]) => {
   if (!source || !files) return {}
   const { id, count, original } = source
@@ -95,7 +111,10 @@ export const fileEdit = (source: Composer["sourceFiles"], files?: MailUpload[]) 
   return changed || files.length !== count ? { opened: id, opened_files: count, ...(original && { opened_uploads: original }), files } : {}
 }
 
-export const composeOf = (composer: Composer): MailCompose => ({
+export const composeOf = (composer: Composer): MailCompose =>
+  messageOf(composer.kind === "reply" || composer.kind === "all" ? { ...composer, ...replyRecipients(composer) } : composer)
+
+const messageOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
   ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.draft && (composer.opened || composer.reviewed) && { opened: composer.opened ?? composer.reviewed ?? undefined }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),

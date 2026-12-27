@@ -8,7 +8,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { Composer, ComposerFile } from "@/bridge/mail"
 import type { MailThread } from "@/lib/mail"
-import { ready } from "@/lib/mail-compose"
+import { changesRecipients, ready } from "@/lib/mail-compose"
 import { fileSize } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { Act } from "./act"
@@ -69,6 +69,8 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
   const paused = useMail((_, mail) => !mail.writable(composer.account))
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
+  const recipients = (change: Partial<Pick<Composer, "to" | "cc" | "bcc">>) =>
+    reply && !changesRecipients(composer, change) ? desk.composer(key, change) : edit(change)
   const half = (field: "to" | "cc" | "bcc") => ({ keepQuery: composer.kind === "reply" || composer.kind === "all", text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
   /** The conversation opened by itself, so the keys aren't his reply's yet. */
   const passing = !card && desk.snapshot().open?.auto === true
@@ -121,12 +123,12 @@ export function Writer({ composer, thread, onClose }: { composer: Composer; thre
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }}
       onDrop={(e) => { if (!takes || !carriesFiles(e.dataTransfer)) return; e.preventDefault(); setOver(false); desk.attach(key, [...e.dataTransfer.files]) }}
       className={cn("flex flex-col", over && (card ? "rounded-xl shadow-[0_0_0_2px_var(--ring)]" : "ring-2 ring-ring"), !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
-      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} {...half("to")} autoFocus={!composer.to.length && !passing}>
+      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => recipients({ to })} {...half("to")} autoFocus={!composer.to.length && !passing}>
         {!copies && <button type="button" className="h-6 shrink-0 rounded px-1 text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => setCopies(true)}>Cc Bcc</button>}
         {!card && <Button size="icon-xs" variant="ghost" aria-label="Close reply" className="-mr-1.5 rounded-full text-muted-foreground" onClick={onClose}><X /></Button>}
       </Recipients>
-      {copies && <Recipients ref={cc} label="Cc" value={composer.cc} onChange={(cc) => edit({ cc })} {...half("cc")} />}
-      {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} {...half("bcc")} />}
+      {copies && <Recipients ref={cc} label="Cc" value={composer.cc} onChange={(cc) => recipients({ cc })} {...half("cc")} />}
+      {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => recipients({ bcc })} {...half("bcc")} />}
       {!reply && (
         <>
           {(paused || accounts.length > 1) && (
