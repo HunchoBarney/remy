@@ -983,7 +983,7 @@ for (const via of ["Brain", "Code"]) for (const why of ["denied", "other limit"]
     }));
 }
 
-for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh allowed", "Stop"]) {
+for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "fresh refused", "fresh model lost", "fresh allowed", "Stop"]) {
   test(via + " steering over the Brain link during route loss: " + order, () =>
     trial({ task: undefined }, async (mac, again) => {
       const brain = await coreBrain(brainPath, "mac", true);
@@ -1042,14 +1042,24 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           const allowed = order === "fresh allowed";
           gate.hold = false;
           gate.config = undefined;
-          create({ providers: allowed ? [PROVIDER] : [] });
+          const lostModel = order === "fresh model lost";
+          if (lostModel) gate.fresh = "different";
+          create({ providers: allowed || lostModel ? [PROVIDER] : [] });
           assert.equal((await brain.ended(run)).state, allowed ? "done" : "failed");
           assert.equal(brain.runs(thread).length, 1);
           assert.equal(brain.orders().length, 0);
           if (group) assert.equal(brain.get("instruction", group).targets[0].state, allowed ? "taken" : "missed");
           assert.equal(mac.saved(run).said.length, Number(allowed));
           assert.equal(actual.length, allowed ? 2 : 0);
-          if (allowed) assert.deepEqual(actual[1], [message.command.text, "m", base]);
+          if (allowed) {
+            assert.ok(actual[0][0].endsWith("Begin."));
+            assert.deepEqual(actual[0].slice(1), ["m", base]);
+            assert.deepEqual(actual[1], [message.command.text, "m", base]);
+          }
+          if (lostModel) {
+            assert.deepEqual(await mac.waits(), [mac.saved(run).spec.prompt]);
+            assert.deepEqual(actual, []);
+          }
           return;
         }
         if (order === "before launch" || order === "missing model") {

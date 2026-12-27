@@ -403,7 +403,6 @@ export class CoreRuns {
           const interrupted = last && at?.carries !== last.runId && (last.saved.left !== undefined || last.saved.pinnedLeft !== undefined);
           journal.save({ started: true, ...(interrupted && { cut: true }) });
           if (interrupted) last.save({ left: undefined, pinnedLeft: undefined });
-          if (this.link.unmade.has(journal.runId)) this.link.report(run);
         };
         if (this.host.had(commandId)) {
           if (this.host.parked(commandId)) throw new ProtocolError("invalid", "This message is waiting. Send a new message to continue.", { reason: "heldQueue" });
@@ -452,7 +451,7 @@ export class CoreRuns {
         }
         if (at.outcome === "stopped") return this.end(run, "stopped");
       }
-      if (this.link.unmade.has(journal.runId)) return;
+      if (saved.state !== "queued" && this.link.unmade.has(journal.runId)) return;
       const word = saved.said.find(({ given }) => !given);
       if (word) {
         this.withdraw(run);

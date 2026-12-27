@@ -108,11 +108,13 @@ export class RunLink {
       if (order.op !== "message") return true;
       const { run, command } = order;
       const journal = this.context.runs.get(run)?.journal;
-      if (this.missed.has(command) || (journal?.saved.state === "failed" && !journal.saved.started)) {
+      const spec = journal?.saved.spec;
+      const newFolder = spec && !spec.workspace;
+      if (this.missed.has(command) || (journal?.saved.state === "failed" && (!journal.saved.started || (newFolder && !spec.branch)))) {
         receipts.push({ run, command });
         return false;
       }
-      const fresh = journal ? journal.saved.spec && !journal.saved.spec.workspace && !journal.saved.started && !journal.ended
+      const fresh = journal ? newFolder && journal.saved.state === "queued"
         : frame.type === "runner.ready" && frame.commands.some((one) => one.op === "start" && one.run === run && !one.workspace);
       if (!fresh) return true;
       this.unmade.add(run);
@@ -216,7 +218,7 @@ export class RunLink {
   /** Sends what the Brain hasn't been sent of a run, each report on disk already. */
   report(run: Run) {
     if (!this.welcomed) return;
-    if ((run.journal.saved.started || run.journal.ended) && this.unmade.has(run.journal.runId)) return this.hello();
+    if (run.journal.saved.state !== "queued" && this.unmade.has(run.journal.runId)) return this.hello();
     if (this.holds(run)) return this.arm();
     const { journal } = run;
     const { runId } = journal;
