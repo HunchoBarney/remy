@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { readJournal, writeJournal } from "./journalWrite.ts";
 import { join } from "node:path";
 import type { LocalCopy } from "./localCopies.ts";
@@ -186,6 +186,28 @@ export class Journal {
         }
       })
       .sort((a, b) => a.saved.at - b.saved.at);
+  }
+
+  static forFiles(root: string, current: (id: string) => Journal | undefined) {
+    const journals: Journal[] = [];
+    const info = lstatSync(root, { throwIfNoEntry: false });
+    if (!info) return journals;
+    if (!info.isDirectory()) throw new Error("The task records are unavailable.");
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const run = entry.name;
+      if (!entry.isDirectory() || !/^run_[0-9a-f-]{36}$/.test(run)) continue;
+      const live = current(run);
+      if (live) {
+        journals.push(live);
+        continue;
+      }
+      const folder = join(root, run);
+      const bytes = readJournal(folder);
+      if (!bytes) continue;
+      const saved = JSON.parse(bytes.toString()) as Saved;
+      if (saved.spec?.runId === run && saved.localCopies) journals.push(new Journal(folder, run, saved));
+    }
+    return journals;
   }
 
   get ended() {

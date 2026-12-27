@@ -273,7 +273,8 @@ export class Runners {
   private accept(runner: string, { command: id, waiting, error, missed }: Extract<Sent, { type: "runner.accept" }>): void {
     const { store } = this.hub;
     this.hub.change((work) => {
-      const command = store.accepted(runner, id);
+      const retryRemoval = error !== undefined && store.get("runner", runner)?.kind === "mac";
+      const command = store.accepted(runner, id, retryRemoval);
       const run = command && store.get("run", command.run);
       if (!run) return;
       const told = (command.op === "message" || command.op === "receipt") && command.instruction;

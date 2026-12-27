@@ -50,6 +50,7 @@ export function nameOnDisk(name: string): string {
 export class FileStore {
   protected readonly root: string;
   protected checkAccess?: () => void;
+  protected readonly reading?: Set<{ id: string }>;
   protected readonly currentFiles?: {
     prepare(runId: string, id: string, path: string): void;
     recheck(runId: string, id: string): void;
@@ -81,10 +82,13 @@ export class FileStore {
     for (const file of files) {
       this.checkAccess?.();
       const path = at(file);
+      const read = { id: file.id };
+      this.reading?.add(read);
+      const current = () => !this.reading || this.reading.has(read);
       try {
         this.currentFiles?.prepare(runId, file.id, path);
-        if (!existsSync(path)) await this.fetch(runId, file, path, as, signal);
-        else if (this.currentFiles && !(await this.available(runId, file, path, signal))) {
+        if (!existsSync(path)) await this.fetch(runId, file, path, as, signal, current);
+        else if (this.currentFiles && !(await this.available(runId, file, path, signal, current))) {
           this.currentFiles.recheck(runId, file.id);
           missed.add(file);
         }
@@ -92,6 +96,8 @@ export class FileStore {
         if (!late || signal.aborted) throw error;
         this.checkAccess?.();
         missed.add(file);
+      } finally {
+        this.reading?.delete(read);
       }
     }
     this.checkAccess?.();
@@ -146,7 +152,7 @@ export class FileStore {
 
   private remove(path: string): void { rmSync(path, { recursive: true, force: true, maxRetries: 5 }); }
 
-  private async available(runId: string, file: FileRef, path: string, signal: AbortSignal): Promise<boolean> {
+  private async available(runId: string, file: FileRef, path: string, signal: AbortSignal, current: () => boolean): Promise<boolean> {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stored = fstatSync(fd, { bigint: true });
@@ -156,7 +162,7 @@ export class FileStore {
       for (;;) {
         const part = await this.part(runId, file.id, offset, signal);
         this.checkAccess?.();
-        if (part.error !== undefined) return false;
+        if (!current() || part.error !== undefined) return false;
         const bytes = Buffer.from(part.data ?? "", "base64");
         const existing = Buffer.alloc(bytes.length);
         if (readSync(fd, existing, 0, bytes.length, null) !== bytes.length || !existing.equals(bytes)) return false;
@@ -175,7 +181,7 @@ export class FileStore {
   }
 
   /** Gets one, part by part. Leaves nothing when he removed it. */
-  private async fetch(runId: string, { id, name, size }: FileRef, path: string, as: Identity | undefined, signal: AbortSignal): Promise<void> {
+  private async fetch(runId: string, { id, name, size }: FileRef, path: string, as: Identity | undefined, signal: AbortSignal, current: () => boolean): Promise<void> {
     const folder = join(path, "..");
     const coming = `${folder}.${process.pid}.${++this.asked}`;
     let copy: ReturnType<NonNullable<FileStore["startCopy"]>> | undefined;
@@ -190,7 +196,7 @@ export class FileStore {
       for (let at: number | undefined = 0, had = 0; at !== undefined; ) {
         const part: Part = await this.part(runId, id, at, signal);
         this.checkAccess?.();
-        if (part.error !== undefined) {
+        if (!current() || part.error !== undefined) {
           if (!this.currentFiles) rmSync(folder, { recursive: true, force: true });
           return;
         }

@@ -196,10 +196,11 @@ export class CoreRuns {
       case "run.close":
         return this.clear(command.params.runId);
       case "files.forget": {
-        this.files.forget(command.params.files);
-        for (const run of this.runs.values()) {
-          this.files.reconcile(run.journal, command.params.files);
-          run.brought.removed();
+        for (const run of this.runs.values()) run.brought.removed();
+        try {
+          this.files.forget(command.params.files);
+        } catch {
+          throw new RunnerError("refused", "This computer couldn't confirm the task files were removed.");
         }
         return { forgotten: true };
       }
