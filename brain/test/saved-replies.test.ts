@@ -59,6 +59,7 @@ async function both(t: TestContext) {
     const id = String(++asked);
     await instance.webSocketMessage(ws as never, JSON.stringify({ id, ...message }));
     await settle();
+    if (message.type === "mail.draft.save") await until(() => sent.some((answer) => answer.id === id));
     return sent.filter((answer) => answer.id === id).at(-1);
   };
   mine.add({ id: "a1", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Can you confirm the 60 day exit?", at: Date.now() - HOUR, labels: ["INBOX", "UNREAD"] });
