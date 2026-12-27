@@ -130,7 +130,11 @@ export class PlanCache {
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "") {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
     sql.exec("UPDATE plan_cache SET at = json_extract(value, '$.oldest_at') WHERE key GLOB 'cal:*:events:*:today:*' AND json_extract(value, '$.oldest_at') < at");
-    sql.exec("DELETE FROM plan_cache WHERE key GLOB 'cal:*:events:*' AND at <= ?", this.now() - FEED_CACHE_MS);
+    this.expireCalendarEvents();
+  }
+
+  expireCalendarEvents(): void {
+    this.sql.exec("DELETE FROM plan_cache WHERE key GLOB 'cal:*:events:*' AND at <= ?", this.now() - FEED_CACHE_MS);
   }
 
   guard(): () => void {
