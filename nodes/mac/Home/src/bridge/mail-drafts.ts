@@ -146,9 +146,9 @@ export class MailDrafts {
 
   needsReview(composer: Composer, seen?: string[]) {
     const { thread, draft, shown, saved } = composer
-    if (!thread || !draft) return false
+    if (!thread || (!draft && !composer.base)) return false
     if (shown) return saved === "failed" && !!(seen ?? this.desk.held(composer.account, thread)?.seen)?.some((id) => !shown.includes(id))
-    return reviewEdit(composeOf(composer))
+    return draft ? reviewEdit(composeOf(composer)) : saved === "failed"
   }
 
   review(key: string, thread: MailThread) {

@@ -1410,6 +1410,45 @@ for (const pick of ["Home", "Mail", "stale", "hidden", "send"]) it(`keeps a boun
   expect(t.count("mail.draft.discard")).toBe(0)
 })
 
+it("reviews a held Home choice after retries stop, without adopting a question on refresh or close", async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!, { key, text } = mailReply
+  desk.composer(key, { ...mailReply, base: 1, draft: "old", discardRevision: "m-old", shown: ["earlier"], touched: true })
+  const item = { ...ana, draft: undefined, saved_reply: { version: 7, thread: "t1", gmail: "Noon" } }
+  t.push({ type: "feed", items: [item] } as never)
+  await flush()
+  t.client.settleReply(t.client.state.feed[0], true)
+  for (const wait of [1_500, 5_000, 30_000]) {
+    await vi.advanceTimersByTimeAsync(wait)
+    const save = t.last("mail.draft.save")
+    expect(save).toMatchObject({ base: 7, compose: { shown: ["earlier"], text } })
+    expect(save.compose.draft).toBeUndefined()
+    t.push({ type: "error", id: save.id, error: DRAFT_INCOMING } as never)
+    await flush()
+  }
+  expect(t.count("mail.draft.save")).toBe(3)
+  const read = desk.thread("work", "t1", true)
+  t.push({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...(thread(draftIn("d1", "Noon")) as object), saved: 7, saved_draft: "d1", saved_opened: "m-d1" } } as never)
+  await read
+  desk.close(key)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(t.count("mail.draft.save")).toBe(3)
+  expect(t.composers()[0]).toMatchObject({ text, base: 7, shown: ["earlier"], saved: "failed", shut: true })
+  desk.composer(key, { shut: undefined })
+  const { el, unmount } = mountWriter(t)
+  try {
+    act(() => Array.from(el.querySelectorAll("button")).find((one) => one.textContent === "Save changes")!.click())
+  } finally {
+    unmount()
+  }
+  await t.saved({ draft: "d2", version: 8, opened: "r2" })
+  expect(t.count("mail.draft.save")).toBe(4)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 7, compose: { text, shown: ["m1"] } })
+  expect(t.composers()[0]).toMatchObject({ text, base: 8, draft: "d2", saved: "saved" })
+  expect(t.count("mail.send") + t.count("mail.draft.discard")).toBe(0)
+})
+
 for (const native of [true, false]) for (const home of [true, false]) for (const when of ["before", "during", "after", "undo", "undo during", "undo after"]) {
   it(`Mail Send ${when} autosave: ${native ? "Gmail" : "Mail"} draft chosen in ${home ? "Home" : "Mail"}`, async () => {
     const item = { ...ana, draft: undefined, saved_reply: { version: 7, thread: "t1", gmail: "Noon" } }

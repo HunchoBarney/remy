@@ -81,6 +81,15 @@ export function sameBeside(one: UnsentDraft, beside: UnsentDraft): boolean {
   return !one.bodyIssue && !beside.bodyIssue && !!beside.id && one.id === beside.id && one.text === beside.text && one.copied === beside.copied
     && one.plainTo === beside.plainTo && (!one.draft || !beside.draft || one.draft === beside.draft);
 }
+export function savedSource(row: SavedReply, mail: MailCompose, base?: number): MailCompose | undefined {
+  const first = row.revisions?.[0];
+  if (row.state !== "saved" || row.version !== base || !row.to || !row.draft || !first?.id || first.draft !== row.draft
+    || !row.text || row.copies[0] !== row.text || mail.opened_kept !== undefined
+    || !mail.shown?.length || mail.seen || mail.draft_files || mail.files?.length || mail.opened_files !== undefined
+    || mail.opened_people !== undefined || mail.opened_cc !== undefined || mail.opened_uploads !== undefined) return;
+  if (mail.draft ? mail.draft !== row.draft || mail.opened !== first.id : mail.opened !== undefined) return;
+  return { ...mail, to: [row.to], cc: [], bcc: [] };
+}
 export function reviewable(row: SavedReply, to?: string): string | undefined {
   const copy = row.copies[0];
   if (row.state === "native" && row.revisions?.length === 1 && row.revisions[0].id && to && row.revisions[0].plainTo === to.toLowerCase()

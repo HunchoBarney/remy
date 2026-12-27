@@ -13,7 +13,7 @@ import { afterRefusal, changeOf, changeThread, composeOf, deliver, DraftSaves, f
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
-import { AGENT_DRAFT, isOver, reviewable, sameBeside, sameNative, type SavedReply, SavedReplies, unchanged } from "./saved-replies.ts";
+import { AGENT_DRAFT, isOver, reviewable, savedSource, sameBeside, sameNative, type SavedReply, SavedReplies, unchanged } from "./saved-replies.ts";
 
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
 const READ_MS = 20_000;
@@ -380,7 +380,7 @@ export class MailDesk {
     const row = this.replies.find(mailbox, thread);
     const uploaded = await this.drafts.uploaded(mail, opened);
     if (carries(raw) && !mail.draft_files && !uploaded) return true;
-    if (row?.draft === draft && (uploaded || mail.draft_files || mail.shown || mail.opened_cc !== undefined || mail.opened_people !== undefined || mail.opened_files !== undefined) && !await editingDraft(raw, current.text, mail, uploaded)) return true;
+    if (row?.draft === draft && (uploaded || mail.draft_files || mail.shown || mail.opened_cc !== undefined || mail.opened_people !== undefined || mail.opened_files !== undefined) && !await editingDraft(raw, current.text, savedSource(row, mail, base) ?? mail, uploaded)) return true;
     if (row?.draft === draft) return base !== row.version || row.state !== "saved" || !this.replies.tracked(row, current) || (!!row.to && current.plainTo !== row.to);
     return !!current.bodyIssue || !await editingDraft(raw, current.text, mail, uploaded);
   }
@@ -676,10 +676,11 @@ export class MailDesk {
     const inMail = given.draft_files ? check : new Refusal("Review your unsent reply in Mail before replacing it.");
     const uploaded = await this.drafts.uploaded(given, first.id);
     if (given.draft && carries(raw) && !given.draft_files && !uploaded) throw inMail;
-    if (((given.shown && given.opened) || given.opened_cc !== undefined || given.opened_people !== undefined || given.opened_files !== undefined) && !opened) throw inMail;
-    if (given.draft_files && given.opened && !opened) throw inMail;
+    const has = given.opened_cc !== undefined || given.opened_people !== undefined || given.opened_files !== undefined;
+    if ((has || ((given.shown || given.draft_files) && given.opened)) && !opened) throw inMail;
     if (given.draft_files && !given.opened && base === other.version && given.draft === other.draft) given.opened = first.id;
-    if ((uploaded || given.draft_files || (opened && given.shown) || given.opened_cc !== undefined || given.opened_people !== undefined || given.opened_files !== undefined) && !await editingDraft(raw, observed.text, given, uploaded)) throw inMail;
+    const source = !given.draft && savedSource(other, given, base);
+    if ((source || uploaded || given.draft_files || (opened && given.shown) || has) && !await editingDraft(raw, observed.text, source || given, uploaded)) throw inMail;
     const retry = other.state === "failed";
     if (retry) {
       if (!first.savedVersion || first.savedVersion !== base || other.composer !== given.key || !given.draft || given.draft !== other.draft
@@ -688,7 +689,7 @@ export class MailDesk {
       if (!given.draft && current.some((one) => one.copied)) throw inMail;
     } else if (other.to) {
       if (observed.plainTo !== other.to) throw check;
-      if (!opened && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
+      if (!opened && !source && (base !== undefined || other.composer !== given.key) && (given.to.length !== 1 || given.to[0].toLowerCase() !== other.to)) throw inMail;
     } else if (!opened && (base !== undefined || given.draft)) {
       const kept = given.draft && (given.draft_files || given.cc?.length || given.bcc?.length || given.to.length > 1 || given.files?.length);
       const continuing = other.state === "saved" && other.composer === given.key && base === other.version

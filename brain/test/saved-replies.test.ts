@@ -224,6 +224,52 @@ for (const change of ["none", "mapping", "revision", "duplicate", "copied", "inc
   for (const tool of ["GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "GMAIL_DELETE_DRAFT", "GMAIL_SEND_DRAFT"]) assert.equal(composio.of(tool).length, 0);
 });
 
+for (const cold of [false, true]) for (const action of ["save", "send"]) for (const change of ["to", "cc", "bcc", "revision", "mapping", "incoming", "base"]) {
+  test(`a plain Mail reply chosen on Home, ${action} with edited recipients: ${change}, restarted: ${cold}`, async (t) => {
+    const { say, compose, open, mine, composio, restart, mailed, out, sent } = await both(t);
+    const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+    const { draft, opened } = first, key = "compose-2", to = "dana@acme.example", add = ["pat@acme.example"];
+    const choice = (await open()).saved_reply;
+    assert.deepEqual([choice.version, first.opened], [first.version, mine.drafts.get(draft)]);
+    assert.ok(opened);
+    if (cold) restart();
+    const current = (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+    assert.deepEqual([current.saved, current.saved_draft, current.saved_opened], [choice.version, draft, undefined]);
+    const base = choice.version - Number(change === "base");
+    const edit = change === "cc" ? { cc: add } : change === "bcc" ? { bcc: add } : { to: [to, ...add] };
+    if (change === "revision") {
+      mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: to, body: OLD });
+      assert.notEqual(mine.drafts.get(draft), opened);
+    }
+    if (change === "mapping") {
+      mine.drafts.delete(draft);
+      mine.drafts.set("another", opened);
+    }
+    if (change === "incoming") mine.add({ id: "a2", thread: "a", from: to, subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+    const writes = () => [...mutations(composio), composio.of("GMAIL_CREATE_EMAIL_DRAFT").length];
+    const before = writes(), save = action === "save", allowed = ["to", "cc", "bcc"].includes(change);
+    const mail = compose(NEW, { key, shown: ["a1"], ...edit });
+    if (save) {
+      const saved = await say({ type: "mail.draft.save", compose: mail, base });
+      if (allowed) {
+        assert.equal(saved.draft, draft);
+        assert.ok(saved.version > base && saved.opened && saved.opened !== opened && saved.opened === mine.drafts.get(draft));
+      } else assert.ok(saved.changed || saved.type === "error");
+    } else {
+      await say({ type: "mail.send", compose: { ...mail, draft, base }, hold: 0 });
+      if (allowed) await mailed(key);
+      else await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((it: any) => it.key === key && it.state === "failed")));
+    }
+    if (!allowed) return assert.deepEqual([out(), writes(), draftsOf(mine)], [[], before, [OLD]]);
+    const calls = composio.of(save ? "GMAIL_UPDATE_DRAFT" : "GMAIL_REPLY_TO_THREAD");
+    assert.equal(calls.length, 1);
+    const args = calls[0].args;
+    assert.deepEqual([args.recipient_email, args.extra_recipients, args.cc ?? [], args.bcc ?? [], args.body ?? args.message_body],
+      [to, change === "to" ? add : undefined, edit.cc ?? [], edit.bcc ?? [], NEW]);
+    assert.deepEqual(out(), save ? [] : [NEW]);
+  });
+}
+
 for (const native of [true, false]) for (const home of [true, false]) for (const when of ["before", "during", "after"]) for (const action of ["send", "undo", "edited", "incoming"]) {
   test(`Mail delivery of a chosen ${native ? "Gmail" : "Mail"} draft from ${home ? "Home" : "Mail"}: ${when} autosave, ${action}`, async (t) => {
     const { say, compose, row, mine, inside, composio, settle, out, mailed } = await both(t);

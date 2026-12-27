@@ -72,8 +72,9 @@ export async function makeServices({ model, phone, whoop, file, now = Date.now()
   }
 
   /** A reply he begins in Gmail itself, in the conversation `thread`, and leaves there. Call the answer to delete it. */
-  state.begins = ({ to, body, thread }) => {
-    const id = "r-" + ++made
+  state.begins = ({ to, body, thread, replace }) => {
+    if (replace) dropDraft(replace)
+    const id = replace ?? "r-" + ++made
     writeDraft(id, { recipient_email: to, body, thread_id: thread })
     return () => dropDraft(id)
   }
