@@ -412,7 +412,7 @@ export class CorePress {
       if (!who) throw new Refused("That bot is gone.", "not_found")
       const project = at && from.project(at), agent = from.agent(who, copy)
       const coding = from.codes(project, agent)
-      const coder = coding ? from.coderFor(from.available(this.host.read()), project, agent) : undefined
+      const coder = coding ? from.coderFor(from.available(this.host.read(), agent, project?.id), project, agent) : undefined
       const why = coding && from.refusal(coder, project)
       if (why) throw new Refused(why)
       // The issue's own words can be someone else's, so they reach the bot as the issue and never as what he said.

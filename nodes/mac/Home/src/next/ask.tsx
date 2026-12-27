@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
+import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react"
 import { ArrowUp, CircleDot, Clock, Cloud, Folder, Gauge, GitBranch, Monitor, Plus, Square, Users, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -8,7 +8,9 @@ import type { RemyClient } from "@/bridge/client"
 import { WORDS_MAX_AGE_MS } from "@/bridge/words"
 import { chatReceipts } from "@/work/chat-replies"
 import { useClient, useRemyState } from "@/state"
-import { available, coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
+import { CodeHere } from "./code/here"
+import { useActions } from "@/views/code/parts"
+import { available, coderFor, codes as isCoding, NO_CODER, OPEN_FOLDER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
 import type { FileInfo } from "@/work/files"
 import { unfit, unfitGoal } from "@/work/unfit"
@@ -223,14 +225,15 @@ function useAskComposer({
   const on = (id: string) => ({ id, project: project?.id, agent: agent?.id })
   const picked = codes && (sent || shown.runner?.project === project?.id && shown.runner?.agent === agent?.id) ? shown.runner : undefined
   // One he picked that is gone since is his to replace.
-  const devices = available(work)
+  const devices = available(work, agent, project?.id)
   const coder = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
   const here = thread ? work.threads.find((t) => t.id === thread) : undefined
   const needsPlan = thread ? here && (here.project || here.runner_id || here.agent !== "remy") : team || place.startsWith("bot:") || project || issue || codes || agent && agent.id !== "remy"
   const cannot = work.subscription && needsPlan
     ? work.subscription.problem ?? (draft.sent?.type === "plan.create" ? "Edit this goal to send it to one coding agent."
       : thread ? here?.runner_id && work.subscription.macs.includes(here.runner_id) ? undefined : "Start a new coding task in Create on your connected Mac."
-      : codes ? refusal(coder, project) : "Choose a coding agent and a project with a folder or repository on your Mac.")
+      : agent && agent.id !== "remy" && !devices.length ? "Choose this bot’s saved project and reconnect its Mac, or choose Remy."
+      : codes ? refusal(coder, project) : project ? OPEN_FOLDER : "Choose a coding agent and a project open on your Mac.")
     : !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
   const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, pressed: undefined, ...patch }))
   /** Picking what is already there leaves the press as it was. */
@@ -317,7 +320,7 @@ function useAskComposer({
   return {
     work, run, features, draft, sending: sending || Boolean(draft.earlier), area, text, ready, attach, no, waits, send, gone, here,
     unconfirmed: draft.earlier || (personal && draft.sent?.type === "thread.say"), retryable, discard,
-    edit, pick, into, on, shown, guess, project, agent, issue, splits, codes, coder, cannot,
+    edit, pick, into, on, shown, guess, project, agent, issue, splits, codes, coder, cannot, devices,
     matches, choose, at, setAt, setMention,
   }
 }
@@ -328,8 +331,10 @@ function AskOptions({ props, composer, buttons }: {
   const { quiet, team, agent: given, extra, onNewProject, onProject, onAddDevice } = props
   const {
     work, features, draft, area, text, attach, edit, pick, into, on, shown, guess,
-    project, agent, issue, splits, codes, coder, cannot,
+    project, agent, issue, splits, codes, coder, cannot, devices,
   } = composer
+  const client = useContext(CodeHere)
+  const actions = useActions(client)
   return (
     <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
       {attach.button}
@@ -342,8 +347,8 @@ function AskOptions({ props, composer, buttons }: {
         <Button variant="ghost" size="xs" className={cn("rounded-full font-normal", !project && "text-muted-foreground")}><Folder /> {project?.name ?? "Project"}</Button>
       </Pick>
       {extra?.(project)}
-      {codes && available(work).length > 0 && (
-        <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={available(work).map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
+      {codes && devices.length > 0 && (
+        <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={devices.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
           <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" title={coder?.name} aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
             {coder?.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder?.name ?? "Choose a computer"}</span>{coder && !coder.online && <span className="text-muted-foreground">Offline</span>}
           </Button>
@@ -353,6 +358,7 @@ function AskOptions({ props, composer, buttons }: {
       {cannot && !work.loading && (
         <span className="flex items-center gap-1 px-1 text-small text-muted-foreground">
           {cannot}
+          {cannot === OPEN_FOLDER && client.connected?.() !== false && <Button variant="outline" size="xs" disabled={actions.pending("choose")} onClick={() => void actions.run("choose", { type: "chooseFolder" })}>Open folder on this Mac</Button>}
           {cannot === NO_CODER && onAddDevice && features.includes("devices.link") && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
         </span>
       )}

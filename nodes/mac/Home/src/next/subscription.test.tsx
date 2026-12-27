@@ -6,7 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { mountCode, type Mounted } from "@/views/code/harness-mount"
 import { emptyWork } from "@/work/model"
-import { available, coders, subscription } from "@/work/from-core"
+import { available, botMac, coders, subscription } from "@/work/from-core"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Bots } from "./bots"
@@ -19,11 +19,11 @@ Element.prototype.scrollIntoView = () => {}
 let view: Mounted, source: MockWork
 afterEach(() => { view?.unmount(); source?.dispose(); localStorage.clear() })
 
-const mac = { id: "dev_mac", name: "Mac", kind: "mac" as const, engines: ["codex"], parallel: 1, folders: [], online: true, created_at: 1, updated_at: 1, revision: 1 }
+const mac = { id: "dev_mac", name: "Mac", kind: "mac" as const, engines: ["codex"], parallel: 1, folders: [{ folder: "here", name: "remy" }], online: true, created_at: 1, updated_at: 1, revision: 1 }
 
 function open(area: "code" | "bots") {
   source = new MockWork("live")
-  const work = { ...source.read(), threads: [], projects: source.read().projects.filter((p) => p.id === "remy"), subscription: subscription([mac], true) }
+  const work = { ...source.read(), threads: [], projects: source.read().projects.filter((p) => p.id === "remy").map((p) => ({ ...p, folders: [{ runner: mac.id, ...mac.folders[0] }] })), subscription: subscription([mac], true) }
   let tell = () => {}
   let shown = work
   source.subscribe = (fn) => { tell = fn; return () => {} }
@@ -102,6 +102,19 @@ it("creates a coding bot on the managed project, never a server bot", async () =
   await view.type("What should it do?", "Check the remy build named Rivet")
   await view.click("Create Rivet")
   expect(run).toHaveBeenCalledWith(expect.objectContaining({ type: "agent.create", agent: expect.objectContaining({ project: "remy", kind: "code" }) }))
+})
+
+it("requires a current matching folder and never switches a saved bot to a second Mac", () => {
+  const a = { ...mac, codex: "limited" as const }, b = { ...mac, id: "studio", codex: "managed" as const }
+  const project = { id: "app", key: "APP", name: "App", branch: "main", repo: "me/app", repos: [{ repo: "me/app" }], folders: [a, b].map((m) => ({ runner: m.id, ...m.folders[0] })) }
+  const work = { ...emptyWork, projects: [project], coders: coders([a, b]), subscription: subscription([a, b], true) }
+  source = new MockWork("empty")
+  const bot = { ...source.read().agents[0], id: "bot", project: project.id, runner_id: a.id }
+  expect(botMac(work, project.id)).toBe(b.id)
+  expect(botMac(work, project.id, bot)).toBeUndefined()
+  for (const folders of [[], [{ ...b.folders[0], repo: "other/app" }]]) {
+    expect(botMac({ ...work, subscription: subscription([{ ...b, folders }], true) }, project.id)).toBeUndefined()
+  }
 })
 
 it("does not offer an offline, unverified or non-Mac runner", () => {

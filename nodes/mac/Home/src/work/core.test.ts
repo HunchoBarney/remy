@@ -744,7 +744,8 @@ it("starts the bot he gives an issue to, and leaves the issue alone when the bot
   const h = await open()
   await h.connect()
   const project = h.core.change((work) => work.createProject({ name: "remy", repos: [{ repo: "HunchoBarney/remy" }] })).value.id
-  h.core.change(() => h.core.store.add("runner", { id: "dev_mac", name: "MacBook", kind: "mac", codex: "managed", engines: ["codex"], parallel: 4, online: true }))
+  h.core.change(() => h.core.store.add("runner", { id: "dev_mac", name: "MacBook", kind: "mac", folders: [{ folder: "here", name: "remy" }], codex: "managed", engines: ["codex"], parallel: 4, online: true }))
+  h.core.change((work) => work.placeFolder("dev_mac", { folder: "here", name: "remy", repo: "HunchoBarney/remy" }))
   await vi.waitFor(() => expect(h.read().coders).toHaveLength(1))
   const bot = (await h.store.run({ type: "agent.create", agent: { name: "Patch", face: 3, kind: "code", role: "", instructions: "Fix bugs", project, connections: {} } }))!.id!
   expect(h.read().agents.find((a) => a.id === bot)).toMatchObject({ kind: "code", face: 3, role: "Codes in remy" })
@@ -925,7 +926,8 @@ it("starts an issue on the same computer a message would, and not at all while n
   expect(h.error).toHaveBeenLastCalledWith("None of your computers is set up for coding yet.")
   expect(h.core.store.all("thread")).toEqual([])
   expect(h.read().issues.find((i) => i.id === issue)).toMatchObject({ state: "todo" })
-  h.core.change(() => { for (const id of ["dev_mac", "rnr_away"]) h.core.store.add("runner", { id, name: id, kind: id === "dev_mac" ? "mac" : "pc", codex: id === "dev_mac" ? "managed" : undefined, engines: ["codex"], parallel: 4, online: id === "dev_mac" }) })
+  h.core.change(() => { for (const id of ["dev_mac", "rnr_away"]) h.core.store.add("runner", { id, name: id, kind: id === "dev_mac" ? "mac" : "pc", folders: [{ folder: "here", name: "remy" }], codex: id === "dev_mac" ? "managed" : undefined, engines: ["codex"], parallel: 4, online: id === "dev_mac" }) })
+  h.core.change((work) => work.placeFolder("dev_mac", { folder: "here", name: "remy", repo: "HunchoBarney/remy" }))
   await vi.waitFor(() => expect(h.read().coders).toHaveLength(2))
   expect(h.runOf((await h.store.run(press))!.id!).runner).toBe("dev_mac")
 })
@@ -1244,9 +1246,9 @@ it("makes one edit to a project's repositories after the other, so a quick chang
 async function coding() {
   const h = await open()
   await h.connect()
-  h.core.change(() => { h.core.store.add("runner", { id: "dev_pc", name: "Mac", kind: "mac", codex: "managed", engines: ["codex"], parallel: 4, online: true }) })
+  h.core.change(() => { h.core.store.add("runner", { id: "dev_pc", name: "Mac", kind: "mac", folders: [{ folder: "bare", name: "Bare" }], codex: "managed", engines: ["codex"], parallel: 4, online: true }) })
   const project = h.core.change((work) => work.createProject({ name: "App", repos: [{ repo: "him/old" }] })).value.id
-  const bare = h.core.change((work) => work.createProject({ name: "Bare" })).value.id
+  const bare = h.core.change((work) => work.createProject({ name: "Bare", folders: [{ runner: "dev_pc", folder: "bare", name: "Bare" }] })).value.id
   const issue = (await h.store.run({ type: "issue.create", title: "Fix reconnect", patch: { project: bare } }))!.id!
   await vi.waitFor(() => { expect(h.read().coders).toHaveLength(1); expect(h.read().projects.map((p) => p.id)).toEqual(expect.arrayContaining([project, bare])) })
   const edit = (repo: string, remove?: boolean, at = project) => h.store.run({ type: "project.repo", project: at, repo, remove })

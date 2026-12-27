@@ -637,7 +637,7 @@ test("a Mac that offers to run things is one runner across its connections, and 
   const say = (ws: any, message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
   const join = async (ws: any) => {
     await say(ws, { type: "hello", device: "mac", tools: [], appOnly: true, capabilities: ["core.v1", "runner.v1"] });
-    await say(ws, { type: "runner.hello", name: "Studio Mac", codex: "managed", engines: ["codex"], parallel: 2, folders: [], runs: [] });
+    await say(ws, { type: "runner.hello", name: "Studio Mac", codex: "managed", engines: ["codex"], parallel: 2, folders: [{ folder: "app", name: "App" }], runs: [] });
     return ws.sent.find((message: any) => message.type === "runner.ready").runner;
   };
   const online = async (ws: any) => {
@@ -653,7 +653,9 @@ test("a Mac that offers to run things is one runner across its connections, and 
   old.readyState = 3;
   await home.webSocketClose(old as never, 4000);
   assert.equal(await online(next), true);
-  await say(next, { type: "core.change", id: "go", key: "press-0001", command: { op: "thread.create", text: "Fix it", runner } });
+  await say(next, { type: "core.get", id: "projects", query: { op: "list", kind: "project" } });
+  const project = next.sent.find((message: any) => message.id === "projects").changes.find((change: any) => change.object.name === "App").object.id;
+  await say(next, { type: "core.change", id: "go", key: "press-0001", command: { op: "thread.create", text: "Fix it", runner, project } });
   assert.equal(next.sent.find((message: any) => message.type === "runner.command").command.text, "Fix it");
   next.readyState = 3;
   await home.webSocketClose(next as never, 1006);

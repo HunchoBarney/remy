@@ -27,6 +27,8 @@ after(async () => { await me?.close(); await rig?.stop() })
 
 test("he writes an issue, hands it over and gets it back ready to look at", async () => {
   await change({ op: "project.create", project: { name: "Notes", prefix: "NOTES", repos: [{ repo: "acme/notes-api" }] } })
+  runner.folders.push({ folder: "notes-api", name: "notes-api", repo: "acme/notes-api" })
+  runner.hello()
   const page = me.page, card = page.getByRole("dialog"), row = (title) => page.getByRole("option", { name: title })
   const make = async (title) => {
     await page.getByRole("button", { name: "New issue" }).click()
@@ -197,6 +199,8 @@ test("locked issue handoffs open setup without changes; reconnecting enables the
   const title = "Recover an interrupted export"
   const row = page.getByRole("option", { name: title })
   const { made: project } = await change({ op: "project.create", project: { name: "Exports", prefix: "EXP", repos: [{ repo: "acme/exports" }] } })
+  runner.folders.push({ folder: "exports", name: "exports", repo: "acme/exports" })
+  runner.hello()
   const { made: id } = await change({ op: "issue.create", issue: { title, project } })
   const read = async () => (await issues()).find((issue) => issue.id === id)
   const starts = runner.started.length

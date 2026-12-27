@@ -49,7 +49,8 @@ const alone = async () => {
 }
 
 test("a Linear issue starts coding work with the issue in it, and starting it twice makes no second issue", async () => {
-  const linear = { source: { app: "linear", id: "lin-1", url: "https://linear.app/acme/issue/ENG-7" }, key: "ENG-7", title: "Webhook retry fires twice when Stripe is slow", body: "Two rows appear in payments." }
+  const project = await until("missing open project", async () => (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.folders.some((f) => f.folder === "f1"))?.object.id)
+  const linear = { project, source: { app: "linear", id: "lin-1", url: "https://linear.app/acme/issue/ENG-7" }, key: "ENG-7", title: "Webhook retry fires twice when Stripe is slow", body: "Two rows appear in payments." }
   const [{ issue }] = (await change({ op: "issue.import", issues: [linear] })).imported
   assert.deepEqual((await change({ op: "issue.import", issues: [linear] })).imported, [{ issue, new: false }])
   const mac = (await get({ op: "open" })).changes.find((one) => one.kind === "runner" && one.object.id !== "brain").object
@@ -104,8 +105,17 @@ test("a coding task starts on the computer that has the project, or on the one h
   await option(second.name).click()
   // The picker hands the focus back to its button once it has closed, which would take it from what he types next.
   await computer(second.name).and(me.page.locator(":focus")).waitFor()
-  await send("Rename the seed job")
-  assert.deepEqual((await got(second, "Rename the seed job")).project.repos.map(({ repo }) => repo), ["acme/notes-api"])
+  await main.getByText("Open this project’s folder in Remy on the selected Mac.").waitFor()
+  await box.fill("Rename the seed job")
+  assert.equal(await main.getByRole("button", { name: "Send", exact: true }).isDisabled(), true)
+  assert.equal(second.started.length, 0)
+  second.folders = [{ folder: "studio-notes", name: "notes-api", repo: "acme/notes-api" }]
+  second.hello()
+  await main.getByText("Open this project’s folder in Remy on the selected Mac.").waitFor({ state: "detached" })
+  await box.press("Enter")
+  const renamed = await got(second, "Rename the seed job")
+  assert.equal(renamed.folder, "studio-notes")
+  assert.deepEqual(renamed.project.repos.map(({ repo }) => repo), ["acme/notes-api"])
   assert.deepEqual([runner.started.length, second.started.length, pc.started.length], [2, 1, 0])
   assert.equal(rig.model.requests.some((request) => /Unsupported PC task|Rename the seed job|Add a test for empty notes/.test(JSON.stringify(request))), false)
 
@@ -151,6 +161,9 @@ test("Create makes a project, messages one helper and stops the group without st
   await button("Northstar").waitFor()
   const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.name === "Northstar").object.id
   await addRepository("acme/northstar", "acme/northstar")
+  runner.folders.push({ folder: "north", name: "Northstar", repo: "acme/northstar" })
+  runner.hello()
+  await main.getByText("Open this project’s folder in Remy on the selected Mac.").waitFor({ state: "detached" })
   await alone()
   const box = main.getByRole("textbox").first()
   await box.fill("Check the launch plan")

@@ -45,32 +45,44 @@ export const coders = (runners: Runner[], devices: NonNullable<RemyState["device
 export const codes = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && (agent?.kind === "lead" || agent?.kind === "code")
 /** Said when coding work has no computer to run on. Wherever it shows, Add a device is beside it. */
 export const NO_CODER = "None of your computers is set up for coding yet."
-/** Whether this computer has something to work on in this project: a repository it can copy, or the project's own folder. */
-export const takes = (coder: Coder, project?: Project) => Boolean(project?.repo || project?.folders?.some((f) => f.runner === coder.id))
+export const OPEN_FOLDER = "Open this project’s folder in Remy on the selected Mac."
+export function takes(coder: Coder, project?: Project) {
+  if (!coder.offered) return Boolean(project?.repo || project?.folders?.some((f) => f.runner === coder.id))
+  return project?.folders?.some((f) => {
+    const offer = coder.offered?.find((o) => o.folder === f.folder)
+    const repo = offer?.repo ?? f.repo
+    return f.runner === coder.id && offer && (!project.repo || !repo || repo.toLowerCase() === project.repo.toLowerCase())
+  }) ?? false
+}
 /** Said when the project is only a folder on another computer. */
 export const NO_REPO = "That computer needs a repository for this project. Add one in Create."
 /** Why coding work can't start on this computer, if it can't. */
-export const refusal = (coder?: Coder, project?: Project) => (!coder ? NO_CODER : takes(coder, project) ? undefined : NO_REPO)
+export const refusal = (coder?: Coder, project?: Project) => (!coder ? NO_CODER : takes(coder, project) ? undefined : coder.offered ? OPEN_FOLDER : NO_REPO)
 
 export function subscription(runners: Runner[], online: boolean): NonNullable<Work["subscription"]> {
   if (!online) return { macs: [], problem: "Reconnect to Remy to check your ChatGPT plan." }
   const connected = runners.filter((r) => r.kind === "mac" && r.online && r.engines.includes("codex"))
   const macs = connected.filter((r) => r.codex === "managed").map((r) => r.id)
-  if (macs.length) return { macs }
+  if (macs.length) return { macs, offers: Object.fromEntries(connected.map((r) => [r.id, r.folders ?? []])) }
   if (connected.some((r) => r.codex === "limited")) return { macs, problem: "Check Usage in ChatGPT. When your limit resets, reconnect on your Mac." }
   if (connected.some((r) => r.codex === "refused")) return { macs, problem: "Codex access couldn’t be verified. Reconnect on your Mac with token sharing enabled." }
   return { macs, problem: "You need a ChatGPT plan with Codex access and token sharing enabled." }
 }
 
-export const available = ({ coders, subscription }: Work) => subscription ? coders.filter((c) => subscription.macs.includes(c.id)) : coders
+export function available({ coders, subscription }: Work, agent?: Agent, project?: string) {
+  if (!subscription) return coders
+  const pinned = agent && agent.id !== "remy"
+  return coders.filter((c) => subscription.macs.includes(c.id) && (!pinned || agent.runner_id === c.id && agent.project === project))
+    .map((c) => ({ ...c, offered: subscription.offers?.[c.id] ?? [] }))
+}
 
-export function botMac(work: Work, project?: string) {
+export function botMac(work: Work, project?: string, agent?: Agent) {
   const at = work.projects.find((p) => p.id === project)
-  return coderFor(available(work).filter((c) => takes(c, at)), at)?.id
+  return coderFor(available(work, agent, project).filter((c) => takes(c, at)), at)?.id
 }
 /** Where coding work goes until he picks: the bot's own computer, else one that has the project, else one that's online. After the bot's own, this is the order of `device()` in the brain, so Chat picks the same one. */
 export function coderFor(coders: Coder[], project?: Project, agent?: Agent): Coder | undefined {
-  const has = (c: Coder) => Number(project?.folders?.some((f) => f.runner === c.id) ?? false)
+  const has = (c: Coder) => c.offered ? Number(takes(c, project)) : Number(project?.folders?.some((f) => f.runner === c.id) ?? false)
   return coders.find((c) => c.id === agent?.runner_id && takes(c, project)) ?? [...coders].sort((a, b) => has(b) - has(a) || Number(b.online) - Number(a.online))[0]
 }
 

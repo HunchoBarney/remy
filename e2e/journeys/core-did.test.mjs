@@ -38,6 +38,8 @@ before(async () => {
   runner.hello()
   me = await person(rig, { width: 1440, height: 900 })
   project = (await change({ op: "project.create", project: { name: "Notes app", prefix: "NAPP", repos: [{ repo: "acme/notes-api" }] } })).made
+  runner.folders.push({ folder: "notes-api", name: "notes-api", repo: "acme/notes-api" })
+  runner.hello()
   mac = await until("no computer", async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "runner" } })).changes.find(({ object }) => object.kind === "mac")?.object.id)
 })
 after(async () => { await me?.close(); await rig?.stop() })

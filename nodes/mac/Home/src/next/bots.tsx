@@ -316,7 +316,9 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const [starting, setStarting] = useState(false)
   /** What he is writing to it, which a run now would leave behind. */
   const [asking] = useBoxWords("bot:" + agent.id)
-  const blocked = work.subscription && (work.subscription.problem ?? (agent.kind !== "code" || !agent.runner_id || !work.subscription.macs.includes(agent.runner_id) ? "Create a coding bot with a project on your connected Mac. Server bots aren’t supported." : undefined))
+  const blocked = work.subscription && (work.subscription.problem ?? (agent.kind !== "code" || !agent.runner_id ? "Create a coding bot with a project on your connected Mac. Server bots aren’t supported."
+    : !work.subscription.macs.includes(agent.runner_id) ? "Reconnect ChatGPT on this bot’s Mac."
+    : !botMac(work, agent.project, agent) ? "Open this project’s folder in Create on this bot’s Mac." : undefined))
   const first = blocked ?? (agent.paused ? "Resume it first" : asking.trim() ? "Send or clear what you’re writing first" : undefined)
   const runNow = async () => { setStarting(true); await run({ type: "agent.run", agent: agent.id }); setStarting(false) }
   const remove = async () => { if (await run({ type: "agent.delete", agent: agent.id })) route.go({ area: "bots" }) }
@@ -434,7 +436,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
   }
   return (
     <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button variant="primary" className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim() || blocked} onClick={() => void create()}>Create {bot.name}</Button>}>
-      {work.subscription && <p role="status" className="mb-3 text-small text-muted-foreground">Choose a coding bot and a project with a folder or repository on your connected Mac. Server bots aren’t supported.</p>}
+      {work.subscription && <p role="status" className="mb-3 text-small text-muted-foreground">Choose a coding bot and a project open on your Mac. Open the project folder in Create first. Server bots aren’t supported.</p>}
       <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-lead leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
       {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map(([job, when]) => job + (on ? when : "")).map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => write(e)}><span className="truncate">{e}</span></Button>)}</div> : (
         <div className="mt-5 flex gap-5">

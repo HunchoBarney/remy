@@ -236,3 +236,33 @@ test("another eligible Mac cannot take a saved bot's issue, delegated work or sc
   assert.equal(other.started[0].folder, "f2");
   assert.equal(h.asks.length, 0);
 });
+
+test("issue Start checks the saved description and plan on first arrival, not on accepted replay", async (t) => {
+  const { h, mac, project, runner, plan, bot, refused } = await setup(t);
+  await plan("managed");
+  const { made: agent } = await h.change({ op: "agent.create", agent: bot });
+  const title = "Repair the build";
+  const { made: issue } = await h.change({ op: "issue.create", issue: { project, title, body: "Before" } });
+  const command = () => ({
+    op: "thread.create", agent, issue, runner, text: "Work on this issue.", repo: "HunchoBarney/remy",
+    expect_issue: { title, body_revision: h.object("issue", issue).body_revision ?? null, assignee: null, instructions: bot.instructions },
+  } as const);
+  const before = command();
+  await h.change({ op: "issue.update", issue, set: { body: "After" } });
+  refused(before, /issue changed/);
+  const after = command();
+  await plan("limited");
+  refused(after, /limit/);
+  assert.equal(h.list("run").length, 0);
+  await plan("managed");
+  const key = crypto.randomUUID();
+  const press = () => h.core.handle({ type: "core.change", id: crypto.randomUUID(), key, command: after }, "test");
+  const accepted = press();
+  assert.ok(accepted.made);
+  await h.until(() => mac.started.length === 1);
+  await plan("refused");
+  assert.equal(press().made, accepted.made);
+  assert.equal(h.list("run").length, 1);
+  assert.equal(mac.started[0].folder, "f1");
+  assert.equal(h.asks.length, 0);
+});

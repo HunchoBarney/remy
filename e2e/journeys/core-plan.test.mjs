@@ -35,6 +35,8 @@ before(async () => {
   rig = await startRig({ core: true })
   await codes()
   project = (await change({ op: "project.create", project: { name: "Northstar", repos: [{ repo: "acme/northstar" }] } })).made
+  runner.folders.push({ folder: "northstar", name: "northstar", repo: "acme/northstar" })
+  runner.hello()
   me = await person(rig)
   other = await person(rig)
   for (const who of [me, other]) await who.go("Create")

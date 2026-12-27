@@ -12,7 +12,7 @@ import { ago, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
-import type { Issue, IssueState, Thread, Work } from "@/work/model"
+import type { Agent, Issue, IssueState, Thread, Work } from "@/work/model"
 import { blocked as held, cantCode, closed, live } from "@/work/model"
 import { botMac, isTask, TASK } from "@/work/from-core"
 import { useRun, useStore, useWork } from "@/work/store"
@@ -25,15 +25,16 @@ import { takenBack } from "../undo"
 
 const field = "-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-body outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50"
 
-export function issueSetup(work: Work, project?: string) {
+export function issueSetup(work: Work, project?: string, agent?: Agent) {
   if (!work.subscription) return
   if (work.subscription.problem) return "Set up ChatGPT"
-  if (!botMac(work, project)) return "Add a repository"
+  if (agent?.runner_id && !work.subscription.macs.includes(agent.runner_id)) return "Check bot’s Mac"
+  if (!botMac(work, project, agent)) return "Open project folder"
 }
 
 export function issueChoices(work: Work, project?: string) {
   const choices = agentChoices(work, true, project)
-  return issueSetup(work, project) ? choices.filter((c) => c.value === "me") : choices
+  return choices.filter((c) => c.value === "me" || !issueSetup(work, project, work.agents.find((a) => a.id === c.value)))
 }
 
 export function openSetup(route: Route, work: Work, project?: string) {
@@ -94,7 +95,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   /** Finished work while the issue waits on him, also when a later try failed. */
   const result = issue.state === "review" && !mine.some((t) => live(t.state)) ? mine.find((t) => t.state === "done") : undefined
   const startable = idle && bot && issue.source === undefined && !held(work, issue) ? bot : undefined
-  const setup = startable && issueSetup(work, issue.project)
+  const setup = startable && issueSetup(work, issue.project, startable)
   const line = (t: Thread, first: boolean) => {
     const said = t.step ?? (t.state && stateWords[t.state])
     if (!first) return ["Earlier", ago(t.at, now), said].filter(Boolean).join(" · ")

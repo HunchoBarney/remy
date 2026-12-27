@@ -89,7 +89,7 @@ function Row({ issue, route, on, first, last: end, menu, setMenu, open, hover }:
   /** With a bot whose work was stopped, failed or never began. */
   const halted = issue.state === "doing" && agentOf(work, issue.assignee) && (last ? last !== "done" : !issue.threads.length)
   const starts = issue.project && (issue.state === "todo" || halted) && !held && !saving && bot && !live(last)
-  const setup = starts && issueSetup(work, issue.project)
+  const setup = starts && issueSetup(work, issue.project, bot)
   return (
     <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} style={{ height: ROW }} className={cn("shared-row group flex items-center gap-2.5 px-3.5 text-body before:left-18.5", REACH, first && "rounded-t-[14px] before:hidden", end && "rounded-b-[14px]", on && "bg-(--row)")}>
       {isTask(issue) ? <span className="grid size-5 place-items-center"><Priority level={issue.priority} /></span> : <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
