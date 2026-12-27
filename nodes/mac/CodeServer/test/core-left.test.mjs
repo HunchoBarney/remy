@@ -829,7 +829,7 @@ function checkedMac(mac) {
       "orchestration.getThreadProjection": () => ({ type: "read" }),
       "orchestration.dispatchCommand": (command) => command,
       "orchestration.launchThread": (command) => command,
-      "server.getConfig": () => catalog(gate.cached),
+      "server.getConfig": () => gate.config ? gate.config() : catalog(gate.cached),
       "server.refreshProviders": () => gate.pending ?? catalog(gate.fresh),
       "provider.auth.logout": () => { account = { status: "unauthenticated" }; return { phase: "idle" }; },
       "provider.auth.start": () => ({ phase: "waiting", flowId: "example", authorizationUrl: "https://auth.openai.com/example" }),
@@ -983,19 +983,24 @@ for (const via of ["Brain", "Code"]) for (const why of ["denied", "other limit"]
     }));
 }
 
-for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "Stop"]) {
+for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost receipt", "not delivered", "lost miss", "before launch", "missing model", "Stop"]) {
   test(via + " steering over the Brain link during route loss: " + order, () =>
     trial({ task: undefined }, async (mac, again) => {
       const brain = await coreBrain(brainPath, "mac", true);
-      const socket = new WebSocket(brain.url);
+      let socket = new WebSocket(brain.url);
+      const offline = order === "lost miss";
       const folder = plainRepo(mac.root), base = git(folder, "rev-parse", "HEAD");
       const down = [];
-      let receiver, key, withheld, message;
+      let receiver, key, withheld, message, dropped;
       const connect = async (helper) => {
         receiver = helper;
         const { result: { projectId } } = await helper.ask("project.open", { path: folder });
         helper.core.link.context.send = (data) => {
           const frame = JSON.parse(data);
+          if (offline && frame.missed && helper === mac) {
+            dropped = frame;
+            return;
+          }
           if (key && frame.command === key && order === "lost receipt" && !withheld) {
             withheld = data;
             return;
@@ -1013,7 +1018,7 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           if (frame.command?.op === "message") {
             key = frame.command.command;
             message = frame;
-            if (order === "not delivered") return;
+            if (order === "not delivered" || offline) return;
           }
           receiver.core.receive(data, false);
         };
@@ -1023,7 +1028,57 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         const runner = "dev_test";
         const project = brain.change({ op: "project.create", project: { name: "App", repos: [], folders: [{ runner, folder: brain.get("runner", runner).folders[0].folder, name: "app" }] } }).made;
         const thread = brain.thread(project, "Begin.");
-        const run = brain.runs(thread)[0].id;
+        let run = brain.runs(thread)[0].id;
+        if (order === "before launch" || order === "missing model") {
+          await until(() => gate.active);
+          const { threadId } = gate.active;
+          gate.hold = false;
+          gate.active.finish("completed");
+          assert.equal((await brain.ended(run)).state, "done");
+          assert.ok(brain.get("thread", thread).workspace);
+          let release;
+          gate.config = () => new Promise((done) => { release = done; });
+          brain.change({ op: "thread.send", thread, text: "Follow up." });
+          run = brain.runs(thread).find((one) => one.id !== run).id;
+          await until(() => release);
+          assert.equal(brain.get("run", run).sent, true);
+          assert.equal(brain.get("run", run).state, "queued");
+          const text = "While waiting.";
+          const group = via === "Group" && brain.change({ op: "run.tell", project, runs: [run], text }).made;
+          if (!group) brain.change({ op: "thread.send", thread, text });
+          await until(() => message && !brain.orders().length);
+          const words = [mac.saved(run).spec.prompt, message.command.text];
+          assert.ok(words[0].endsWith("Follow up."));
+          assert.equal(mac.saved(run).said[0].text, words[1]);
+          if (group) assert.equal(brain.get("instruction", group).targets[0].state, "taken");
+          brain.change({ op: "thread.send", thread, text: "And this." });
+          await until(() => mac.saved(run).said.length === 2 && !brain.orders().length);
+          words.push(mac.saved(run).said[1].text);
+          gate.config = undefined;
+          release({ providers: order === "before launch" ? [] : [{ ...PROVIDER, models: [{ slug: "other" }] }] });
+          assert.equal((await brain.ended(run)).state, "failed");
+          assert.equal(mac.saved(run).started, undefined);
+          assert.equal(mac.state.task(threadId).outcome, "completed");
+          assert.equal(actual.length, 1);
+          assert.deepEqual(await mac.waits(), words);
+          if (order === "before launch") await reconnect();
+          mac.adapter.connected();
+          assert.equal(actual.length, 1);
+          mac.core.shut();
+          const later = await again();
+          const replay = checkedMac(later);
+          await connect(later);
+          assert.deepEqual(await later.waits(), words);
+          assert.deepEqual(replay.actual, []);
+          const retry = { threadId, prompt: "Retry.", commandId: "once", mode: "readOnly", model: "m" };
+          const result = (await later.ask("turn.start", retry)).result;
+          await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
+          assert.equal((await later.ask("turn.start", retry)).result.turnId, result.turnId);
+          assert.deepEqual(replay.actual, ["Retry.", ...words].map((word) => [word, "m", base]));
+          assert.equal(await later.waits(), undefined);
+          assert.ok(!down.some((one) => one.command?.op === "stop" || one.commands?.some(({ op }) => op === "stop")));
+          return;
+        }
         await until(() => gate.active && brain.get("run", run).state === "running" && !brain.orders().length);
         const { threadId } = gate.active;
         Object.assign(gate.active, { runId: "run-one", begun: Promise.resolve(), sent: true });
@@ -1037,7 +1092,7 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         if (!group) brain.change({ op: "thread.send", thread, text });
         await until(() => message);
         const target = () => brain.get("instruction", group).targets[0];
-        const lost = order === "lost receipt", missed = order === "not delivered";
+        const lost = order === "lost receipt", missed = order === "not delivered" || offline;
         if (lost || missed) {
           assert.equal(brain.orders()[0].command.command, key);
           if (group) assert.equal(target().state, "waiting");
@@ -1047,6 +1102,48 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         } else await until(() => !brain.orders().length);
         release({ providers: [] });
         gate.pending = undefined;
+        if (offline) {
+          await until(() => dropped);
+          assert.equal(dropped.command, key);
+          assert.equal(brain.orders()[0].command.command, key);
+          assert.equal(brain.get("run", run).state, "running");
+          if (group) assert.equal(target().state, "waiting");
+          mac.core.disconnect();
+          const hear = socket.onmessage;
+          socket.close();
+          await until(() => !brain.get("runner", runner).online);
+          gate.hold = false;
+          gate.active.finish("completed");
+          await until(() => mac.saved(run).state === "done");
+          await reconnect();
+          assert.deepEqual(await mac.waits(), [local.text]);
+          assert.equal(actual.length, 1);
+          mac.core.shut();
+          await brain.restart();
+          assert.equal(brain.orders()[0].command.command, key);
+          const later = await again();
+          const replay = checkedMac(later);
+          socket = new WebSocket(brain.url);
+          socket.onmessage = hear;
+          await until(() => socket.readyState === WebSocket.OPEN);
+          const before = down.length;
+          await connect(later);
+          assert.equal((await brain.ended(run)).state, "done");
+          assert.equal(brain.get("runner", runner).codex, "managed");
+          assert.equal(brain.runs(thread).length, 1);
+          assert.ok(down.slice(before).some((frame) => frame.receipts?.some((one) => one.command === key)));
+          assert.ok(!down.slice(before).some((frame) => frame.command || frame.commands?.length));
+          assert.equal(brain.orders().length, 0);
+          if (group) assert.equal(target().state, "missed");
+          assert.equal(later.saved(run).said.length, 0);
+          assert.deepEqual(replay.actual, []);
+          assert.deepEqual(await later.waits(), [local.text]);
+          const retry = { threadId, prompt: "Continue.", commandId: "once", mode: "readOnly", model: "m" };
+          assert.ok((await later.ask("turn.start", retry)).result);
+          await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
+          assert.deepEqual(replay.actual, ["Continue.", local.text].map((word) => [word, "m", base]));
+          return;
+        }
         await until(() => mac.state.codexBlock && !brain.orders().length && (missed || mac.saved(run).said[0]?.given));
         const words = missed ? [local.text] : [local.text, message.command.text];
         if (lost) socket.send(withheld);
