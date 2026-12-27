@@ -1266,6 +1266,45 @@ describe("writing", () => {
     expect(t.writer()).toMatchObject({ text: "", drafting: false })
   })
 
+  it.each(["after", "before", "removed", "no undo"])("keeps the active save with a changed approval: %s", async (when) => {
+    const words = new Words()
+    const first = setup(["work"], words)
+    const draft = { ...thread("a").messages[0], draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Noon?", labels: ["DRAFT"] }
+    first.desk.resume({ ...thread("a"), subject: "Lunch", messages: [draft] }, draft)
+    const key = Object.keys(first.desk.snapshot().composers)[0]
+    first.desk.submit(key)
+    first.desk.dispose()
+    const t = setup(["work"], words)
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [], spent: [] })
+    await flush()
+    expect(t.desk.snapshot().composers[key]).toMatchObject({ pressed: "same", draft: "d1", opened: "a-1" })
+    t.desk.composer(key, { text: "One?", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const saved = t.last("mail.draft.save")
+    expect(saved.compose).toMatchObject({ key, draft: "d1", opened: "a-1" })
+    t.desk.composer(key, { text: "Two?", touched: true })
+    t.desk.submit(key)
+    const next = t.desk.snapshot().outbox[0].key
+    expect(next).not.toBe(key)
+    if (when !== "no undo") {
+      await t.desk.takeBack(next)
+      expect(t.desk.snapshot().composers[next]).toMatchObject({ text: "Two?", draft: "d1" })
+      if (when === "before") t.desk.submit(next)
+      if (when === "removed") t.desk.removed("gmail", "work")
+    }
+    expect(t.count("mail.send")).toBe(0)
+    t.say({ type: "mail.draft", id: saved.id, draft: "d1", opened: "a-2" })
+    await flush()
+    if (when === "after") {
+      expect(t.desk.snapshot().composers[next]).toMatchObject({ opened: "a-2", text: "Two?" })
+      t.desk.submit(next)
+    }
+    expect(t.count("mail.draft.discard") + t.count("mail.unsend")).toBe(0)
+    expect(t.count("mail.send")).toBe(when === "removed" ? 0 : 1)
+    if (when !== "removed") expect(t.last("mail.send").compose).toMatchObject({ key: next, text: "Two?", draft: "d1", opened: "a-2", account: "work" })
+  })
+
   it.each(["send", "edited", "first", "retry", "undo", "stop", "refused", "unverified"])("submitting during a standalone autosave: %s", async (mode) => {
     const t = setup(["work"])
     const file = { key: "upload", name: "terms.pdf", size: 10, mime: "application/pdf" }

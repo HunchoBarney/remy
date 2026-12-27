@@ -1006,8 +1006,9 @@ for (const homeFirst of [false, true]) for (const scenario of [
   });
 }
 
-for (const enabled of [false, true]) for (const unreadable of [false, true]) for (const seconds of [false, true]) {
-  test("a dismissed standalone send cannot become a Home receipt: " + JSON.stringify({ enabled, seconds, unreadable }), async (t) => {
+for (const enabled of [false, true]) for (const seconds of [false, true]) for (const mode of ["empty", "failed", "visible", "no thread", "no detail", "kept"]) {
+  test("a standalone receipt cannot become a Home receipt: " + JSON.stringify({ enabled, seconds, mode }), async (t) => {
+    const confirmed = ["no thread", "no detail", "kept"].includes(mode), unreadable = mode === "failed";
     let now = Math.floor(Date.now() / 1000) * 1000;
     t.mock.method(Date, "now", () => now);
     const { item, say, mine, composio, restart, replies, out, open, compose, desk, inside } = await both(t, enabled);
@@ -1017,6 +1018,7 @@ for (const enabled of [false, true]) for (const unreadable of [false, true]) for
     t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
       const data = run(tool, args) as any;
       if (tool === "GMAIL_SEND_EMAIL") mine.get(data.id)!.thread = data.threadId = "a";
+      if (confirmed && tool === "GMAIL_SEND_EMAIL") return { id: data.id, labelIds: ["SENT"] };
       if (hidden && data?.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
       if (seconds) for (const one of data?.messages ?? [data]) {
         if (one?.messageTimestamp && one.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
@@ -1035,7 +1037,8 @@ for (const enabled of [false, true]) for (const unreadable of [false, true]) for
     box.recheckMs = 0;
     let failedReads = 0;
     composio.fault = (tool, _account, args) => {
-      if (tool === "GMAIL_SEND_EMAIL") return "lost";
+      if (tool === "GMAIL_SEND_EMAIL") return confirmed ? undefined : "lost";
+      if (mode === "no detail" && tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && mine.get(args.message_id)?.labels.includes("SENT")) return { status: 404 };
       if (unreadable && tool === "GMAIL_FETCH_EMAILS" && args.query?.startsWith("in:sent")) {
         failedReads++;
         return { status: 503 };
@@ -1043,19 +1046,19 @@ for (const enabled of [false, true]) for (const unreadable of [false, true]) for
     };
     await say({ type: "mail.send", compose: { ...mail, draft, opened }, hold: 0 });
     await box.run();
-    assert.equal((await say({ type: "mail.outbox" })).items[0].state, "unsure");
+    assert.equal((await say({ type: "mail.outbox" })).items[0].state, confirmed ? "sent" : "unsure");
     if (unreadable) assert.ok(failedReads >= 2);
-    assert.deepEqual((await say({ type: "mail.outbox.clear", key: mail.key })).items, []);
+    if (mode !== "kept") assert.deepEqual((await say({ type: "mail.outbox.clear", key: mail.key })).items, []);
     restart(true);
     hidden = false;
     composio.fault = undefined;
     const result = await home();
     assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent, inside.feed.hidden(item)], [[], true, false]);
     assert.deepEqual([replies(), out(), composio.of("GMAIL_SEND_EMAIL").length, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
-      [[mail.text], [mail.text], 1, opened, 0]);
+      [[mail.text], [mail.text], 1, confirmed ? undefined : opened, confirmed ? 1 : 0]);
     now += 3000;
-    hidden = true;
-    if (unreadable) composio.fault = (tool) => {
+    hidden = mode === "empty" || mode === "failed";
+    if (unreadable || mode === "visible") composio.fault = (tool) => {
       if (tool !== "GMAIL_REPLY_TO_THREAD") return;
       hidden = false;
       return "lost";
