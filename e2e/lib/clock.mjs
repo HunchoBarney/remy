@@ -42,6 +42,11 @@ export const clocked = (Class: any) => class extends Class {
     super(ctx, env);
   }
   async rested() { await this.ctx.storage.delete("rateBuckets"); }
+  async olderReply(mail: any, tried: number) {
+    const desk = await this.homeMailDesk();
+    this.ctx.storage.sql.exec("INSERT INTO mail_outbox (key, account, state, at, tried, mail, error) VALUES (?, ?, 'unsure', ?, ?, ?, ?)", mail.key, mail.account, Date.now(), tried, JSON.stringify(mail), "Gmail didn't say whether it sent");
+    desk.host.push(desk.outbox.items());
+  }
   async aged(ms: number) {
     for (const page of this.calendar?.cache.providerPages?.values() ?? []) {
       page.at -= ms;

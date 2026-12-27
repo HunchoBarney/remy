@@ -218,3 +218,40 @@ test("a search-only reply with Mail open waits for Send anyway and keeps its com
   assert.equal(deliveries().length, 1)
   assert.equal(rig.services.world.gmail.all.filter((mail) => mail.threadId === question.threadId && mail.labelIds.includes("SENT")).length, 1)
 })
+
+test("checking an older uncertain reply settles its original key without another delivery", async () => {
+  const reader = await openInMail("Dinner")
+  const frames = (type, to = "mac") => rig.mac.pageFrames.filter((f) => f.to === to && f.message.type === type).map((f) => f.message)
+  const dinner = frames("mail.thread", "page").map((f) => f.thread).findLast((t) => t?.subject === "Dinner")
+  assert.ok(dinner?.seen.length)
+  const to = dinner.messages.find((m) => m.labels.includes("INBOX")).from.email
+  const mail = { key: "older-dinner", account: dinner.account, thread: dinner.id, to: [to], subject: "Re: Dinner", text: "See you at seven by the door." }
+  const start = rig.mac.pageFrames.length
+  await rig.cloud.olderReply(rig.account, mail, Date.now() - 5000)
+  const check = reader.getByRole("button", { name: /^(Send again|Check Sent)$/ })
+  await check.waitFor()
+  const copy = rig.services.deliver({ from: rig.services.signedIn.email, subject: mail.subject, body: mail.text, thread: dinner.id, labels: ["SENT"] })
+  copy.to = to
+  const writes = rig.services.outbox.length
+  const calls = rig.services.calls.length
+  await check.click()
+  const press = (type) => frames(type).findLast((f) => f.compose?.key === mail.key)
+  await until(() => press("mail.prepare"))
+  const ready = press("mail.prepare")
+  assert.deepEqual(ready.compose, mail)
+  assert.equal(ready.retry, true)
+  const response = (id) => rig.mac.pageFrames.slice(start).find((f) => f.to === "page" && f.message.id === id)?.message
+  await until(() => response(ready.id))
+  assert.equal(response(ready.id)?.type, "mail.ready")
+  await until(() => press("mail.commit") && response(press("mail.commit").id))
+  const commit = press("mail.commit")
+  assert.deepEqual(commit.compose, mail)
+  assert.equal(commit.permit, response(ready.id).permit)
+  assert.equal(response(commit.id)?.items?.find((row) => row.key === mail.key)?.state, "sent")
+  await check.waitFor({ state: "detached" })
+  const ran = rig.services.calls.slice(calls)
+  assert.ok(ran.some((c) => c.tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && c.args.message_id === copy.messageId))
+  assert.ok(!ran.some((c) => /GMAIL_(SEND|REPLY|DELETE|UPDATE_DRAFT|CREATE_EMAIL_DRAFT)/.test(c.tool)))
+  assert.equal(rig.services.outbox.length, writes)
+  assert.ok(!rig.mac.pageFrames.slice(start).some((f) => ["mail.outbox.clear", "mail.unsend"].includes(f.message.type)))
+})
