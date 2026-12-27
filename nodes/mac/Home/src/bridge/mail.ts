@@ -4,8 +4,10 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
+import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, UPLOAD, WAIT } from "./mail-request"
+export { MailError } from "./mail-request"
 import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
-import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
+import type { ComposeRequest, MailAccount, MailChange, MailCompose, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits, subscribeMailFallback } from "@/lib/mail-fallback"
 import { verdicts } from "@/lib/mail-needs"
@@ -18,16 +20,7 @@ import type { FeedItem, Inbound, MailRow as HomeRow } from "./types"
 
 export type { Composer, ComposerFile }
 
-type Said = MailAnswer | MailFileIn
-type Asking = MailRequest | Exclude<MailFileOut, { type: "mail.attach.stop" }>
-type Answer<T extends Said["type"]> = Extract<Said, { type: T }>
-type Ask = Asking extends infer R ? (R extends { id: string } ? Omit<R, "id"> : never) : never
 type Place = { account: string; id: string; /** Opened for the draft in it. */ draft?: true }
-
-/** offline and timeout: nobody answered. answer: Gmail or Remy said no. gone: he signed out or removed the mailbox, so nothing shows. */
-export class MailError extends Error {
-  constructor(message: string, readonly kind: "offline" | "timeout" | "answer" | "gone") { super(message) }
-}
 
 /** What one part of Remy's sorting shows of the list it's over. */
 export type Sorted = "reply" | "matters" | "people" | "plans" | "bills" | "updates" | "promotions"
@@ -80,7 +73,6 @@ export interface MailState {
 interface Box { rows: MailRow[]; next?: string; oldest: number; error?: string }
 interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; asked: number; loading?: { id: string; accounts?: string[]; seen: Set<string> }; more?: { id: string; accounts: string[]; seen: Set<string> }; error?: string }
 interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
-interface Pending { account?: string; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
 interface Step { rows: MailRow[]; changes: MailChange[] }
 
 const INBOX: MailView = { label: "INBOX" }
@@ -89,19 +81,6 @@ const DRAFTS: MailView = { label: "DRAFT" }
 const CHANGES_MAX = 100
 const LISTS = 12
 const THREADS = 60
-const SECOND = 1_000
-const WAIT: Record<Asking["type"], number> = {
-  "mail.accounts": 45 * SECOND, "mail.list": 45 * SECOND, "mail.thread": 45 * SECOND, "mail.body": 45 * SECOND, "mail.file": 60 * SECOND,
-  "mail.prepare": 15 * SECOND, "mail.commit": 20 * SECOND,
-  "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND, "mail.outbox.item": 15 * SECOND,
-  "mail.draft.save": 30 * SECOND, "mail.draft.discard": 30 * SECOND, "mail.upload": 30 * SECOND, "mail.help": 90 * SECOND,
-  "mail.attach": 60 * SECOND, "mail.save": 600 * SECOND,
-}
-/** Once a file is on its way the Mac says how it ends, after 15 minutes at most. */
-const UPLOAD = 16 * 60 * SECOND
-/** What does no harm asked twice, so it's given up as soon as the connection drops. */
-const AGAIN = new Set<Asking["type"]>(["mail.prepare", "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox", "mail.draft.save", "mail.draft.discard"])
-
 const listKey = (view: MailView, account?: string) => JSON.stringify([view.label ?? "", view.query ?? "", account ?? ""])
 const idle: OpenThread = { loading: false }
 const none: MailList = { view: INBOX, rows: [], loading: false, waiting: [], errors: [], more: false, loadingMore: false }

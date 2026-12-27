@@ -726,6 +726,8 @@ export class MailDesk {
       else await this.write(message, send, session);
     } catch (error) {
       send({ type: "error", id: message.id, error: await this.failed(message.type, error) });
+    } finally {
+      if (message.type === "mail.commit") session?.abandon(message.permit);
     }
   }
 

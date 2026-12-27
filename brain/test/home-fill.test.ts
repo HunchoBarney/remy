@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { onPress } from "./review-reply.ts";
 import { registerHooks } from "node:module";
 import test, { type TestContext } from "node:test";
 import { fakeComposio, type FakeAccount, type FakeMail } from "./fake-composio.ts";
@@ -61,7 +62,10 @@ async function window(t: TestContext, accounts: FakeAccount[], env: Record<strin
     close: () => { ws.readyState = 3; },
   };
   sockets.push(ws);
-  const say = (message: Record<string, unknown>) => instance.webSocketMessage(ws as never, JSON.stringify(message));
+  const say = (message: Record<string, unknown>) => onPress(instance, message, async (frame) => {
+    await instance.webSocketMessage(ws as never, JSON.stringify(frame));
+    return sent.findLast((one) => one.id === frame.id);
+  });
   await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["mail.actions.v1", "scan.progress"] });
   const settle = async () => { while (work.size) await Promise.all(work); };
   const feeds = () => sent.filter(({ type, items }) => type === "feed" && items);
@@ -1015,7 +1019,7 @@ test("any listed email a person wrote can be answered, once, and a newsletter ca
   inside.mayApprove = () => true;
   const [news, asked] = rows();
   assert.deepEqual([asked.can_reply, news.can_reply], [true, undefined]);
-  const reply = async (id: string, item: string) => { await say({ type: "feed.send", id, replies: [{ item, text: "Friday works." }] }); await settle(); return sent.find((one) => one.id === id); };
+  const reply = async (id: string, item: string) => { await say({ type: "feed.send", id, replies: [{ item, text: "Friday works." }] }); await settle(); return sent.findLast((one) => one.id === id); };
   assert.match((await reply("news", news.id)).error, /can't be answered here/);
   assert.deepEqual((await reply("reply", asked.id)).sent, [asked.id]);
   assert.deepEqual((await reply("again", asked.id)).sent, [asked.id], "the same words again find the reply already there");

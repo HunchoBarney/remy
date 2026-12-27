@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { toast } from "sonner"
+import { reviewed } from "./reply-bridge.fixture"
 import contract from "../../../../../brain/src/mail-contract.ts?raw"
 import homeLink from "../../../Sources/Remy/HomeLink.swift?raw"
 import type { MailAnswer, MailChange, MailCompose, MailOut, MailRequest, MailRow, MailThread } from "@/lib/mail"
@@ -30,11 +31,12 @@ const gmail = (...keys: string[]): ConnectedApp => ({ slug: "gmail", name: "Gmai
 
 function setup(keys = ["work", "home"]) {
   const sent: Sent[] = []
-  const desk = new MailDesk((message) => { sent.push(message as Sent) })
-  const home = { connection: "online" as "online" | "offline", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null, reading: [] as string[] }
+  const accept = reviewed((frame) => desk.receive(frame))
+  const desk: MailDesk = new MailDesk((message) => { sent.push(message as Sent); accept(message) })
+  const home = { connection: "online" as "online" | "offline", features: ["gmail.reply.once", "mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null, reading: [] as string[] }
   const sync = (change: Partial<typeof home> = {}) => desk.sync(Object.assign(home, change))
   sync()
-  const last = <T extends MailRequest["type"]>(type: T) => sent.filter((message): message is Extract<Sent, { type: T }> => message.type === type).at(-1)!
+  const last = <T extends MailRequest["type"]>(type: T) => sent.filter((message): message is Extract<Sent, { type: T }> => message.type === type || (type === "mail.send" && message.type === "mail.commit")).at(-1)!
   const say = (message: MailAnswer | Inbound) => desk.receive(message as Inbound)
   const page = (id: string, account: string, rows: MailRow[], left: number, next?: string) =>
     say({ type: "mail.page", id, page: { account, rows: rows.map((entry) => ({ ...entry, account })), ...(next && { next }) }, left })
@@ -44,7 +46,7 @@ function setup(keys = ["work", "home"]) {
     page(last("mail.list").id, "work", rows, 0, next)
     await flush()
   }
-  return { desk, sent, sync, last, say, page, ids, open, count: (type: string) => sent.filter((message) => message.type === type).length }
+  return { desk, sent, sync, last, say, page, ids, open, count: (type: string) => sent.filter((message) => message.type === type || (type === "mail.send" && message.type === "mail.commit")).length }
 }
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 
@@ -215,6 +217,7 @@ describe("what Home has heard since a list was read", () => {
     t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
     await flush()
     void t.desk.sendMail({ key: "reply-1", account: "work", to: ["ana@example.com"], subject: "Re: Subject a", text: "Yes", thread: "a" })
+    await flush()
     const out = (state: MailOut["state"]): MailOut => ({ key: "reply-1", account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, thread: "a" })
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out("sending")] })
     await flush()
@@ -233,6 +236,7 @@ describe("what Home has heard since a list was read", () => {
     t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
     await flush()
     void t.desk.sendMail(reply)
+    await flush()
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [sent("sending", NOW + 2_000)] })
     await flush()
     t.say({ type: "mail.outbox", items: [sent("sent", NOW + 90_000)] })
@@ -591,6 +595,7 @@ for (const [account, id, revision] of [["work", "v1", "v1"], ["work", "v2", "v1"
   expect(writer.files?.[0].key).toBe(same ? "A" : undefined)
   expect(writer.kept?.[0].id).toBe(same ? undefined : "B")
   t.desk.submit(writer.key)
+  await flush()
   const mail = t.last("mail.send").compose
   expect([mail.account, mail.opened, mail.files?.[0].key, mail.draft_files]).toEqual([account, id, same ? "A" : undefined, same ? undefined : true])
 })
@@ -681,6 +686,7 @@ describe("writing", () => {
     await flush()
     t.desk.composer(t.key, { text: "Mine" })
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ text: "Mine", shown: ["a-1"] })
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
     await flush()
@@ -692,6 +698,7 @@ describe("writing", () => {
     await flush()
     expect(t.desk.snapshot().outbox).toMatchObject([{ state: "failed", compose: { text: "Mine" } }])
     t.desk.sendAgain(t.key)
+    await flush()
     expect(t.count("mail.send")).toBe(2)
     expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
   })
@@ -702,6 +709,7 @@ describe("writing", () => {
       const t = await reply()
       t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
       t.desk.submit(t.key)
+      await flush()
       const { compose } = t.last("mail.send")
       t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "failed", { thread: "a", compose })] })
       await flush()
@@ -712,11 +720,13 @@ describe("writing", () => {
       t.desk.sendAgain(t.key)
       t.desk.sendAgain(t.key)
       await flush()
+      await flush()
       expect(t.count("mail.send")).toBe(written ? 1 : 2)
       if (!written) continue
       expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
       t.desk.go({ account: "work", id: "a" })
       t.desk.sendAgain(t.key)
+      await flush()
       expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
       expect(t.count("mail.send")).toBe(2)
     }
@@ -727,6 +737,7 @@ describe("writing", () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
     t.desk.submit(t.key)
+    await flush()
     const { compose, id } = t.last("mail.send")
     expect(compose.shown).toEqual(["a-1"])
     const failed = out(t.key, "failed", { thread: "a", more: true })
@@ -736,6 +747,7 @@ describe("writing", () => {
     t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: newer ? ["a-1", "a-2"] : ["a-1"] } })
     await flush()
     t.desk.sendAgain(t.key)
+    await flush()
     expect(t.count("mail.send")).toBe(1)
     if (newer === "opened later") t.desk.go({ account: "work", id: "a" })
     t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...failed, more: undefined, compose } })
@@ -749,6 +761,7 @@ describe("writing", () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
     t.desk.submit(t.key)
+    await flush()
     const { compose, id } = t.last("mail.send")
     const failed = out(t.key, "failed", { thread: "a", more: true })
     t.say({ type: "mail.outbox", id, items: [failed] })
@@ -757,6 +770,7 @@ describe("writing", () => {
     read(["a-1", "a-2"])
     await flush()
     t.desk.sendAgain(t.key)
+    await flush()
     expect(t.count("mail.send")).toBe(1)
     void t.desk.thread("work", "a", true)
     read(["a-1", "a-2", "a-3"])
@@ -772,6 +786,7 @@ describe("writing", () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
     t.desk.submit(t.key)
+    await flush()
     const { compose } = t.last("mail.send")
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "failed", { thread: "a", compose })] })
     await flush()
@@ -781,11 +796,13 @@ describe("writing", () => {
     await flush()
     t.desk.sendAgain(t.key)
     await flush()
+    await flush()
     expect(t.count("mail.send")).toBe(1)
     expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
     const key = t.desk.answer(t.desk.threadOf({ account: "work", id: "a" }).thread!, "reply")!
     t.desk.composer(key, { text: "Another", shown: ["a-1"] })
     t.desk.submit(key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ shown: ["a-1"] })
   })
 
@@ -793,6 +810,7 @@ describe("writing", () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Mine" })
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose).not.toHaveProperty("shown")
     void t.desk.sendMail(compose({ key: "k9" }))
     expect(t.last("mail.send").compose).not.toHaveProperty("shown")
@@ -824,6 +842,7 @@ describe("writing", () => {
     t.desk.composer(t.key, { text: "Yes" })
     t.desk.submit(t.key)
     t.desk.submit(t.key)
+    await flush()
     expect(t.count("mail.send")).toBe(1)
     expect(t.writer()).toBeUndefined()
     t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
@@ -834,6 +853,7 @@ describe("writing", () => {
     expect(t.writer()).toMatchObject({ text: "Yes", kind: "reply" })
     expect(t.writer()!.key).not.toBe(t.key)
     t.desk.submit(t.writer()!.key)
+    await flush()
     expect(t.count("mail.send")).toBe(2)
   })
 
@@ -842,6 +862,7 @@ describe("writing", () => {
       const t = await reply()
       t.desk.composer(t.key, { text: "Yes" })
       t.desk.submit(t.key)
+      await flush()
       const words = t.last("mail.send").compose
       t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { compose: words })] })
       await flush()
@@ -854,6 +875,7 @@ describe("writing", () => {
       expect(t.last("mail.outbox.clear").key).toBe(t.key)
       expect(t.writer()!.key).not.toBe(t.key)
       t.desk.submit(t.writer()!.key)
+      await flush()
       expect(t.count("mail.send")).toBe(2)
     }
   })
@@ -1028,6 +1050,7 @@ describe("files", () => {
     await flush()
     expect(ready(t.writer())).toBe(true)
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose.files).toEqual([{ key: "k1", name: "Deck.pdf", mime: "application/pdf", size: 10 }, { key: "k2", name: "notes", mime: "text/plain", size: 5 }])
   })
 
@@ -1097,7 +1120,7 @@ describe("files", () => {
 
   it("submits the queued removal while the first upload save is being acknowledged", async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1124,7 +1147,7 @@ describe("files", () => {
 
   for (const bcc of [true, false]) it(`queues an edit to one of two native replies during replacement: bcc ${bcc}`, async () => {
     const t = setup(["work"])
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     const whole = thread("a")
     const draft = { ...whole.messages[0], id: "v0", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }] }
     const primary = { ...draft, id: "main", draft: "other", text: "Separate" }
@@ -1166,13 +1189,14 @@ describe("files", () => {
     t.say({ type: "mail.draft", id: next.id, draft: "d2", revision: "v3" })
     await flush()
     t.desk.submit(key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d2", opened: "v3", files: [], ...edit })
     expect(t.count("mail.draft.discard")).toBe(1)
   })
 
   for (const stop of ["remove", "switch"]) it(`abandons an upload while awaiting the first save: ${stop}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1190,7 +1214,7 @@ describe("files", () => {
 
   for (const queued of [true, false, "before B"]) for (const pause of [true, false]) it(`waits for B's key after removing A across CREATE: queued ${queued}, pause ${pause}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1219,13 +1243,14 @@ describe("files", () => {
       await flush()
     }
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", opened: pause ? "v2" : "v1", files: [{ key: "B" }] })
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
   for (const early of [true, false]) for (const pause of [false, true]) it(`replaces an upload before the next autosave: pause ${pause}, early ${early}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1253,23 +1278,25 @@ describe("files", () => {
       await flush()
     }
     t.desk.submit(t.key)
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", opened: pause ? "v2" : "v1", files: [{ key: "B" }] })
     expect(t.count("mail.draft.discard")).toBe(0)
   })
 
-  it("carries the reviewed files and incoming IDs on a direct reply", () => {
+  it("carries the reviewed files and incoming IDs on a direct reply", async () => {
     const t = setup(["work"])
     const whole = thread("a")
     const files = [{ id: "one", name: "terms.pdf", mime: "application/pdf", size: 10 }]
     const draft = { ...whole.messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }], files }
     t.desk.resume({ ...whole, seen: ["a1", "a2"], saved: 1, messages: [...whole.messages, draft] }, draft)
     t.desk.submit(Object.keys(t.desk.snapshot().composers)[0])
+    await flush()
     expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", draft_files: true, draft_evidence: files, shown: ["a1", "a2"], opened: "v1" })
   })
 
   for (const action of ["pause", "close", "send"]) it(`keeps the native PDF through a reply save: ${action}`, async () => {
     const t = setup(["work"])
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     const whole = thread("a")
     const files = [{ id: "one", name: "terms.pdf", mime: "application/pdf", size: 10 }]
     const draft = { ...whole.messages[0], id: "v1", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }], files }
@@ -1293,7 +1320,7 @@ describe("files", () => {
 
   for (const base of [1, undefined]) for (const action of ["during", "retry", "to", "bcc"]) it(`follows a file-free reply replacement: ${action}, base ${base}`, async () => {
     const t = await reply()
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     t.desk.composer(t.key, { text: "Attached", touched: true })
     t.desk.attach(t.key, [file("A.pdf")])
     await flush()
@@ -1324,6 +1351,7 @@ describe("files", () => {
     if (action !== "during") {
       t.desk.composer(t.key, { ...edit, touched: true })
       t.desk.submit(t.key)
+      await flush()
     }
     expect(t.count("mail.send")).toBe(1)
     const sent = t.last("mail.send").compose
@@ -1333,7 +1361,7 @@ describe("files", () => {
 
   for (const field of ["to", "bcc"]) for (const pause of [true, false]) it(`edits the secondary recipient after replacing its last upload: ${field}, pause ${pause}`, async () => {
     const t = setup(["work"])
-    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.sync({ features: ["gmail.reply.once", "mail.v1", "mail.one_draft"] })
     const whole = thread("a")
     const draft = { ...whole.messages[0], id: "v0", draft: "d1", labels: ["DRAFT"], text: "Attached", to: [{ name: "", email: "ana@example.com" }] }
     const primary = { ...draft, id: "main", draft: "other", text: "Separate" }
@@ -1365,6 +1393,7 @@ describe("files", () => {
     t.desk.composer(key, { [field]: people, touched: true })
     if (pause) expect((await save("d2", "v3")).compose).toMatchObject({ draft: "d2", opened: "v2", [field]: people })
     t.desk.submit(key)
+    await flush()
     const sent = t.last("mail.send").compose
     expect(sent).toMatchObject({ draft: "d2", opened: pause ? "v3" : "v2", [field]: people, files: [] })
     expect(sent.base).toBeUndefined()

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
+import { reviewed } from "./reply-bridge.fixture"
 import { CHECK_REPLY, ONE_DRAFT, type MailAnswer, type MailOut, type MailRequest, type MailThread } from "@/lib/mail"
 import { type Composer, MailDesk } from "./mail"
 import type { ConnectedApp, Inbound } from "./types"
@@ -21,15 +22,16 @@ afterEach(() => { vi.useRealTimers(); localStorage.clear() })
 function open(key = "home-a", mailboxes = ["work", "home"], stale = false, one = false) {
   const sent: Sent[] = []
   let kept = new Words(key)
-  const desk = new MailDesk((message) => { sent.push(message as Sent) }, () => kept)
-  const sync = (keys: string[], cached = false) => desk.sync({ ...(cached && { stale: { apps: NOW - 60_000 } }), connection: "online", features: one ? ["mail.v1", ONE_DRAFT] : ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
+  const accept = reviewed((frame) => desk.receive(frame))
+  const desk: MailDesk = new MailDesk((message) => { sent.push(message as Sent); accept(message) }, () => kept)
+  const sync = (keys: string[], cached = false) => desk.sync({ ...(cached && { stale: { apps: NOW - 60_000 } }), connection: "online", features: ["gmail.reply.once", "mail.v1", ...(one ? [ONE_DRAFT] : [])], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null, reading: [] })
   sync(mailboxes, stale)
   return {
     desk, sent, sync, composers: () => desk.snapshot().composers,
     outbox: async (spent: string[] | undefined, ...items: Partial<MailOut>[]) => { await vi.advanceTimersByTimeAsync(5_000); desk.receive({ type: "mail.outbox", id: sent.filter((message) => message.type === "mail.outbox").at(-1)!.id, items: items.map((item) => ({ account: "work", state: "sent", at: NOW, ...item })), spent } as MailAnswer as Inbound); await flush() },
-    say: async (type: string, answer: object) => { desk.receive({ id: sent.filter((message) => message.type === type).at(-1)!.id, ...answer } as Inbound); await flush() },
+    say: async (type: string, answer: object) => { desk.receive({ id: sent.filter((message) => message.type === type || (type === "mail.send" && message.type === "mail.commit")).at(-1)!.id, ...answer } as Inbound); await flush() },
     signOut: () => { kept = forgetWords(kept); desk.clear() },
-    of: (type: string) => sent.filter((message) => message.type === type),
+    of: (type: string) => sent.filter((message) => message.type === type || (type === "mail.send" && message.type === "mail.commit")),
   }
 }
 

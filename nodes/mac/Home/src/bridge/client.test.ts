@@ -1,18 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
+import { reviewed } from "./reply-bridge.fixture"
 import type { ActivityItem, Bridge, FeedItem, Inbound, Outbound } from "./types"
 
 function harness() {
   let push: (message: Inbound) => void = () => {}
+  const accept = reviewed((frame) => push(frame))
   const outbound: Outbound[] = []
-  const bridge: Bridge = { send: (message) => outbound.push(message), subscribe: (listener) => { push = listener; return () => {} } }
+  const bridge: Bridge = { send: (message) => { outbound.push(message); accept(message) }, subscribe: (listener) => { push = listener; return () => {} } }
   const client = new RemyClient(bridge)
   client.start()
   return { client, push: (message: object) => push(message as Inbound), outbound }
 }
 
 const item = (id: string, at: number): ActivityItem => ({ id, at, app: "Calendar", text: id, undoable: true })
-const reply = (id: string): FeedItem => ({ id, at: 1, app: "gmail", title: id, kind: "reply" })
+const reply = (id: string): FeedItem => ({ id, at: 1, connection_key: "work", conversation: "t", from: { name: "Dana", handle: "dana@example.com" }, app: "gmail", title: id, kind: "reply" })
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -358,10 +360,13 @@ describe("RemyClient", () => {
 
   it("clears only confirmed edits and keeps stale snapshots from undoing send outcomes", async () => {
     const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    push({ type: "features", types: ["gmail.reply.once"] })
     const items = ["sent", "failed", "unsure"].map(reply)
     push({ type: "feed", items })
     for (const { id } of items) client.setReplyDraft(id, `Edited ${id}`)
     const sending = client.sendReplies(items.map(({ id }) => ({ item: id, text: client.state.replyEdits[id] })), "bulk-send")
+    await vi.dynamicImportSettled()
     const id = outbound.at(-1)!.id
     push({ type: "feed", id: "different-id", items })
     expect(client.state.writing["bulk-send"]).toBe(true)
@@ -375,10 +380,13 @@ describe("RemyClient", () => {
 
   it("keeps the edit and requires checking the app after a send times out", async () => {
     const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    push({ type: "features", types: ["gmail.reply.once"] })
     const items = [reply("reply")]
     push({ type: "feed", items })
     client.setReplyDraft("reply", "My edit")
     const sending = client.sendReplies([{ item: "reply", text: "My edit" }], "feed-reply")
+    await vi.dynamicImportSettled()
     const id = outbound.at(-1)!.id
     vi.advanceTimersByTime(75_000)
     expect(await sending).toBeUndefined()

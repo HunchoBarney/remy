@@ -641,7 +641,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["gmail.reply.once", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -2651,7 +2651,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["gmail.reply.once", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "did.get", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -6086,7 +6086,7 @@ test("Home reads both active Gmail accounts independently of the default session
     assert.equal(detail?.item.thread[0].text, "Thread from ca-second");
     assert.ok(!("gmailAccount" in detail.item));
     await say({ type: "feed.send", id: "send-second", replies: [{ item: second.id, text: "Fixture reply." }] });
-    assert.deepEqual(sent.find((frame) => frame.id === "send-second")?.sent, [second.id]);
+    assert.deepEqual(sent.findLast((frame) => frame.id === "send-second")?.sent, [second.id]);
     assert.deepEqual(provider.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD"), [
       { tool: "GMAIL_REPLY_TO_THREAD", account: "ca-second" },
     ]);
@@ -8103,7 +8103,7 @@ test("dismissing a stale Gmail card cannot clear its unresolved pre-upgrade send
     await say({ type: "feed.send", id: "retry", replies: [{ item: items[0].id, text: "Fixture reply." }] });
     assert.equal(provider.calls.some(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD"), false);
     assert.equal(items[0].maybe_sent, true);
-    assert.deepEqual(sent.find((frame) => frame.id === "retry")?.failed, [{
+    assert.deepEqual(sent.findLast((frame) => frame.id === "retry")?.failed, [{
       item: items[0].id, error: "It may already have sent. Check Gmail before sending again.", maybe_sent: true,
     }]);
   } finally {

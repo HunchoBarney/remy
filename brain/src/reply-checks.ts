@@ -10,6 +10,7 @@ type Permit = {
   expires: number;
   fingerprint: Promise<string>;
   taken: boolean;
+  writing?: true;
 };
 
 const fingerprint = (words: unknown) => sha256(JSON.stringify(words, (_, value) =>
@@ -32,7 +33,7 @@ export class ReplyChecks {
         for (const [id, other] of this.pending) {
           if (other.expires <= Date.now()) this.pending.delete(id);
           else if (other.scopes.some((key) => scopes.includes(key))) {
-            if (other.taken) throw new Refusal("A reply is already on its way. Check Sent first.");
+            if (other.writing) throw new Refusal("Your reply is already on its way.");
             this.pending.delete(id);
           }
         }
@@ -40,6 +41,9 @@ export class ReplyChecks {
         const id = crypto.randomUUID();
         this.pending.set(id, { ws, scopes, expires: Date.now() + 30_000, fingerprint: fingerprint(words), taken: false });
         return id;
+      },
+      abandon: (id?: string) => {
+        if (id && this.pending.get(id)?.ws === ws) this.pending.delete(id);
       },
       take: async (id: string | undefined, words: unknown) => {
         const permit = id && this.pending.get(id);
@@ -51,7 +55,7 @@ export class ReplyChecks {
           finish();
           throw new Refusal(REVIEW_REPLY);
         }
-        return { valid, finish };
+        return { valid, finish, writing: () => { permit.writing = true; } };
       },
     };
   }

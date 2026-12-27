@@ -1,6 +1,6 @@
 import { connectionKey } from "../src/apps.ts";
 
-export async function onPress(home: any, message: Record<string, any>, write: (frame: Record<string, unknown>) => Promise<any>) {
+export async function onPress(home: any, message: Record<string, any>, write: (frame: Record<string, unknown>) => Promise<any>, displayed?: string[]) {
   const { id, type } = message;
   if (type === "feed.send" && message.replies.some((one: any) => one.item.startsWith("gmail:"))) {
     const replies = await Promise.all(message.replies.map(async (one: any) => {
@@ -16,8 +16,9 @@ export async function onPress(home: any, message: Record<string, any>, write: (f
   }
   if (type === "mail.send" && message.compose?.thread && !message.compose.forward) {
     const compose = { ...message.compose };
-    if (!compose.shown && !compose.seen) compose.shown = ["a1"];
-    const body = { id, compose, hold: message.hold, retry: true };
+    if (!("shown" in compose) && !compose.seen) compose.shown = displayed;
+    const pending = home.mailDesk?.desk.outbox.replying(compose.account, compose.thread, Date.now());
+    const body = { id, compose, hold: message.hold, ...(pending === "unsure" && { retry: true }) };
     const ready = await write({ type: "mail.prepare", ...body });
     if (ready?.permit) return write({ type: "mail.commit", ...body, permit: ready.permit });
     return ready;

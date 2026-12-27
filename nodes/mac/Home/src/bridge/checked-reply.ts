@@ -11,11 +11,11 @@ export async function answer(client: RemyClient, shown: RemyState, pressed: Card
     const item = [state.feed, state.mail ?? [], state.foundMail].flat().find(({ id }) => id === reply.item)
     if (item?.app !== "gmail") return reply.item.startsWith("gmail:") ? null : reply
     if (!item.connection_key || !item.conversation || !item.from?.handle) return null
-    const route = { account: item.connection_key, thread: item.conversation, to: item.from.handle, version: item.saved_reply?.version ?? null }
+    const route = { account: item.connection_key, thread: item.conversation, to: item.from.handle, version: reply.over ?? reply.saved ?? item.saved_reply?.version ?? null }
     return { ...reply, route, seen: state.newerMail[reply.item]?.seen ?? [], ...(item.maybe_sent && { retry: true as const }) }
   })
   const replies = view(shown).filter((one): one is CardReply => !!one)
-  const unchanged = () => current() && JSON.stringify(replies) === JSON.stringify(view(client.state)) &&
+  const unchanged = () => current() && replies.length === pressed.length && JSON.stringify(replies) === JSON.stringify(view(client.state)) &&
     pressed.every(({ item }) => client.state.replyEdits[item] === shown.replyEdits[item])
   if (!unchanged()) return fail(review)
   const ready = await client.write({ type: "feed.prepare", replies }, target, "ok")

@@ -323,6 +323,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
     mail_actions: [{ kind: "calendar", label: "Add to calendar" }, { kind: "check_in_reminder", label: "Remind me to check in" }], source: [{ from: { name: "Harbor Air" }, app: "gmail", at: clock() - 2 * DAY, text: "Booking HA4Q2" }] }] : []
   const owed = (): FeedItem => ({ id: "gmail:" + WORK + ":t-owed-1", connection_key: WORK, app: "gmail", kind: "waiting", from: { name: alex.name, handle: alex.email }, title: "Contract for the January work", snippet: "Could you send the signed copy when you have it?", at: clock() - 4 * DAY })
 
+  const checks = new Map<string, string>()
   function answer(message: MailRequest) {
     const { id } = message
     const error = (text: string, ms = 300) => later({ type: "error", id, error: text }, ms)
@@ -359,6 +360,17 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
         if (scene === "refuses") return later({ type: "mail.changed", id, done: [], failed: message.threads.map((thread) => ({ thread, error: "Gmail turned that down" })) }, 700)
         for (const mail of mails) if (mail.account === message.account && message.threads.includes(mail.thread)) mail.labels = relabel(mail, message.change)
         return later({ type: "mail.changed", id, done: message.threads, failed: [] }, 240)
+      }
+      case "mail.prepare": {
+        const permit = crypto.randomUUID()
+        checks.set(permit, JSON.stringify([message.compose, message.hold]))
+        return later({ type: "mail.ready", id, permit }, 20)
+      }
+      case "mail.commit": {
+        const checked = checks.get(message.permit)
+        checks.delete(message.permit)
+        if (checked !== JSON.stringify([message.compose, message.hold])) return error("Review your reply again")
+        return send(message.compose, message.hold ?? 8_000, id)
       }
       case "mail.send": return send(message.compose, message.hold ?? 8_000, id)
       case "mail.unsend": {
@@ -407,7 +419,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
     subscribe(listener) {
       emit = listener
       return bridge.subscribe((message) => {
-        if (message.type === "features" && scene !== "off") return listener({ ...message, types: [...message.types, MAIL_CAPABILITY] })
+        if (message.type === "features" && scene !== "off") return listener({ ...message, types: [...message.types, MAIL_CAPABILITY, "gmail.reply.once"] })
         if (message.type === "suggestions" && !connected.length) return listener(message)
         if (message.type === "suggestions") return listener({ ...message, suggestions: [...message.suggestions, ...offers()] })
         if (message.type === "feed" && message.items && connected.includes(WORK)) return listener({ ...message, items: [...message.items, owed()] })

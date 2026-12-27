@@ -57,7 +57,7 @@ async function both(t: TestContext, mail = true, incoming = Date.now() - HOUR) {
   const settle = async () => { while (pending.length) await pending.shift(); };
   let asked = 0;
   /** What answers a request, once everything it started is done. */
-  const say = (message: Record<string, unknown>) => onPress(instance, { id: String(++asked), ...message }, wire);
+  const say = (message: Record<string, any>) => onPress(instance, { id: String(++asked), ...message }, wire, ["a1"]);
   const wire = async (message: Record<string, unknown>) => {
     const id = message.id ?? String(++asked);
     const start = sent.length;
@@ -1720,7 +1720,7 @@ test("the same words answer a second question from Mail, and an earlier reply st
   await second.reply("Yes");
   await new Promise((done) => setTimeout(done, 15));
   await second.asksAgain(Date.now());
-  await second.say({ type: "mail.send", compose: second.compose("Yes"), hold: 0 });
+  await second.say({ type: "mail.send", compose: second.compose("Yes", { shown: ["a1", "a2"] }), hold: 0 });
   await second.mailed();
   assert.deepEqual(second.out(), ["Yes", "Yes"]);
 
@@ -1806,14 +1806,14 @@ test("each reply from Home is told apart from another with the same words", asyn
   };
   await t.test("one Gmail refused goes from Mail", async (t) => {
     const { say, compose, draft, mailed, out } = await again(t, true);
-    await say({ type: "mail.send", compose: compose("Yes", { draft }), hold: 0 });
+    await say({ type: "mail.send", compose: compose("Yes", { draft, shown: ["a1", "a2"] }), hold: 0 });
     await mailed();
     assert.deepEqual(out(), ["Yes", "Yes"]);
   });
   await t.test("one that went doesn't go again once the first is forgotten", async (t) => {
     const { say, compose, draft, mailed, out, inside } = await again(t, false);
     inside.feed.sql.exec("UPDATE mail_from_home SET at = at - 660000 WHERE draft IS NULL");
-    await say({ type: "mail.send", compose: compose("Yes", { draft }), hold: 0 });
+    await say({ type: "mail.send", compose: compose("Yes", { draft, shown: ["a1", "a2"] }), hold: 0 });
     await mailed();
     assert.deepEqual(out(), ["Yes", "Yes"]);
   });
@@ -1826,7 +1826,7 @@ test("the same words he writes in Mail for the next question go, after a late pr
   await mailed();
   await new Promise((done) => setTimeout(done, 15));
   await asksAgain(Date.now());
-  await say({ type: "mail.send", compose: compose("Yes", { key: "compose-2" }), hold: 0 });
+  await say({ type: "mail.send", compose: compose("Yes", { key: "compose-2", shown: ["a1", "a2"] }), hold: 0 });
   await mailed("compose-2");
   assert.deepEqual(out(), ["Yes", "Yes"]);
 });
@@ -2271,7 +2271,7 @@ test("Mail answers a new question even when Home sent the same words on the prev
   assert.deepEqual([...mine.drafts], [[second.draft, second.revision]]);
   await new Promise((done) => setTimeout(done, 15));
   await asksAgain(Date.now());
-  await say({ type: "mail.send", compose: compose("Yes", { draft: second.draft, key, base: second.version }), hold: 0 });
+  await say({ type: "mail.send", compose: compose("Yes", { draft: second.draft, key, base: second.version, shown: ["a1", "a2"] }), hold: 0 });
   await mailed(key);
   await settle();
   assert.deepEqual([out(), replies(), mine.drafts.size], [["Yes", "Yes"], ["Yes", "Yes"], 0]);
@@ -2476,7 +2476,7 @@ test("a reply he sends in Mail while Remy checks whether the last one went is th
   composio.delay = (tool) => {
     // The first read is for what came since, the second for whether it went.
     if (mail || composio.calls.length - before < 2 || tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return undefined;
-    mail = say({ type: "mail.send", compose: compose("Written in Mail", { key: "compose-2" }), hold: 10_000 });
+    mail = say({ type: "mail.send", compose: compose("Written in Mail", { key: "compose-2", shown: ["a1", "a2"] }), hold: 10_000 });
     return mail.then(() => undefined);
   };
   const { sent, failed } = await say(fromHome(next.id, NEW));
@@ -2598,7 +2598,8 @@ for (const mode of ["new view", "changed seen", "omitted", "unchanged", "no IDs"
   const send = async (current: typeof inside, copy: unknown) => {
     const box = current.mailDesk.desk.outbox;
     box.recheckMs = 1;
-    await say({ type: "mail.send", compose: copy, hold: 0 });
+    if (mode === "no IDs" && copy === mail) box.hold(mail, 0, { draft, revision, version });
+    else await say({ type: "mail.send", compose: copy, hold: 0 });
     await box.run();
     await until(() => ["sent", "unsure", "failed"].includes(box.item(mail.key).state));
     return box.item(mail.key);

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { reviewed } from "@/bridge/reply-bridge.fixture"
 import type { FeedItem, Inbound, Outbound } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 import { MAIL_EVENT } from "@/lib/mail"
@@ -17,20 +18,21 @@ import { NeedsYou } from "./needs-you"
 delete (Element.prototype as Partial<Element>).animate
 vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => <span>{value}</span> }))
 
-const remys: FeedItem = { id: "gmail:a", connection_key: "work", app: "gmail", kind: "reply", from: { name: "Dana Wu", handle: "dana@acme.test" }, title: "Contract", at: Date.now(), reply_expected: true, draft: "Both changes are fine" }
+const remys: FeedItem = { id: "gmail:a", connection_key: "work", conversation: "t1", app: "gmail", kind: "reply", from: { name: "Dana Wu", handle: "dana@acme.test" }, title: "Contract", at: Date.now(), reply_expected: true, draft: "Both changes are fine" }
 const his = (version: number, draft?: string): FeedItem => ({ ...remys, draft, saved_reply: { version, thread: "t1" } })
 
 let clean = () => {}
 afterEach(() => { act(() => openDetail(null)); clean(); localStorage.clear() })
 
 function mount(item: FeedItem, at: "card" | "opened" | "drafts") {
+  const accept = reviewed((frame) => receive(frame))
   const sent: Outbound[] = []
   let receive!: (message: Inbound) => void
-  const client = new RemyClient({ send: (message) => sent.push(message), subscribe: (listener) => { receive = listener; return () => {} } })
+  const client = new RemyClient({ send: (message) => { sent.push(message); accept(message) }, subscribe: (listener) => { receive = listener; return () => {} } })
   client.start()
   const push = (message: Inbound) => act(() => receive(message))
   push({ type: "connection", state: "online" })
-  push({ type: "features", types: ["mail.v1"] })
+  push({ type: "features", types: ["mail.v1", "gmail.reply.once"] })
   push({ type: "apps", id: sent.filter((m) => m.type === "apps.list").at(-1)!.id, apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
   const show = (next: FeedItem) => push({ type: "feed", items: [next] })
   show(item)
@@ -48,11 +50,11 @@ function mount(item: FeedItem, at: "card" | "opened" | "drafts") {
     press: (name: RegExp) => act(() => button(name)!.click()),
     box: () => document.body.querySelector("textarea")?.value,
     says: () => document.body.textContent,
-    replies: () => sent.flatMap((m) => m.type === "feed.send" ? m.replies : []),
+    replies: () => sent.flatMap((m) => m.type === "feed.commit" ? m.replies : []),
   }
 }
 
-it.each(["card", "opened", "drafts"] as const)("offers and sends what he saved in Mail in place of Remy's words (%s)", (at) => {
+it.each(["card", "opened", "drafts"] as const)("offers and sends what he saved in Mail in place of Remy's words (%s)", async (at) => {
   const { show, press, says, box, replies } = mount(remys, at)
   show(his(5, "Please hold off"))
   if (at === "card") {
@@ -60,10 +62,11 @@ it.each(["card", "opened", "drafts"] as const)("offers and sends what he saved i
     expect(says()).not.toContain("Both changes are fine")
   } else expect(box()).toBe("Please hold off")
   press(/^Send/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, seen: [] }])
+  await act(() => vi.dynamicImportSettled())
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, route: { account: "work", thread: "t1", to: "dana@acme.test", version: 5 }, seen: [] }])
 })
 
-it.each(["card", "opened", "drafts"] as const)("won't send what he began here once he has saved another in Mail (%s)", (at) => {
+it.each(["card", "opened", "drafts"] as const)("won't send what he began here once he has saved another in Mail (%s)", async (at) => {
   const { client, show, button, press, replies, box } = mount(remys, at)
   act(() => client.setReplyDraft("gmail:a", "Fine, go ahead"))
   show(his(5, "Please hold off"))
@@ -76,17 +79,19 @@ it.each(["card", "opened", "drafts"] as const)("won't send what he began here on
   press(/^Use Mail’s$/)
   expect(box()).toBe("Please hold off")
   press(/^Send/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, seen: [] }])
+  await act(() => vi.dynamicImportSettled())
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5, route: { account: "work", thread: "t1", to: "dana@acme.test", version: 5 }, seen: [] }])
 })
 
-it("says so when he changed his reply from Mail here", () => {
+it("says so when he changed his reply from Mail here", async () => {
   const { client, press, replies } = mount(his(5, "Please hold off"), "opened")
   act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", saved: 5, edited: true, seen: [] }])
+  await act(() => vi.dynamicImportSettled())
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", saved: 5, edited: true, route: { account: "work", thread: "t1", to: "dana@acme.test", version: 5 }, seen: [] }])
 })
 
-it("never takes the words of one read of an email with the version of another", () => {
+it("never takes the words of one read of an email with the version of another", async () => {
   const { client, sent, show, push, press, replies, box } = mount(remys, "opened")
   act(() => { client.loadFeedDetail("gmail:a") })
   const { id } = sent.filter((m) => m.type === "feed.detail").at(-1)!
@@ -95,10 +100,11 @@ it("never takes the words of one read of an email with the version of another", 
   expect(client.state.feed[0].saved_reply).toBeUndefined()
   expect(box()).toBe("Both changes are fine")
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Both changes are fine", seen: [] }])
+  await act(() => vi.dynamicImportSettled())
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Both changes are fine", route: { account: "work", thread: "t1", to: "dana@acme.test", version: null }, seen: [] }])
 })
 
-it("sends the one he keeps, and asks again if he saves yet another", () => {
+it("sends the one he keeps, and asks again if he saves yet another", async () => {
   const { client, show, button, press, replies, box } = mount(his(5, "Please hold off"), "opened")
   act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
   expect(button(/^Send$/)!.disabled).toBe(false)
@@ -109,7 +115,8 @@ it("sends the one he keeps, and asks again if he saves yet another", () => {
   expect(button(/^Send$/)!.disabled).toBe(true)
   press(/^Keep this one$/)
   press(/^Send$/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", over: 7, seen: [] }])
+  await act(() => vi.dynamicImportSettled())
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", over: 7, route: { account: "work", thread: "t1", to: "dana@acme.test", version: 7 }, seen: [] }])
 })
 
 it("points to a reply only Mail can show, and never asks Remy for another", () => {
@@ -131,6 +138,7 @@ it("points to a reply only Mail can show, and never asks Remy for another", () =
 it("shows his newer reply after the brain turns one down, with nothing sent", async () => {
   const { client, sent, push, press, box, says } = mount(his(5, "Please hold off"), "opened")
   press(/^Send$/)
+  await act(() => vi.dynamicImportSettled())
   push({ type: "feed", id: sent.at(-1)!.id, items: [his(6, "No")], sent: [], failed: [{ item: "gmail:a", error: "Your reply changed in Mail. Check it, then send." }] })
   await act(async () => {})
   expect(box()).toBe("No")
@@ -141,7 +149,7 @@ it("shows his newer reply after the brain turns one down, with nothing sent", as
 const undrafted: FeedItem = { ...remys, draft: undefined }
 const focus = () => act(() => document.body.querySelector("textarea")!.focus())
 
-it.each(["opened", "drafts"] as const)("leaves the box alone when Remy's draft comes after he put the cursor in it (%s)", (at) => {
+it.each(["opened", "drafts"] as const)("leaves the box alone when Remy's draft comes after he put the cursor in it (%s)", async (at) => {
   const { client, show, box, press, replies } = mount(undrafted, at)
   focus()
   show(remys)
@@ -149,7 +157,8 @@ it.each(["opened", "drafts"] as const)("leaves the box alone when Remy's draft c
   act(() => client.setReplyDraft("gmail:a", "Not yet"))
   expect(box()).toBe("Not yet")
   press(/^Send/)
-  expect(replies()).toEqual([{ item: "gmail:a", text: "Not yet", seen: [] }])
+  await act(() => vi.dynamicImportSettled())
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Not yet", route: { account: "work", thread: "t1", to: "dana@acme.test", version: null }, seen: [] }])
 })
 
 it.each(["opened", "drafts"] as const)("shows Remy's draft in a box he hasn't touched (%s)", (at) => {

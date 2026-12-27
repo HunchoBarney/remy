@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "./client"
+import { reviewed } from "./reply-bridge.fixture"
 import type { Inbound, Outbound } from "./types"
 
 function open() {
   let receive!: (message: Inbound) => void
+  const accept = reviewed((frame) => receive(frame))
   const sent: Outbound[] = []
-  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (f) => { receive = f; return () => {} } })
+  const client = new RemyClient({ send: (m) => { sent.push(m); accept(m) }, subscribe: (f) => { receive = f; return () => {} } })
   const read = (type: Outbound["type"]) => sent.filter((m) => m.type === type).at(-1)!.id
   const reconnect = () => {
     receive({ type: "connection", state: "offline" })
@@ -20,7 +22,7 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 const gmail = { name: "Gmail", status: "connected", slug: "gmail" } as const
-const question = { app: "gmail", title: "Meeting?", id: "m", at: 1, kind: "reply" } as const
+const question = { app: "gmail", title: "Meeting?", id: "m", at: 1, connection_key: "work", conversation: "t", from: { name: "Dana", handle: "dana@example.com" }, kind: "reply" } as const
 
 it("keeps both the Gmail connection and the question pushed while older reads are pending", () => {
   const { client, read, receive } = open()
@@ -160,10 +162,12 @@ it("doesn't retire a full read on a receipt or a partial push", () => {
 it("settles a send after a newer push without reverting the rest of the queue", async () => {
   const { client, read, receive } = open()
   receive({ type: "feed", items: [question] })
+  receive({ type: "features", types: ["gmail.reply.once"] })
   const sending = client.sendReplies([{ item: question.id, text: "Yes" }], "send")
+  await vi.dynamicImportSettled()
   const next = { ...question, id: "next" }
   receive({ type: "feed", items: [question, next] })
-  receive({ type: "feed", id: read("feed.send"), sent: [question.id], items: [] })
+  receive({ type: "feed", id: read("feed.commit"), sent: [question.id], items: [] })
   expect((await sending)?.sent).toEqual([question.id])
   expect(client.state.feed).toEqual([next])
 })
