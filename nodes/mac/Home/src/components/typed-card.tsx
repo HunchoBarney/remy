@@ -1,19 +1,21 @@
 import { useState, type ReactNode } from "react"
 import { toast } from "sonner"
-import { BadgeCheck, BedDouble, CalendarCheck, CalendarClock, Car, CircleAlert, Mail, Plane, Receipt, RefreshCw, Ticket, Undo2 } from "lucide-react"
+import { BedDouble, CalendarClock, Car, Mail, Plane, Receipt, RefreshCw, Ticket } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, cardRef, destinations, hasExact, loadApplied, loadExact, pickCalendar, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, cardRef, cardTargets, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, type Applied } from "@/lib/card-apply"
 import { openDetail } from "@/lib/detail"
 import { isoDay } from "@/lib/format"
-import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
+import { later } from "./later"
 import { PressRow, RowActions } from "./press-row"
+
+const CardResults = later(() => import("./card-results").then((m) => m.CardResults), ({ summary }) => <p className="text-small">{summary}</p>)
 
 export const TYPES: Record<CardType, { label: string; Icon: typeof Plane }> = {
   trip: { label: "Trip", Icon: Plane }, flight: { label: "Flight", Icon: Plane }, car: { label: "Rental car", Icon: Car },
@@ -93,8 +95,6 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
   const account = settings?.epoch
   const current = () => client.state.homeGeneration === homeGeneration && client.state.settings?.epoch === account
   const [chosen, setChosen] = useState(() => new Set(dateField ? ["ticket-day"] : card.steps.filter((step) => step.checked).map((step) => step.id)))
-  const waitingForDestination = card.steps.some((step) =>
-    chosen.has(step.id) && stale[step.kind === "event" ? "calendar" : "tasks"] !== undefined)
   const [applied, setApplied] = useState<Applied | undefined>(() => {
     const saved = loadApplied()[s.id]
     return !dateField || saved?.account === account ? saved : undefined
@@ -105,34 +105,43 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
   const exact = choice && choice.owner === owner && choice.epoch === account ? choice.on : loadExact(owner)
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
-  const count = card.steps.filter((step) => chosen.has(step.id)).length
+  const where = { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }
+  const { steps, calendar: target, key, hold } = cardTargets(card, chosen, where, { stale, connection })
+  const count = steps.length
   const writing = exact && hasExact(card, chosen)
-  const places = destinations(card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [] })
-  const target = card.steps.some((step) => step.kind === "event" && chosen.has(step.id)) ? pickCalendar(calendar?.calendars ?? []) : undefined
+  const places = destinations(card, chosen, where)
+  const waitingForDestination = Boolean(hold)
   const undoNotice = target && (target.source === "googlecalendar" || target.source === "outlook") ? "Undo unavailable for this calendar" : "Undo for 24 hours"
   const expired = () => s.expires_at !== undefined && s.expires_at <= Date.now()
   const unavailable = dateField && (!account || connection !== "online" || stale.suggestions !== undefined || !target || expired())
-  const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
+  const notice = dateField && expired() ? "This offer expired"
+    : unavailable && count ? "Waiting for a connected, writable calendar"
+    : hold ?? [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
     if (waitingForDestination || unavailable) return
     if (busy || !count) return
     if (dateField && (card.steps[0]?.events?.[0]?.start ?? 0) < new Date(Date.now()).setHours(0, 0, 0, 0)) return
+    const state = client.state
     if (dateField) {
-      const state = client.state
       if (expired() || state.connection !== "online" || state.proactive?.on === false || !state.suggestions.includes(s)
-        || state.stale.suggestions !== undefined || state.stale.calendar !== undefined || pickCalendar(state.calendar?.calendars ?? []) !== target) {
+        || state.stale.suggestions !== undefined) {
         toast.error("Check the ticket and calendar again before adding.")
         return
       }
     }
-    const live = client.state.settings
+    const liveTargets = cardTargets(card, chosen, where, state)
+    if (liveTargets.hold || liveTargets.key !== key) {
+      toast.error(liveTargets.hold ?? "Check where these items will go, then add again.")
+      return
+    }
+    const live = state.settings
     if (!current() || (live?.account_key || undefined) !== owner) {
       toast.error("Remy's Home changed", { description: "Check this card again, then add." })
       return
     }
     setBusy("adding")
-    const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
+    const done = await applyCard(client, s.id, card, chosen, where, Date.now(),
       { account, alive: current, progress: (receipt) => { if (current()) saveApplied(receipt) }, exact: writing })
     if (!current()) return
     setBusy(undefined)
@@ -163,21 +172,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
         <RowActions className="mt-2.5 flex-col items-stretch gap-0 cursor-default">
           {!applied && dateField && <fieldset disabled={Boolean(busy)} className="mb-1.5 min-w-0">{dateField}</fieldset>}
           {applied ? (
-            <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What Remy added">
-              {applied.steps.map((step) => {
-                const ok = !step.error && step.made.length > 0 && step.made.every((m) => m.verified !== false)
-                const StatusIcon = ok ? BadgeCheck : CircleAlert
-                return (
-                  <li key={step.step} className="flex min-w-0 items-start gap-2 text-small">
-                    <StatusIcon className={cn("mt-px size-4 shrink-0", ok ? "text-lime-600 dark:text-lime-400" : "text-coral")} aria-hidden />
-                    <span className="min-w-0">
-                      <span className="block">{step.label}</span>
-                      <span className="block text-small text-muted-foreground">{step.error ?? (!step.made.length ? "Not confirmed. Check before adding again." : step.made.every((m) => m.existing) ? "Already there" : step.made.some((m) => m.verified === false) ? "Added, not confirmed" : "Added")}</span>
-                    </span>
-                  </li>
-                )
-              })}
-            </ul>
+            <CardResults applied={applied} account={account} summary={appliedLine(applied)} busy={busy === "undoing"} undo={() => void undo()} />
           ) : (
             <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What one yes adds">
               {card.steps.map((step) => (
@@ -208,20 +203,11 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
           {!applied && !hasExact(card, chosen) && places.length > 0 && (
             <p className="mt-1.5 text-small text-muted-foreground wrap-anywhere">Anyone who shares {places.join(" or ")} will see these entries</p>
           )}
-          {(applied || card.steps.length > 0) && <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            {applied ? (
-              <>
-                <p className="flex min-w-0 flex-1 items-center gap-1.5 text-small text-muted-foreground"><CalendarCheck className="size-3.5 shrink-0" aria-hidden />{appliedLine(applied)}</p>
-                {canUndo && <Button size="xs" variant="ghost" className="rounded-full" disabled={Boolean(busy)} onClick={() => void undo()}>{busy === "undoing" ? <Spinner /> : <Undo2 />}Undo</Button>}
-              </>
-            ) : (
-              <>
-                <Button key={waitingForDestination ? "saved" : "live"} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
-                  {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
-                </Button>
-                <span className="min-w-0 text-small text-faint wrap-anywhere">{dateField && expired() ? "This offer expired" : unavailable && count ? "Waiting for a connected, writable calendar" : [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")}</span>
-              </>
-            )}
+          {!applied && card.steps.length > 0 && <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <Button key={waitingForDestination ? "saved" : key} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
+              {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
+            </Button>
+            <span className="min-w-0 text-small text-faint wrap-anywhere">{notice}</span>
           </div>}
         </RowActions>
       </div>
