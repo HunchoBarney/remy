@@ -127,7 +127,11 @@ export class GridRead {
       // Until any days are read here, the ones Home already shows
       if (reached < to && (!online || !this.seen.spans.length)) {
         const key = (e: CalEvent) => e.calendar + "\n" + e.id, known = new Set(here.map(key))
-        if (calendar) here.push(...calendar.events.filter(e => within(e) && e.start < calendar.to && e.end > calendar.from && !known.has(key(e)) && this.move(e, calendar.calendars)?.answer !== "missing"))
+        if (calendar) here.push(...calendar.events.filter(e => {
+          if (!within(e) || e.start >= calendar.to || e.end <= calendar.from || known.has(key(e))) return false
+          const move = this.move(e, calendar.calendars)
+          return !move || (move.answer ? move.answer !== "missing" : move.at >= fresh)
+        }))
         this.borrowed = new Set<Part>(["mac", "brain"])
         if (stale.calendar !== undefined) saved = macFresh.calendar ? ["brain"] : ["mac", "brain"]
         else if (saved) saved = saved.filter(half => here.every(e => onMac(e.calendar) !== (half === "mac") || this.preview(e, calendars)))
@@ -216,8 +220,12 @@ export class GridRead {
   private pruneMoves() {
     if (!this.moves.size) return
     const kept = new Set(this.seen.events.map(occurrence))
+    const { calendar } = this.home.state()
     for (const [key, move] of this.moves) {
-      if (!kept.has(key) && (!move.answer || clock() - move.at > FRESH_FOR)) this.moves.delete(key)
+      if (kept.has(key) || (move.answer && clock() - move.at <= FRESH_FOR)) continue
+      if (!move.answer && move.preview && calendar?.loading && move.start < calendar.to && move.end > calendar.from &&
+          calendar.calendars.some(c => c.id === move.calendar && c.connection_key === move.account)) continue
+      this.moves.delete(key)
     }
   }
 
@@ -429,7 +437,9 @@ export class GridRead {
     const grid = this.home.state().calendarGrid
     const expired = new Set<string>()
     for (const [key, move] of this.moves) {
-      if (move.answer && move.answer !== "missing" && move.answer.home && move.calendar.startsWith("mac:") === (part === "mac")) expired.add(key)
+      if (move.calendar.startsWith("mac:") !== (part === "mac")) continue
+      if (move.answer && move.answer !== "missing" && move.answer.home) expired.add(key)
+      if (!move.answer && !this.seen.events.some(e => occurrence(e) === key)) this.moves.delete(key)
     }
     if (expired.size) this.retire(expired)
     if (!grid || !this.borrowed.has(part) && !expired.size) return
