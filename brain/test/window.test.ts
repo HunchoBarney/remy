@@ -6635,7 +6635,7 @@ test("Outlook checks a new Today copy after the live view and before metered del
         await say({ type: "calendar.get", id: "refresh", ...week, check_today: true });
       });
       await say({ type: "calendar.delete", id: "press", event, seen: [] });
-      assert.equal(Boolean(sent.find((frame) => frame.id === "refresh").events[0].guests), guests);
+      assert.equal(Boolean(sent.find((frame) => frame.id === "refresh").events[0].attendees?.length), guests);
       assert.equal(provider.calls.filter(({ tool }) => tool === "OUTLOOK_DELETE_CALENDAR_EVENT").length, guests ? 0 : 1);
       assert.equal(sent.find((frame) => frame.id === "press")?.type, guests ? "error" : "calendar");
     } finally {
