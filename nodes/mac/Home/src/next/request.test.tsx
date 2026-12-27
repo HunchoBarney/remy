@@ -46,7 +46,8 @@ async function approvals() {
   }
   const { el, store, route } = await show((route) => <Both route={route} />, source)
   const sends = () => [...el.querySelectorAll("button")].filter((b) => b.textContent === "Send")
-  return { mail, store, route, push, run, sends }
+  const declines = () => [...el.querySelectorAll("button")].filter((b) => b.textContent === "Not now")
+  return { mail, store, route, push, run, sends, declines, el }
 }
 
 const activate = () => { document.activeElement?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })) }
@@ -110,6 +111,41 @@ it("doesn't carry a yes to a replacement on Back", async () => {
   sends()[1].focus()
   await act(async () => activate())
   expect(run.mock.calls).toEqual([[{ type: "request.answer", request: "next", yes: true }]])
+})
+
+it("keeps focus in the message while the decision buttons update", async () => {
+  const { mail, store, el } = await approvals()
+  const editor = el.querySelector("textarea")!
+  editor.focus()
+  await act(async () => store.edit(mail, "See you tomorrow."))
+  expect(document.activeElement).toBe(editor)
+  expect(editor.value).toBe("See you tomorrow.")
+})
+
+it.each([0, 1])("keeps Not now focused only while the words stay the same in view %i", async (view) => {
+  const { mail, store, push, run, declines } = await approvals()
+  const button = declines()[view]
+  button.focus()
+  await act(async () => push({ ...mail }))
+  expect(document.activeElement).toBe(button)
+  await act(async () => store.edit(mail, "See you tomorrow."))
+  await act(async () => activate())
+  expect(run).not.toHaveBeenCalled()
+  declines()[view].focus()
+  await act(async () => activate())
+  expect(run.mock.calls).toEqual([[{ type: "request.answer", request: mail.id, yes: false }]])
+})
+
+it.each([0, 1])("keeps Not now on the reviewed request in view %i", async (view) => {
+  const { mail, push, run, declines, sends } = await approvals()
+  const old = declines()[view]
+  old.focus()
+  await act(async () => { push({ ...mail, id: "next", replaces: mail.id }); old.click() })
+  await act(async () => activate())
+  expect(run).not.toHaveBeenCalled()
+  const yes = sends()[1 - view]
+  await act(async () => { declines()[view].click(); yes.click() })
+  expect(run.mock.calls).toEqual([[{ type: "request.answer", request: "next", yes: false }]])
 })
 
 it("takes only one yes when the row and card are pressed before either redraws", async () => {
