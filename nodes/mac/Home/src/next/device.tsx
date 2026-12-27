@@ -1,5 +1,6 @@
 import { ChevronRight, Folder, GitBranch } from "lucide-react"
 import type { Device } from "@/bridge/types"
+import { deviceRunner } from "@/lib/computer-names"
 import { ago } from "@/lib/format"
 import { DevicesView } from "@/views/devices"
 import { Group } from "@/views/settings"
@@ -14,7 +15,7 @@ export function Devices({ route }: { route: Route }) {
   const computers = useComputers((id) => <Work here={id} route={route} />)
   const place = usePlace(route)
   const adding = { on: place.area === "devices" && place.page === "add", set: (on: boolean) => route.go(on ? addDevice : { area: "devices" }) }
-  return <DevicesView computers={computers} adding={adding} more={(device: Device) => <Work here={"dev_" + device.id.slice(0, 16)} route={route} />} />
+  return <DevicesView computers={computers} adding={adding} more={(device: Device) => <Work here={deviceRunner(device.id)} route={route} />} />
 }
 
 /** The coding work that runs on a computer, and the projects it holds. */
