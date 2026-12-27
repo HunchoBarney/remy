@@ -4,7 +4,7 @@ import { sendDraft, type Draft } from "@/lib/draft"
 import { useFields } from "@/lib/fields"
 import { lineAt } from "@/lib/line"
 import { Refused } from "./refused"
-import { chosenFor, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Answer, type Command, type Entry, type FileInfo, type Issue, type Printed, type Request, type Step, type StepId, type Thread, type Work, type Workspace } from "./model"
+import { chosenFor, closed, editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Answer, type Command, type Entry, type FileInfo, type Issue, type IssuePatch, type Printed, type Request, type Step, type StepId, type Thread, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -13,6 +13,7 @@ export interface WorkSource {
   subscribe(listener: () => void): () => void
   /** Rejects with a message a person can read. */
   run(command: Command): Promise<Answer>
+  startsIssue?(issue: string, patch: IssuePatch): boolean
   watchEdits?(issue: string, agent: string): { saved(): boolean; sameIssue(title: string, body?: string): boolean; close(): void }
   entries(thread: string): Entry[] | undefined
   /** The thread is on screen: load it and keep it current until the returned call. */
@@ -236,7 +237,14 @@ export class WorkStore {
   private saveFirst(command: Command, generation: number | undefined): Promise<() => void> | undefined {
     const target = startsOn(command), work = this.read(), words = this.words()
     if (!target.issue && !target.agent) return undefined
-    const issue = work.issues.find((i) => i.id === target.issue), agent = work.agents.find((a) => a.id === target.agent)
+    const issue = work.issues.find((i) => i.id === target.issue)
+    const starts = () => {
+      if (command.type !== "issue.update") return true
+      if (command.was) return false
+      return this.source.startsIssue?.(command.issue, command.patch) ?? !closed({ state: command.patch.state ?? issue?.state ?? "done" })
+    }
+    const bot = target.agent && starts() ? target.agent : undefined
+    const agent = work.agents.find((a) => a.id === bot)
     const fields = [
       ...(issue ? [{ of: issue.key || "It", place: "issue:" + issue.id + ":title", field: "title", value: issue.title }, { of: issue.key || "It", place: "issue:" + issue.id + ":body", field: "body", value: issue.body ?? "", partial: issue.partial }] : []),
       ...(agent ? [{ of: "What " + agent.name + " does", place: "bot:" + agent.id + ":instructions", field: "instructions", value: agent.instructions }] : []),
@@ -247,11 +255,11 @@ export class WorkStore {
     for (const { command: c, done } of this.pending) {
       if (!done) continue
       if ((c.type === "issue.comment" || c.type === "issue.comment.update") && c.issue === issue?.id) going.push(done)
-      if (command.type === "issue.update" && c.type === "agent.update" && c.agent === target.agent && "instructions" in c.patch) going.push(done)
+      if (command.type === "issue.update" && c.type === "agent.update" && c.agent === bot && "instructions" in c.patch) going.push(done)
     }
     const comment = issue && lineAt(words, "comment:" + issue.id)
     if (!going.length && !unsaved.length && !comment?.read().trim()) return undefined
-    const replay = command.type === "issue.update" && target.agent ? this.source.watchEdits?.(command.issue, target.agent) : undefined
+    const replay = command.type === "issue.update" && bot ? this.source.watchEdits?.(command.issue, bot) : undefined
     let body: string | undefined
     if (command.type === "issue.update") for (const { command: c, done } of this.pending) {
       if (done && c.type === "issue.update" && c.issue === target.issue && ("title" in c.patch || "body" in c.patch)) {
@@ -280,6 +288,7 @@ export class WorkStore {
       return () => {
         if (command.type !== "issue.update") return
         if (generation !== this.source.generation) stop()
+        if (target.agent && !bot && starts()) stop("The issue changed. Check it and try again.")
         if (issue && replay && !replay.sameIssue(edit("title") ?? issue.title, edit("body") ?? body)) stop("The issue changed. Check it and try again.")
         if (agent && this.source.read().agents.find((a) => a.id === agent.id)?.instructions !== (edit("instructions") ?? agent.instructions)) stop("The bot’s instructions changed. Check them and try again.")
       }

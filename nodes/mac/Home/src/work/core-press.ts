@@ -38,6 +38,20 @@ interface PressHost {
 /** How long a Stop may take to be confirmed before he is told it wasn’t. */
 const STOP_MS = 5_000
 
+function taking(issue: Issue, { assignee, state }: IssuePatch) {
+  const now = issue.assignee === "me" ? "me" : issue.assignee?.agent
+  return assignee && assignee !== "me" && (assignee !== now || state === "doing") ? assignee : undefined
+}
+
+export function startsIssue(copy: Copy, issue: Issue | undefined, patch: IssuePatch): boolean {
+  if (!issue || !taking(issue, patch)) return false
+  const state = patch.state ?? issue.state
+  if (state === "done" || state === "canceled") return false
+  const busy = copy.all("thread").some((t) => (t.issue === issue.id || issue.links.some((l) => l.kind === "thread" && l.id === t.id)) && t.active)
+  const blocked = issue.blocked_by.some((b) => { const state = copy.get("issue", b)?.state; return state && state !== "done" && state !== "canceled" })
+  return !busy && !blocked
+}
+
 export class CorePress {
   constructor(private host: PressHost) {}
 
@@ -377,20 +391,16 @@ export class CorePress {
     const { copy } = this.host
     const issue = copy.get("issue", id)
     if (!issue) throw new Refused("That issue is gone.")
-    const { assignee } = patch
-    const now = issue.assignee === "me" ? "me" : issue.assignee?.agent
-    if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing")) {
+    const assignee = taking(issue, patch)
+    if (assignee) {
       const { agents, projects } = this.host.read()
       const who = agents.find((a) => a.id === assignee)
       if (cantCode(projects.find((p) => p.id === issue.project), who)) throw new Refused(`${who!.name} can’t write code, so it can’t take ${id}. Give it to Remy or a coding bot.`)
     }
-    const busy = copy.all("thread").some((t) => (t.issue === id || issue.links.some((l) => l.kind === "thread" && l.id === t.id)) && t.active)
-    const blocked = issue.blocked_by.some((b) => { const state = copy.get("issue", b)?.state; return state && state !== "done" && state !== "canceled" })
-    const open = !["done", "canceled"].includes(from.coreState[patch.state ?? "todo"]) && (patch.state || !["done", "canceled"].includes(issue.state))
     let started: string | undefined
     const left = { ...patch }
     // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
-    if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing") && open && !busy && !blocked) {
+    if (assignee && startsIssue(copy, issue, patch)) {
       this.saved(issue.project, id, assignee)
       const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
       if (!who) throw new Refused("That bot is gone.", "not_found")

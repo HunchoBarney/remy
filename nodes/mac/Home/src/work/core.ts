@@ -10,9 +10,9 @@ import { Copy } from "./copy"
 import { CONTACTS, CORE, neededBy, REMINDERS, RUNNERS } from "./features"
 import { WorkLocalCache } from "./local-cache"
 import * as from from "./from-core"
-import type { About as Open, Answer, Command, Entry, FileInfo, Invite, SavedContact, Work, Workspace } from "./model"
+import type { About as Open, Answer, Command, Entry, FileInfo, Invite, IssuePatch, SavedContact, Work, Workspace } from "./model"
 import { emptyWork } from "./model"
-import { bodyRead, CorePress } from "./core-press"
+import { bodyRead, CorePress, startsIssue } from "./core-press"
 import { canQueue, Outbox, transient, type Mutation } from "./outbox"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
@@ -430,6 +430,8 @@ export class CoreSource implements WorkSource {
       if (!("gone" in change)) this.joined = id
     }
   }
+
+  startsIssue = (id: string, patch: IssuePatch) => startsIssue(this.copy, this.copy.get("issue", id), patch)
 
   watchEdits = (issue: string, agent: string) => {
     const replay = this.outbox?.watchEdits(issue, agent)
