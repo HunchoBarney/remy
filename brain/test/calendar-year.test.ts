@@ -20,7 +20,7 @@ const ends = (row: Row) => Date.parse((row.end as { dateTime?: string }).dateTim
 function open(events: Record<string, Row[]>, page = 2500) {
   const google = { events, page, reads: [] as { calendar: string; from: number; to: number; token?: string }[], fails: (_calendar: string, _token?: string) => false };
   const at = { now: NOW };
-  const calendar = new Calendar(memorySql(), () => at.now);
+  const sql = memorySql(), calendar = new Calendar(sql, () => at.now);
   const run = async (tool: string, args: { calendarId: string; timeMin: string; timeMax: string; pageToken?: string; maxResults?: number }) => {
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: Object.keys(google.events).map((id) => ({ id, summary: id, ...(id === ME && { primary: true }), accessRole: "owner" })) };
     const from = Date.parse(args.timeMin), to = Date.parse(args.timeMax);
@@ -32,7 +32,7 @@ function open(events: Record<string, Row[]>, page = 2500) {
   };
   const year = (from: number = YEAR[0], to: number = YEAR[1], retry = false) => readYear(calendar, { apps: ["googlecalendar"], run: run as never }, from, to, PACIFIC, retry);
   const get = (from: number, to: number) => calendar.get(["googlecalendar"], run as never, from, to, PACIFIC, true, undefined, undefined, true);
-  return { google, at, calendar, year, get };
+  return { google, at, sql, calendar, year, get };
 }
 const mine = "googlecalendar:" + ME;
 
@@ -71,6 +71,43 @@ test("a year is kept, so opening it again reads Google no more, and days read si
   const { marks } = await year();
   assert.deepEqual(marks[mine].map(([start]) => start).sort(), [YEAR[0] + 100 * DAY, NOW + 5 * HOUR]);
   assert.equal(google.reads.length, 2);
+});
+
+test("rewriting Year from a fresh day doesn't renew the original hour or write the marks", async () => {
+  const { google, at, sql, year, get } = open({ [ME]: [timed("old", NOW + HOUR)] });
+  assert.deepEqual((await year()).marks[mine], [[NOW + HOUR, NOW + 2 * HOUR]]);
+  assert.equal(google.reads.length, 1);
+  at.now += HOUR - 1;
+  google.events[ME] = [timed("new", NOW + 2 * HOUR)];
+  await get(NOW, NOW + DAY);
+  assert.deepEqual((await year()).marks[mine], [[NOW + 2 * HOUR, NOW + 3 * HOUR]]);
+  assert.equal(google.reads.length, 2);
+  assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map(row => row.key), ["cal:googlecalendar:calendars", "cal:googlecalendar:calendars:today"]);
+  at.now++;
+  google.fails = () => true;
+  const expired = await year();
+  assert.equal(expired.marks[mine], undefined);
+  assert.ok(expired.incomplete.includes("Google Calendar"));
+  assert.equal(google.reads.length, 3);
+  google.fails = () => false;
+  assert.deepEqual((await year()).marks[mine], [[NOW + 2 * HOUR, NOW + 3 * HOUR]]);
+  assert.equal(google.reads.length, 4);
+  assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE instr(key, ':events:') > 0").toArray(), []);
+});
+
+test("Year doesn't return marks that age out while another calendar responds", async () => {
+  const { at, calendar, year } = open({ [ME]: [timed("old", NOW + HOUR)], other: [] });
+  await year();
+  calendar.cache.forget(`cal:googlecalendar:events:other:${YEAR[0]}:${YEAR[1]}:year`);
+  at.now += HOUR - 1;
+  const result = await readYear(calendar, { apps: ["googlecalendar"], run: (async (_tool: string, args: { calendarId: string }) => {
+    assert.equal(args.calendarId, "other");
+    at.now++;
+    return { items: [] };
+  }) as never }, ...YEAR, PACIFIC, false);
+  assert.equal(result.marks[mine], undefined);
+  assert.deepEqual(result.marks["googlecalendar:other"], []);
+  assert.deepEqual(result.incomplete, ["Google Calendar"]);
 });
 
 test("a year read in two parts keeps each, and an event across both is in both", async () => {
@@ -124,11 +161,19 @@ test("a busy Outlook year is read in ranges short enough to hold every event", a
     reads++;
     return { value: rows.filter(({ at }) => at < Date.parse(args.end_datetime) && at + HOUR / 2 > Date.parse(args.start_datetime)).slice(0, args.top) };
   };
-  const calendar = new Calendar(memorySql(), () => NOW);
+  const sql = memorySql(), calendar = new Calendar(sql, () => NOW);
   const { marks, incomplete, cut } = await readYear(calendar, { apps: ["outlook"], run: run as never }, ...YEAR, "UTC", false);
   assert.equal(marks["outlook:work"].length, rows.length);
   assert.deepEqual([incomplete, cut], [[], { calendars: [], lists: [] }]);
   assert.ok(reads <= 16, reads + " reads");
+  const first = reads;
+  const range = () => calendar.get(["outlook"], run as never, YEAR[0], YEAR[0] + DAY, "UTC", true);
+  assert.equal((await range()).events.length, 5);
+  assert.equal((await range()).events.length, 5);
+  assert.equal(reads, first + 1);
+  assert.equal((await calendar.get(["outlook"], run as never, YEAR[0], YEAR[0] + DAY, "UTC", true, undefined, undefined, true)).events.length, 5);
+  assert.equal(reads, first + 2);
+  assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map(row => row.key), ["cal:outlook:calendars", "cal:outlook:calendars:today"]);
 });
 
 test("an event someone moves from another month leaves its old day, in whichever part of the year it was", async () => {

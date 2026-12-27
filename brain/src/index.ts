@@ -3103,6 +3103,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
    * be revoked yet, which the alarm retries.
    */
   async signOut(): Promise<boolean> {
+    this.calendar.cache.clearProviderPages();
     this.bots.stopNode();
     this.endWork();
     if (this.hasCore()) this.core().change((work) => work.stopRuns(work.activeRuns().map(({ id }) => id)));
@@ -3121,6 +3122,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
    * token, tools and last-seen entry go, as when another device removes it.
    */
   async installSignedOut(node: string): Promise<void> {
+    this.calendar.cache.clearProviderPages();
     this.bots.stopNode(node);
     this.endWork(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
@@ -4676,7 +4678,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private plansFor({ connections }: CoreAgent): { calendar: Calendar; tasks: Tasks } {
     if (connections === "all") return { calendar: this.calendar, tasks: this.tasks };
     const scope = connections.map(({ app, key = "" }) => `${app}=${key}`).sort().join(",") || "none";
-    const found = this.scopedPlans.get(scope) ?? { calendar: new Calendar(this.ctx.storage.sql, Date.now, scope), tasks: new Tasks(this.ctx.storage.sql, Date.now, scope) };
+    const found = this.scopedPlans.get(scope) ?? { calendar: new Calendar(this.ctx.storage.sql, Date.now, scope, this.calendar.cache), tasks: new Tasks(this.ctx.storage.sql, Date.now, scope) };
     this.scopedPlans.set(scope, found);
     return found;
   }

@@ -62,6 +62,7 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
   const cut = { calendars: [] as string[], lists: apps.filter((app) => CALENDAR_APPS[app] && (!calendars.some(({ source }) => source === app) || lists!.get(app)?.error || lists!.get(app)?.incomplete)) };
   cut.lists.forEach(missing);
   const marks: Record<string, Mark[]> = {};
+  const pages = new Map<string, YearPage>();
   const shown = calendars.filter((source) => source.shown && source.source !== REMY);
   const left = shown.filter((source, i) => {
     const read = shown.slice(0, i).filter((other) => other.source === source.source).length < MAX_CALENDARS;
@@ -75,6 +76,7 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
       try {
         const prefix = `${eventKey(app, route)}${own}:`;
         const page = await calendar.cache.read<YearPage>(yearKey(prefix, from, end), async () => {
+          const checked_at = calendar.now();
           let short = false;
           const rows = await readMarks(calendar.cache, prefix, from, end, async () => {
             const events = await yearEvents(source, own, route?.run ?? run!, from, end, timeZone, () => { short = true; });
@@ -82,10 +84,10 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
             short ||= timed.length < events.length;
             return timed.map((event) => markOf(source, event));
           });
-          return { rows, incomplete: short, checked_at: calendar.now() };
+          if (calendar.now() - checked_at >= calendar.cache.keeps) throw new Error("Calendar read expired");
+          return { rows, incomplete: short, checked_at };
         }, calendar.cache.keeps, undefined, (kept) => retry && kept.incomplete);
-        marks[id] = page.rows.map(sentMark);
-        if (page.incomplete) { cut.calendars.push(id); missing(app); }
+        pages.set(id, page);
       } catch (error) {
         if (error instanceof Refusal) throw error;
         console.error(JSON.stringify({ event: "calendar_year_failed", app, error: error instanceof Error ? error.name : "error" }));
@@ -96,6 +98,13 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
   await Promise.all(Array.from({ length: SEARCH_CALENDARS_AT_ONCE }, each));
   const key = google && lists!.has("googlecalendar") ? await connectionKey("googlecalendar", google.account.id) : undefined;
   current();
+  for (const { id, source } of shown) {
+    const page = pages.get(id);
+    if (!page) continue;
+    if (calendar.now() - page.checked_at >= calendar.cache.keeps) { missing(source); continue; }
+    marks[id] = page.rows.map(sentMark);
+    if (page.incomplete) { cut.calendars.push(id); missing(source); }
+  }
   if (calendars.find(({ id }) => id === REMY)?.shown) marks[REMY] = calendar.own(from, end).map((event) => sentMark(markOf({ source: REMY }, event)));
   if (end < to) incomplete.add("Remy");
   return {
