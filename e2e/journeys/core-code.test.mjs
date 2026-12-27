@@ -330,6 +330,7 @@ test("Create keeps the selected helper and its draft while sizing the panes, inc
     const ask = (key) => runner.report(child.run, { type: "request", key, kind: "approval", title: "Check the headings?", yes: "Check headings" })
     const request = async (key) => (await get({ op: "list", kind: "request" })).changes.find(({ object }) => object.id === child.run + ":" + key)?.object
     const tap = async (control) => {
+      await needed.locator("[inert]").waitFor({ state: "detached" })
       await control.scrollIntoViewIfNeeded()
       assert.ok(await reachable(control))
       await control.click()
