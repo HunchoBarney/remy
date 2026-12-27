@@ -470,6 +470,52 @@ struct TaskFileCopiesTests {
         }
     }
 
+    @Test(arguments: ["empty", "prefix", "complete", "unrelated", "hardlink", "symlink"])
+    func restartDuringRecordRemoval(_ step: String) async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let copy = try fixture(link)
+        let directory = root.appending(path: "two")
+        let cache = try #require(try TaskFileCopies(in: directory, account: owner))
+        try cache.mark()
+        let journal = copy.helper.appending(path: "harness/runs/\(run)/run.json")
+        let next = journal.appendingPathExtension("next")
+        let original = try Data(contentsOf: journal)
+        var saved = try #require(try JSONSerialization.jsonObject(with: original) as? [String: Any])
+        saved.removeValue(forKey: "localCopies")
+        let intended = try JSONSerialization.data(withJSONObject: saved, options: [.sortedKeys])
+        for url in [copy.image, copy.picture, copy.partial] { try fm.removeItem(at: url) }
+        let neighbor = root.appending(path: "neighbor")
+        let content = step == "empty" ? Data() : step == "unrelated" ? Data([9])
+            : step == "complete" ? intended : Data(intended.prefix(21))
+        let aliased = ["hardlink", "symlink"].contains(step)
+        let target = aliased ? neighbor : next
+        try content.write(to: target)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        if step == "hardlink" { try fm.linkItem(at: neighbor, to: next) }
+        if step == "symlink" { try fm.createSymbolicLink(at: next, withDestinationURL: neighbor) }
+        let fresh = try #require(try TaskFileCopies(in: directory, account: owner))
+        if aliased || step == "unrelated" {
+            #expect(throws: (any Error).self) { _ = try fresh.finish() }
+            #expect(try Data(contentsOf: target) == content)
+            #expect(try Data(contentsOf: journal) == original)
+            #expect(fm.fileExists(atPath: next.path))
+            #expect(try fresh.pending() != nil)
+            return
+        }
+        _ = try fresh.finish()
+        #expect(try fresh.pending() == nil)
+        #expect(try Data(contentsOf: journal) == intended)
+        #expect(!fm.fileExists(atPath: next.path))
+        let host = CodeHost()
+        host.directory = { directory }
+        host.helperExecutable = { nil }
+        host.signedInOwner = { link.codeAccount() }
+        try host.attach(to: WKWebView(), account: owner)
+        #expect(await host.shutdown())
+    }
+
     @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {
         defer { try? fm.removeItem(at: root) }
         let link = try home("two", account: "same")
