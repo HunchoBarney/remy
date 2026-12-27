@@ -3103,6 +3103,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
    * be revoked yet, which the alarm retries.
    */
   async signOut(): Promise<boolean> {
+    this.calendar.cache.clearProviderPages();
     this.bots.stopNode();
     this.endWork();
     if (this.hasCore()) this.core().change((work) => work.stopRuns(work.activeRuns().map(({ id }) => id)));
@@ -3121,6 +3122,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
    * token, tools and last-seen entry go, as when another device removes it.
    */
   async installSignedOut(node: string): Promise<void> {
+    this.calendar.cache.clearProviderPages();
     this.bots.stopNode(node);
     this.endWork(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
@@ -4679,7 +4681,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private plansFor({ connections }: CoreAgent): { calendar: Calendar; tasks: Tasks } {
     if (connections === "all") return { calendar: this.calendar, tasks: this.tasks };
     const scope = connections.map(({ app, key = "" }) => `${app}=${key}`).sort().join(",") || "none";
-    const found = this.scopedPlans.get(scope) ?? { calendar: new Calendar(this.ctx.storage.sql, Date.now, scope), tasks: new Tasks(this.ctx.storage.sql, Date.now, scope) };
+    const found = this.scopedPlans.get(scope) ?? { calendar: new Calendar(this.ctx.storage.sql, Date.now, scope, this.calendar.cache), tasks: new Tasks(this.ctx.storage.sql, Date.now, scope) };
     this.scopedPlans.set(scope, found);
     return found;
   }
@@ -6081,20 +6083,21 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const to = Number(message.to);
         if (message.year === true) {
           const year = await readYear(this.calendar, { apps, run, google }, from, to, timeZone, message.retry === true);
+          current();
           return send({ type: "calendar", id: message.id, from, to, ...year });
         }
         const checkToday = message.check_today === true;
         // The days he has open are checked with today, and today is then taken from that read when it is among them
         const { also } = message;
         const both = checkToday && also ? await this.calendar.get(apps, run, Number(also.from), Number(also.to), timeZone, true, google, undefined, true).then(() => true, () => false) : false;
+        current();
         // The list was often read for today a moment before the days open in Calendar are read again
         const check = both ? "just_read" : checkToday && message.open === true ? "days" : checkToday;
         let searching: Promise<Map<string, Related[]>> | undefined;
         const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, check, message.retry === true, message.prep === "later" ? (prep) => {
           prep.catch(() => {});
           searching = prep;
-        } : undefined);
-        if (!checkToday) await this.ctx.storage.put("calendarRange", { from, to });
+        } : undefined, checkToday ? undefined : () => this.ctx.storage.put("calendarRange", { from, to }));
         current();
         if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));
         send({ type: "calendar", id: message.id, from, to, ...calendar, ...(both ? { also_read: true } : {}) });

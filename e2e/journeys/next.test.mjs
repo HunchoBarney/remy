@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -14,6 +15,7 @@ const start = async (options) => {
   for (let tries = 0; !rig.mac.features && tries < 200; tries++) await settle(50)
   assert.ok(rig.mac.features, "the Mac never came online")
 }
+before(setClock)
 before(async () => { await start({ next: true }) })
 after(async () => { await rig?.stop() })
 const inbox = async () => (await rig.mac.ask({ type: "mail.list", view: { label: "INBOX" } })).page.rows

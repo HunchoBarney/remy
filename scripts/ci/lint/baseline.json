@@ -1,7 +1,7 @@
 {
   "files": {
     "brain/src/agent.ts": 1063,
-    "brain/src/calendar.ts": 1078,
+    "brain/src/calendar.ts": 1034,
     "brain/src/feed.ts": 1300,
     "brain/src/index.ts": 10193,
     "brain/src/phone/line.ts": 1239,
