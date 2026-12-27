@@ -2510,8 +2510,7 @@ for (const enabled of [false, true]) for (const via of ["Home", "save", "queued"
   test("the original review stays with the first answer: " + JSON.stringify({ enabled, via }), async (t) => {
     const { now, advance, sent, mine, saved, item, compose, say, sql, restart, desk, mailbox, replies, composio, settle, asksAgain } = await resolvedSave(t, enabled, true);
     const old = compose(NEW, { shown: ["a1"] });
-    const prior = desk().replies.find(mailbox, "a").recovered;
-    assert.ok(prior?.hash && prior.at && prior.version === saved.version);
+    assert.equal(sql.exec("SELECT 1 FROM feed_unsure").toArray().length, 0);
     let current = saved;
     if (via === "save") current = await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-2", draft: saved.draft }), base: saved.version });
     if (via === "unseen") await asksAgain(now - 1000);
@@ -2529,16 +2528,16 @@ for (const enabled of [false, true]) for (const via of ["Home", "save", "queued"
     await desk().outbox.run();
     await settle();
     const kept = desk().replies.find(mailbox, "a");
-    assert.deepEqual([replies(), kept?.version, kept?.recovered, mine.drafts.get(current.draft),
+    assert.deepEqual([replies(), kept?.version, kept?.tried, mine.drafts.get(current.draft),
       composio.of("GMAIL_DELETE_DRAFT").length, sql.exec("SELECT 1 FROM mail_outbox WHERE tried IS NOT NULL OR state = 'sent'").toArray().length],
-      [[NEW], current.version, prior, id, 0, 0]);
+      [[NEW], current.version, undefined, id, 0, 0]);
     if (via === "save") {
       advance(8 * 24 * HOUR);
       desk().replies.saving(mailbox, "b", compose(OLD, { thread: "b" }));
-      assert.deepEqual(desk().replies.find(mailbox, "a").recovered, prior);
-      advance(prior.version + 30 * 24 * HOUR + 1 - Date.now());
+      assert.equal(desk().replies.find(mailbox, "a").tried, undefined);
+      advance(saved.version + 30 * 24 * HOUR + 1 - Date.now());
       desk().replies.saving(mailbox, "b", compose(OLD, { thread: "b" }));
-      assert.equal(desk().replies.find(mailbox, "a").recovered, undefined);
+      assert.equal(desk().replies.row(mailbox, "a")?.tried ?? null, null);
       assert.equal(sql.exec("SELECT 1 FROM feed_unsure WHERE item GLOB '!*'").toArray().length, 0);
     }
   });
@@ -2557,18 +2556,15 @@ for (const enabled of [false, true]) test("a rejected edit while Home is checkin
   await say({ type: "mail.send", compose: old, hold: 0 });
   await desk().outbox.run();
   const kept = desk().replies.find(mailbox, "a");
-  assert.deepEqual([replies(), kept?.version, kept?.tried, kept?.recovered?.version, mine.drafts.has(saved.draft),
+  assert.deepEqual([replies(), kept?.version, kept?.tried, sql.exec("SELECT 1 FROM feed_unsure").toArray().length, mine.drafts.has(saved.draft),
     composio.of("GMAIL_DELETE_DRAFT").length, sql.exec("SELECT 1 FROM mail_outbox WHERE tried IS NOT NULL OR state = 'sent'").toArray().length],
-    [[NEW], saved.version, undefined, saved.version, true, 0, 0]);
+    [[NEW], saved.version, undefined, 0, true, 0, 0]);
 });
 
 for (const enabled of [false, true]) for (const later of ["sent", "held"]) {
   test("an earlier review when another answer takes the draft: " + JSON.stringify({ enabled, later }), async (t) => {
     const { now, advance, sent, saved, compose, say, desk, inside, mine, sql, replies, restart, settle, composio, asksAgain, mailbox } = await resolvedSave(t, enabled, true);
-    const prior = desk().replies.find(mailbox, "a").recovered;
-    const marker = "!" + prior.hash;
-    assert.deepEqual(sql.exec("SELECT item, at, text FROM feed_unsure").toArray().map((row: any) => [row.item, Number(row.at), Number(row.text)]),
-      [[marker, prior.at, saved.version]]);
+    assert.equal(sql.exec("SELECT 1 FROM feed_unsure").toArray().length, 0);
     const key = "compose-2";
     const next = compose(OLD, { key, draft: saved.draft, shown: ["a1", sent.id] });
     const kept = await say({ type: "mail.draft.save", compose: next, base: saved.version });
@@ -2597,12 +2593,11 @@ for (const enabled of [false, true]) for (const later of ["sent", "held"]) {
     assert.deepEqual([replies(), mine.drafts.get(saved.draft), composio.of("GMAIL_DELETE_DRAFT").length,
       sql.exec("SELECT 1 FROM mail_outbox WHERE key = ? AND (tried IS NOT NULL OR state = 'sent')", old.key).toArray().length],
       [[NEW, OLD], revision, deletes, 0]);
-    const repliesKept = desk().replies;
-    assert.deepEqual(repliesKept.recovered(prior.hash), prior);
+    const markers = () => sql.exec("SELECT 1 FROM feed_unsure WHERE item GLOB '!*' OR item GLOB 'approval:*:confirmed'").toArray().length;
+    assert.equal(markers(), 0);
     advance(7 * 24 * HOUR);
-    assert.equal(repliesKept.recovered(prior.hash), undefined);
     inside.feed.unsure("test", "test", Date.now());
-    assert.equal(sql.exec("SELECT 1 FROM feed_unsure WHERE item = ?", marker).toArray().length, 0);
+    assert.equal(markers(), 0);
   });
 }
 
@@ -2626,20 +2621,20 @@ for (const enabled of [true, false]) test("a later save before confirmation keep
   assert.ok(revision);
   restart(true);
   assert.deepEqual((await home()).sent, [item]);
-  const rows = () => sql.exec("SELECT item, at, text FROM feed_unsure WHERE item GLOB '!*'").toArray();
+  const rows = () => sql.exec("SELECT item, at, text FROM feed_unsure WHERE item != 'test'").toArray();
   const atConfirmation = rows().map((one: any) => [Number(one.at) - start, Number(one.text) - start]);
   now = start + 30.5 * 24 * HOUR;
   restart(true);
   desk().outbox.next();
   const active = () => desk().replies.find(mailbox, "a");
-  const eligible = !!active()?.recovered;
+  const eligible = !!active()?.tried;
   inside.feed.unsure("test", "test", now);
   desk().replies.saving(mailbox, "b", compose(OLD, { thread: "b" }));
   restart(true);
   const kept = active();
   assert.deepEqual([kept?.draft, kept?.version, kept?.text, mine.drafts.get(later.draft), replies(), composio.of("GMAIL_DELETE_DRAFT").length],
     [saved.draft, later.version, OLD, revision, [NEW], 0]);
-  assert.deepEqual({ atConfirmation, eligible, afterPrune: !!kept.recovered, stored: rows().length, linked: !!desk().replies.row(mailbox, "a").tried },
+  assert.deepEqual({ atConfirmation, eligible, afterPrune: !!kept.tried, stored: rows().length, linked: !!desk().replies.row(mailbox, "a").tried },
     { atConfirmation: [], eligible: false, afterPrune: false, stored: 0, linked: false });
 });
 
@@ -2664,8 +2659,8 @@ test("review distinguishes a first reply from another window after history rolls
       const copy = mine.messages.findIndex((one) => one.labels.includes("SENT"));
       assert.ok(copy >= 0);
       mine.messages.splice(copy, 1);
-      sql.exec("DELETE FROM feed_unsure WHERE item GLOB '!*'");
-      sql.exec("UPDATE feed_saved SET tried = NULL WHERE tried GLOB '!*'");
+      assert.equal(sql.exec("SELECT 1 FROM feed_unsure").toArray().length, 0);
+      assert.equal(desk().replies.find(await sha256("ca_work"), "a").tried, undefined);
     }
     now += 20 * 60_000;
     sql.exec(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 2000)
@@ -2679,6 +2674,49 @@ test("review distinguishes a first reply from another window after history rolls
     assert.equal(sql.exec("SELECT 1 FROM did WHERE app = 'gmail'").toArray().length, 0);
     await say({ type: "mail.send", compose: mail, hold: 0 });
     await desk().outbox.run();
+    await settle();
+    return { state, count: replies().length };
+  };
+  const first = await scenario(false);
+  const again = await scenario(true);
+  assert.deepEqual(again.state, first.state);
+  assert.deepEqual([first.count, again.count], [1, 1]);
+});
+
+for (const via of ["Mail", "Home", "Home alone"]) test("an opened conversation with no save: " + via, async (t) => {
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const scenario = async (again: boolean) => {
+    now = start;
+    const { open, item, composio, compose, say, inside, restart, desk, mine, replies, settle, sent } = await both(t, via !== "Home alone");
+    await open();
+    const sql = inside.feed.sql;
+    const home = { id: "original-press", ...fromHome(item, NEW, { key: undefined, edited: true }) };
+    if (again) {
+      composio.fault = unclear("lost");
+      await say(home);
+      assert.equal(sent.find((one) => one.id === home.id).failed[0].maybe_sent, true);
+      composio.fault = undefined;
+      restart();
+      assert.match((await say(fromHome(item, OLD, { key: undefined }))).failed[0].error, /did go/);
+      const copy = mine.messages.findIndex((one) => one.labels.includes("SENT"));
+      assert.ok(copy >= 0);
+      mine.messages.splice(copy, 1);
+    }
+    now += 20 * 60_000;
+    sql.exec(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 2000)
+      INSERT INTO did(id, at, agent, data) SELECT 'other:' || n, ?, 'remy', '{"state":"done","text":"other"}' FROM ids`, now);
+    inside.record.prune();
+    restart();
+    desk()?.outbox.next();
+    const tables = ["feed_saved", "feed_over", "feed_made", "feed_unsure", "feed_hidden", "feed_drafts", ...(desk() ? ["mail_from_home", "mail_outbox"] : [])];
+    const frame = via === "Mail" ? { id: "from-mail", type: "mail.send", compose: compose(NEW, { shown: ["a1"] }), hold: 0 } : home;
+    const state = { frame, view: await open(), messages: mine.messages.slice(), data: tables.map((name) => sql.exec("SELECT * FROM " + name).toArray()) };
+    assert.equal(sql.exec("SELECT 1 FROM did WHERE app = 'gmail'").toArray().length, 0);
+    assert.equal(sql.exec("SELECT 1 FROM feed_unsure").toArray().length, 0);
+    await say(frame);
+    await desk()?.outbox.run();
     await settle();
     return { state, count: replies().length };
   };

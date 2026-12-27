@@ -32,7 +32,6 @@ export interface SavedReply {
   /** The feed item Home sent this reply for without Gmail saying whether it went, whatever he has written since. */
   tried?: string;
   triedHere?: boolean;
-  recovered?: { version: number; at: number; hash: string };
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
   /** The message in Mail it was saved from. */
@@ -138,8 +137,7 @@ export class SavedReplies {
     return { version: Number(row.version), text: state === "failed" ? "" : String(row.text), ...(row.person == null ? {} : { to: String(row.person) }),
       ...(row.draft == null ? {} : { draft: String(row.draft) }), state,
       ...(state === "native" && row.composer != null ? { replaced: true as const } : {}),
-      ...(tried?.startsWith("!") ? { recovered: this.recovered(tried.slice(1)) }
-        : tried ? { tried: tried.replace(/^=/, ""), triedHere: tried.startsWith("=") } : {}),
+      ...(tried ? { tried: tried.replace(/^=/, ""), triedHere: tried.startsWith("=") } : {}),
       ...(row.composer ? { composer: String(row.composer) } : {}), copies: row.copies != null ? JSON.parse(String(row.copies)) as string[] : row.text ? [String(row.text)] : [] };
   }
 
@@ -147,10 +145,6 @@ export class SavedReplies {
   saving(mailbox: string, thread: string, mail: MailCompose): number {
     const oldest = this.now() - KEPT_MS;
     this.sql.exec("DELETE FROM feed_saved WHERE version < ?", oldest);
-    if (this.sql.exec("SELECT 1 FROM feed_saved WHERE tried GLOB '!*' LIMIT 1").toArray().length) {
-      this.sql.exec("DELETE FROM feed_unsure WHERE item GLOB '!*' AND CAST(text AS INTEGER) < ?", oldest);
-      this.sql.exec("UPDATE feed_saved SET tried = NULL WHERE tried GLOB '!*' AND tried NOT IN (SELECT item FROM feed_unsure)");
-    }
     const plain = mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files && mail.text.length <= TEXT_MAX && mail.text.trim();
     return this.put(mailbox, thread, { text: plain ? mail.text : "", to: plain ? mail.to[0].toLowerCase() : undefined, draft: mail.draft, composer: mail.key, state: "saving",
       copies: [mail.text, ...(this.find(mailbox, thread)?.copies ?? [])].slice(0, 5) });
@@ -164,14 +158,12 @@ export class SavedReplies {
   /** Gmail didn't take what was saved over `row` as `version`, so he still has that one. With `text`, its draft may say that by now. */
   restore(row: Record<string, unknown>, version: number, text?: string): void {
     const mailbox = String(row.mailbox), thread = String(row.thread);
-    const { copies = [], version: now, recovered } = this.find(mailbox, thread) ?? {};
+    const { copies = [], version: now, tried } = this.find(mailbox, thread) ?? {};
     if (now !== version) return;
     const names = Object.keys(row);
     const kept = { ...row, ...(text === undefined ? {} : { copies: JSON.stringify([...copies.slice(1), text]) }) } as Record<string, string | number | null>;
-    if (recovered) {
-      kept.tried = "!" + recovered.hash;
-      this.sql.exec("UPDATE feed_unsure SET text = ? WHERE item = ?", String(Math.min(recovered.version, Number(row.version))), kept.tried);
-    }
+    if (!tried) kept.tried = null;
+    else if (tried !== String(row.tried).replace(/^=/, "")) kept.tried = tried;
     this.sql.exec(`INSERT OR REPLACE INTO feed_saved (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...names.map((name) => kept[name]));
   }
 
@@ -307,22 +299,8 @@ export class SavedReplies {
     this.sql.exec("UPDATE feed_saved SET tried = ? WHERE mailbox = ? AND thread = ? AND version = ?", here ? "=" + item : item, mailbox, thread, version);
   }
 
-  recovered(hash: string): SavedReply["recovered"] {
-    const row = this.sql.exec(`SELECT at, text FROM feed_unsure WHERE item = ? AND CAST(text AS INTEGER) >= ?
-      AND (at >= ? OR EXISTS (SELECT 1 FROM feed_saved WHERE tried = feed_unsure.item))`,
-      "!" + hash, this.now() - KEPT_MS, this.now() - UNSURE_AGE).toArray()[0];
-    if (row) return { hash, at: Number(row.at), version: Number(row.text) };
-  }
-
   /** It's settled whether that one went. */
-  sure(item: string, recovered?: { hash: string; at: number }): void {
-    if (recovered) {
-      const key = "!" + recovered.hash;
-      const linked = this.sql.exec(`UPDATE OR REPLACE feed_unsure SET item = ?, text = (SELECT version FROM feed_saved WHERE tried = ?)
-        WHERE item IN (?, ?) AND at = ? AND EXISTS (SELECT 1 FROM feed_saved WHERE tried = ?) RETURNING item`,
-        key, item, item, item + ":confirmed", recovered.at, item).toArray();
-      if (linked.length) this.sql.exec("UPDATE feed_saved SET tried = ? WHERE tried = ?", key, item);
-    }
+  sure(item: string): void {
     this.sql.exec("UPDATE feed_saved SET tried = NULL WHERE tried IN (?, ?)", item, "=" + item);
   }
 
@@ -338,8 +316,7 @@ export class SavedReplies {
   private put(mailbox: string, thread: string, reply: { text: string; to?: string; draft?: string; composer?: string; state: SavedReply["state"]; copies: string[] }): number {
     const now = this.now(), before = this.find(mailbox, thread);
     const version = Math.max(now, (before?.version ?? 0) + 1);
-    const prior = before?.recovered;
-    const tried = prior ? "!" + prior.hash : before?.tried;
+    const tried = before?.tried;
     this.sql.exec("INSERT OR REPLACE INTO feed_saved (mailbox, thread, version, text, person, draft, composer, state, since, tried, copies) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       mailbox, thread, version, reply.text, reply.to ?? null, reply.draft ?? null, reply.composer ?? null, reply.state, now, tried ?? null, JSON.stringify(reply.copies));
     return version;

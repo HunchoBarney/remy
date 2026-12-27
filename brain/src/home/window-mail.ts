@@ -12,7 +12,6 @@ import { OVER_ERROR } from "../mail-contract.ts";
 import type { MailDesk } from "../mail-desk.ts";
 import { approvalHashes, homeReplyText, resolveApproval } from "../mail-outbox.ts";
 import { DisputedCopy, gmailId, messageAt, deliveryText, unseen } from "../mail-read.ts";
-import { sentCopy } from "../mail-send.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
 import type { OpenMail, RecentMails } from "../recent-mail.ts";
@@ -298,7 +297,7 @@ async function precheckFeedReply(
       if (replay?.confirmed && !pending) return { stop: true, refused: false, repeated: true };
       attempt?.confirm();
       const his = host.feed.savedFor(item);
-      if (pending) host.feed.sure(item.id, earlierScope && { hash: earlierScope.hash, at: earlier.at });
+      if (pending) host.feed.sure(item.id);
       answered(found.proof, earlier.text, pending && his?.tried === item.id && his.triedHere ? his : undefined, !unsent, earlier.text === reply.text, replay ? reply.key : undefined);
       if (earlier.text !== reply.text) {
         failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
@@ -307,16 +306,6 @@ async function precheckFeedReply(
       return { stop: true, refused: false };
     }
     if (!approval) host.feed.sure(item.id);
-  }
-  const recovered = approvals && host.feed.saved.recovered(approvals.hash);
-  if (recovered) {
-    const next = thread && item.ref?.message && item.from?.handle && await within(sentCopy(run, {
-      key: item.id, account: mailbox!, thread, subject: "", text: reply.text, to: [item.from.handle], shown: [item.ref.message],
-    }, recovered.at, Date.now()), SEND_TIMEOUT_MS).catch(() => undefined);
-    if (next !== "earlier") {
-      failed.push({ item: item.id, error: "You already sent this reply. Check the conversation before sending again." });
-      return { stop: true, refused: true };
-    }
   }
   const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
   let reviewed: SavedReply["reviewed"];
@@ -355,7 +344,6 @@ async function precheckFeedReply(
   const unsure = approvals?.find();
   const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.triedHere)) ? tried : undefined);
   if (doubt) {
-    const scope = approvals && doubt.text !== reply.text ? await homeApprovals(host.feed, desk, item, mailbox, doubt.text) : approvals;
     const found = await within(source.sent!(run, { ...item, at: unsure?.after ?? 0 }, doubt.text, doubt.at, unsure?.disputed, []), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     if (!found || (found.proof && unsure?.disputed())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
@@ -364,7 +352,7 @@ async function precheckFeedReply(
     if (found.proof) {
       unsure?.confirm();
       const original = tried?.at === doubt.at && tried.text === doubt.text ? used : undefined;
-      if (original?.tried) host.feed.sure(original.tried, scope && { hash: scope.hash, at: doubt.at });
+      if (original?.tried) host.feed.sure(original.tried);
       answered(found.proof, doubt.text, original?.triedHere && unchanged(original.copies[0], doubt.text) ? original : undefined, false, false);
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };

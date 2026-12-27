@@ -710,8 +710,8 @@ export class Feed {
   }
 
   /** It's settled: readback says whether the reply posted. */
-  sure(id: string, recovered?: { hash: string; at: number }): void {
-    this.saved.sure(id, recovered);
+  sure(id: string): void {
+    this.saved.sure(id);
     this.sql.exec("DELETE FROM feed_unsure WHERE item IN (?, ?)", id, id + ":confirmed");
   }
 

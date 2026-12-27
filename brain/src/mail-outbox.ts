@@ -22,7 +22,7 @@ const REVIEW = "Open the conversation and check Sent before sending this reply."
 const NO_ANSWER = "Gmail didn't say whether it sent";
 
 type Receipt = { thread?: string; id?: string; at?: number };
-type SavedAttempt = { at: number; same: boolean; recovered?: boolean };
+type SavedAttempt = { at: number; same: boolean };
 
 export interface MailCourier {
   /** Sends it, once. */
@@ -32,7 +32,7 @@ export interface MailCourier {
   mailbox?(account: string): Promise<string>;
   firstReply?(mail: MailCompose): Promise<boolean>;
   draftHistory?(mail: MailCompose): Promise<"retired" | "active" | undefined>;
-  held?(mail: MailCompose, hash?: string): Promise<SavedAttempt | undefined>;
+  held?(mail: MailCompose): Promise<SavedAttempt | undefined>;
   sent(mail: MailCompose, since: number, asked?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<Receipt | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
@@ -68,14 +68,15 @@ export async function approvalHashes(account: string | undefined, thread: string
 export function approvalMarkers(sql: Sql, hashes: string[]): HomeApproval[] {
   const keys = hashes.flatMap((hash) => [hash, "2:" + hash, "3:" + hash]);
   return sql.exec(`SELECT item, at, text FROM feed_unsure WHERE item GLOB 'approval:*' AND text IN (${keys.map(() => "?").join(",")}) ORDER BY at DESC, rowid DESC`, ...keys).toArray().map((row) => {
-    const [, id, confirmed] = String(row.item).split(":");
+    const [, id] = String(row.item).split(":");
     const parts = String(row.text).split(":");
     const hash = parts.pop()!;
     return {
-      id, at: Number(row.at), state: confirmed ? null : Number(parts[0] ?? 1),
+      id, at: Number(row.at), state: Number(parts[0] ?? 1),
       set: (state) => {
         const key = "approval:" + id;
-        sql.exec("UPDATE feed_unsure SET item = ?, text = ? WHERE item = ? AND at = ?", state ? key : key + ":confirmed", state ? state + ":" + hash : hash, key, Number(row.at));
+        if (state === null) sql.exec("DELETE FROM feed_unsure WHERE item = ? AND at = ?", key, Number(row.at));
+        else sql.exec("UPDATE feed_unsure SET text = ? WHERE item = ? AND at = ?", state + ":" + hash, key, Number(row.at));
       },
     };
   });
@@ -186,7 +187,9 @@ export class MailOutbox {
     const rows = this.sql.exec("SELECT id, at, text, unsure FROM mail_from_home WHERE key IS NULL AND account = ? AND thread = ? AND person = ? ORDER BY at DESC, rowid DESC", mail.account, mail.thread!, mail.to[0].toLowerCase()).toArray();
     return [...markers(), ...rows.filter((row) => deliveryText(String(row.text)) === deliveryText(mail.text)).map(({ id, at, unsure }): HomeApproval => ({
       id: String(id), at: Number(at), state: unsure == null ? null : Number(unsure),
-      set: (state) => { this.sql.exec("UPDATE mail_from_home SET unsure = ? WHERE id = ? AND unsure IS NOT NULL", state, String(id)); },
+      set: (state) => {
+        this.sql.exec("UPDATE mail_from_home SET id = ?, unsure = ? WHERE id = ? AND unsure IS NOT NULL", state === null ? crypto.randomUUID() : String(id), state, String(id));
+      },
     }))];
   }
 
@@ -320,9 +323,9 @@ export class MailOutbox {
   }
 
   private async markers(mail: MailCompose, thread: string, scoped = false) {
-    if (!this.courier.mailbox || !this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_unsure'").toArray().length) return Object.assign(() => [], { hash: undefined });
+    if (!this.courier.mailbox || !this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_unsure'").toArray().length) return () => [];
     const hashes = await approvalHashes(await this.courier.mailbox(mail.account), thread, mail.to[0], mail.text);
-    return Object.assign(() => approvalMarkers(this.sql, scoped ? [hashes[0]] : hashes), { hash: hashes[0] });
+    return () => approvalMarkers(this.sql, scoped ? [hashes[0]] : hashes);
   }
 
   private couldBeHome(mail: MailCompose) {
@@ -364,8 +367,7 @@ export class MailOutbox {
     const home = row.tried === undefined && this.homeSent(mail, row.at);
     if (home) mail = homeReply(mail);
     const markers = home && thread ? await this.markers(mail, thread) : undefined;
-    const held = home && markers ? await this.courier.held?.(mail, markers.hash) : undefined;
-    if (held?.recovered) return false;
+    const held = home && markers ? await this.courier.held?.(mail) : undefined;
     if (row.tried !== undefined && at && !await this.eligible(mail, row.tried, thread, at)) return false;
     const matches = id && this.pending(mail).length ? (await this.courier.evidence?.(mail.account, id).catch(() => undefined))?.matches : undefined;
     const current = this.row(mail.key);
@@ -481,17 +483,15 @@ export class MailOutbox {
     let held: SavedAttempt | undefined;
     if (mail.thread && this.couldBeHome(mail)) {
       try {
-        const approval = await this.markers(homeReply(mail), mail.thread, true);
-        markers = approval;
+        markers = await this.markers(homeReply(mail), mail.thread, true);
         if (unreviewed) history = await this.courier.draftHistory?.(mail);
-        held = await this.courier.held?.(homeReply(mail), approval.hash);
+        held = await this.courier.held?.(homeReply(mail));
       } catch (error) {
         return this.set(mail.key, "failed", this.courier.reason(error));
       }
       if (this.row(mail.key)?.state !== "held") return;
     }
     const home = this.homeSent(mail, pressed, markers?.()) ?? (held && { at: held.at, asked: pressed, draft: undefined });
-    if (held?.recovered && (unreviewed || home?.at !== held.at)) return this.set(mail.key, "failed", REVIEW);
     const retired = history === "retired";
     const original = unreviewed && home && (retired || (held?.same && held.at === home.at));
     const saved = mail.draft || mail.base !== undefined || held || history || home?.draft === "saved";
@@ -505,7 +505,6 @@ export class MailOutbox {
       const copy = await this.courier.sent(homeReply(mail), home.at, home.asked).catch(() => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (copy !== "earlier") {
-        if (held?.recovered) return this.set(mail.key, "failed", REVIEW);
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,
           crypto.randomUUID(), mail.account, mail.thread!, home.at, mail.key, home.asked, mail.key);

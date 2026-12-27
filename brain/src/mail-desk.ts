@@ -138,12 +138,10 @@ export class MailDesk {
         return !await uniqueSent(rows.filter((row) => gmailLabels(row).has("SENT")), mail, 0, run);
       },
       draftHistory: async (mail) => this.replies.draftHistory(await sha256((await this.route(mail.account)).id), mail),
-      held: async (mail, hash) => {
+      held: async (mail) => {
         if (!mail.thread) return;
         const mailbox = await sha256((await this.route(mail.account)).id);
         const saved = this.replies.find(mailbox, mail.thread);
-        const recovered = hash && this.replies.recovered(hash);
-        if (recovered) return { at: recovered.at, same: false, recovered: true };
         if (!saved?.tried?.startsWith("gmail:" + mailbox + ":") || saved.to !== mail.to[0].toLowerCase()) return;
         const row = this.host.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", saved.tried).toArray()[0];
         if (!row || deliveryText(String(row.text)) !== deliveryText(mail.text)) return;
