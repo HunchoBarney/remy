@@ -261,7 +261,7 @@ async function opened(messages = 1, change?: (message: Inbound) => Inbound) {
   return { desk, row, of, changes: () => of("mail.change").flatMap(({ threads, change }) => threads.map((id: string) => [id, change])) }
 }
 
-for (const action of ["blur", "duplicate", "same paste", "changed paste", "backspace", "reopen"]) test(`reviewing a held PDF after a reread: ${action}`, async () => {
+for (const action of ["blur", "duplicate", "same paste", "changed paste", "backspace", "reopen", "cancel", "erase"]) test(`reviewing a held PDF after a reread: ${action}`, async () => {
   let newer = false
   let release: (() => void) | undefined
   const { client, of } = await open((message) => {
@@ -287,10 +287,11 @@ for (const action of ["blur", "duplicate", "same paste", "changed paste", "backs
   })
   await see(() => expect(named("Cc Bcc")).toBeTruthy())
   act(() => named("Cc Bcc")!.click())
-  const held = action === "backspace" || action === "reopen"
+  const cancelled = action === "cancel" || action === "erase"
+  const held = action === "backspace" || action === "reopen" || cancelled
   const fields = page.querySelectorAll<HTMLInputElement>("[data-mail-writer] input[role=combobox]")
   const field = fields[held ? 2 : 1]
-  const type = (text: string) => act(async () => {
+  const type = (text: string, field = fields[held ? 2 : 1]) => act(async () => {
     field.focus()
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
     field.dispatchEvent(new Event("input", { bubbles: true }))
@@ -302,7 +303,11 @@ for (const action of ["blur", "duplicate", "same paste", "changed paste", "backs
   act(() => release!())
   await see(() => expect(desk.threadOf(row).thread?.seen).toEqual(["m1", "m2"]))
   if (held) {
-    act(() => {
+    if (cancelled) {
+      await type(action === "erase" ? "uncommitted@example.com" : "x", fields[1])
+      await type("", fields[1])
+      expect(desk.snapshot().composers[reply].cc).toEqual([])
+    } else act(() => {
       if (action === "reopen") {
         desk.close(reply)
         expect(desk.answer(desk.threadOf(row).thread!, "reply")).toBe(reply)

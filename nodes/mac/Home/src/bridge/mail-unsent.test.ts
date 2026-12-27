@@ -430,6 +430,65 @@ for (const action of ["unchanged", "add", "swap", "remove"]) for (const source o
   }
 })
 
+for (const mode of ["add", "last", "delayed", "retry", "close", "failed", "cancel", "newer", "queued", "refused"]) it(`reviews the file edit, not its upload or the preceding save: ${mode}`, async () => {
+  const { desk, say, of, composers } = open("home-a", ["work"], false, true)
+  const file = { id: "a", key: "A", name: "A.pdf", mime: "application/pdf", size: 5 }
+  const read = async (seen: string[]) => {
+    const { thread } = inGmail({ text: "Friday", files: [file] })
+    await say("mail.thread", { type: "mail.thread", thread: { ...thread, seen, saved_draft: "d1", saved: 1 } })
+  }
+  desk.composer("k1", { ...saved, opened: "m2", files: [file], base: 1 })
+  desk.go({ account: "work", id: "t1" })
+  await read(["m1"])
+  desk.composer("k1", { text: "Saturday", touched: true })
+  await vi.advanceTimersByTimeAsync(1_500)
+  const saves = () => of("mail.draft.save")
+  expect(saves()[0].compose.shown).toEqual(["m1"])
+  const ack = () => say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m4", version: 2 })
+  const held = ["failed", "cancel", "refused"].includes(mode)
+  if (held) await say("mail.draft.save", { type: "error", error: CHECK_REPLY })
+  else {
+    if (mode !== "queued") await ack()
+    void desk.thread("work", "t1", true)
+  }
+  await read(["m1", "m3"])
+  if (mode === "last" || mode === "queued") {
+    desk.unattach("k1", "a")
+    if (mode === "queued") {
+      await vi.advanceTimersByTimeAsync(1_500)
+      await ack()
+    }
+  } else {
+    desk.attach("k1", [new File(["extra"], "B.pdf", { type: file.mime })])
+    await vi.waitFor(() => expect(of("mail.attach")).toHaveLength(1))
+    if (mode === "cancel") desk.unattach("k1", composers().k1.files![1].id)
+    if (mode === "close") desk.close("k1")
+    if (!["add", "refused"].includes(mode)) {
+      void desk.thread("work", "t1", true)
+      await read(["m1", "m3", "m5"])
+    }
+    if (mode === "newer") desk.composer("k1", { bcc: ["new@example.com"], touched: true })
+    await say("mail.attach", mode === "failed" ? { type: "error", error: "Try later" } : { type: "mail.attached", key: "B" })
+  }
+  await vi.advanceTimersByTimeAsync(2_000)
+  if (mode === "cancel" || mode === "failed") {
+    expect(composers().k1.trouble).toBe(CHECK_REPLY)
+    expect(saves()).toHaveLength(1)
+    return
+  }
+  if (mode === "retry") {
+    await say("mail.draft.save", { type: "error", error: "Try later" })
+    await vi.advanceTimersByTimeAsync(5_000)
+  }
+  expect(saves()).toHaveLength(mode === "retry" ? 3 : 2)
+  for (const save of saves().slice(1)) {
+    expect(save.compose.shown).toEqual(mode === "newer" ? ["m1", "m3", "m5"] : ["m1", "m3"])
+    expect(save.opened).toBe(held ? "m2" : "m4")
+  }
+  expect(of("mail.send")).toEqual([])
+  expect(of("mail.draft.discard")).toEqual([])
+})
+
 for (const mode of ["pause", "retry", "close", "queued"]) it(`reopens a parked PDF and pins the entered address through ${mode}`, async () => {
   const start = () => open("home-a", ["work"], false, true)
   const first = start()
