@@ -1,13 +1,14 @@
 import type OpenAI from "openai";
 import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from "./apps.ts";
 import { Refusal } from "./calendar.ts";
+import { recordedReply } from "./did.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
 import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sameDraft, sameReplyDraft, sentEvidence, sentRows, sentWords, type Sorter, threadMessages, uniqueSent, unseen } from "./mail-read.ts";
+import { carries, deliveryText, draftFiles, draftMade, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageAt, messageId, messageThrough, onlyEarlierSent, onlyTo, sameDraft, sameReplyDraft, sentEvidence, sentRows, sentWords, type Sorter, threadMessages, uniqueSent, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -130,6 +131,20 @@ export class MailDesk {
       deliver: (mail) => this.deliver(mail),
       evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
       mailbox: async (account) => (await this.route(account)).id,
+      homeQuestion: async (mail, since) => this.homeQuestion(await this.route(mail.account), mail, since),
+      reviewedReply: async (mail, pressed) => {
+        const scope = mail.seen ?? mail.shown;
+        if (!mail.thread || !scope?.length) return true;
+        const route = await this.route(mail.account), run = this.reader(route);
+        const prefix = "gmail:" + await sha256(route.id) + ":";
+        const prior = recordedReply(host.sql, new Set(scope.map((id) => prefix + id)), mail.text);
+        if (prior === undefined) return true;
+        const rows = await sentRows(run, { thread: mail.thread });
+        const incoming = rows.filter((row) => !gmailLabels(row).has("DRAFT") && !gmailLabels(row).has("SENT"));
+        const asked = Math.max(0, ...incoming.map(messageAt).filter((at) => at <= pressed));
+        if (asked <= prior || incoming.some((row) => !messageAt(row) || (messageAt(row) === asked && !scope.includes(messageId(row)!)))) return false;
+        return onlyEarlierSent(rows.filter((row) => gmailLabels(row).has("SENT")), mail, 0, run, (raw) => messageThrough(raw) >= asked);
+      },
       firstReply: async (mail) => {
         const route = await this.route(mail.account), run = this.reader(route);
         const rows = await sentRows(run, { thread: mail.thread! });

@@ -284,7 +284,14 @@ async function precheckFeedReply(
     const earlierScope = unsent && approval && unsent.text !== reply.text ? await homeApprovals(host.feed, desk, item, mailbox, unsent.text) : approvals;
     const attempt = replay ?? (unsent ? earlierScope?.find(undefined, unsent.at) ?? earlierScope?.find() : undefined);
     const distinct = approval && !replay && attempt && deliveryText(earlier.text) !== deliveryText(reply.text);
-    const read = await within(source.sent!(run, sinceApproval(item, attempt), earlier.text, earlier.at, attempt?.disputed), SEND_TIMEOUT_MS)
+    const prior = approval && unsent && rows.recordedReply(host.homeCtx.storage.sql, new Set([item.id]), earlier.text);
+    const overlap = prior && prior <= earlier.at && !unsent?.confirmed;
+    if (overlap && !replay && attempt && !distinct) {
+      failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+      return { stop: true, refused: false };
+    }
+    const scope = overlap ? { after: earlier.at + 1 } : attempt;
+    const read = await within(source.sent!(run, sinceApproval(item, scope), earlier.text, earlier.at, attempt?.disputed), SEND_TIMEOUT_MS)
       .then((proof) => ({ proof }), (error) => distinct && error instanceof DisputedCopy ? { proof: undefined } : undefined);
     const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
     const conflict = replay && !replay.confirmed && unsent && deliveryText(unsent.text) !== deliveryText(replay.text);
@@ -294,7 +301,7 @@ async function precheckFeedReply(
     }
     if (found.proof) {
       const pending = unsent?.at === earlier.at && unsent.text === earlier.text;
-      if (replay?.confirmed && !pending) return { stop: true, refused: false, repeated: true };
+      if (!pending && (replay?.confirmed || (approval && !unsent && !replay))) return { stop: true, refused: false, repeated: true };
       attempt?.confirm();
       const his = host.feed.savedFor(item);
       if (pending) host.feed.sure(item.id);
@@ -442,7 +449,9 @@ async function sendSingleFeedReply(
       host.feed.unsure(item.id, reply.text, started);
       if (used) host.feed.saved.tried(used.mailbox, used.thread, used.version, item.id);
       const attempt = approvals?.find(approval);
-      proof = await within(source.sent(run, sinceApproval(item, attempt), reply.text, started, attempt?.disputed, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])]), SEND_TIMEOUT_MS).catch(() => undefined);
+      const prior = approval && rows.recordedReply(host.homeCtx.storage.sql, new Set([item.id]), reply.text);
+      const scope = prior && prior <= started ? { after: started + 1 } : attempt;
+      proof = await within(source.sent(run, sinceApproval(item, scope), reply.text, started, attempt?.disputed, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])]), SEND_TIMEOUT_MS).catch(() => undefined);
       if (!proof || attempt?.disputed()) {
         console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
         failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });

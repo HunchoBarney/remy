@@ -21,7 +21,7 @@ const AMBIGUOUS = "Another send could match this copy. Check Sent in Gmail.";
 const REVIEW = "Open the conversation and check Sent before sending this reply.";
 const NO_ANSWER = "Gmail didn't say whether it sent";
 
-type Receipt = { thread?: string; id?: string; at?: number };
+type Receipt = { thread?: string; id?: string; at?: number; question?: string };
 type SavedAttempt = { at: number; same: boolean };
 
 export interface MailCourier {
@@ -31,6 +31,8 @@ export interface MailCourier {
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   mailbox?(account: string): Promise<string>;
   firstReply?(mail: MailCompose): Promise<boolean>;
+  homeQuestion?(mail: MailCompose, since: number): Promise<string | undefined>;
+  reviewedReply?(mail: MailCompose, pressed: number): Promise<boolean>;
   draftHistory?(mail: MailCompose): Promise<"retired" | "active" | undefined>;
   held?(mail: MailCompose): Promise<SavedAttempt | undefined>;
   sent(mail: MailCompose, since: number, asked?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<Receipt | "earlier" | undefined>;
@@ -348,7 +350,8 @@ export class MailOutbox {
       const next = this.nextDispatch(mail, since);
       if (next !== undefined) {
         const rows = this.homeRows(mail, await this.markers(mail, mail.thread!));
-        if (rows.some((one) => one.at === since && one.state == null) && rows.every((one) => one.state == null)) {
+        const question = !rows.length && await this.courier.homeQuestion?.(mail, since);
+        if (question || (rows.some((one) => one.at === since && one.state == null) && rows.every((one) => one.state == null))) {
           return this.courier.sent(mail, since, asked, async (_, at) => (at % 1000 ? at : at + 999) < next);
         }
       }
@@ -357,7 +360,7 @@ export class MailOutbox {
     return this.courier.sent(mail, since, asked, (thread, at) => this.eligible(mail, since, thread, at));
   }
 
-  private async acceptCopy(mail: MailCompose, { thread, id, at }: Receipt): Promise<boolean> {
+  private async acceptCopy(mail: MailCompose, { thread, id, at, question }: Receipt): Promise<boolean> {
     const row = this.row(mail.key);
     if (!row || row.state === "gone" || row.error === AMBIGUOUS) return false;
     const home = row.tried === undefined && this.homeSent(mail, row.at);
@@ -366,6 +369,7 @@ export class MailOutbox {
     const held = home && markers ? await this.courier.held?.(mail) : undefined;
     if (row.tried !== undefined && at && !await this.eligible(mail, row.tried, thread, at)) return false;
     const matches = id && this.pending(mail).length ? (await this.courier.evidence?.(mail.account, id).catch(() => undefined))?.matches : undefined;
+    const original = home && question && await this.courier.homeQuestion?.(mail, home.at) === question;
     const current = this.row(mail.key);
     if (current?.state !== row.state || current.error === AMBIGUOUS) return false;
     if (this.pending(mail).some(({ mail: other }) => other && (matches ? matches(other) : this.possible(mail, other)))) return false;
@@ -375,7 +379,7 @@ export class MailOutbox {
         const next = this.nextDispatch(mail, home.at);
         if (next !== undefined && (!at || (at % 1000 ? at : at + 999) >= next)) return false;
         const rows = this.homeRows(mail, markers);
-        if (!rows.length && held?.at === home.at) return !this.priorMail(mail, home.at) && !this.unattributed(mail.account, home.at, at ?? home.at);
+        if (!rows.length && (held?.at === home.at || original)) return !this.priorMail(mail, home.at) && !this.unattributed(mail.account, home.at, at ?? home.at);
         return rows.some((one) => one.at === home.at && one.state == null);
       }
       if (attempt.disputed(at && at % 1000 ? at : (at ?? 0) + 999) || (at ?? 0) < attempt.after) return false;
@@ -495,6 +499,11 @@ export class MailOutbox {
       const first = !home && !retired && await this.courier.firstReply?.(homeReply(mail)).catch(() => false);
       if (this.row(mail.key)?.state !== "held") return;
       if (!first) return this.set(mail.key, "failed", REVIEW);
+    }
+    if (!home && markers && !unreviewed && this.courier.reviewedReply) {
+      const clear = await this.courier.reviewedReply(homeReply(mail), pressed).catch(() => false);
+      if (this.row(mail.key)?.state !== "held") return;
+      if (!clear) return this.set(mail.key, "unsure", AMBIGUOUS);
     }
     if (home) {
       if (original) home.asked = home.at;

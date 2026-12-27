@@ -3,7 +3,7 @@ import { Refusal } from "./calendar-store.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { AGENT_DRAFT } from "./saved-replies.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, couldBeHome, gmailId, jsonBytes, replyHeaders, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
+import { addresses, couldBeHome, gmailId, jsonBytes, replyHeaders, mailBody, mailSubject, type MailRun, messageAt, messageId, messageThrough, onlyEarlierSent, type Raw, sender, sentReceipt, threadId, sentRows, uniqueSent } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -96,7 +96,7 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
 }
 
 /** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts; throws when some may be. With `pressed`, a reply from before the last email he had by then answered something else. */
-export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, homeQuestion?: () => Promise<string | undefined>): Promise<{ thread?: string; id?: string; at: number } | "earlier" | undefined> {
+export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>, homeQuestion?: () => Promise<string | undefined>): Promise<{ thread?: string; id?: string; at: number; question?: string } | "earlier" | undefined> {
   if (mail.thread && !mail.forward) {
     const all = await sentRows(run, { thread: mail.thread });
     const scope = mail.seen ?? mail.shown;
@@ -132,11 +132,13 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
       const at = messageAt(found);
       if (unseen !== Infinity && (messageThrough(found) >= unseen || copies.some((raw) => messageId(raw) === messageId(found) && messageThrough(raw) >= unseen))) return;
       const uncertain = questions.filter((one) => one.through >= since && (one.through >= at || reviewed.has(one.id)));
-      if (uncertain.length) {
-        const original = await homeQuestion?.();
-        if (uncertain.some((one) => one.id !== original)) return;
-      }
-      return { thread: mail.thread, id: messageId(found), at };
+      const original = uncertain.length || (pressed !== undefined && scope) ? await homeQuestion?.() : undefined;
+      if (uncertain.some((one) => one.id !== original)) return;
+      const incoming = original && reviewed.has(original) && all.filter((raw) => messageId(raw) === original);
+      const question = incoming && incoming.length === 1 && threadId(incoming[0]) === mail.thread
+        && questions.some((one) => one.id === original && one.at === asked && one.through < since)
+        && sender(incoming[0]).email.toLowerCase() === mail.to[0].toLowerCase() ? original : undefined;
+      return { thread: mail.thread, id: messageId(found), at, ...(question && { question }) };
     }
     if (scope && questions.some((one) => one.at === asked && !reviewed.has(one.id))) return;
     return asked > since && await onlyEarlierSent(copies, mail, since, run, mayAnswer) ? "earlier" : undefined;

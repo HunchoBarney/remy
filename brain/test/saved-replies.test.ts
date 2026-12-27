@@ -1096,7 +1096,8 @@ for (const homeFirst of [false, true]) for (const scenario of [
     const result = other || expired ? undefined : await home();
     assert.deepEqual([replies(), composio.of("GMAIL_SEND_EMAIL").length, out()], [other ? [] : [mail.text], 1, later && !other ? [mail.text, mail.text] : [mail.text]]);
     assert.deepEqual([checked.items[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
-      homeFirst ? later ? ["sent", undefined, 1] : ["unsure", opened, 0] : [pending ? "unsure" : "sent", undefined, 0]);
+      homeFirst ? later && !other ? ["sent", undefined, 1] : ["unsure", opened, 0] : [pending ? "unsure" : "sent", undefined, 0],
+      other ? "The same rounded copy can be Home A alone or standalone B alone. Another mailbox proves neither." : scenario);
     if (!homeFirst || pending) assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent], later ? [[item], undefined] : [[], true]);
     if (!homeFirst && (scenario === "confirmed" || scenario === "precise")) {
       const later = () => say(fromHome(item, "Later", { key: "compose-later" }));
@@ -3040,4 +3041,68 @@ test("a draft of his own he discarded can't be sent from a window that was away,
     await mailed();
     assert.deepEqual(out(), ["Something else"]);
   }
+});
+
+for (const other of [false, true]) test("one later standalone copy with no earlier Home send: " + other, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, "now", () => now);
+  const { say, mine, open, restart, compose, inside, desk, composio, settle, replies } = await both(t, false);
+  await open();
+  const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
+  if (other) inside.feed.unsure("approval:another", await sha256(JSON.stringify(["ca_other", "a", mail.to[0], mail.text])), now);
+  restart(true);
+  now += 500;
+  const { draft, opened } = await say({ type: "mail.draft.save", compose: mail });
+  assert.equal(opened, "m1");
+  const run = mine.run.bind(mine);
+  let hidden = true;
+  t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+    const data = run(tool, args) as any;
+    if (tool === "GMAIL_SEND_EMAIL") {
+      now += 1500;
+      const copy = mine.get(data.id)!;
+      copy.thread = data.threadId = "a";
+      copy.at = now;
+    }
+    if (hidden && data?.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+    for (const one of data?.messages ?? [data]) if (one?.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+    return data;
+  });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  desk().outbox.recheckMs = 0;
+  await say({ type: "mail.send", compose: { ...mail, draft, opened }, hold: 0 });
+  await desk().outbox.run();
+  await settle();
+  assert.deepEqual([desk().outbox.items()[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", opened, 0]);
+  restart(true);
+  hidden = false;
+  composio.fault = undefined;
+  for (let i = 0; i < 2; i++) assert.equal((await say({ type: "mail.outbox", check: mail.key })).items[0].state, "sent");
+  await settle();
+  assert.deepEqual([mine.drafts.get(draft), replies().length, composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_DELETE_DRAFT").length], [undefined, 0, 1, 1]);
+});
+
+for (const missing of ["hold", "sender", "incoming", "none"]) test("a second Mail check of the same Home send needs the original question: " + missing, async (t) => {
+  const { restart, open, item, say, mine, desk, compose, inside, composio, replies, said } = await both(t, false);
+  await open();
+  const thread = mine.thread.bind(mine);
+  const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+  assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  restart(true);
+  for (const key of ["compose-1", "compose-2"]) {
+    await say({ type: "mail.send", compose: compose(NEW, { key, shown: ["a1"] }), hold: 0 });
+    await desk().outbox.run();
+  }
+  hidden.mock.restore();
+  const check = async (check: string) => (await say({ type: "mail.outbox", check })).items.find((one: any) => one.key === check).state;
+  assert.equal(await check("compose-1"), "sent");
+  assert.ok(inside.feed.unsent(item));
+  if (missing === "hold") inside.feed.sure(item);
+  if (missing === "sender") mine.get("a1")!.from = "Pat <pat@example.org>";
+  if (missing === "incoming") mine.messages.splice(mine.messages.indexOf(mine.get("a1")!), 1);
+  restart(true);
+  assert.equal(await check("compose-2"), missing === "none" ? "sent" : "unsure");
+  assert.deepEqual([replies(), said("mail.replied").length, composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], 0, 0]);
 });
