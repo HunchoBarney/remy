@@ -9,7 +9,7 @@ export class Refusal extends Error {
 
 const providerPage = /^cal:(?:outlook(?::~[^~]+~)?|googlecalendar(?::~[^~]+~)?(?::(?:view:)?([^:]+))?):events:/;
 type CachedRead = { checked_at?: number; oldest_at?: number };
-type ProviderPage = { at: number; value: CachedRead & { rows: unknown[]; carried_at?: number[]; outdated?: true } };
+type ProviderPage = { at: number; value: CachedRead & { rows: unknown[]; incomplete?: boolean; carried_at?: number[]; outdated?: true } };
 
 /** Each read is reused for an hour by default. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
 export class PlanCache {
