@@ -931,11 +931,10 @@ export class Calendar {
     let live: CalEvent | undefined;
     if (route && initial?.recheck) {
       if (!valid?.()) throw new Refusal("Refresh the calendar first.");
-      const started = this.now();
       const result = await route.run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }) as GoogleEvent & { response_data?: GoogleEvent };
       if (!valid?.()) throw new Refusal("Refresh the calendar first.");
       const row = result?.response_data ?? result;
-      if (!id || row?.id !== id || row.status === "cancelled" || this.now() - started >= this.cache.keeps) throw new Refusal("Refresh the calendar first.");
+      if (!id || row?.id !== id || row.status === "cancelled") throw new Refusal("Refresh the calendar first.");
       const { answer, ...event } = googleEvent(row, timeZone);
       const scoped = { ...event, ...(answer && target.default ? { answer } : {}), id: changed.id };
       if (initial.copies.some((copy) => JSON.stringify(copy) !== JSON.stringify(scoped))) throw new Refusal("Refresh the calendar first.");
@@ -945,10 +944,7 @@ export class Calendar {
       }
     }
     const latest = this.cachedCopies(changed.id, eventKey(app, route), calendar);
-    if (route) {
-      if (!valid?.()) throw new Refusal("Refresh the calendar first.");
-      if (!live && initial?.current?.calendar !== calendar) throw new Refusal("Refresh the calendar first.");
-    }
+    if (route && !live && (!valid?.() || initial?.current?.calendar !== calendar)) throw new Refusal("Refresh the calendar first.");
     const { current, copies } = latest;
     if (live) copies.push(live);
     const before = live ?? current?.cached;
