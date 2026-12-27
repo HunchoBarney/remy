@@ -393,8 +393,43 @@ struct BrainLinkReceiptsTests {
         #expect(wire.types == ["request.stop"])
         #expect(wire.last("request.stop")?["request"] as? String == request)
         link.handle(receipt(request, "unknown", ["run": .string("rr_1"), "stop_requested": .bool(true)]))
-        #expect(wire.replies.first?.text.contains("a step may already have gone out") == true)
+        #expect(wire.replies.map(\.state) == ["error"])
+        #expect(wire.replies.map(\.text) == ["Remy received your stop request, but a step may already have gone out. Check what happened before trying again."])
         #expect(!wire.types.contains("request"))
+        #expect(!wire.types.contains("request.result_ack"))
+    }
+
+    @Test func anUnknownReceiptWithoutAStopFlagDoesNotConfirmStop() throws {
+        let (link, wire, request) = try dropped(accepted: true)
+        link.stopRun("a")
+        open(link, receipts: true)
+        link.handle(receipt(request, "unknown", ["run": .string("rr_1")]))
+        #expect(wire.replies.map(\.state) == ["error"])
+        #expect(wire.replies.map(\.text) == ["Remy couldn’t confirm whether this stopped. Check what happened before trying again."])
+        #expect(wire.types == ["request.stop"])
+    }
+
+    @Test(arguments: [true, false]) func anAcceptedReceiptIsNotAStopOutcome(_ completed: Bool) throws {
+        let timer = Timer()
+        let link = BrainLink(scheduleReceiptTimer: { timer.schedule($0, $1) })
+        let wire = Wire()
+        link.frames = { wire.frames.append($0) }
+        link.onReply = { id, text, state, _, _, _ in wire.replies.append((id, text, state)) }
+        features(link, ["app-only.v1", BrainLink.receiptsCapability])
+        ask(link, "a", "Plan tomorrow")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.stopRun("a")
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        #expect(wire.types == ["request.reserve", "request", "request.stop"])
+        #expect(wire.replies.isEmpty)
+        if completed {
+            link.handle(receipt(request, "completed", ["run": .string("rr_1"), "outcome": .string("stopped")]))
+        }
+        _ = timer.fire(after: link.reconcileFor)
+        #expect(wire.replies.map(\.state) == [completed ? "done" : "error"])
+        #expect(wire.replies.map(\.text) == [completed ? "Okay, I stopped." : "Remy couldn’t confirm whether this stopped. Check what happened before trying again."])
+        #expect(wire.types.contains("request.result_ack") == completed)
     }
 
     @Test func aStopUnderAReceiptOutlastsTheWaitForItsOutcome() throws {
@@ -407,7 +442,7 @@ struct BrainLinkReceiptsTests {
         link.disconnect(message: "lost", reconnecting: true)
         link.stopRun("a")
         _ = timer.fire(after: link.reconcileFor)
-        #expect(wire.replies.map(\.text) == ["Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then."])
+        #expect(wire.replies.map(\.text) == ["Stop is pending. Remy may still be working on this. Check what happened before trying again."])
         wire.frames.removeAll()
         open(link, receipts: true)
         #expect(wire.types == ["request.stop"])
@@ -433,6 +468,7 @@ struct BrainLinkReceiptsTests {
         open(link, receipts: true)
         #expect(tried == ["request.stop"])
         _ = timer.fire(after: link.reconcileFor)
+        #expect(wire.replies.map(\.text) == ["Stop is pending. Remy may still be working on this. Check what happened before trying again."])
         link.disconnect(message: "lost", reconnecting: true)
         link.carry = nil
         wire.frames.removeAll()
