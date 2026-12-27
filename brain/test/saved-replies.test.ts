@@ -29,7 +29,7 @@ const unclear = (fault: Fault) => {
 };
 
 /** Kay's Home and Mail on one brain, with Dana's question waiting and Remy's suggested reply to it. */
-async function both(t: TestContext, mail = true) {
+async function both(t: TestContext, mail = true, firstAt = Date.now() - HOUR) {
   for (const name of ["log", "warn", "error"] as const) t.mock.method(console, name, () => {});
   const composio = new FakeComposio();
   const mine = composio.connect("ca_work", new FakeMailbox("kay@work.example"));
@@ -62,7 +62,7 @@ async function both(t: TestContext, mail = true) {
     await settle();
     return sent.filter((answer) => answer.id === id).at(-1);
   };
-  mine.add({ id: "a1", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Can you confirm the 60 day exit?", at: Date.now() - HOUR, labels: ["INBOX", "UNREAD"] });
+  mine.add({ id: "a1", thread: "a", from: "Dana Wu <dana@acme.example>", subject: "Contract", text: "Can you confirm the 60 day exit?", at: firstAt, labels: ["INBOX", "UNREAD"] });
   const row = async () => (await say({ type: "feed.get", mail: true })).mail.find((one: any) => one.title === "Contract");
   const { id: item } = await row();
   inside.feed.keepDraft(inside.feed.item(item, true) ?? inside.feed.listed(item), OLD);
@@ -1902,6 +1902,64 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
       assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent, replies(), out()], [sent ? [item] : [], sent ? undefined : true, [NEW], [NEW]]);
     });
   }
+}
+
+for (const enabled of [false, true]) for (const via of ["Mail", "Home to Mail", "Home immediate", "Home replay"]) {
+  test("the original approval still covers only Q1: " + JSON.stringify({ enabled, via }), async (t) => {
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    let now = start + 700;
+    t.mock.method(Date, "now", () => now);
+    const { say, item, mine, composio, restart, replies, out, compose, desk, open } = await both(t, enabled, start + 50);
+    const mail = compose(NEW, { shown: ["a1"], key: "another-key" });
+    let attempted = false;
+    composio.fault = (tool) => {
+      if (tool === "GMAIL_REPLY_TO_THREAD") {
+        attempted = true;
+        return { status: 503 };
+      }
+    };
+    const later = () => {
+      now = start + 2500;
+      mine.add({ id: "a2", thread: "a", from: mail.to[0], text: "A different question?", at: start + 850 });
+      mine.add({ id: "answer", thread: "a", from: mine.address, to: mail.to[0], text: NEW, labels: ["SENT"], at: start + 1200 });
+    };
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      if (via === "Home immediate" && attempted && !mine.get("a2") && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") later();
+      const data = run(tool, args) as any;
+      if (via.startsWith("Home ") && via !== "Home to Mail") for (const one of data?.messages ?? [data]) {
+        if (one?.messageId === "a2") one.messageTimestamp = start / 1000;
+      }
+      return data;
+    });
+    const press = async () => {
+      const box = desk().outbox;
+      box.recheckMs = 0;
+      await say({ type: "mail.send", compose: mail, hold: 0 });
+      await box.run();
+    };
+    if (via === "Mail") {
+      if (!enabled) restart(true);
+      await press();
+    } else {
+      await open();
+      assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+    }
+    if (!mine.get("a2")) later();
+    if (via === "Home replay") {
+      restart();
+      const result = await say(fromHome(item, NEW, { seen: ["a1", "a2", "answer"] }));
+      assert.deepEqual([result.sent, result.failed?.[0].maybe_sent], [[], true]);
+    } else if (via === "Mail" || via === "Home to Mail") {
+      restart(true);
+      if (via === "Home to Mail") await press();
+      const opened = await say({ type: "mail.thread", account: work, thread: "a" });
+      assert.ok(opened.thread.messages.some((message: any) => message.id === "a2"));
+      const checked = await say({ type: "mail.outbox", check: mail.key });
+      assert.deepEqual([checked.checked, checked.items[0].state, checked.items[0].compose], [mail.key, "unsure", mail]);
+    }
+    assert.deepEqual([replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], [NEW], 0]);
+  });
 }
 
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {

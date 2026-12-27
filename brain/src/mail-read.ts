@@ -776,13 +776,13 @@ export async function onlyEarlierSent(copies: Raw[], mail: MailCompose, since: n
   return found.some(({ exact }) => exact) && found.every(({ copy }) => !later(copy));
 }
 
-export async function sameReplyDraft(run: MailRun, thread: string, draft: string, id: string, to: string, text: string): Promise<boolean> {
+export async function sameReplyDraft(run: MailRun, thread: string, draft: string, id: string, to: string | null, text: string): Promise<boolean> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
   const current = raw && message(raw, true);
   if (!raw || !current || current.id !== id || threadId(raw) !== thread || !current.labels.includes("DRAFT") || current.labels.includes("TRASH")
     || (!hasParts(raw) && (raw.payload?.body || raw.payload?.parts || !current.text?.trim()))
     || current.more || current.clipped || current.inline || current.html !== undefined || current.files.length || !agrees(raw, current.files)
-    || current.text === undefined || deliveryText(current.text) !== deliveryText(text) || !matchingRecipients(raw, { to: [to] })) return false;
+    || current.text === undefined || deliveryText(current.text) !== deliveryText(text) || (to !== null && !matchingRecipients(raw, { to: [to] }))) return false;
   const ids = [...await draftIds(run)].filter(([, value]) => value === draft);
   return ids.length === 1 && ids[0][0] === id;
 }

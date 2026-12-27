@@ -1976,6 +1976,24 @@ describe("sending again", () => {
     expect(t.count("mail.send")).toBe(0)
   })
 
+  it("Check Sent keeps the original review after the conversation is reopened", async () => {
+    const original = compose({ thread: "a", shown: ["a-1"] })
+    const t = await stuck("unsure", { thread: "a", compose: original })
+    await t.open([row("a", 1)])
+    t.desk.go({ account: "work", id: "a" })
+    const read = thread("a")
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...read, seen: ["a-1", "a-2"], messages: [...read.messages, { ...read.messages[0], id: "a-2", text: "And now?" }] } })
+    await flush()
+    expect(t.desk.threadOf({ account: "work", id: "a" }).thread?.seen).toEqual(["a-1", "a-2"])
+    void t.desk.checkSent("k1")
+    const request = t.last("mail.outbox")
+    expect(request).toEqual({ type: "mail.outbox", id: request.id, check: "k1" })
+    t.say({ type: "mail.outbox", id: request.id, checked: "k1", items: [t.item] })
+    await flush()
+    expect(t.desk.snapshot().outbox[0].compose?.shown).toEqual(["a-1"])
+    expect(t.count("mail.send")).toBe(0)
+  })
+
   it("checks an unsure key once without sending or clearing, even with an older brain", async () => {
     const t = await stuck("unsure")
     t.desk.sendAgain("k1")

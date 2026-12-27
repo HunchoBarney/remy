@@ -327,7 +327,7 @@ export class MailDesk {
     }
   }
 
-  private async unchangedReply(route: Route, thread: string, draft: string, to: string, text: string, reviewed?: SavedReply["reviewed"]) {
+  private async unchangedReply(route: Route, thread: string, draft: string, to: string | null, text: string, reviewed?: SavedReply["reviewed"]) {
     const saved = this.replies.messageIn(draft);
     const id = saved ?? reviewed?.id;
     if (!gmailId(id)) return false;
@@ -439,8 +439,9 @@ export class MailDesk {
           for (const { id, raw, text } of its) {
             const same = one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
             const reviewed = over?.draft === id && over.copies[0] === one.copies[0] && !this.replies.messageIn(id) ? over.reviewed : undefined;
+            const replacing = one.refused && replaced?.draft === id && replaced.copies[0] === one.copies[0];
             const unchangedDraft = same && !carries(raw) && (one.draft
-              ? one.to && messageId(raw) === (this.replies.messageIn(id) ?? reviewed?.id) && await this.unchangedReply(route, thread, id, one.to, one.copies[0], reviewed).catch(() => false)
+              ? (one.to || replacing) && messageId(raw) === (this.replies.messageIn(id) ?? reviewed?.id) && await this.unchangedReply(route, thread, id, one.to ?? null, one.copies[0], reviewed).catch(() => false)
               : one.refused && replaced?.state === "native" && replaced.copies[0] === one.copies[0]);
             if (unchangedDraft) await this.deleteDraft(route, id);
             else kept.set(id, how = same ? "filed" : "changed");
