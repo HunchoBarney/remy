@@ -5,14 +5,14 @@ import { useDirectory } from "@/components/contact-search"
 import { isAddress, readAddresses, sameAddress } from "@/lib/mail-compose"
 import { type Known, matchPeople, mailPeople } from "@/lib/mail-people"
 import { cn } from "@/lib/utils"
-import { useDesk, useMail } from "./use-mail"
+import { useMail } from "./use-mail"
 
 /** Takes in what is still being typed. False when it isn't an address: he is put back on it. */
 export interface Settles { settle(): boolean }
 
 /** One line of addresses, completed from his contacts and from who he's written with. With `without`, the addresses go to a list of the caller's instead of staying in the line. */
 export function Recipients({ ref, label, value, onChange, text: typed = "", onText, autoFocus, without, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[], known: Map<string, Known>) => void; text?: string; onText: (text?: string) => void; autoFocus?: boolean; without?: string[]; children?: ReactNode }) {
-  const desk = useDesk()
+  const rows = useMail((_, desk) => desk.recipientRows)
   const { people } = useDirectory()
   const accounts = useMail((state) => state.accounts)
   const [on, setOn] = useState(false)
@@ -21,12 +21,8 @@ export function Recipients({ ref, label, value, onChange, text: typed = "", onTe
   const text = search || typed
   const field = useRef<HTMLInputElement>(null)
   const id = useId()
-  const checking = !!choice
-  const { known, suggest } = useMemo(() => {
-    const known = mailPeople(people, desk.all(), (accounts ?? []).flatMap((account) => account.address ?? []))
-    return { known, suggest: on || checking ? (query: string, omit: string[]) => matchPeople(known, query, omit) : undefined }
-  }, [people, desk, accounts, on, checking])
-  const matches = suggest && text.trim() ? suggest(text, without ?? value) : []
+  const known = useMemo(() => mailPeople(people, rows, (accounts ?? []).flatMap((account) => account.address ?? [])), [people, rows, accounts])
+  const matches = (on || choice) && text.trim() ? matchPeople(known, text, without ?? value) : []
   const at = choice && (!choice.auto || matches.length === 1) ? matches.findIndex((person) => sameAddress(person.email, choice.email)) : -1
   if (choice && at < 0) setChoice(undefined)
   const found = on ? matches : []

@@ -50,8 +50,29 @@ async function open(change = (message: Inbound) => message, scene: Parameters<ty
 const see = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)) }); check() }, 5_000)
 const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === name || one.getAttribute("aria-label") === name || one.getAttribute("title") === name)
 
-async function openRecipients(text = "How is noon?") {
-  const { client, of } = await open(undefined, "empty")
+test("⌘Enter sends to the address still being typed, and never without one that isn't finished", async () => {
+  const { client, of } = await open()
+  await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())
+  act(() => { client.mail.desk!.write({ to: "ana@example.com", subject: "Lease", text: "Attached is the lease." }) })
+  await see(() => expect(document.querySelector("[data-mail-writer]")).toBeTruthy())
+  const field = document.querySelector<HTMLInputElement>("[data-mail-writer] input[role=combobox]")!
+  const type = (text: string) => act(async () => {
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const send = () => act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })) })
+  await type("sam@exam")
+  await send()
+  expect(of("mail.send")).toHaveLength(0)
+  expect(document.activeElement).toBe(field)
+  await type("sam@example.com")
+  await send()
+  await see(() => expect(of("mail.send").map(({ compose }) => compose.to)).toEqual([["ana@example.com", "sam@example.com"]]))
+}, 20_000)
+
+async function openRecipients(text = "How is noon?", setup = () => open(undefined, "empty")) {
+  const { client, of } = await setup()
   await see(() => {
     expect(client.mail.desk?.snapshot().accounts).toBeTruthy()
     expect(client.state.apps.some(app => app.slug === "gmail" && app.status === "connected")).toBe(true)
@@ -79,7 +100,13 @@ async function openRecipients(text = "How is noon?") {
   const key = (key: string) => act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })) })
   const selected = () => writer.querySelector('[role=option][aria-selected=true]')?.textContent
 
-  return { client, of, east, west, display, refresh, writer, field, composer, preview, type, key, selected }
+  const paste = (text: string) => act(() => {
+    field.focus()
+    const event = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(event, "clipboardData", { value: { getData: () => text } })
+    field.dispatchEvent(event)
+  })
+  return { client, of, east, west, display, refresh, writer, field, composer, preview, type, key, selected, paste }
 }
 
 test("a refresh cannot substitute a different single match or decide between two Alexes", async () => {
@@ -137,13 +164,7 @@ test("a disappeared keyboard choice never falls back to a shorter typed address"
 }, 20_000)
 
 test.each(["Enter", "Tab"])("%s accepts a pasted name after an address only while its single match holds", async (accept) => {
-  const { refresh, east, west, field, selected, key, preview, of } = await openRecipients()
-  const paste = (text: string) => act(() => {
-    field.focus()
-    const event = new Event("paste", { bubbles: true, cancelable: true })
-    Object.defineProperty(event, "clipboardData", { value: { getData: () => text } })
-    field.dispatchEvent(event)
-  })
+  const { refresh, east, west, field, selected, key, preview, of, paste } = await openRecipients()
 
   refresh(east)
   paste("sam@example.com, Alex")
@@ -160,6 +181,62 @@ test.each(["Enter", "Tab"])("%s accepts a pasted name after an address only whil
   expect(selected()).toContain(east)
   key(accept)
   expect(preview().to).toEqual(["sam@example.com", "lee@example.com", east])
+  expect(of("mail.send")).toEqual([])
+}, 20_000)
+
+test.each(["Enter", "Tab"])("%s rechecks a pending name when only a delayed Mail page changes", async (accept) => {
+  let hold = false
+  const pending: (() => void)[] = []
+  let rows: MailRow[] = []
+  const setup = () => open(message => message.type === "mail.page" && message.page && hold
+    ? { ...message, page: { ...message.page, rows } } : message, "empty", (message, say) => {
+    if (hold && message.type === "mail.page") pending.push(say)
+    else say()
+  })
+  const { client, paste, preview, field, writer, selected, east, west, key, of } = await openRecipients("Lunch?", setup)
+  const desk = client.mail.desk!
+  const accounts = desk.snapshot().accounts!
+  const account = accounts[0].key
+  const contacts = client.contacts.people(client.state.apps).all
+  const page = async (...emails: string[]) => {
+    rows = emails.map((email, index) => ({
+      account, id: "lunch-" + index, people: [{ name: "Alex", email }], subject: "Lunch", snippet: "Noon?",
+      at: Date.now(), labels: ["INBOX"], messages: ["time-" + index], unread: false, starred: false,
+    }))
+    act(() => desk.retry(account))
+    await see(() => expect(pending).toHaveLength(1))
+  }
+  const deliver = () => act(async () => { pending.shift()!() })
+
+  hold = true
+  await page(east)
+  await deliver()
+  await page(east)
+  paste("sam@example.com, Alex")
+  expect(selected()).toContain(east)
+  await deliver()
+  expect(selected()).toContain(east)
+  await page(east, west)
+  await deliver()
+  expect(document.activeElement).toBe(field)
+  expect(desk.snapshot().accounts).toBe(accounts)
+  expect(client.contacts.people(client.state.apps).all).toBe(contacts)
+  expect(writer.querySelectorAll("[role=option]")).toHaveLength(2)
+  expect(selected()).toBeUndefined()
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com"])
+
+  key("ArrowDown")
+  expect(selected()).toContain(east)
+  await page(west)
+  await deliver()
+  expect(writer.textContent).not.toContain(east)
+  expect(selected()).toBeUndefined()
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com"])
+  key("ArrowDown")
+  key(accept)
+  expect(preview().to).toEqual(["sam@example.com", west])
   expect(of("mail.send")).toEqual([])
 }, 20_000)
 
@@ -197,27 +274,6 @@ test("choosing between two Alexes keeps the address, not its position in the sug
   key("Enter")
   expect(preview().to).toEqual([west, "alex@example.com"])
   expect(of("mail.send")).toEqual([])
-}, 20_000)
-
-test("⌘Enter sends to the address still being typed, and never without one that isn't finished", async () => {
-  const { client, of } = await open()
-  await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())
-  act(() => { client.mail.desk!.write({ to: "ana@example.com", subject: "Lease", text: "Attached is the lease." }) })
-  await see(() => expect(document.querySelector("[data-mail-writer]")).toBeTruthy())
-  const field = document.querySelector<HTMLInputElement>("[data-mail-writer] input[role=combobox]")!
-  const type = (text: string) => act(async () => {
-    field.focus()
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
-    field.dispatchEvent(new Event("input", { bubbles: true }))
-  })
-  const send = () => act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })) })
-  await type("sam@exam")
-  await send()
-  expect(of("mail.send")).toHaveLength(0)
-  expect(document.activeElement).toBe(field)
-  await type("sam@example.com")
-  await send()
-  await see(() => expect(of("mail.send").map(({ compose }) => compose.to)).toEqual([["ana@example.com", "sam@example.com"]]))
 }, 20_000)
 
 test("the inbox Home last had shows while Mail reads it, can't be changed, and a press opens the real conversation once it's here", async () => {
