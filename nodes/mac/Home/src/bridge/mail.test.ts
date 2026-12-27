@@ -8,6 +8,8 @@ import { MAIL_FALLBACK_MS, resetMailFallback } from "@/lib/mail-fallback"
 import { unanswered } from "@/lib/mail-needs"
 import { mailKey } from "@/lib/mail-rows"
 import { openMail } from "@/lib/mail"
+import { ContactDirectory } from "./contacts"
+import { ContactSources } from "./contact-sources"
 import { MailDesk } from "./mail"
 import type { ConnectedApp, Inbound, MailRow as HomeRow } from "./types"
 
@@ -501,6 +503,56 @@ describe("search", () => {
     await fresh
     expect(t.desk.recipientRows.map((row) => row.id)).toEqual(["healthy", "fresh"])
     off()
+  })
+
+  it.each(["silence", "error"])("keeps healthy contact mail when the only continued mailbox stops before %s", async (answer) => {
+    const t = setup()
+    const directory = new ContactDirectory(vi.fn())
+    const sources = new ContactSources(directory)
+    sources.loadMail("lunch", (query, limit) => t.desk.find(query, limit))
+    await flush()
+    const first = t.last("mail.list").id
+    t.page(first, "home", [row("healthy", 1)], 1)
+    t.page(first, "work", [row("old", 2)], 0, "next")
+    await flush()
+    const continued = t.last("mail.list")
+    expect(continued).toMatchObject({ accounts: ["work"], cursors: { work: "next" } })
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    t.sync({ apps: [gmail("work", "home")] })
+    if (answer === "error") t.say({ type: "error", id: continued.id, error: "Busy" })
+    await flush()
+    const read = directory.snapshot().mail.lunch
+    expect(read).toMatchObject({ state: "ready", rows: [{ account: "home", id: "healthy" }] })
+    const recipients = t.desk.recipientRows
+    expect(recipients.map((row) => row.id)).toEqual(["healthy"])
+    await vi.advanceTimersByTimeAsync(20_001)
+    t.page(continued.id, "work", [row("late", 0)], 0)
+    await flush()
+    expect(directory.snapshot().mail.lunch).toBe(read)
+    expect(t.desk.recipientRows).toBe(recipients)
+  })
+
+  it.each(["before", "after", "refusal", "request error"])("finishes a mixed continuation with home's answer: %s", async (answer) => {
+    const t = setup()
+    const found = t.desk.find("lunch")
+    const first = t.last("mail.list").id
+    t.page(first, "work", [], 1, "one")
+    t.page(first, "home", [row("first", 1)], 0, "two")
+    await flush()
+    const { id, cursors } = t.last("mail.list")
+    expect(cursors).toEqual({ work: "one", home: "two" })
+    if (answer === "before") t.page(id, "home", [row("second", 2)], 1)
+    const stopped = gmail("work", "home")
+    stopped.accounts![0].status = "needs_auth"
+    t.sync({ apps: [stopped] })
+    await flush()
+    if (answer === "after") t.page(id, "home", [row("second", 2)], 1)
+    if (answer === "refusal") t.say({ type: "mail.page", id, page: { account: "home", rows: [], error: "Refused" }, left: 1 })
+    if (answer === "request error") t.say({ type: "error", id, error: "Busy" })
+    const errors = answer === "refusal" ? ["Refused"] : answer === "request error" ? ["Busy"] : []
+    await expect(found).resolves.toMatchObject({ rows: errors.length ? [{ id: "first" }] : [{ id: "first" }, { id: "second" }], errors })
   })
 
   it.each([0, 1])("forgets a search from the previous home with %i answers outstanding", async (left) => {

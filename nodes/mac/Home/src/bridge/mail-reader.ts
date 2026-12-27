@@ -72,7 +72,7 @@ export interface MailState {
 interface Box { rows: MailRow[]; next?: string; oldest: number; error?: string }
 interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; asked: number; loading?: { id: string; accounts?: string[]; seen: Set<string> }; more?: { id: string; accounts: string[]; seen: Set<string> }; error?: string }
 interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
-interface Pending { account?: string; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
+interface Pending { account?: string; waiting?: Set<string>; again: boolean; wait(ms?: number): void; take(message: Said): boolean; done(): void; fail(error: MailError): void; timer?: ReturnType<typeof setTimeout> }
 interface Step { rows: MailRow[]; changes: MailChange[] }
 interface ChangeOptions { undo?: boolean; text?: string; quiet?: boolean }
 
@@ -251,6 +251,7 @@ export abstract class MailReader {
 
   private dropReads(key: string, unsent?: UnsentMail) {
     this.interrupted.set(key, ++this.seq)
+    for (const entry of this.pending.values()) if (entry.waiting?.delete(key) && !entry.waiting.size) entry.done()
     const mine = (id: string) => id.startsWith(key + ":")
     for (const map of [this.known, this.threads, this.files, this.summaries, this.peeked]) for (const id of map.keys()) if (mine(id)) map.delete(id)
     for (const [id, list] of this.lists) {
@@ -288,7 +289,7 @@ export abstract class MailReader {
     })
   }
 
-  protected ask<T extends Said["type"]>(message: Ask, type: T, each?: (answer: Answer<T>) => boolean, id = `mail-${this.session}-${++this.seq}`): Promise<Answer<T>> {
+  protected ask<T extends Said["type"]>(message: Ask, type: T, each?: (answer: Answer<T>) => boolean, id = `mail-${this.session}-${++this.seq}`, waiting?: Set<string>): Promise<Answer<T>> {
     const account = "account" in message ? message.account : "compose" in message ? message.compose.account : undefined
     if (!this.state.on) return Promise.reject(new MailError("Mail isn't available", "gone"))
     if (account && !this.allows(account)) return Promise.reject(new MailError("Mailbox removed", "gone"))
@@ -300,7 +301,7 @@ export abstract class MailReader {
         this.pending.delete(id)
       }
       const entry: Pending = {
-        account, again: AGAIN.has(message.type),
+        account, waiting, again: AGAIN.has(message.type),
         wait: (ms = WAIT[message.type]) => {
           clearTimeout(entry.timer)
           entry.timer = setTimeout(() => entry.fail(new MailError("Gmail didn't answer", "timeout")), ms)
@@ -755,17 +756,18 @@ export abstract class MailReader {
     for (let page = 0; page < 3; page++) {
       const at = ++this.seq
       const next: Record<string, string> = {}
+      const waiting = cursors && new Set(Object.keys(cursors))
       try {
-        await this.ask({ type: "mail.list", view: { query }, ...(cursors && { accounts: Object.keys(cursors), cursors }) }, "mail.page", ({ page: part, left }) => {
-          if (part && current(part.account)) {
+        await this.ask({ type: "mail.list", view: { query }, ...(waiting && { accounts: [...waiting], cursors }) }, "mail.page", ({ page: part, left }) => {
+          if (part && (!waiting || waiting.delete(part.account)) && current(part.account)) {
             rows.push(...this.catchUp(part.rows, at, { query }))
             if (part.next) next[part.account] = part.next
             if (part.error) errors.push({ account: part.account, message: [(this.state.accounts?.length ?? 0) > 1 && this.address(part.account), part.error].filter(Boolean).join(": ") })
           }
-          return left <= 0
-        })
+          return left <= 0 || waiting?.size === 0
+        }, undefined, waiting)
       } catch (error) {
-        if ((error as MailError).kind !== "gone") errors.push({ message: (error as MailError).message })
+        if ((error as MailError).kind !== "gone" && (!waiting || [...waiting].some(current))) errors.push({ message: (error as MailError).message })
         break
       }
       if (session !== this.session) return { rows: [], errors: [] }
