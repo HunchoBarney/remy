@@ -1,5 +1,5 @@
 import { toast } from "sonner"
-import type { MailAccount, MailAnswer, MailChange, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
+import type { MailAccount, MailAnswer, MailChange, MailFile, MailFileIn, MailFileOut, MailHelp, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
 import type { Composer, UnsentMail } from "./mail-unsent"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf, unreadShifts } from "@/lib/mail-rows"
 import { startWaits } from "@/lib/mail-fallback"
@@ -850,19 +850,6 @@ export abstract class MailReader {
   prefetch(row?: Place) {
     if (!row || !this.state.online || this.threads.get(mailKey(row))) return
     if ([...this.threads.values()].filter((entry) => Boolean(entry.asked)).length < 2) void this.thread(row.account, row.id)
-  }
-
-  async body(account: string, message: string): Promise<MailMessage> {
-    const { message: whole } = await this.ask({ type: "mail.body", account, message }, "mail.body")
-    for (const [key, held] of this.threads) {
-      if (!held.thread || held.thread.account !== account) continue
-      const entry = held.thread.messages.find((one) => one.id === message)
-      if (!entry) continue
-      if (entry.draft !== undefined && (whole.draft === undefined || whole.more || whole.id !== message)) throw new MailError("Open the conversation again and check your draft", "answer")
-      this.threads.set(key, { ...held, thread: { ...held.thread, messages: held.thread.messages.map((one) => one === entry ? { ...whole, labels: entry.labels, draft: entry.draft } : one) } })
-      this.set({})
-    }
-    return whole
   }
 
   /** A file's link, or with `inline` a small picture's bytes, kept so reading a message again doesn't fetch it again. */

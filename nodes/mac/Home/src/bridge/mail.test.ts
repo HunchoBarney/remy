@@ -1815,7 +1815,7 @@ describe("files", () => {
     t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
     await flush()
     void t.desk.saveDraft(composeOf(t.writer()))
-    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", opened: "m2" })
     await flush()
     t.desk.unattach(t.key, t.writer().files![0].id)
     t.desk.composer(t.key, { text: "Without it" })
@@ -1825,7 +1825,61 @@ describe("files", () => {
     t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2" })
     await flush()
     expect(t.last("mail.draft.discard").draft).toBe("d1")
+    expect(t.last("mail.draft.discard").opened).toBe("m2")
     expect(t.writer().draft).toBe("d2")
+  })
+
+  for (const after of ["queued", "missing", "sending", "paused", "removed"]) it(`only cleans up the reply upload this window saved: ${after}`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.composer(t.key, { text: "Keep these words", draft: "d1", opened: "m1", discardRevision: "m1" })
+    t.desk.attach(t.key, [file("Wrong.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
+    await flush()
+    void t.desk.saveDraft(composeOf(t.writer()))
+    const attached = t.last("mail.draft.save")
+    expect(attached.compose).toMatchObject({ draft: "d1", opened: "m1" })
+    const remove = () => {
+      t.desk.unattach(t.key, t.writer().files![0].id)
+      void t.desk.saveDraft(composeOf(t.writer()))
+    }
+    if (after === "queued") remove()
+    t.say({ type: "mail.draft", id: attached.id, draft: "d1", ...(after !== "missing" && { opened: "m2" }) })
+    await flush()
+    if (after !== "queued") remove()
+    const replacement = t.last("mail.draft.save")
+    expect(replacement.compose.draft).toBeUndefined()
+    expect(replacement.compose.text).toBe("Keep these words")
+    if (after === "sending") t.desk.submit(t.key)
+    t.say({ type: "mail.draft", id: replacement.id, draft: "d2", opened: "m4" })
+    if (after === "paused") {
+      const paused = gmail("work")
+      paused.accounts![0].status = "needs_auth"
+      t.sync({ apps: [paused] })
+      t.sync({ apps: [gmail("work")] })
+    }
+    if (after === "removed") t.desk.removed("gmail", "work")
+    await flush()
+    if (after === "queued") expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1", opened: "m2" })
+    else expect(t.count("mail.draft.discard")).toBe(0)
+    if (after === "sending") expect(t.count("mail.send")).toBe(1)
+  })
+
+  for (const index of [0, 1]) it(`saves native draft ${index + 1} of two without naming a primary`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const drafts = [0, 1].map((n) => ({ ...conversation.messages[0], id: "m" + n, draft: "d" + n, to: [{ name: "", email: "ana@example.com" }], text: "Original" }))
+    t.desk.resume({ ...conversation, saved: 7, messages: [...conversation.messages, ...drafts] }, drafts[index])
+    const { key } = Object.values(t.desk.snapshot().composers)[0]
+    t.desk.composer(key, { text: "Edited", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const save = t.last("mail.draft.save")
+    expect(save.compose).toMatchObject({ draft: drafts[index].draft, opened: drafts[index].id, text: "Edited" })
+    expect(save.base).toBeUndefined()
+    expect(t.count("mail.draft.discard")).toBe(0)
   })
 
   it("keeps a draft Gmail saved again under the same id once his files are gone from it", async () => {
@@ -1903,6 +1957,34 @@ describe("sending again", () => {
       t.desk.sendAgain("k1")
       expect(t.count("mail.send")).toBe(1)
     }
+  })
+
+  for (const after of ["new question", "reviewed", "different retry", "paused", "removed"]) it(`uses only the review at the retry press while reading words: ${after}`, async () => {
+    const t = await stuck("failed", { thread: "a", compose: undefined, more: true })
+    t.desk.go({ account: "work", id: "a" })
+    const first = after === "reviewed" ? ["a-1", "a-2"] : ["a-1"]
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: first } })
+    await flush()
+    t.desk.sendAgain("k1")
+    const id = t.last("mail.outbox.item").id
+    if (after === "new question") {
+      void t.desk.thread("work", "a", true)
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen: ["a-1", "a-2"] } })
+      await flush()
+    }
+    if (after === "different retry") t.say({ type: "mail.outbox", items: [{ ...t.item, at: NOW + 1, compose: compose({ text: "Changed" }), more: undefined }] })
+    if (after === "paused") {
+      const paused = gmail("work")
+      paused.accounts![0].status = "needs_auth"
+      t.sync({ apps: [paused] })
+      t.sync({ apps: [gmail("work")] })
+    }
+    if (after === "removed") t.desk.removed("gmail", "work")
+    t.say({ type: "mail.outbox.item", id, item: { ...t.item, more: undefined, compose: compose({ thread: "a", shown: ["a-1"] }) } })
+    await flush()
+    if (after === "new question" || after === "reviewed") expect(t.last("mail.send").compose.shown).toEqual(first)
+    else expect(t.count("mail.send")).toBe(0)
+    if (after === "different retry") expect(t.desk.snapshot().outbox[0].compose?.text).toBe("Changed")
   })
 
   it("reads all of his words first when the brain left them out", async () => {

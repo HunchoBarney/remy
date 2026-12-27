@@ -18,7 +18,8 @@ interface Desk {
   /** He has pressed Send on this one here. */
   sent(key: string): boolean
   save(compose: MailCompose, base?: number): Promise<Saved>
-  discard(account: string, draft: string): void
+  active(account: string): () => boolean
+  discard(account: string, draft: string, opened?: string): void
   held(account: string, thread: string): MailThread | undefined
   reread(account: string, thread: string): void
   /** Gmail has a message he closed. */
@@ -141,13 +142,20 @@ export class MailDrafts {
     let next: MailCompose | undefined = compose
     while (next && !this.desk.sent(entry.key)) {
       entry.next = undefined
+      const active = this.desk.active(next.account)
       try {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         if (this.saves.get(entry.key) !== entry) return
+        if (!active()) throw new Error("Mailbox unavailable")
+        if (this.desk.sent(entry.key)) break
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.files.length ? draft : undefined
         const current = this.desk.composers()[entry.key]
         const queued = next.thread && draft && current?.draft === draft && "opened" in entry
+        const reply = next.thread && current?.kind !== "new"
+        const removed = old && current?.draft === old && current.account === next.account && current.thread === next.thread
+          ? queued ? entry.opened : current.discardRevision
+          : undefined
         const source = queued ? { opened: current?.base === undefined ? entry.opened : undefined, opened_cc: undefined, ...ccEdit(entry.sourceCc, next.cc) } : {}
         const answer = await this.desk.save({ ...next, ...source, ...(old && { opened: undefined, opened_cc: undefined }), draft: old ? undefined : draft }, old ? undefined : current?.base)
         if (this.saves.get(entry.key) !== entry) return
@@ -161,9 +169,10 @@ export class MailDrafts {
         entry.opened = answer.opened
         entry.sourceCc = answer.opened ? { id: answer.opened, cc: next.cc ?? [] } : undefined
         draft = answer.draft || (old ? undefined : draft)
-        if (old && old !== draft) this.desk.discard(next.account, old)
+        const cleanup = active() && !this.desk.sent(key)
+        if (cleanup && old && draft && old !== draft && (!reply || removed)) this.desk.discard(next.account, old, removed)
         if (next.account !== entry.account) {
-          if (draft) this.desk.discard(next.account, draft)
+          if (cleanup && draft && (!reply || answer.opened)) this.desk.discard(next.account, draft, answer.opened)
           draft = undefined
         } else {
           if (draft) this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [] })
@@ -172,7 +181,7 @@ export class MailDrafts {
         }
       } catch (error) {
         if (this.saves.get(entry.key) !== entry) return
-        if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)
+        if (draft && !next.thread && next.account !== entry.account && active() && !this.desk.sent(entry.key)) this.desk.discard(next.account, draft)
         this.saves.delete(entry.key)
         this.missed(entry.key, next.account, next.text, error as Error & { kind?: string })
         throw error
