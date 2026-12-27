@@ -12,7 +12,7 @@ import { StuckRunActions } from "@/components/cards"
 import { CuaCursor } from "@/components/cua-cursor"
 import { InlineError } from "@/components/inline-error"
 import { ComputerNickname } from "./computer-nickname"
-import { deviceRunner, distinctNames } from "@/lib/computer-names"
+import { computerLabels } from "@/lib/computer-names"
 import { DeviceShape } from "@/components/device-shape"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
 import type { Device, DeviceAction, DeviceLinkError, DeviceState, Run, TvSettings } from "@/bridge/types"
@@ -238,7 +238,7 @@ function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether 
   const tv = e.kind === "tv" && !e.s ? settings?.tv : undefined
   const unset = Boolean(tv && !tv.tv)
   const leave = e.codes?.leave?.(e.s && e.name)
-  const computer = e.codes ?? (e.s?.d.kind === "mac" || e.s?.d.kind === "windows" ? e.s.d : undefined)
+  const computer = e.s ? (e.s.d.kind === "mac" || e.s.d.kind === "windows" ? e.s.d : undefined) : e.codes
   const removable = e.s && !e.s.d.this && e.s.known && (settled || e.kind !== "windows") ? e.s : undefined
   const width = e.kind === "ios" ? 78 : e.kind === "tv" ? 236 : 208
   return (
@@ -249,7 +249,7 @@ function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether 
           <h2 title={e.name} className="text-display leading-[1.2] font-semibold tracking-[-0.015em] text-balance wrap-anywhere">{e.name}</h2>
           {computer?.nickname && <p className="mt-1 truncate text-small text-muted-foreground" title={computer.name}>{e.s?.d.this ? "This Mac · " : ""}{computer.name}</p>}
           <p className={cn("mt-1 line-clamp-2 text-body", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.kind === "tv" && !e.dim && state?.playing ? (state.playing.paused ? "Paused" : "Playing") : e.status}</p>
-          {computer && <ComputerNickname key={computer.id} computer={computer} runner={!!e.codes} ready={e.codes ? settled : Boolean(e.s?.known)} />}
+          {computer && <ComputerNickname key={computer.id} computer={computer} runner={!e.s} ready={e.s ? e.s.known : settled} />}
           {tv && <TvActions tv={tv} />}
         </div>
       </header>
@@ -349,18 +349,14 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   const offline = connection === "offline"
   const coders = computers?.list ?? []
   const both = pairs(seen ?? [], coders)
+  const labels = computerLabels((seen ?? []).map(({ d }) => d), coders, both)
   const all: Entry[] = [
     ...(seen ?? []).map((s): Entry => {
       const codes = both.get(s.d.id)
-      const label = codes ? codes.nickname : s.d.nickname
-      const twice = s.d.computer && seen!.some(({ d }) => d.id !== s.d.id && d.name === s.d.name)
-      return { id: s.d.id, kind: kindOf(s.d), name: label ?? (s.d.this ? "This Mac" : s.d.name + (twice ? ` (${s.d.computer})` : "")), status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
+      return { id: s.d.id, kind: kindOf(s.d), name: labels.get(s.d.id)!, status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
     }),
-    ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: c.nickname ?? c.name, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
+    ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: labels.get(c.id)!, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
   ]
-  const idOf = (e: Entry) => e.codes?.id ?? deviceRunner(e.id)
-  const display = distinctNames(all.map((e) => ({ id: idOf(e), name: e.name })))
-  for (const e of all) e.name = display(idOf(e), e.name)
   const entries = settings?.tv ? [...all, tvEntry(settings.tv, deviceStates.tv, offline)] : all
   const current = entries.find((e) => e.id === chosen || e.codes?.id === chosen) ?? entries[0]
   // A coding PC he had open can turn out to be one with Remy. It stays open under that one's id.

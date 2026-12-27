@@ -22,6 +22,20 @@ it("keeps the runner’s reported name separate from the nickname, including aft
   expect(names([first, { ...second, nickname: undefined }])).toEqual([["rnr_b", "OFFICE-PC"], ["rnr_a", "Work"]])
 })
 
+it("reserves literal names before numbering duplicates, regardless of incoming order", () => {
+  const list = ["Work", "Work", "1 · Work"].map((nickname, i) => runner("rnr_" + i, i, { nickname }))
+  expect(coders(list).map((c) => c.name)).toEqual(["1 · Work", "3 · Work", "2 · Work"])
+  expect(coders([...list].reverse())).toEqual(coders(list))
+})
+
+it("uses the linked PC's nickname while paired without giving it to a second matching runner", () => {
+  const pc = { id: "linked", name: "Windows", kind: "windows" as const, computer: "study-pc", nickname: "Work" }
+  const coding = runner("rnr_a", 1, { name: "STUDY-PC" })
+  expect(coders([coding], [pc])[0]).toMatchObject({ id: "rnr_a", name: "Work" })
+  expect(coders([{ ...coding, online: false }], [pc])[0].name).toBe("Work")
+  expect(coders([coding, { ...coding, id: "rnr_b" }], [pc]).map((c) => c.name)).toEqual(["2 · STUDY-PC", "1 · STUDY-PC"])
+})
+
 it("starts on one that has the project, then one that's online, then the newest", () => {
   const list = [runner("old", 1), runner("away", 2, { online: false }), runner("new", 3)]
   expect(pick(list)).toBe("new")

@@ -1,7 +1,7 @@
 import type { RemyState } from "@/bridge/client"
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
 import type { Agent as CoreAgent, Contact, ContactDraft, CoreEvent, CoreFile, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
-import { deviceRunner, distinctNames } from "@/lib/computer-names"
+import { computerLabels, deviceRunner, distinctNames, pairs } from "@/lib/computer-names"
 import { doneRows } from "@/lib/did"
 import { dueAt } from "@/lib/format"
 import { stepTitle } from "@/lib/tool-words"
@@ -27,8 +27,17 @@ export const isAdded = (id: string) => id.startsWith(ADDED)
 export const computers = (runners: Runner[]): Computer[] => runners.filter((r) => isAdded(r.id)).sort((a, b) => a.created_at - b.created_at)
   .map((r) => ({ id: r.id, name: r.name, ...(r.nickname && { nickname: r.nickname }), kind: r.kind === "cloud" ? "cloud" : "pc", online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
 export const coders = (runners: Runner[], devices: NonNullable<RemyState["devices"]> = []): Coder[] => {
-  const labels = new Map(devices.map((d) => [deviceRunner(d.id), d.nickname]))
-  const list = runners.flatMap((r) => (r.kind !== "brain" && r.engines.length ? [{ id: r.id, name: r.nickname ?? labels.get(r.id) ?? r.name, kind: r.kind, online: r.online, ...(r.files && { files: r.files }), at: r.created_at }] : []))
+  const added = computers(runners).map((c) => ({ ...c, pc: c.kind === "pc" }))
+  const linked = pairs(devices.map((d) => ({ d, online: !!d.online })), added)
+  const labels = computerLabels(devices, added, linked)
+  for (const d of devices) {
+    if (!d.nickname) continue
+    const label = labels.get(d.id)!
+    labels.set(deviceRunner(d.id), label)
+    const paired = linked.get(d.id)
+    if (paired) labels.set(paired.id, label)
+  }
+  const list = runners.flatMap((r) => (r.kind !== "brain" && r.engines.length ? [{ id: r.id, name: labels.get(r.id) ?? r.name, kind: r.kind, online: r.online, ...(r.files && { files: r.files }), at: r.created_at }] : []))
   const display = distinctNames(list)
   return list.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1)).map(({ at: _, ...coder }) => ({ ...coder, name: display(coder.id, coder.name) }))
 }

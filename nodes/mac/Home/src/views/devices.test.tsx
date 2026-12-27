@@ -50,6 +50,18 @@ function mount(view = <DevicesView />, initialTv?: TvSettings) {
 }
 
 describe("Devices", () => {
+  it("edits the linked PC even while its coding runner is paired", () => {
+    const runner = { id: "rnr_study", name: "STUDY-PC", pc: true, status: "Ready", online: true, detail: () => null }
+    const { push, el, click, messages, list } = mount(<DevicesView computers={{ list: [runner], ready: true, add: () => null }} />)
+    push({ type: "features", types: ["device.nickname"] })
+    push({ type: "devices", id: list, devices: [{ id: "linked", kind: "windows", computer: "study-pc", name: "Windows", nickname: "Work", online: true }] })
+    expect(el.querySelectorAll("nav button")).toHaveLength(1)
+    expect(el.querySelector("h2")?.textContent).toBe("Work")
+    click("Edit nickname")
+    click("Reset nickname")
+    expect(messages("device.nickname")[0]).toMatchObject({ target: "device", device: "linked", was: "Work", nickname: null })
+  })
+
   it("offers nicknames only when supported, keeps failed edits, and resets to the reported name", async () => {
     const { push, el, click, messages, list } = mount()
     const pc = { id: "desk", kind: "windows" as const, name: "Study PC", online: true }
