@@ -144,22 +144,22 @@ test("the separate phone worker cannot open a new voice session or send a summar
 
 for (const reason of ["home", "provider", "after a send"] as const) {
   test(`the phone line counts the last slot only if it reached the provider: ${reason}`, async (t) => {
-    const { deps, settings, calls, respond } = await phone(t);
     const now = Date.parse("2026-12-21T10:00:00Z");
     t.mock.timers.enable({ apis: ["Date"], now });
+    const { deps, settings, calls, respond } = await phone(t);
     const next = () => deps.next({ who: "Example" }, []);
     const ok = () => Response.json({ id: "example", output: [] }, { headers: { "x-remy-places": "4", "x-remy-per-minute": "20" } });
     respond(ok);
     for (let i = 0; i < 19; i++) await next();
-    if (reason === "home") await settings({ paused: true, expect: 0 });
+    if (reason === "home") assert.equal((await settings({ paused: true, expect: 0 })).paused, true);
     else if (reason === "provider") respond(() => Response.json({ error: { code: "hosted_paused" } }, { status: 403 }));
     else respond(async () => {
-      await settings({ paused: true, expect: 0 });
+      assert.equal((await settings({ paused: true, expect: 0 })).paused, true);
       return Response.json({ error: { code: "busy" } }, { status: 503, headers: { "retry-after": "0.01" } });
     });
     await assert.rejects(next(), { code: "hosted_paused" });
     assert.equal(calls.length, reason === "home" ? 19 : 20);
-    if (reason !== "provider") await settings({ paused: false, expect: 1 });
+    if (reason !== "provider") assert.equal((await settings({ paused: false, expect: 1 })).paused, false);
     t.mock.timers.reset();
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
     let sentAt = 0;
