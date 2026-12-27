@@ -159,7 +159,7 @@ describe("words that a closed run left", () => {
       const h = first.adapter.harness;
       const folder = plainRepo(first.state.task("task").root);
       const { projectId } = await h.handle("project.open", { path: folder });
-      const [{ repository }] = await h.offered([projectId]);
+      const [{ repository, folder: offered }] = await h.offered([projectId]);
       const base = git(folder, "rev-parse", "HEAD");
       const plan = await h.plan({ projectId, repository, pinned: true, base }, "Words.", undefined);
       first.state.dropTask("task", false);
@@ -194,9 +194,24 @@ describe("words that a closed run left", () => {
       await check(reopened);
       reopened.ready();
       await check(reopened);
+      git(folder, "commit", "-qm", "Moved", "--allow-empty");
+      const opened = await reopened.adapter.harness.handle("project.open", { path: folder });
+      assert.equal(opened.projectId, projectId);
+      reopened.adapter.offered.add(projectId);
+      const retry = { ...SPEC, runId: "run_retry", thread: "fresh", prompt: "Words.", folder: offered.folder, repo: offered.repo, pinned: true, base };
+      reopened.core.perform({ method: "run.start", key: "retry", params: retry });
+      reopened.core.kickAll();
+      await until(() => reopened.saved(retry.runId).state === "done");
+      const fresh = reopened.core.runs.get(retry.runId).threadId;
+      assert.notEqual(fresh, "task");
+      assert.equal((await reopened.adapter.harness.checkout(fresh)).head, base);
+      assert.equal(reopened.state.task("task").outcome, "failed");
+      const pending = async () => (await reopened.ask("thread.list", {})).result.threads.find((one) => one.threadId === "task").queue.map((one) => one.text);
+      assert.deepEqual(await pending(), ["Words.", "Another request."]);
       assert.equal((await reopened.ask("turn.unqueue", { turnId: "one" })).result.removed, true);
-      assert.deepEqual(await reopened.waits(), ["Another request."]);
-      assert.deepEqual(reopened.sent, []);
+      assert.deepEqual(await pending(), ["Another request."]);
+      await reopened.rests();
+      assert.deepEqual(reopened.sent, ["Words."]);
     }));
 
   test("the pinned checkout can also disappear just before the engine receives it", () =>
