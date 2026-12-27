@@ -212,6 +212,36 @@ test("an independent checked window can still answer when the original expires",
   assert.equal(patches[0].event_id, "invite");
 });
 
+test("a direct invite on a short check keeps its own hour, not the carried invite's", async () => {
+  const { at, google, row, read, ask, calendar, id, route } = invitation();
+  const other = id.replace(":invite", ":other");
+  await read(WEEK);
+  at.now += 10 * 60_000;
+  google.rows = [row("Changed")];
+  await read(WEEK, true);
+  at.now = NOW + 40 * 60_000;
+  google.rows = [{ ...row("Other"), id: "other" }];
+  google.cut = "events";
+  await read(WEEK, true);
+  at.now = NOW + 59 * 60_000;
+  const carried = calendar.reviews.get((await ask()).action)!;
+  const direct = calendar.reviews.get((await calendar.rsvp(["googlecalendar"], route.run, other, "no", "UTC", route, true)).action)!;
+  assert.equal(carried.current(), true);
+  assert.equal(direct.current(), true);
+  assert.equal(direct.until, NOW + 100 * 60_000);
+  const kept = () => calendar.cache.values<{ rows: { title: string }[] }>("cal:googlecalendar:account:events:").flatMap((page) => page.rows.map((item) => item.title));
+  at.now = NOW + HOUR;
+  assert.equal(carried.current(), false);
+  assert.equal(direct.current(), true);
+  assert.deepEqual(kept(), ["Other"]);
+  at.now = direct.until - 1;
+  assert.equal(direct.current(), true);
+  at.now++;
+  assert.equal(direct.current(), false);
+  assert.deepEqual(kept(), []);
+  assert.equal(google.reads, 3);
+});
+
 test("a later short check cannot renew permission for a carried invite", async () => {
   const { at, google, row, read, ask } = invitation();
   await read(WEEK);

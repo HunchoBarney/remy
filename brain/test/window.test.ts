@@ -6644,6 +6644,70 @@ test("Outlook checks a new Today copy after the live view and before metered del
   }
 });
 
+for (const change of ["same", "title", "start", "organizer", "answered", "at dispatch"]) test(`a Feed decline checks the invitation again (${change})`, async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const { instance, say, sent, invite, event, writes, other } = await invited(t, { summary: "Board prep", start: at(3), end: at(4) });
+  t.mock.timers.tick(59 * 60_000);
+  await say({ type: "calendar.get", id: "calendar", from: now, to: now + DAY });
+  assert.equal(sent.find((frame) => frame.id === "calendar").events[0].id, invite.id);
+  if (change === "at dispatch") {
+    beforeCalendarDispatch(instance, "GOOGLECALENDAR_PATCH_EVENT", async () => {
+      t.mock.timers.tick(60_000);
+      event.summary = "Changed";
+      await other.say({ type: "feed.get", id: "changed", kinds: ["invite"] });
+    });
+  } else t.mock.timers.tick(60_000);
+  if (change === "title") event.summary = "Changed";
+  if (change === "start") event.start = at(3.5);
+  if (change === "organizer") event.organizer.email = "someone@example.test";
+  if (change === "answered") event.status = "accepted";
+  await say({ type: "feed.act", id: "decline", item: invite.id, action: "rsvp", answer: "no" });
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.match(card.prompt, /decline "Board prep"/);
+  assert.equal(card.expires_at, Date.now() + 5 * 60_000);
+  const refreshed = sent.find((frame) => frame.id === "decline").items[0];
+  if (change === "answered") assert.equal(refreshed, undefined);
+  else {
+    assert.equal(refreshed.id, invite.id);
+    assert.equal(refreshed.title, change === "title" ? "Changed" : invite.title);
+    assert.equal(refreshed.due_at, change === "start" ? now + 3.5 * HOUR : invite.due_at);
+    assert.equal(refreshed.from.id, event.organizer.email);
+  }
+  await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  if (change === "at dispatch") assert.equal(other.sent.find((frame) => frame.id === "changed").items[0].title, "Changed");
+  assert.deepEqual(writes.map((row) => row.rsvp_response), change === "same" ? ["declined"] : []);
+});
+
+test("a one-minute-old decline survives expiry of a different invite carried on the same page", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
+  const { instance, say, sent, invite, event, writes } = await invited(t, { start: at(3), end: at(4) });
+  const row = { start: event.start, end: event.end, attendees: [{ self: true, email: "me@example.test", responseStatus: "needsAction" }] };
+  let active = { ...row, id: "other", summary: "Other" };
+  const run = async (tool: string) => tool === "GOOGLECALENDAR_LIST_CALENDARS"
+    ? { items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] }
+    : { items: [active], ...(active.id === "board" ? { nextPageToken: "more" } : {}) };
+  const route = { account: { app: "googlecalendar", id: "ca-cal" }, key: accountKey("ca-cal"), writable: true, run };
+  const read = (check: boolean) => instance.calendar.get(["googlecalendar"], run, now, now + 7 * DAY, "UTC", true, route, undefined, check);
+  await read(false);
+  t.mock.timers.tick(10 * 60_000);
+  active.summary = "Changed";
+  await read(true);
+  t.mock.timers.tick(30 * 60_000);
+  active = { ...row, id: "board", summary: event.summary };
+  assert.equal((await read(true)).events[0].id, invite.id);
+  t.mock.timers.tick(19 * 60_000);
+  await say({ type: "feed.act", id: "decline", item: invite.id, action: "rsvp", answer: "no" });
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.equal(card.expires_at, now + 64 * 60_000);
+  t.mock.timers.tick(60_000);
+  await say({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  assert.deepEqual(writes.map((row) => row.rsvp_response), ["declined"]);
+});
+
 test("an identical Today refill during Feed lookup cannot extend the decline card", async (t) => {
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });

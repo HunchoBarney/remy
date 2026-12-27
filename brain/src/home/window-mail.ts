@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type ActivityItem, ComposioApps, ComposioError, connectionKey, UnconfirmedWrite, unknownOutcome } from "../apps.ts";
 import { type Ask, type Calendar, type GoogleCalendarRoute, Refusal, type Undos } from "../calendar.ts";
 import * as rows from "../did.ts";
@@ -101,6 +102,17 @@ async function handleFeedGet(host: WindowMailHost, ctx: WindowContext, message: 
   if (digest) host.homeCtx.waitUntil(host.lookForMail(home).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
 }
 
+function inviteDigest(item: Kept): string {
+  return createHash("sha256").update(JSON.stringify([item.title, item.due_at, item.end_at, !!item.all_day, item.series, item.from?.id])).digest("hex");
+}
+
+function feedInviteCurrent(feed: Feed, id: string, digest: string, current: () => boolean) {
+  return () => {
+    const latest = feed.item(id, true);
+    return latest?.kind === "invite" && inviteDigest(latest) === digest && current();
+  };
+}
+
 async function handleFeedAct(host: WindowMailHost, ctx: WindowContext, message: Extract<MailWindowMessage, { type: "feed.act" }>): Promise<void> {
   const { ws, send, home, timeZone, admission, feedForWindow } = ctx;
   const item = host.feed.item(String(message.item ?? ""), true) ?? host.feed.wasAnswering(String(message.item ?? ""));
@@ -162,7 +174,10 @@ async function handleFeedAct(host: WindowMailHost, ctx: WindowContext, message: 
     if (ws.readyState >= 2) return;
     if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
     if (host.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
-    if (!current(item, timeZone)) throw new Refusal("Refresh the calendar first.");
+    const review = host.calendar.reviews.get(ask.action);
+    if (!review || !current(item, timeZone)) throw new Refusal("Refresh the calendar first.");
+    review.current = feedInviteCurrent(host.feed, item.id, inviteDigest(item), review.current);
+    if (!review.current()) throw new Refusal("Refresh the calendar first.");
     host.ask(ws, ask);
     return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
   }

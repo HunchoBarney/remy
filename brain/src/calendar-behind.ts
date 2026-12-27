@@ -3,7 +3,7 @@ import type { PlanCache } from "./calendar.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; row_origins?: number[]; confirmed_from?: number; confirmed_at?: number[]; outdated?: true };
+export type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; row_origins?: number[]; confirmed_from?: number; confirmed_at?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -53,7 +53,7 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   });
   const confirmed = { ...cut, confirmed_at, confirmed_from: oldest(saved) };
   if (!keep.length) return confirmed;
-  const row_origins = [...cut.rows.map(() => oldest(cut)), ...keep.map(({ origin }) => origin)];
+  const row_origins = [...cut.rows.map(() => oldest(cut)), ...keep.map(({ origin }) => Math.min(origin, oldest(saved)))];
   return { ...confirmed, rows: [...cut.rows, ...keep.map(({ row }) => row)], row_origins,
     oldest_at: Math.min(oldest(saved), oldest(cut), ...row_origins) };
 }

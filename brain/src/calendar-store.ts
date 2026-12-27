@@ -1,4 +1,5 @@
 import type { ActivityItem, AppAction } from "./apps.ts";
+import type { Timed } from "./calendar-behind.ts";
 import { DAY, FEED_CACHE_MS } from "./feed-core.ts";
 import type { Sql } from "./memory.ts";
 
@@ -164,7 +165,15 @@ export class PlanCache {
   expireCalendarEvents(): void {
     const now = this.now(), cutoff = now - FEED_CACHE_MS;
     for (const [key, source] of this.calendarPages.sources) if (source.until <= now) this.calendarPages.sources.delete(key);
-    for (const [key, page] of this.calendarPages.pages) if (page.at <= cutoff) this.calendarPages.pages.delete(key);
+    for (const [key, page] of this.calendarPages.pages) {
+      if (page.at > cutoff) continue;
+      const mixed = page.value as Timed<unknown> | undefined;
+      this.calendarPages.pages.delete(key);
+      if (!mixed?.row_origins || mixed.read_at === undefined || mixed.read_at <= cutoff) continue;
+      const { row_origins, read_at, checked_at, outdated } = mixed;
+      const rows = mixed.rows.filter((_, i) => row_origins[i] === read_at);
+      if (rows.length) this.calendarPages.pages.set(key, { at: read_at, value: { rows, incomplete: true, read_at, checked_at, outdated } });
+    }
   }
 
   clearCalendarEvents(): void {
