@@ -602,7 +602,8 @@ export class MailDesk extends MailReader {
     const alone = thread.messages.every((one) => one.draft !== undefined)
     const his = alone ? undefined : this.writing.find(thread.account, thread.id)
     if (his) return this.composer(his.key, { shut: undefined })
-    const files = this.writing.files.get(message.draft)
+    const prior = this.writing.files.get(message.draft)
+    const files = prior?.account === thread.account && (alone || (prior.thread === thread.id && prior.opened === message.id)) ? prior.files : undefined
     this.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
       bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, opened: alone ? message.id : shownRevision(message), ...(!alone && !shownRevision(message) && { other: { version: 0 } }), discardRevision: shownRevision(message), saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,

@@ -1534,6 +1534,51 @@ test("a saved reply without revision evidence needs a fresh choice even for iden
   assert.deepEqual(draftsOf(mine), [NEW]);
 });
 
+for (const secondary of [false, true]) for (const scenario of ["save again", "replacement", "before save", "while held"]) {
+  test(`uploaded reply: ${scenario} (secondary: ${secondary})`, async (t) => {
+    const { say, compose, mine, inside, composio, settle, out, mailed } = await both(t);
+    const primary = secondary && await say({ type: "mail.draft.save", compose: compose("Primary", { key: "compose-2" }), base: 0 });
+    const { id: draft, message } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    const files = [{ key: "upload", name: "terms.pdf", mime: "application/pdf", size: 10 }];
+    const save = (text: string, opened: string, base?: number, attached = files) =>
+      say({ type: "mail.draft.save", compose: compose(text, { draft, opened: secondary || opened === message.id ? opened : undefined, files: attached }), base });
+    let latest = await save(NEW, message.id, secondary ? undefined : thread.saved);
+    assert.equal(latest.draft, draft);
+    assert.equal(latest.opened, mine.drafts.get(draft));
+    const phone = () => mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW }).message.id;
+    const attached = scenario === "replacement" ? [{ ...files[0], key: "other" }] : files;
+    const before = mutations(composio);
+    if (scenario !== "while held") {
+      const current = scenario === "before save" ? phone() : latest.opened;
+      const next = await save("One more line.", latest.opened, latest.version, attached);
+      if (scenario === "save again") {
+        assert.equal(next.draft, draft);
+        assert.ok(next.opened && next.opened !== latest.opened);
+        latest = next;
+      } else {
+        assert.ok(next.error || next.changed);
+        assert.deepEqual([mine.drafts.get(draft), mutations(composio)], [current, before]);
+      }
+    }
+    const mail = compose("Final", { draft, base: latest.version, opened: secondary ? latest.opened : undefined, files: attached });
+    await say({ type: "mail.send", compose: mail, hold: 30_000 });
+    const current = scenario === "while held" ? phone() : mine.drafts.get(draft);
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+    await inside.mailDesk.desk.outbox.run();
+    await settle();
+    if (scenario === "save again") {
+      await mailed();
+      assert.deepEqual(out(), ["Final"]);
+      assert.deepEqual(mine.messages.find((one) => one.labels.includes("SENT"))?.files?.map((one) => one.id), ["upload"]);
+    } else {
+      assert.equal(inside.mailDesk.desk.outbox.item(mail.key).state, "failed");
+      assert.deepEqual([out(), mine.drafts.get(draft), mutations(composio)], [[], current, before]);
+    }
+    if (primary) assert.equal(mine.drafts.get(primary.draft), primary.opened);
+  });
+}
+
 test("Mail can edit a verified native draft without losing copied recipients or a kept file", async (t) => {
   for (const file of [false, true]) {
     const { say, compose, mine } = await both(t);

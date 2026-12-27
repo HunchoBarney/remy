@@ -58,7 +58,7 @@ export class MailDrafts {
   private asked = new Map<string, number>()
   private items: FeedItem[] = []
   /** What each draft saved from here carries, so more can be added to it. */
-  readonly files = new Map<string, MailUpload[]>()
+  readonly files = new Map<string, { account: string; thread?: string; opened?: string; files: MailUpload[] }>()
 
   constructor(private desk: Desk) {}
 
@@ -145,7 +145,7 @@ export class MailDrafts {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         if (this.saves.get(entry.key) !== entry) return
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
-        const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
+        const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.files.length ? draft : undefined
         const current = this.desk.composers()[entry.key]
         const opened = next.thread && draft && current?.draft === draft && current.base === undefined && "opened" in entry ? entry.opened : next.opened
         const answer = await this.desk.save({ ...next, opened, draft: old ? undefined : draft }, old ? undefined : current?.base)
@@ -164,7 +164,7 @@ export class MailDrafts {
           if (draft) this.desk.discard(next.account, draft)
           draft = undefined
         } else {
-          if (draft) this.files.set(draft, next.files ?? [])
+          if (draft) this.files.set(draft, { account: next.account, thread: next.thread, opened: answer.opened, files: next.files ?? [] })
           this.failed.delete(key)
           this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }), ...(next.thread && { discardRevision: answer.opened, ...(!entry.next && { opened: answer.version === undefined ? answer.opened : undefined }) }) })
         }

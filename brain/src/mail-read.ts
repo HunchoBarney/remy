@@ -270,9 +270,9 @@ export function onlyTo(raw: Raw, email: string): boolean {
     && shown(raw, "to").every((one) => one.toLowerCase() === email) && !shown(raw, "cc").length && !shown(raw, "bcc").length;
 }
 
-export function editingDraft(raw: Raw, copy: string, mail: MailCompose): boolean {
+export function editingDraft(raw: Raw, copy: string, mail: MailCompose, uploaded = false): boolean {
   const body = message(raw, false);
-  if (!body || body.text !== copy || body.html || body.clipped || body.inline || (carries(raw) && !mail.draft_files)) return false;
+  if (!body || body.text !== copy || body.html || body.clipped || body.inline || (carries(raw) && !mail.draft_files && !uploaded)) return false;
   return (["to", "cc", "bcc"] as const).every((key) => {
     const kept = body[key] ?? [], next = mail[key] ?? [];
     return kept.length === next.length && kept.every(({ email }, i) => email.toLowerCase() === next[i].toLowerCase());

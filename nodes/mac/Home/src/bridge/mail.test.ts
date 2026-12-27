@@ -1689,6 +1689,34 @@ describe("files", () => {
     return { ...t, key, attaches, writer: () => t.desk.snapshot().composers[key], names: () => t.desk.snapshot().composers[key]?.files?.map((one) => one.name) }
   }
 
+  for (const secondary of [false, true]) it(`keeps an acknowledged local upload through another save and Send (secondary: ${secondary})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    t.desk.close(t.key)
+    const conversation = thread("a")
+    const draft = { ...conversation.messages[0], id: "m1", draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Original" }
+    const beside = secondary ? [{ ...draft, id: "m0", draft: "primary" }] : []
+    t.desk.resume({ ...conversation, saved: 7, saved_draft: secondary ? "primary" : "d1", messages: [...conversation.messages, ...beside, draft] }, draft)
+    const { key } = Object.values(t.desk.snapshot().composers)[0]
+    t.desk.attach(key, [file("Terms.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "upload" })
+    const files = [{ key: "upload", name: "Terms.pdf", mime: "application/pdf", size: 10 }]
+    for (const n of [1, 2]) {
+      if (n === 2) t.desk.composer(key, { text: "One more line", touched: true })
+      await vi.advanceTimersByTimeAsync(1_500)
+      const save = t.last("mail.draft.save")
+      expect(t.count("mail.draft.save")).toBe(n)
+      expect(save.compose).toMatchObject({ draft: "d1", files })
+      expect(save.compose.opened).toBe(secondary || n === 1 ? "m" + n : undefined)
+      expect(save.base).toBe(secondary ? undefined : n + 6)
+      t.say({ type: "mail.draft", id: save.id, draft: "d1", opened: "m" + (n + 1), ...(!secondary && { version: n + 7 }) })
+      await flush()
+    }
+    t.desk.submit(key)
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d1", files, text: "One more line", ...(secondary ? { opened: "m3" } : { base: 9 }) })
+  })
+
   it("sends only once every file is there, and with what the Mac was given for each", async () => {
     const t = await reply()
     t.desk.attach(t.key, [file("Deck.pdf"), file("notes", 5, "text/plain; charset=utf-8")])

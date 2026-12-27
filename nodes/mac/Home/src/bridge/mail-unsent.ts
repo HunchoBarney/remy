@@ -235,7 +235,7 @@ export class UnsentMail {
       ...(reply && { opened: undefined, reviewed: whole.html ? null : revision ?? null, discardRevision: revision, base: undefined }),
       text: !changed && plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),
       bcc: whole.bcc?.map((one) => one.email) ?? (changed ? [] : composer.bcc), ...(!composer.thread && { subject }),
-      ...(((changed && files.length) || files.length !== (composer.files ?? composer.kept ?? []).length) && { files: undefined, kept: files.length ? files : undefined }),
+      ...(((reply && files.length) || files.length !== (composer.files ?? composer.kept ?? []).length) && { files: undefined, kept: files.length ? files : undefined }),
     }
   }
 }

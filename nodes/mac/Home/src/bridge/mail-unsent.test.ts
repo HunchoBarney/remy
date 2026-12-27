@@ -324,6 +324,13 @@ it("waits for an explicit separate reply after a dirty secondary with a file dis
   const { compose, base } = next.of("mail.draft.save")[0]
   expect(compose).toMatchObject({ key, text: "Friday at seven", files: [{ key: "attached" }] })
   expect([base, compose.draft, compose.opened, compose.draft_files]).toEqual(Array(4).fill(undefined))
+  await next.say("mail.draft.save", { type: "mail.draft", draft: "new", version: 2, opened: "m2" })
+  next.desk.composer(key, { text: "Friday at eight", touched: true })
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.draft.save")[1].compose).toMatchObject({ draft: "new", text: "Friday at eight", files: [{ key: "attached" }] })
+  await next.say("mail.draft.save", { type: "mail.draft", draft: "new", version: 3, opened: "m3" })
+  next.desk.submit(key)
+  expect(next.of("mail.send")[0].compose).toMatchObject({ draft: "new", base: 3, text: "Friday at eight", files: [{ key: "attached" }] })
   expect(next.of("mail.draft.discard")).toEqual([])
 })
 
