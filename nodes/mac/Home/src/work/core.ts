@@ -467,7 +467,7 @@ export class CoreSource implements WorkSource {
 
   run = (command: Command, assignOnly = false): Promise<Answer> => {
     if (!this.synced && (command.type.endsWith(".rename") || command.type.endsWith(".delete") ||
-      ["issue.create", "issue.comment", "thread.start", "thread.say", "plan.create", "tell"].includes(command.type))) {
+      ["issue.create", "issue.comment", "thread.start", "thread.say", "thread.retry", "plan.create", "tell"].includes(command.type))) {
       return Promise.reject(new Refused(OFFLINE, "unsent"))
     }
     const { copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, features, outbox } = this

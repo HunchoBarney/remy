@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { globSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -627,4 +627,61 @@ test("a task shows an unconfirmed file removal after reopening until the compute
     assert.equal(runner.started.length, starts)
     assert.equal(runner.told.length, messages)
   } finally { Object.assign(runner, { write, hear, take, codex }); runner.hello(); await who.close() }
+})
+
+test("Create shows a local queue and sends only a review of the selected turns", async () => {
+  const who = await person(rig, { width: 1263, height: 686, dark: true })
+  const { page } = who
+  const { write, codex } = runner
+  runner.write = (message) => write(message.type === "runner.hello" ? { ...message, queue_review: true, parallel: 17 } : message)
+  try {
+    runner.codex = "managed"
+    runner.hello()
+    const mac = await until("no connected Mac", async () => (await get({ op: "open" })).changes.find(({ kind, object }) => kind === "runner" && object.kind === "mac" && object.online && object.parallel === 17)?.object)
+    const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.folders.some((f) => f.runner === mac.id && f.folder === mac.folders[0].folder)).object.id
+    const title = "Inspect the sample build"
+    const { made } = await change({ op: "thread.create", runner: mac.id, project, title, text: title })
+    const start = await until("no test task", () => runner.started.find((one) => one.thread === made))
+    runner.report(start.run, { type: "workspace", id: start.run }, { type: "state", state: "done" })
+    await until("no workspace", async () => (await thread(made)).workspace)
+    await who.go("Create")
+    await page.getByRole("navigation", { name: "Create" }).getByRole("button", { name: /Inspect the sample build/ }).first().click()
+    const held = "Mac-only message\n\n" + "LongLabel".repeat(28)
+    const turn = randomUUID(), next = randomUUID()
+    const from = rig.mac.pageFrames.length
+    await page.evaluate(({ made, held, turn, next }) => {
+      const detail = { revision: 1000, harness: true, codex: "ready", claude: "unavailable", modes: [], folders: [],
+        threads: [{ core: made, id: "local", folderId: "f1", branch: "feature", title: "Reader", status: "failed", steps: [],
+          queue: [{ turnId: "local-handle", reviewTurn: turn, text: held }, { turnId: next, text: "And this." }] }] }
+      window.dispatchEvent(new CustomEvent("remy:code", { detail }))
+    }, { made, held, turn, next })
+    const review = page.getByRole("region", { name: "Waiting messages" })
+    await review.waitFor()
+    const retry = review.getByRole("button", { name: "Retry all 2 messages" })
+    const box = page.getByRole("main").locator("textarea:visible").last()
+    await box.fill("What happened?")
+    await box.press("Enter")
+    assert.equal(await box.inputValue(), "What happened?")
+    assert.equal(await review.getByRole("button", { name: "Discard" }).count(), 2)
+    assert.deepEqual(await review.locator("li span").allTextContents(), [held, "And this."])
+    for (const width of [1263, 320]) {
+      await page.setViewportSize({ width, height: 686 })
+      await retry.scrollIntoViewIfNeeded()
+      assert.ok(await review.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return r.left >= 0 && r.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1
+      }))
+      await retry.click({ trial: true })
+      console.log("Create local review and discard controls fit", width)
+    }
+    assert.equal(runner.started.filter((one) => one.thread === made).length, 1)
+    await retry.click()
+    const sent = await until("no confirmed review", () => runner.started.find((one) => one.thread === made && one.run !== start.run))
+    const reviewId = createHash("sha256").update(JSON.stringify([turn, next])).digest("hex")
+    assert.deepEqual([sent.review, sent.text, sent.workspace.id], [reviewId, "", start.run])
+    assert.equal(await box.inputValue(), "What happened?")
+    const commands = rig.mac.pageFrames.slice(from).flatMap(({ message }) => ["thread.send", "thread.retry"].includes(message.command?.op) ? [message.command] : [])
+    assert.deepEqual(commands, [{ op: "thread.retry", thread: made, review: reviewId }])
+    runner.report(sent.run, { type: "state", state: "done" })
+  } finally { Object.assign(runner, { write, codex }); runner.hello(); await who.close() }
 })

@@ -52,7 +52,10 @@ struct HarnessTests: Sendable, Equatable, Encodable {
     var why: String?
 }
 
-struct HarnessQueued: Sendable, Equatable, Codable { let turnId, text: String }
+struct HarnessQueued: Sendable, Equatable, Codable {
+    let turnId, text: String
+    var reviewTurn: String?
+}
 struct HarnessFixing: Sendable, Equatable, Encodable { let turnId, reason: String }
 struct HarnessTerminal: Sendable, Equatable, Encodable { let id: String; var running: Bool }
 

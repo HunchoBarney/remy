@@ -48,7 +48,7 @@ const inbound = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
-    merges: on.optional(), pins: on.optional(), receipts: on.optional(),
+    merges: on.optional(), pins: on.optional(), receipts: on.optional(), queue_review: on.optional(),
     codex: z.enum(["managed", "refused", "limited"]).optional(),
     files: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
@@ -157,16 +157,24 @@ export class Runners {
   }
 
   private delivery(command: RunnerCommand): RunnerCommand {
-    if (command.op !== "start" || !command.workspace || command.parent) return command;
-    const { store } = this.hub;
-    const run = store.get("run", command.run);
-    if (!run || run.scheduled || run.stopping || !run.runner || store.get("runner", run.runner)?.kind !== "mac") return command;
-    return store.typedStart(run.thread, run.id) ? { ...command, typed: true } : command;
+    const { work, store } = this.hub;
+    if (command.op !== "start" || !store.get("run", command.run)?.retry) return command;
+    const reviewed = work.reviews.get(command.run);
+    work.reviews.delete(command.run);
+    return { ...command, review: reviewed?.review ?? "expired" };
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts }: Extract<Sent, { type: "runner.hello" }>): void {
+  private expireReviews(runner: string): void {
+    const { reviews, reviewers } = this.hub.work;
+    reviewers.delete(runner);
+    for (const [run, pending] of reviews) if (pending.runner === runner) reviews.delete(run);
+  }
+
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, pins, merges, files, runs, codex, receipts, queue_review }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
+    this.expireReviews(runner);
     const rechecking = this.checking.delete(runner);
+    if (kind === "mac" && queue_review) this.hub.work.reviewers.add(runner);
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
@@ -198,6 +206,10 @@ export class Runners {
         }
         if (held.has(run.id)) {
           if (run.lost) store.set("run", run, { lost: undefined });
+          continue;
+        }
+        if (start && run.retry && !queue_review) {
+          work.moveRun(run.id, "failed", { reason: "Update Remy on the Mac and review the waiting messages again." });
           continue;
         }
         if (start) {
@@ -238,6 +250,7 @@ export class Runners {
   /** A device's connection ended. Its work goes on there, so its runs keep their state and are marked `lost`. */
   gone(runner: string): void {
     const { store } = this.hub;
+    this.expireReviews(runner);
     const rechecking = this.checking.delete(runner);
     this.sent.delete(runner);
     this.began.delete(runner);

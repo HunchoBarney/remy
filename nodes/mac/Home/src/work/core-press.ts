@@ -72,6 +72,10 @@ export class CorePress {
         return {}
       }
       case "thread.delete": return this.remove({ op: "thread.delete", thread: command.thread, helpers: true }, command.undone)
+      case "thread.retry":
+        this.saved(undefined, copy.get("thread", command.thread)?.issue)
+        await this.host.change({ op: "thread.retry", thread: command.thread, review: command.review })
+        return {}
       case "thread.say":
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
         await this.host.carrier.send(command.files)

@@ -153,6 +153,7 @@ const command = z.union([
     title: z.string().max(300), body_revision: z.number().int().positive().nullable(), assignee: issue.shape.assignee.unwrap().nullable(), instructions: z.string().max(8000),
   }) }),
   send.extend(beside),
+  z.strictObject({ op: z.literal("thread.retry"), thread: id, review: z.string().regex(/^[0-9a-f]{64}$/) }),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words, post: z.strictObject({ discussion: z.number().int().nonnegative(), id: z.uuid() }) }),
   z.strictObject({ op: z.literal("file.put"), file: fileId, name: line(200).regex(/^[^/\\]+$/), type: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), size: z.number().int().min(1).max(MAX_FILE * 100), at: z.number().int().nonnegative(), data: z.base64().min(1).max(700_000) }),
   z.strictObject({ op: z.literal("file.delete"), file: fileId }),
@@ -233,6 +234,17 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     }
     case "thread.update": return { made: work.updateThread(command.thread, command.set, command.expect).id };
     case "thread.delete": work.deleteThread(command.thread, command.helpers); return {};
+    case "thread.retry": {
+      const { thread, review } = command;
+      const { workspace, runner } = work.store.need("thread", thread);
+      const mac = workspace && work.store.get("runner", workspace.runner);
+      if (run || from !== "me" || !mac?.online || mac.kind !== "mac" || mac.codex !== "managed" || (runner && mac.id !== runner) || work.activeRuns(thread).length)
+        throw new CoreError("refused", "Open the idle task on its connected Mac and review the waiting messages again.");
+      if (!work.reviewers.has(mac.id)) throw new CoreError("refused", "Update Remy on this Mac and review the waiting messages again.");
+      const made = work.startRun(thread, { runner: mac.id, retry: true, title: "Retry the waiting messages reviewed on this Mac" });
+      work.reviews.set(made.id, { runner: mac.id, review });
+      return { made: made.id };
+    }
     case "thread.send": {
       const going = command.queue ? undefined : work.taker(command.thread);
       const files = work.files.claim(command.files, command.thread);

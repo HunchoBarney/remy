@@ -64,12 +64,13 @@ export interface Host {
   look(work: string): Standing | undefined;
   /** Whether this message is with its task already. */
   had(commandId: string): boolean;
+  showWaiting?(threadId: string): void;
   parked(commandId: string): boolean;
   park(threadId: string, words: readonly { commandId: string; text: string }[], error: unknown): void;
   /** `listed` is the repository that the Brain was told its folder has. */
   begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "pinned" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
   /** A turn of its own in a task that has none now. */
-  next(threadId: string, message: Message, resume?: boolean): Promise<Begun>;
+  next(threadId: string, message: Message, review?: () => string | undefined): Promise<Begun>;
   /** Adds to the turn that works now. */
   steer(threadId: string, commandId: string, text: string): Promise<void>;
   /** Settles what the engine was given and goes on with what waits. */

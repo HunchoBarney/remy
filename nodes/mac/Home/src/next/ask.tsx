@@ -9,7 +9,8 @@ import { WORDS_MAX_AGE_MS } from "@/bridge/words"
 import { chatReceipts } from "@/work/chat-replies"
 import { useClient, useRemyState } from "@/state"
 import { CodeHere } from "./code/here"
-import { useActions } from "@/views/code/parts"
+import type { CodeClient, CodeThread } from "@/bridge/code"
+import { isActive, useActions, useCode } from "@/views/code/parts"
 import { available, coderFor, codes as isCoding, NO_CODER, OPEN_FOLDER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Effort, type Project, type Thread, type Work } from "@/work/model"
 import type { FileInfo } from "@/work/files"
@@ -229,6 +230,9 @@ function useAskComposer({
   const devices = available(work, agent, project?.id)
   const coder = picked ? devices.find((c) => c.id === picked.id) : codes ? coderFor(devices, project, agent) : undefined
   const here = thread ? work.threads.find((t) => t.id === thread) : undefined
+  const local = useContext(CodeHere)
+  const task = useCode(local, (state) => thread && here?.runner_id ? state.threads.find((t) => t.core === thread && !t.parentId) : undefined)
+  const waiting = task?.queue?.length && !isActive(task) ? task : undefined
   const needsPlan = thread ? here && (here.project || here.runner_id || here.agent !== "remy") : team || place.startsWith("bot:") || project || issue || codes || agent && agent.id !== "remy"
   const cannot = work.subscription && needsPlan
     ? work.subscription.problem ?? (draft.sent?.type === "plan.create" ? "Edit this goal to send it to one coding agent."
@@ -268,6 +272,7 @@ function useAskComposer({
   const expired = (reply?: Sent) => reply?.at !== undefined && reply.at <= Date.now() - WORDS_MAX_AGE_MS
   const discard = () => edit(draft.earlier ? { earlier: undefined } : { text: "" })
   const send = async (held = waits, retry = false) => {
+    if (waiting) return
     if (expired(draft.sent) || (retry && expired(draft.earlier))) return client.words.expireReply("ask:" + place)
     const earlier = expired(draft.earlier) ? undefined : draft.earlier
     const words = earlier?.text ?? text.trim()
@@ -319,7 +324,7 @@ function useAskComposer({
 
   const gone = thread ? agentOf(work, here?.agent) : undefined
   return {
-    work, run, features, draft, sending: sending || Boolean(draft.earlier), area, text, ready, attach, no, waits, send, gone, here,
+    work, run, features, draft, sending: sending || Boolean(draft.earlier), area, text, local, waiting, ready: ready && !waiting, attach, no, waits, send, gone, here,
     unconfirmed: draft.earlier || (personal && draft.sent?.type === "thread.say"), retryable, discard,
     edit, pick, into, on, shown, guess, project, agent, issue, splits, codes, coder, cannot, devices,
     matches, choose, at, setAt, setMention,
@@ -375,6 +380,48 @@ function AskOptions({ props, composer, buttons }: {
   )
 }
 
+function WaitingMessages({ client, task, thread, blocked }: { client: CodeClient; task: CodeThread; thread: string; blocked: boolean }) {
+  const offline = useCode(client, (state) => state.offline)
+  const run = useRun()
+  const actions = useActions(client)
+  const queue = task.queue!
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const key = task.id + ":discard"
+  const pending = busy || actions.pending(key) || offline
+  const retry = async () => {
+    if (blocked || pending) return
+    setBusy(true)
+    setError("")
+    try {
+      const ids = JSON.stringify(queue.map(({ turnId, reviewTurn }) => reviewTurn ?? turnId))
+      const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ids))
+      const now = client.getSnapshot().threads.find((t) => t.id === task.id && t.core === thread)
+      if (!now || isActive(now) || client.getSnapshot().offline || JSON.stringify(now.queue) !== JSON.stringify(queue))
+        return setError("The waiting messages changed. Check them again.")
+      const review = Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, "0")).join("")
+      await run({ type: "thread.retry", thread, review }, setError)
+    } catch {
+      setError("Couldn’t confirm the retry. Check the task before trying again.")
+    } finally { setBusy(false) }
+  }
+  return <section aria-label="Waiting messages" className="mb-2 max-h-48 shrink-0 overflow-y-auto rounded-xl border bg-card px-3 py-2 text-small">
+    <p className="font-medium">Waiting on this Mac</p>
+    <p className="text-muted-foreground">Retry these messages or discard them before replying. Your draft stays here.</p>
+    <ol className="my-1 divide-y">
+      {queue.map(({ turnId, text }) => <li key={turnId} className="flex items-start gap-2 py-1">
+        <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">{text}</span>
+        <Button variant="ghost" size="xs" disabled={pending}
+          onClick={() => void actions.run(key, { type: "unqueue", threadId: task.id, turnId })}>Discard</Button>
+      </li>)}
+    </ol>
+    <Button variant="primary" size="sm" disabled={blocked || pending} onClick={() => void retry()}>
+      {queue.length === 1 ? "Retry this message" : "Retry all " + queue.length + " messages"}
+    </Button>
+    {(error || actions.error(key)) && <p role="alert" className="mt-1 text-destructive">{error || actions.error(key)}</p>}
+  </section>
+}
+
 /** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
 export function Ask(props: AskProps) {
   const { thread, about, autoFocus, quiet, placeholder, running, stopping, onStop, silent, team, extra, bar } = props
@@ -412,6 +459,8 @@ export function Ask(props: AskProps) {
         </div>
         {draft.earlier && <p className="max-h-20 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{draft.earlier.text}</p>}
       </div>}
+      {thread && composer.waiting && <WaitingMessages key={composer.waiting.id} client={composer.local} task={composer.waiting} thread={thread}
+        blocked={Boolean(cannot || work.offline || work.loading || work.syncing || running || sending || here?.state === "needs_you" || here?.state === "queued")} />}
       {sending && draft.going?.files && <Going files={draft.going.files} />}
       <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", Boolean(bar) && "flex min-h-0 flex-col overflow-y-auto [&>ul]:min-h-16", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         {attach.list}

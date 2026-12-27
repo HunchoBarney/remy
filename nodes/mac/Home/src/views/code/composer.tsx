@@ -93,9 +93,9 @@ function Queue({ client, thread }: { client: CodeClient; thread: CodeThread }) {
   const offline = useOffline(client)
   const actions = useActions(client)
   if (!thread.queue?.length) return null
-  const held = isHeld(thread)
+  const held = isHeld(thread) || Boolean(thread.core && !isActive(thread))
   return <>
-    {held && <p className="mb-1 text-small text-muted-foreground">Waiting messages go after your next one</p>}
+    {held && <p className="mb-1 text-small text-muted-foreground">{thread.core ? "Open the conversation in Create to retry these messages, or remove them here." : "Waiting messages go after your next one"}</p>}
     <ul className="mb-2 max-h-24 overflow-y-auto" aria-label="Queued messages">
       {thread.queue.map(({ turnId, text }) => {
         const key = `${thread.id}:queue:${turnId}`
@@ -141,7 +141,8 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
   const stopping = thread.status === "stopping" || (active && actions.pending(stopKey))
   const missing = !active && !thread.readOnly && thread.model && models?.length && !model
   const selected = choice?.thread === threadId && choice.turn === thread.turnId && models?.some((m) => m.id === choice.model) ? choice.model : undefined
-  const ready = (!missing || Boolean(selected)) && !offline && takesMessages(codex) && !stopping && !thread.workspaceMissing && !actions.pending(key)
+  const waiting = Boolean(thread.core && !active && thread.queue?.length)
+  const ready = !waiting && (!missing || Boolean(selected)) && !offline && takesMessages(codex) && !stopping && !thread.workspaceMissing && !actions.pending(key)
   const send = (delivery: "steer" | "queue") => {
     if (!ready || actions.pending(key)) return
     const drafts = draftsFor(client)
@@ -161,7 +162,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
       <Offline client={client} />
       <NeedsYou client={client} threadId={threadId} />
       <Queue client={client} thread={thread} />
-      {Boolean(missing) && <label className="mb-2 flex flex-wrap items-center gap-2 text-small">
+      {Boolean(missing) && !waiting && <label className="mb-2 flex flex-wrap items-center gap-2 text-small">
         {queued ? "Queue paused. Choose a model and send a follow-up first." : "The previous model is unavailable. Choose another to continue."}
         <select aria-label="Model for next message" value={selected ?? ""} className="max-w-full rounded-md border bg-card px-2 py-1" onChange={(e) => choose({ thread: threadId, turn: thread.turnId, model: e.target.value })}>
           <option value="" disabled>Choose a model</option>

@@ -71,7 +71,7 @@ export interface FolderSpec extends Omit<RunSpec, "repo" | "base" | "branch"> {
   base?: string;
   pinned?: true;
   reportCheckout?: true;
-  typed?: true;
+  review?: string;
   branch?: string;
   /** Copy his uncommitted changes in. Refuse when `base` isn't what he has checked out. */
   includeUncommitted?: true;

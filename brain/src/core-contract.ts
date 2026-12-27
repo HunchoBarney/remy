@@ -126,6 +126,7 @@ export interface Run extends Row {
   root: string;
   depth: number;
   issue?: string;
+  retry?: true;
   /** A schedule started it, or the run it helps. */
   scheduled?: true;
   /** Why it is queued, or how it ended, in one plain sentence. */
@@ -457,6 +458,7 @@ export type CoreCommand =
   /** `helpers`: the threads its agents started go with it. Refused while anything in what it deletes is still going. */
   | { op: "thread.delete"; thread: string; helpers?: true }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
+  | { op: "thread.retry"; thread: string; review: string }
   | { op: "thread.send"; thread: string; text: string; files?: string[]; queue?: true }
   /** All or none, and starts nothing. One already here from the same `source` gets the messages it doesn't have, unless it went on here since. */
   | { op: "thread.import"; threads: ImportedThread[] }
@@ -587,7 +589,7 @@ export type RunnerCommand = { command: string; run: string } & (
   /** The thread was deleted. Remove its copy, unless something in it is only there. `run` was its last one on this runner. */
   | { op: "close"; thread: string; workspace: Workspace }
   | {
-      op: "start"; thread: string; title: string; text: string; typed?: true;
+      op: "start"; thread: string; title: string; text: string; review?: string;
       agent: { id: string; name: string; instructions: string };
       model?: string; effort?: Effort;
       /** Even with `write`, merging, deploying and deleting need a request. */
@@ -639,7 +641,7 @@ export type RunnerReport =
 /** Runner → brain. */
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `files`: it takes files and `forget`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; runs: { run: string; active: boolean; begun?: string }[] }
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; pins?: true; merges?: true; files?: true; codex?: Runner["codex"]; receipts?: true; queue_review?: true; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; missed?: true; waiting?: string; error?: string }
   /**

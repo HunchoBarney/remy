@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { CommandId, MessageId, ThreadId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { join } from "node:path";
 import type { Options } from "./args.ts";
@@ -368,18 +368,24 @@ export class Adapter extends TurnEngine {
         if (task) this.emit("thread.started", this.named(harness.listed(task, this.liveStatus, this.childWorks)[0]!));
         return begun(started);
       },
+      showWaiting: (threadId) => {
+        const task = harness.task(threadId);
+        if (task && !nextQueued(task) && task.queue?.length && !this.core?.drives(threadId)) {
+          this.waits(harness, threadId, task.queue.map(({ turnId }) => turnId));
+          for (const message of this.core?.left(threadId)?.turns.toReversed() ?? []) this.emit("turn.waits", { ...message, threadId });
+        }
+      },
       parked: (commandId) => harness.parked(commandId),
       park: (threadId, words, error) => this.parkMessages(harness, threadId, words, error),
-      next: async (threadId, { commandId, text, ...asked }, resume) => {
+      next: async (threadId, { commandId, text, ...asked }, review) => {
         await harness.recover();
         return this.ask(threadId, async (task, still) => {
           if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
-          if (!resume && ((task.queue?.length && !nextQueued(task)) || this.core?.left(threadId)?.words.length)) {
-            fail("stale", "Messages are waiting in this task. Check them in Create, then send a new message to continue.", { reason: "heldQueue" });
-          }
+          const confirm = () => this.checkWaiting(harness.task(threadId) ?? task, review);
+          confirm();
           // Swift shows nothing of a project he removed, so he couldn't see or stop it here.
           if (!this.offered.has(task.projectId)) fail("stale", "This task's project isn't open in Remy on this computer any more.");
-          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true }));
+          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true, confirm, retry: !!review && !text }));
         });
       },
       steer: (threadId, commandId, text) =>
@@ -526,7 +532,7 @@ export class Adapter extends TurnEngine {
         if (known) return known;
         const task = harness.task(before.threadId) ?? before;
         if (this.activeByThread.has(task.threadId)) fail("busy", "A turn is already running on this thread.");
-        return this.nextTurn(harness, task, { turnId: newTurnId(), text: prompt, ...said(params) }, still, { mode, ...asked });
+        return this.nextTurn(harness, task, { turnId: newTurnId(), text: prompt, ...said(params) }, still, { mode, ...asked, confirm: this.localReview(task) });
       });
     }
     const cwd = this.roots.check(params.cwd);
@@ -578,8 +584,27 @@ export class Adapter extends TurnEngine {
     return mine;
   }
 
+  private localReview(task: Task) {
+    if (!task.commandId || !this.core?.thread(task.commandId)) return;
+    const confirm = () => this.checkWaiting(this.harness?.task(task.threadId) ?? task);
+    confirm();
+    return confirm;
+  }
+
+  private checkWaiting(task: Task, review?: () => string | undefined) {
+    const left = this.core?.left(task.threadId);
+    const queue = nextQueued(task) && !left ? [] : task.queue ?? [];
+    const turns = [...(left?.turns ?? []), ...queue];
+    if (!review && !turns.length && !left?.words.length) return;
+    const changed = "Messages are waiting. Open this conversation on its Mac to review, retry or discard them.";
+    if (review && task.refused?.length) fail("stale", "The checkout changed. Discard the refused messages and retry the task from the plan.", { reason: "heldQueue" });
+    if (!review || !turns.length || (left && left.words.length !== left.turns.length) ||
+        createHash("sha256").update(JSON.stringify(turns.map(({ turnId }) => turnId))).digest("hex") !== review())
+      fail("stale", review ? "The waiting messages changed. Review them again on this Mac." : changed, { reason: "heldQueue", detail: changed });
+  }
+
   /** Starts a task's next turn with this message, ahead of any queue. */
-  private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode; readonly run?: boolean } = {}): Promise<Handled> {
+  private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode; readonly run?: boolean; readonly confirm?: (() => void) | undefined; readonly retry?: boolean } = {}): Promise<Handled> {
     const { threadId } = task;
     const mode = asked.mode ?? task.mode;
     const unmade = harness.unmade(task);
@@ -601,20 +626,22 @@ export class Adapter extends TurnEngine {
     const modelSelection = await this.modelSelection(mode, asked, task);
     const cwd = plan?.path ?? folder();
     if (!still() || !harness.task(threadId)) fail("stale", "This task was stopped.");
+    asked.confirm?.();
     const left = waiting();
     const head = pinnedHead();
     const joined = head?.from?.at(-1);
     const queue = harness.task(threadId)?.queue ?? [];
     const at = head ? queue.indexOf(head) : -1;
-    const taken = at < 0 ? [] : [...queue.slice(at), ...queue.slice(0, at)].filter((one) =>
+    const taken = at < 0 ? (asked.retry && !left?.words.length ? queue.slice(0, 1) : []) : [...queue.slice(at), ...queue.slice(0, at)].filter((one) =>
       one.turnId !== message.turnId && (one === head || (joined && one.from?.at(-1) === joined)));
     const words = [...(left?.words ?? []), ...taken.flatMap(messageTexts)].filter((text) => asked.run || text !== message.text);
+    if (asked.retry && !words.length) return fail("stale", "Review the waiting messages again on this Mac.", { reason: "heldQueue" });
     let offset = 0;
-    const messageEnds = words.map((text) => (offset += text.length + 2) - 2);
+    const messageEnds = (asked.retry ? words.slice(0, -1) : words).map((text) => (offset += text.length + 2) - 2);
     for (const end of message.messageEnds ?? []) messageEnds.push(offset + end);
-    const prompt = [...words, message.text].join("\n\n");
+    const prompt = (asked.retry ? words : [...words, message.text]).join("\n\n");
     const first = task.pinned && (message.checkPin || left?.checkPin || head);
-    const from = head ? [...new Set([...(message.from ?? []), ...taken.flatMap((one) => [...(one.from ?? []), one.turnId])])] : message.from;
+    const from = taken.length ? [...new Set([...(message.from ?? []), ...taken.flatMap((one) => [...(one.from ?? []), one.turnId])])] : message.from;
     harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from, ...(first && { checkPin: true }), messageEnds, mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId, taken);
     this.waitNoMore(left);
     for (const { turnId } of taken) this.emit("turn.finished", { turnId, outcome: "stopped" });
@@ -713,7 +740,8 @@ export class Adapter extends TurnEngine {
       }
       const message = { turnId: newTurnId(), text, ...said(params) };
       const held = task.queue?.[0];
-      if (delivery === "steer" || !held) return this.nextTurn(harness, task, message, still);
+      const confirm = this.localReview(task);
+      if (delivery === "steer" || !held) return this.nextTurn(harness, task, message, still, { confirm });
       const begun = await this.queuedTurn(harness, task, held, still);
       if (!begun) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
       const { after } = begun;

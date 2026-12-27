@@ -1,6 +1,7 @@
 // What becomes of his words where a task is both the Brain's and his: Remy closed on a run there, or its helper died. Driven
 // with the real adapter, runs and state on a stand-in engine that has read nothing.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, renameSync, rmSync } from "node:fs";
 import { git, plainRepo } from "./repos.mjs";
 import { tmpdir } from "node:os";
@@ -31,6 +32,13 @@ const NOTHING = { runs: [], messages: [], turnItems: [], providerTurns: [] };
 const PROVIDER = {
   driver: "codex", instanceId: "codex", installed: true, enabled: true, status: "ready",
   auth: { status: "authenticated", type: "chatgpt", subscriptionSharing: true }, models: [{ slug: "m" }],
+};
+const reviewOf = (queue) => queue.length ? createHash("sha256").update(JSON.stringify(queue.map(({ turnId }) => turnId))).digest("hex") : undefined;
+const reviewOn = (mac, threadId) => {
+  const task = mac.state.task(threadId);
+  const left = mac.core.left(threadId);
+  const active = task.turnId !== undefined && (task.outcome === "completed" || task.queue?.[0]?.turnId === task.turnId);
+  return reviewOf([...(left?.turns ?? []), ...(active && !left ? [] : task.queue ?? [])]);
 };
 const SPEC = { engine: "codex", title: "A", access: "read", repo: "a/b", thread: "thread" };
 const noSpace = () => Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
@@ -67,16 +75,26 @@ const open = async (root, { task, saved } = {}) => {
   Object.assign(core.host, { changes: async () => undefined, usage: async () => undefined });
   let id = 0;
   const ask = async (method, params) => (await adapter.dispatch({ id: ++id, method, params }), answers.get(id));
+  const reviewed = () => reviewOn({ core, state: adapter.harness.state }, "task");
   return {
     root, adapter, core, sent, over, back, ask,
     /** What Swift is told waits in the task. */
     waits: async () => (await ask("thread.list", {})).result.threads[0].queue?.map(({ text }) => text),
     state: adapter.harness.state,
     say: (text, commandId, delivery = "steer") => ask("turn.message", { threadId: "task", text, delivery, commandId }),
+    confirmed: async (text, commandId, threadId = "task") => {
+      const state = adapter.harness.state;
+      const review = reviewOn({ core, state }, threadId);
+      if (!review) return ask("turn.message", { threadId, text, delivery: "steer", commandId });
+      adapter.offered.add(state.task(threadId).projectId);
+      const begun = await core.host.next(threadId, { commandId, text }, () => review);
+      begun.go();
+      return { result: state.command(commandId) };
+    },
     /** The Brain is heard for the first time. */
     ready: () => (core.connect("Mac", [], false, false, "opening-2"), (core.ready = true), core.kickAll()),
     /** His next message in the Brain's thread. */
-    next: (text) => (core.perform({ method: "run.start", key: "y", params: { runId: "run_y", prompt: text, workspace: "run_x", typed: true, ...SPEC } }), core.kickAll()),
+    next: (text, runId = "run_y") => (core.perform({ method: "run.start", key: runId, params: { runId, prompt: text, workspace: "run_x", review: reviewed(), ...SPEC } }), core.kickAll()),
     saved: (run = "run_x") => core.runs.get(run).journal.saved,
     rests: () => until(() => !adapter.activeByThread.has("task") && !adapter.asks.has("task")),
   };
@@ -133,7 +151,7 @@ describe("words that a closed run left", () => {
         assert.equal(events.findLast((event) => event.kind === "state").data.pinRefused, true);
         mac.core.kickAll();
       } else {
-        await mac.say("Go on.", "swift-2");
+        await mac.confirmed("Go on.", "swift-2");
         await mac.rests();
       }
       assert.equal(mac.state.task("task").outcome, "failed");
@@ -151,8 +169,12 @@ describe("words that a closed run left", () => {
       if (withdraw) assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, true);
       mac.adapter.modelSelection = select;
       resume();
-      await until(() => mac.saved("run_y").state === (withdraw ? "done" : "failed"));
+      await until(() => mac.saved("run_y").state === "failed");
       if (withdraw) {
+        assert.deepEqual(mac.sent, []);
+        assert.deepEqual(await mac.waits(), ["Others."]);
+        mac.next("Go on.", "run_new");
+        await until(() => mac.saved("run_new").state === "done");
         assert.equal(mac.sent.length, 1);
         assert.doesNotMatch(mac.sent[0], /Words\./);
         assert.match(mac.sent[0], /Others\.\n\nGo on\.$/);
@@ -249,7 +271,7 @@ describe("words that a closed run left", () => {
       assert.notEqual((await h.checkout("task")).head, base);
       h.queue("task", { turnId: "later", text: "Other." }, "swift-3");
       h.queue("task", { turnId: "another", text: "More." }, "swift-4");
-      const { turnId } = (await mac.say("Go on.\n\nCheck both.", "swift-2")).result;
+      const { turnId } = (await mac.confirmed("Go on.\n\nCheck both.", "swift-2")).result;
       await mac.rests();
       assert.deepEqual(mac.sent, []);
       assert.equal(mac.state.task("task").outcome, "failed");
@@ -302,7 +324,7 @@ describe("words that a closed run left", () => {
       }
       git(plan.path, "commit", "-qm", "Changed", "--allow-empty");
       mac.adapter.harness.queue("task", { turnId: "later", text: "Other." }, "swift-3");
-      const { turnId } = (await mac.say("Go on.", "swift-2")).result;
+      const { turnId } = (await mac.confirmed("Go on.", "swift-2")).result;
       await mac.rests();
       assert.equal(mac.state.task("task").outcome, "failed");
       assert.deepEqual(mac.sent, []);
@@ -333,7 +355,7 @@ describe("words that a closed run left", () => {
       await until(() => mac.saved().state === "stopped");
       if (retry) {
         git(plan.path, "commit", "-qm", "Changed", "--allow-empty");
-        await mac.say("Go on.", "swift-2");
+        await mac.confirmed("Go on.", "swift-2");
         await mac.rests();
         assert.deepEqual(await mac.waits(), ["Words.", "Go on."]);
         assert.deepEqual(mac.sent, []);
@@ -349,7 +371,7 @@ describe("words that a closed run left", () => {
         const params = { ...SPEC, runId: "run_retry", thread: "fresh", prompt: "Words.", folder: offered.folder, repo: offered.repo, pinned: true, base };
         mac.core.perform({ method: "run.start", key: "retry", params });
         mac.core.kickAll();
-      } else await mac.say("Go on.", "swift-2");
+      } else await mac.confirmed("Go on.", "swift-2");
       await until(() => release);
       assert.equal(git(path, "rev-parse", "HEAD"), base);
       assert.equal(path !== plan.path, retry);
@@ -395,7 +417,7 @@ describe("words that a closed run left", () => {
       } };
       mac.adapter.call = (go) => go(client);
       mac.adapter.connection = { client };
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.notEqual(git(plan.path, "rev-parse", "HEAD"), base);
       assert.deepEqual(mac.sent, []);
@@ -415,7 +437,7 @@ describe("words that a closed run left", () => {
         await until(() => mac.saved().state === "stopped");
         if (retry) {
           git(plan.path, "commit", "-qm", "Changed", "--allow-empty");
-          await mac.say("Go on.", "swift-2");
+          await mac.confirmed("Go on.", "swift-2");
           await mac.rests();
           assert.deepEqual(await mac.waits(), ["Words.", "Go on."]);
           await h.handle("project.open", { path: folder });
@@ -464,7 +486,7 @@ describe("words that a closed run left", () => {
           await until(() => ["done", "failed", "stopped"].includes(mac.saved("run_retry").state));
           assert.equal(mac.saved("run_retry").pinRefused, stop === "moved" ? true : undefined);
         } else {
-          await mac.say("Go on.", "swift-2");
+          await mac.confirmed("Go on.", "swift-2");
           await mac.rests();
         }
         if (stop === "stop" || stop === "cancel") assert.equal(await stopped, true);
@@ -489,7 +511,7 @@ describe("words that a closed run left", () => {
       h.verifyPin = () => new Promise((resolve, reject) => {
         release = () => rejects ? reject(new Error("Changed")) : resolve();
       });
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await until(() => release);
       h.queue("task", { turnId: "later", text: "Other." }, "swift-3");
       const stopped = mac.ask("thread.stop", { threadId: "task" });
@@ -551,7 +573,7 @@ describe("words that a closed run left", () => {
       assert.equal(mac.saved().left, undefined);
       assert.deepEqual(mac.saved().pinnedLeft, { words: ["Words."], turnId: "replacement" });
       mac.ready();
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.deepEqual(mac.sent, []);
     }));
@@ -567,14 +589,14 @@ describe("words that a closed run left", () => {
   test("a Stop discards even a pinned message before the next local turn", () =>
     left(pinnedUnread, async (mac) => {
       assert.equal((await mac.ask("thread.stop", { threadId: "task" })).result.stopped, true);
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.deepEqual(mac.sent, ["Go on."]);
     }));
 
   test("do not pin a later unread message after the first was read", () =>
     left({ task: { ...unread.task, pinned: true, firstTurnId: "earlier" } }, async (mac) => {
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.deepEqual(mac.sent, ["Words.\n\nGo on."]);
     }));
@@ -583,7 +605,7 @@ describe("words that a closed run left", () => {
     left(pinnedUnread, async (mac) => {
       const { turnId } = (await mac.say("Words.", "swift-1")).result;
       assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, true);
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.deepEqual(mac.sent, ["Go on."]);
     }));
@@ -610,7 +632,7 @@ describe("words that a closed run left", () => {
       adapter.harness.install = async (threadId) => {
         adapter.harness.amend(threadId, mac.state.task(threadId).turnId, words[2], "swift-3");
       };
-      await mac.say(words[1], "swift-2");
+      await mac.confirmed(words[1], "swift-2");
       await mac.rests();
       assert.deepEqual(mac.sent, []);
       assert.deepEqual(await mac.waits(), words);
@@ -625,7 +647,7 @@ describe("words that a closed run left", () => {
 
   test("go with his next message in Code, once, and never again with one from the Brain, also after another restart", () =>
     left(unread, async (mac, again) => {
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.deepEqual(mac.sent, ["Words.\n\nGo on."]);
       await mac.say("More.", "swift-3");
@@ -647,7 +669,7 @@ describe("words that a closed run left", () => {
       const { turnId } = (await mac.say("Words.", "swift-1")).result;
       assert.deepEqual([first.back, mac.sent, mac.over], [[turnId], [], []]);
       await mac.rests();
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       assert.equal(mac.over[0], turnId);
       await mac.rests();
       assert.deepEqual([await mac.waits(), mac.sent], [undefined, ["Words.\n\nGo on."]]);
@@ -668,7 +690,7 @@ describe("words that a closed run left", () => {
       const { turnId } = (await mac.say("Words.", "swift-1")).result;
       assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, true);
       assert.equal(await mac.waits(), undefined);
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.deepEqual(mac.sent, ["Go on."]);
       assert.equal((await mac.ask("turn.unqueue", { turnId })).result.removed, false);
@@ -676,7 +698,7 @@ describe("words that a closed run left", () => {
 
   test("aren't said twice when he writes them again", () =>
     left(unread, async (mac) => {
-      await mac.say("Words.", "swift-2");
+      await mac.confirmed("", "swift-2");
       await mac.rests();
       mac.next("From the Brain.");
       await until(() => mac.saved("run_y").state === "done");
@@ -687,7 +709,7 @@ describe("words that a closed run left", () => {
     left(unread, async (mac) => {
       const { write } = mac.state;
       mac.state.write = () => { throw noSpace(); };
-      assert.equal((await mac.say("Go on.", "swift-2")).error.code, "busy");
+      await assert.rejects(mac.confirmed("Go on.", "swift-2"), { code: "busy" });
       mac.state.write = write;
       mac.next("From the Brain.");
       await until(() => mac.saved("run_y").state === "done");
@@ -712,7 +734,7 @@ describe("words that a closed run left", () => {
   test("still go without the one he took back", () =>
     left({ task: { sent: [word("Others.", "swift-0"), word("Words.", "swift-1")] } }, async (mac) => {
       await mac.ask("turn.revoke", { commandIds: ["swift-0"] });
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.deepEqual(mac.sent, ["Words.\n\nGo on."]);
     }));
@@ -928,10 +950,11 @@ for (const owner of ["Brain", "Code"]) for (const pinned of [false, true]) for (
       assert.equal((await later.say(text, "queued", "queue")).result.turnId, accepted.result.turnId);
       assert.deepEqual(replay.actual, []);
       const params = { threadId: "task", mode: "readOnly", prompt: "Retry.", commandId: "choice", model: "m" };
-      const retry = await later.ask("turn.start", params);
+      assert.equal((await later.ask("turn.start", params)).error.reason, "heldQueue");
+      const retry = await later.confirmed("", params.commandId);
       await later.rests();
       assert.equal((await later.ask("turn.start", params)).result.turnId, retry.result.turnId);
-      assert.deepEqual(replay.actual, [["Retry.", "m", base], [text, "m", base]]);
+      assert.deepEqual(replay.actual, [[text, "m", base]]);
       assert.equal(await later.waits(), undefined);
     }));
 }
@@ -953,7 +976,7 @@ for (const via of ["Brain", "Code"]) for (const why of ["denied", "other limit"]
           return verify(...args);
         };
       }
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await mac.rests();
       assert.equal(mac.state.codexBlock, why === "denied" ? "refused" : "limited");
       assert.deepEqual(actual, []);
@@ -969,19 +992,19 @@ for (const via of ["Brain", "Code"]) for (const why of ["denied", "other limit"]
       await later.rests();
       assert.deepEqual(replay.actual, []);
       if (via === "Brain") {
-        later.next("Retry.");
+        later.next("");
         await until(() => ["done", "failed"].includes(later.saved("run_y").state));
         assert.equal(later.saved("run_y").pinRefused, moved ? true : undefined);
         assert.equal(later.saved("run_y").state, moved ? "failed" : "done");
         later.core.kickAll();
       } else {
-        const answer = await later.say("Retry.", "again");
+        const answer = await later.confirmed("", "again");
         await later.rests();
         assert.equal((await later.say("Retry.", "again")).result.turnId, answer.result.turnId);
       }
       await later.rests();
-      assert.deepEqual(replay.actual, moved ? [] : [["Words.\n\nGo on.\n\nRetry.", "m", base]]);
-      assert.deepEqual(await later.waits(), moved ? ["Words.", "Go on.", "Retry."] : undefined);
+      assert.deepEqual(replay.actual, moved ? [] : [["Words.\n\nGo on.", "m", base]]);
+      assert.deepEqual(await later.waits(), moved ? ["Words.", "Go on."] : undefined);
     }));
 }
 
@@ -995,7 +1018,7 @@ for (const via of ["Brain", "Code"]) for (const why of ["provider", "model"]) fo
       const { actual, gate, reconnect } = checkedMac(mac);
       let release;
       gate.pending = new Promise((done) => { release = done; });
-      await mac.say("Go on.", "swift-2");
+      await mac.confirmed("Go on.", "swift-2");
       await until(() => gate.checking);
       const more = mac.say("Also.", "swift-3");
       await until(() => h.task("task").sent?.length === 2);
@@ -1021,15 +1044,15 @@ for (const via of ["Brain", "Code"]) for (const why of ["provider", "model"]) fo
       assert.deepEqual(replay.actual, []);
       const held = await later.waits();
       if (via === "Brain") {
-        later.next("Retry.");
+        later.next("");
         await until(() => ["done", "failed"].includes(later.saved("run_y").state));
       } else {
-        const retry = await later.say("Retry.", "again");
+        const retry = await later.confirmed("", "again");
         await later.rests();
         assert.equal((await later.say("Retry.", "again")).result.turnId, retry.result.turnId);
       }
       await later.rests();
-      const words = ["Words.", "Go on.", "Also.", "Retry."];
+      const words = ["Words.", "Go on.", "Also."];
       assert.deepEqual(replay.actual, moved ? [] : [[words.join("\n\n"), "m", base]]);
       assert.deepEqual(held, words.slice(0, 3));
       assert.deepEqual(await later.waits(), moved ? words : undefined);
@@ -1054,14 +1077,14 @@ for (const moved of [true, false]) test("recover a queue already saved with a st
     later.ready();
     await later.rests();
     assert.deepEqual(replay.actual, []);
-    await later.say("Retry.", "again");
+    await later.confirmed("", "again");
     await later.rests();
-    const words = ["Words.", "Go on.", "Also.", "Retry."];
+    const words = ["Words.", "Go on.", "Also."];
     assert.deepEqual(replay.actual, moved ? [] : [[words.join("\n\n"), "m", base]]);
     assert.deepEqual(await later.waits(), moved ? words : undefined);
   }));
 
-for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted", "question", "identical", "literal"]) {
+for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "restart", "reconnect", "Run now", "accepted", "question", "identical", "literal", "discard", "replace", "approval", "decline", "lost", "stale yes", "local", "approved question", "Ask first", "old approval"]) {
   test("a scheduled Mac bot cannot resume a held workspace: " + action, (t) =>
     trial({ task: undefined }, async (mac, again) => {
       let now = Date.UTC(2026, 0, 5);
@@ -1133,7 +1156,8 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           assert.ok(order && !("typed" in order.command));
           const ended = await brain.ended(id);
           const [start] = starts.filter(({ command }) => command.run === id);
-          assert.equal(start.command.typed, text ? true : undefined);
+          assert.equal(start.command.typed, undefined);
+          assert.equal(start.command.review, undefined);
           assert.equal("typed" in helper.saved(id).spec, false);
           return ended;
         };
@@ -1148,6 +1172,7 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
         assert.equal(refused.state, "failed");
         assert.equal(helper.saved(refused.id).started, undefined);
         assert.deepEqual(await helper.waits(), [held]);
+        assert.ok(helper.back.includes(helper.state.task(threadId).queue[0].turnId));
         assert.equal(probe.actual.length, 1);
         probe.gate.cached = "m";
         helper.adapter.connected();
@@ -1204,8 +1229,99 @@ for (const action of ["eligible", "scheduled", "message", "withdraw", "Stop", "r
           assert.equal((await start()).state, "done");
           assert.deepEqual(probe.actual, [sent(scheduled)]);
         } else {
-          assert.equal((await start("Retry.")).state, "done");
-          assert.deepEqual(probe.actual, [sent("Retry."), ...words.map(sent)]);
+          const retry = (review) => {
+            now++;
+            return brain.change({ op: "thread.retry", thread, review }).made;
+          };
+          const review = reviewOn(helper, threadId);
+          const discard = async () => {
+            const [{ turnId }] = helper.state.task(threadId).queue;
+            assert.equal((await helper.ask("turn.unqueue", { turnId })).result.removed, true);
+            assert.equal(await helper.waits(), undefined);
+            assert.deepEqual(probe.actual, []);
+          };
+          if (action === "local") {
+            const params = { threadId, text: user, delivery: "queue", commandId: "local" };
+            assert.equal((await helper.ask("turn.message", params)).error.reason, "heldQueue");
+            assert.equal((await helper.ask("turn.message", { ...params, review })).error.reason, "heldQueue");
+            assert.equal((await helper.ask("turn.start", { threadId, mode: "readOnly", prompt: "Retry.", commandId: "here" })).error.reason, "heldQueue");
+            assert.deepEqual(probe.actual, []);
+            assert.deepEqual(await helper.waits(), words);
+          }
+          if (action === "discard") {
+            await discard();
+            assert.equal((await brain.ended(retry(review))).state, "failed");
+            assert.deepEqual(probe.actual, []);
+            assert.equal((await start("What happened?")).state, "done");
+            assert.deepEqual(probe.actual, [sent("What happened?")]);
+            return;
+          }
+          const approved = ["approval", "decline", "stale yes", "approved question", "Ask first", "old approval"].includes(action);
+          const yes = (request, answer) => brain.change({ op: "request.answer", request, yes: answer });
+          if (approved) brain.change({ op: "agent.update", agent, set: action === "Ask first" ? { ask_first: true } : { ask_always: true } });
+          if (action === "approved question") {
+            now++;
+            brain.change({ op: "thread.send", thread, text: "What happened?" });
+            const follow = brain.runs(thread).at(-1);
+            const request = brain.requests().find((one) => one.run === follow.id);
+            assert.ok(request.details.some(({ value }) => value === "What happened?"));
+            yes(request.id, true);
+            assert.equal((await brain.ended(follow.id)).state, "failed");
+            assert.deepEqual(probe.actual, []);
+            assert.deepEqual(await helper.waits(), words);
+          }
+          if (action === "old approval") {
+            const before = retry(review);
+            const request = brain.requests().find((one) => one.run === before);
+            await replace();
+            yes(request.id, true);
+            assert.equal((await brain.ended(before)).state, "failed");
+            assert.deepEqual(probe.actual, []);
+            assert.deepEqual(await helper.waits(), words);
+          }
+          if (action === "replace" || action === "stale yes") {
+            const prior = action === "stale yes" && retry(review);
+            const request = brain.requests().find((one) => one.run === prior);
+            await discard();
+            helper.adapter.harness.park(threadId, [{ text: held, commandId: "changed" }]);
+            assert.notEqual(reviewOn(helper, threadId), review);
+            if (prior) yes(request.id, true);
+            assert.equal((await brain.ended(prior || retry(review))).state, "failed");
+            assert.deepEqual(await helper.waits(), words);
+            assert.deepEqual(probe.actual, []);
+          }
+          if (action === "lost") {
+            delay = true;
+            assert.equal((await brain.ended(retry(review))).state, "failed");
+            assert.equal(starts.at(-1).via, "runner.ready");
+            assert.deepEqual(probe.actual, []);
+            assert.deepEqual(await helper.waits(), words);
+          }
+          const proof = reviewOn(helper, threadId);
+          const id = retry(proof);
+          if (approved) {
+            const request = brain.requests().find((one) => one.run === id);
+            assert.ok(request.details.some(({ value }) => /retry the waiting messages/i.test(value)));
+            assert.ok(!JSON.stringify(request).includes(held));
+            assert.deepEqual(probe.actual, []);
+            yes(request.id, action !== "decline");
+            if (action === "decline") {
+              assert.equal((await brain.ended(id)).state, "stopped");
+              assert.deepEqual(await helper.waits(), words);
+              assert.deepEqual(probe.actual, []);
+              return;
+            }
+          }
+          const order = brain.orders().find(({ command }) => command.run === id && command.op === "start");
+          assert.ok(order && !("review" in order.command));
+          assert.equal((await brain.ended(id)).state, "done");
+          assert.equal("review" in helper.saved(id).spec, false);
+          assert.ok(!JSON.stringify(brain.log(thread)).includes(proof));
+          const command = starts.find((one) => one.command.run === id).command;
+          assert.equal(command.review, proof);
+          helper.core.receive(JSON.stringify({ type: "runner.command", command }), false);
+          await helper.rests();
+          assert.deepEqual(probe.actual, words.map(sent));
           assert.equal(await helper.waits(), undefined);
         }
       } finally {
@@ -1365,9 +1481,10 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           assert.deepEqual(await later.waits(), words);
           assert.deepEqual(replay.actual, []);
           const retry = { threadId, prompt: "Retry.", commandId: "once", mode: "readOnly", model: "m" };
-          assert.ok((await later.ask("turn.start", retry)).result);
+          assert.equal((await later.ask("turn.start", retry)).error.reason, "heldQueue");
+          assert.ok((await later.confirmed("", retry.commandId, threadId)).result);
           await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
-          assert.deepEqual(replay.actual, ["Retry.", ...words].map((word) => [word, "m", base]));
+          assert.deepEqual(replay.actual, words.map((word) => [word, "m", base]));
           assert.equal(await later.waits(), undefined);
           assert.ok(!down.some((one) => one.command?.op === "stop" || one.commands?.some(({ op }) => op === "stop")));
           return;
@@ -1414,10 +1531,11 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           assert.deepEqual(await later.waits(), words);
           assert.deepEqual(replay.actual, []);
           const retry = { threadId, prompt: "Retry.", commandId: "once", mode: "readOnly", model: "m" };
-          const result = (await later.ask("turn.start", retry)).result;
+          assert.equal((await later.ask("turn.start", retry)).error.reason, "heldQueue");
+          const result = (await later.confirmed("", retry.commandId, threadId)).result;
           await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
           assert.equal((await later.ask("turn.start", retry)).result.turnId, result.turnId);
-          assert.deepEqual(replay.actual, ["Retry.", ...words].map((word) => [word, "m", base]));
+          assert.deepEqual(replay.actual, words.map((word) => [word, "m", base]));
           assert.equal(await later.waits(), undefined);
           assert.ok(!down.some((one) => one.command?.op === "stop" || one.commands?.some(({ op }) => op === "stop")));
           return;
@@ -1542,8 +1660,17 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           const retry = withdrawn || group ? "Continue." : words;
           brain.change({ op: "thread.send", thread, text: retry });
           const follow = brain.runs(thread).at(-1);
-          assert.equal((await brain.ended(follow.id)).state, "done");
-          assert.deepEqual(replay.actual, [retry, local.text].map((text) => [text, "m", base]));
+          assert.equal((await brain.ended(follow.id)).state, "failed");
+          assert.deepEqual(replay.actual, []);
+          assert.deepEqual(await later.waits(), [local.text]);
+          const confirmed = brain.change({ op: "thread.retry", thread, review: reviewOn(later, threadId) }).made;
+          assert.equal((await brain.ended(confirmed)).state, "done");
+          assert.deepEqual(replay.actual, [[local.text, "m", base]]);
+          if (!withdrawn && !group) {
+            brain.change({ op: "thread.send", thread, text: retry });
+            assert.equal((await brain.ended(brain.runs(thread).at(-1).id)).state, "done");
+            assert.deepEqual(replay.actual, [local.text, retry].map((text) => [text, "m", base]));
+          }
           assert.equal(await later.waits(), undefined);
           if (group) assert.equal(brain.get("instruction", group).targets[0].state, "missed");
           return;
@@ -1600,9 +1727,10 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
           assert.deepEqual(replay.actual, []);
           assert.deepEqual(await later.waits(), [local.text]);
           const retry = { threadId, prompt: "Continue.", commandId: "once", mode: "readOnly", model: "m" };
-          assert.ok((await later.ask("turn.start", retry)).result);
+          assert.equal((await later.ask("turn.start", retry)).error.reason, "heldQueue");
+          assert.ok((await later.confirmed("", retry.commandId, threadId)).result);
           await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
-          assert.deepEqual(replay.actual, ["Continue.", local.text].map((word) => [word, "m", base]));
+          assert.deepEqual(replay.actual, [local.text].map((word) => [word, "m", base]));
           return;
         }
         await until(() => mac.state.codexBlock && !brain.orders().length && (missed || mac.saved(run).said[0]?.given));
@@ -1649,10 +1777,11 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         assert.equal((await later.ask("turn.message", local)).result.turnId, queued.turnId);
         assert.deepEqual(replay.actual, []);
         const retry = { threadId, prompt: "Continue.", commandId: "retry", mode: "readOnly", model: "m" };
-        const result = (await later.ask("turn.start", retry)).result;
+        assert.equal((await later.ask("turn.start", retry)).error.reason, "heldQueue");
+          const result = (await later.confirmed("", retry.commandId, threadId)).result;
         await until(() => !later.adapter.activeByThread.size && !later.adapter.asks.size);
         assert.equal((await later.ask("turn.start", retry)).result.turnId, result.turnId);
-        assert.deepEqual(replay.actual, ["Continue.", ...words].map((word) => [word, "m", base]));
+        assert.deepEqual(replay.actual, words.map((word) => [word, "m", base]));
         assert.equal(await later.waits(), undefined);
       } finally {
         receiver?.core.shut();
@@ -1742,16 +1871,15 @@ for (const why of ["model", "provider", "other limit"]) for (const action of ["r
       assert.equal(later.saved("run_y").said.length, 2);
       assert.deepEqual(replay.actual, []);
       if (action === "Brain") {
-        later.core.perform({ method: "run.start", key: "z", params: { runId: "run_z", prompt: "Retry.", workspace: "run_x", typed: true, ...SPEC } });
+        later.core.perform({ method: "run.start", key: "z", params: { runId: "run_z", prompt: "", workspace: "run_x", review: reviewOn(later, "task"), ...SPEC } });
         later.core.kickAll();
         await until(() => later.saved("run_z").state === "done");
       } else {
-        const retry = await later.say("Retry.", "again");
+        const retry = await later.confirmed("", "again");
         await later.rests();
         assert.equal((await later.say("Retry.", "again")).result.turnId, retry.result.turnId);
       }
       await later.rests();
-      words.push("Retry.");
       assert.deepEqual(replay.actual, action === "moved" ? [] : [[words.join("\n\n"), "m", base]]);
       assert.deepEqual(await later.waits(), action === "moved" ? words : undefined);
     }));
@@ -1787,11 +1915,11 @@ for (const moved of [true, false]) test("an unstarted follow-up keeps its accept
     await later.rests();
     assert.deepEqual(replay.actual, []);
     assert.deepEqual(await later.waits(), ["Words.", "First.", "Next."]);
-    await later.say("Retry.", "retry");
+    await later.confirmed("", "retry");
     await later.rests();
-    const words = ["Words.\n\nRetry.", "First.", "Next."];
+    const words = ["Words.", "First.", "Next."];
     assert.deepEqual(replay.actual, moved ? [] : words.map((text) => [text, "m", base]));
-    assert.deepEqual(await later.waits(), moved ? ["Words.", "Retry.", "First.", "Next."] : undefined);
+    assert.deepEqual(await later.waits(), moved ? ["Words.", "First.", "Next."] : undefined);
   }));
 
 for (const withdraw of [false, true]) test("a refused local steer waits as its own turn; withdrawn: " + withdraw, () =>
@@ -1816,9 +1944,9 @@ for (const withdraw of [false, true]) test("a refused local steer waits as its o
     await reconnect();
     assert.deepEqual(actual, [["Words.", "m", base]]);
     assert.equal((await say()).result.turnId, result.turnId);
-    await mac.say("Continue.", "go");
+    await mac.confirmed(withdraw ? "Continue." : "", "go");
     await mac.rests();
-    assert.deepEqual(actual, ["Words.", "Continue.", ...(withdraw ? [] : ["Also."])].map((word) => [word, "m", base]));
+    assert.deepEqual(actual, ["Words.", withdraw ? "Continue." : "Also."].map((word) => [word, "m", base]));
   }));
 
 test("a returning Mac applies the stop for its prior run before delivering any more work", () =>

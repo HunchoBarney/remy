@@ -373,6 +373,7 @@ export type Command =
   /** The chats it started go too. `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "thread.delete"; thread: string; undone?: Promise<boolean> }
   /** `held`: it waits for what is going to end, instead of reaching that. */
+  | { type: "thread.retry"; thread: string; review: string }
   | { type: "thread.say"; thread: string; text: string; held?: true; files?: FileInfo[]; key?: string }
   /** Takes back words that still wait for their turn. */
   | { type: "thread.unsay"; thread: string; run: string; /** Those it had, which go too. */ files?: string[] }

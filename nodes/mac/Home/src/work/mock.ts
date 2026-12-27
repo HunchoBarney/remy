@@ -212,6 +212,7 @@ export class MockWork implements WorkSource {
       case "thread.rename": this.thread(command.thread, { title: command.title }); return {}
       case "thread.unsay": case "thread.set": case "thread.archive": return this.arrange(command)
       case "thread.delete": if (!await command.undone) this.dropThreads(withHelpers(this.work.threads, command.thread)); return {}
+      case "thread.retry": throw new Error("Open this conversation on the Mac where the messages are waiting.")
       case "thread.say": {
         const t = this.work.threads.find((x) => x.id === command.thread)!, was = t.state
         if (command.held && live(was)) return this.hold(t, command.text, command.files)

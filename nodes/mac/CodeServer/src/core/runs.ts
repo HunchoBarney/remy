@@ -72,7 +72,9 @@ export class CoreRuns {
         this.host.log("core: Some task files could not be checked.");
       }
       const run = this.add(journal);
-      const { left, leftTurns, leftFrom } = journal.saved;
+      const { left, leftTurns, leftFrom, pinnedLeft } = journal.saved;
+      const missing = (pinnedLeft?.words ?? left ?? []).length - (leftTurns?.length ?? 0);
+      if (missing > 0) run.guard(() => journal.save({ leftTurns: [...(leftTurns ?? []), ...Array.from({ length: missing }, () => newTurnId())] }));
       if (left?.length && leftFrom && leftTurns) {
         const first = this.look(run)?.firstPinnedTurn;
         const turnId = first && leftTurns.find((id) => id === first || leftFrom[id]?.includes(first));
@@ -90,6 +92,7 @@ export class CoreRuns {
 
   /** The Brain can be reached, or his folders changed. */
   connect(name: string, folders: Folder[], publishes = false, merges = false, app?: string) {
+    for (const run of this.runs.values()) run.review = undefined;
     this.app = app;
     if (!merges) for (const run of this.runs.values()) if (run.journal.saved.merge) run.hold?.();
     const before = this.publishes;
@@ -107,6 +110,7 @@ export class CoreRuns {
   }
 
   disconnect() {
+    for (const run of this.runs.values()) run.review = undefined;
     this.link.disconnect();
   }
 
@@ -151,12 +155,12 @@ export class CoreRuns {
   private perform(command: Command): unknown {
     switch (command.method) {
       case "run.start": {
-        const { typed, ...spec } = command.params as FolderSpec;
+        const { review, ...spec } = command.params as FolderSpec;
         checkFiles(spec.files);
         const there = this.runs.get(spec.runId);
         if (there) return { state: there.journal.saved.state };
         const run = this.add(Journal.create(this.root, spec.runId, spec));
-        run.resume = typed === true && !this.before(run) && !this.look(run)?.active;
+        if (review && spec.workspace && !this.before(run) && !this.look(run)?.active) run.review = review;
         this.overrule(run.work);
         return { state: run.journal.saved.state };
       }
@@ -322,7 +326,7 @@ export class CoreRuns {
       const first = his.find(({ checkPin }) => checkPin);
       journal.save({
         ...(first ? { pinnedLeft: { words, turnId: first.turnId } } : { left: words }),
-        leftTurns: his.map(({ turnId }) => turnId), taken: unread.map(({ turnId }) => turnId),
+        leftTurns: [...his.map(({ turnId }) => turnId), ...more.map(() => newTurnId())], taken: unread.map(({ turnId }) => turnId),
       });
     }
     this.host.take(threadId, journal.saved.taken ?? []);
@@ -374,7 +378,7 @@ export class CoreRuns {
       const words: { commandId: string; text: string }[] = [];
       const { said } = journal.saved;
       const paused = error instanceof ProtocolError && error.extra.reason === "heldQueue";
-      const first: Said[] = !started && spec.workspace && !paused ? [{ key: journal.runId, text: spec.prompt, ...(spec.files && { files: spec.files }) }] : [];
+      const first: Said[] = !started && spec.workspace && !paused && (spec.prompt || spec.files?.length) ? [{ key: journal.runId, text: spec.prompt, ...(spec.files && { files: spec.files }) }] : [];
       for (const word of [...first, ...said]) {
         const commandId = nameOf(word.queue ? word.key + ":own" : word.key);
         if (word.given || this.host.had(commandId)) continue;
@@ -424,7 +428,7 @@ export class CoreRuns {
           if (interrupted) last.save({ left: undefined, pinnedLeft: undefined });
         };
         if (this.host.had(commandId)) {
-          if (this.host.parked(commandId)) throw new ProtocolError("invalid", "This message is waiting. Send a new message to continue.", { reason: "heldQueue" });
+          if (this.host.parked(commandId)) throw new ProtocolError("invalid", "This message is waiting. Open the conversation on its Mac to retry or discard it.", { reason: "heldQueue" });
           started();
         }
         else if (at?.active) return;
@@ -433,7 +437,13 @@ export class CoreRuns {
           const prompt = await run.brought.whole(journal.runId, { text: spec.prompt, files: spec.files });
           if (prompt === undefined) continue;
           if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: prompt, ...choice }, spec, this.link.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
-          else begin(started, await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }, run.resume));
+          else {
+            const reviewing = run.review !== undefined || (!spec.prompt && !spec.files?.length);
+            const reviewed = () => this.mayGo(run) ? run.review : undefined;
+            const begun = await this.host.next(at!.threadId, { commandId, text: prompt, ...choice }, reviewing ? reviewed : undefined);
+            run.review = undefined;
+            begin(started, begun);
+          }
         } else return this.fail(run, "This work's folder isn't on this computer any more.");
         continue;
       }
@@ -453,7 +463,7 @@ export class CoreRuns {
       }
       if (at.held && !at.sent && (waiting(run) || saved.cut || at.outcome === undefined)) {
         if (at.active) return;
-        throw new ProtocolError("stale", "These messages are waiting. Check your ChatGPT plan and model in Create, then send a new message to continue.", { reason: "heldQueue" });
+        throw new ProtocolError("stale", "Messages are waiting. Check your ChatGPT plan and model, then retry or discard the messages on this Mac.", { reason: "heldQueue" });
       }
       if (this.closedOn(run, at)) return this.leave(run, at.threadId);
       if (!at.active) {
@@ -932,6 +942,7 @@ export class CoreRuns {
   /** `cut` tells the Brain that he can go on with it. */
   private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false, cut = false, checkout?: Awaited<ReturnType<Host["checkout"]>>) {
     if (state === "failed" && run.journal.saved.pinRefused) this.retirePin(run);
+    run.review = undefined;
     run.writing.keep();
     run.journal.endSteps(state === "done");
     this.withdraw(run);
@@ -944,6 +955,7 @@ export class CoreRuns {
     if (counted) run.journal.save({ counted: true });
     if (state === "done") run.held = this.look(run)?.held === true;
     run.journal.add("state", { state, ...(reason !== undefined && { reason }), ...(cut && { cut }), ...(state === "failed" && run.journal.saved.pinRefused && { pinRefused: true }), ...(checkout && { checkout: { ...checkout, workspace: run.work } }) });
+    if (run.threadId && this.look(run)?.held) this.host.showWaiting?.(run.threadId);
     this.link.report(run);
     this.settle(run);
     // One that waited for its place.

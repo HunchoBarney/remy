@@ -56,7 +56,7 @@ export class Run {
   /** Its turn ended, or its helper did, and nobody has looked how yet. */
   fresh = false;
   held = false;
-  resume = false;
+  review?: string | undefined;
   /** Why its folder couldn't be made. */
   why?: string;
   /** What the agent is being told ahead of his words. */
