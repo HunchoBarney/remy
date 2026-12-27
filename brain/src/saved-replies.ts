@@ -227,7 +227,8 @@ export class SavedReplies {
     if (row && (row.state === "native" ? sameNative(row, drafts) : !changed && (!row.copies.length || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy)))))) return;
     const one = drafts[0], before = row?.revisions?.[0];
     if (row && before && !before.draft && drafts.length === 1 && one.draft && !one.bodyIssue && !one.copied
-      && before.signature === one.signature && reviewable(row, one.plainTo) && sameNative(row, [{ ...one, draft: undefined }])) {
+      && before.signature === one.signature && reviewable(row, one.plainTo) && sameNative(row, [{ ...one, draft: undefined }])
+      && !this.sql.exec("SELECT 1 FROM feed_made WHERE message = ?", one.id).toArray().length) {
       this.sql.exec("UPDATE feed_saved SET revisions = ? WHERE mailbox = ? AND thread = ? AND version = ? AND state = 'native'",
         JSON.stringify([{ ...before, draft: one.draft }]), mailbox, thread, row.version);
       return;
