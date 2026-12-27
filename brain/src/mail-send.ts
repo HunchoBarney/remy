@@ -100,14 +100,19 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   if (mail.thread && !mail.forward) {
     const all = await sentRows(run, { thread: mail.thread });
     const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
-    const later = (raw: Raw) => {
+    const mayAnswer = (raw: Raw) => {
       const at = messageAt(raw);
-      return !at || at >= (/^\d{10}$/.test(String(raw.messageTimestamp)) ? Math.floor(asked / 1000) * 1000 : asked);
+      const through = at + (/^\d{10}$/.test(String(raw.messageTimestamp ?? raw.internalDate)) ? 999 : 0);
+      return !at || through >= asked;
     };
     const copies = all.filter((raw) => gmailLabels(raw).has("SENT"));
-    const found = await uniqueSent(copies.filter(later), mail, since, run, 0, messageAt, eligible);
-    if (found) return { thread: mail.thread, id: messageId(found), at: messageAt(found) };
-    return asked > since && await onlyEarlierSent(copies, mail, since, run, later) ? "earlier" : undefined;
+    const found = await uniqueSent(copies.filter(mayAnswer), mail, since, run, 0, messageAt, eligible);
+    if (found) {
+      const at = messageAt(found);
+      if (asked > since && at <= asked) return;
+      return { thread: mail.thread, id: messageId(found), at };
+    }
+    return asked > since && await onlyEarlierSent(copies, mail, since, run, mayAnswer) ? "earlier" : undefined;
   }
   const rows = await sentRows(run, { to: mail.to[0] });
   const original = mail.forward ? await mailBody(run, mail.forward) : undefined;
