@@ -1072,6 +1072,9 @@ describe("sending again", () => {
     expect(t.count("mail.draft.discard")).toBe(opened ? 1 : 0)
     if (opened) expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened })
     expect(t.desk.snapshot().composers[writer.key]).toMatchObject({ draft: "d2", opened: "v2", saved: "saved" })
+    t.desk.composer(writer.key, { text: "One more change", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(t.last("mail.draft.save").compose).toMatchObject({ draft: "d2", opened: "v2" })
   })
 
   for (const opened of ["v1", undefined]) it(`restores the original proof after a cold file send, opened: ${opened}`, async () => {

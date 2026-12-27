@@ -1678,7 +1678,6 @@ export class MailDesk {
     this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
     const compose = composeOf(composer)
-    if (composer.kind === "new" && composer.thread) delete compose.thread
     void this.sendMail(this.withShown(compose, composer.shown), undefined, was.pressed === "same")
   }
 

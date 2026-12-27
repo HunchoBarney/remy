@@ -419,10 +419,32 @@ for (const files of [undefined, [{ key: "A", name: "lease.pdf", mime: "applicati
     assert.deepEqual([discarded.type, composio.of("GMAIL_DELETE_DRAFT").length, mine.drafts.get(draft)], gone ? ["ok", 1, undefined] : ["error", 0, current]);
     if (!gone && mode !== "legacy") assert.equal(mine.get(current!)?.files?.[0].id, "B");
     const switched = await ask({ type: "mail.draft.save", compose: { ...compose, account: home } });
+    assert.ok(switched.draft && switched.revision);
     assert.equal(other.drafts.get(switched.draft), switched.revision);
     assert.equal(composio.of("GMAIL_UPDATE_DRAFT").filter((one) => one.account === "ca_home").length, 0);
   });
 }
+
+for (const mode of ["unchanged", "changed", "legacy"]) test(`Removing the last upload from a reopened send: ${mode}`, async () => {
+  const { ask, mine, composio, send, rest, restart } = setup();
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "Attached", files: [{ key: "A", name: "lease.pdf", mime: "application/pdf", size: 5 }] };
+  const { draft, revision } = await ask({ type: "mail.draft.save", compose });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 400 } : undefined;
+  await send({ ...compose, draft, opened: mode === "legacy" ? undefined : revision });
+  assert.equal((await rest())[0].state, "failed");
+  composio.fault = undefined;
+  const reopened = restart().outbox.item(compose.key).compose!;
+  assert.equal(reopened.files?.[0].key, "A");
+  await ask({ type: "mail.outbox.clear", key: compose.key });
+  if (mode === "changed") mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, body: compose.text, attachment: { s3key: "B", name: "lease.pdf", mimetype: "application/pdf" } });
+  const plain = await ask({ type: "mail.draft.save", compose: { ...reopened, key: "reopened-1", draft: undefined, opened: undefined, files: undefined } });
+  assert.ok(plain.revision && plain.draft !== draft);
+  assert.equal(mine.get(plain.revision)?.files?.length ?? 0, 0);
+  if (reopened.opened) await ask({ type: "mail.draft.discard", account: work, draft, opened: reopened.opened });
+  assert.equal(mine.drafts.get(plain.draft), plain.revision);
+  assert.equal(mine.drafts.has(draft), mode !== "unchanged");
+  if (mode !== "unchanged") assert.equal(mine.get(mine.drafts.get(draft)!)?.files?.[0].id, mode === "changed" ? "B" : "A");
+});
 
 for (const reason of ["discard", "last upload removed"]) for (const change of ["unchanged", "changed", "legacy", "unreadable", "ambiguous", "conflicting id"]) test(`Standalone ${reason}: ${change}`, async (t) => {
   const { ask, mine, composio, restart } = setup();
@@ -518,7 +540,7 @@ test("a draft goes with the files it already has in Gmail and his latest words, 
   const files = [{ id: "f", name: "lease.pdf", mime: "application/pdf" }];
   const saved = (id: string) => mine.drafts.set(id, mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lease", labels: ["DRAFT"], text: "so far", files }).id);
   saved("r-1");
-  await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "nearly", draft: "r-1" } });
+  await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "nearly", draft: "r-1", opened: mine.drafts.get("r-1"), draft_files: true } });
   await send({ subject: "Lease", text: "Signed", draft: "r-1", draft_files: true, opened: mine.drafts.get("r-1") });
   assert.equal((await rest())[0].state, "sent");
   assert.deepEqual(mine.messages.map((one) => [one.labels, one.text, one.files]), [[["SENT"], "Signed", files]]);

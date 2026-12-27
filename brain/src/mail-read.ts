@@ -527,16 +527,23 @@ export async function sentWords(run: MailRun, max: number, to?: string, signal?:
 
 /** Gmail's draft id for each draft message, which its message id can't stand in for. */
 export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<string, string>> {
+  return (await draftIndex(run, signal)).ids;
+}
+
+export async function draftIndex(run: MailRun, signal?: AbortSignal) {
   const data = await run("GMAIL_LIST_DRAFTS", { max_results: 100, verbose: false }, signal) as Raw | null;
   const rows = list(data?.drafts).map((draft) => ({
     id: draft.id,
     messages: new Set([draft.message?.id, draft.message?.messageId, draft.messageId, draft.message_id].filter(gmailId)),
   }));
-  return new Map(rows.flatMap(({ id, messages }) => {
+  const ids = new Map(rows.flatMap(({ id, messages }) => {
     const [message] = messages;
     if (typeof id !== "string" || !message || messages.size !== 1 || rows.filter((one) => one.id === id || one.messages.has(message)).length !== 1) return [];
     return [[message, id] as [string, string]];
   }));
+  const complete = !!data && Array.isArray(data.drafts) && data.drafts.length === rows.length && rows.length < 100 &&
+    rows.every(({ id }) => gmailId(id)) && !data.nextPageToken && !data.next_page_token;
+  return { ids, missing: (id: string) => complete && !rows.some((one) => one.id === id) };
 }
 
 /** The draft Gmail says it has just written, and the message in it, when it names both. */

@@ -79,7 +79,7 @@ export const uploading = (composer: Composer) => (composer.files ?? []).some((fi
 export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
-  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
+  ...(composer.kind !== "new" && composer.thread && { thread: composer.thread, ...(composer.base !== undefined && { base: composer.base }) }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }),
   ...(composer.draft && composer.opened && { opened: composer.opened }),
   ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
 })
@@ -87,7 +87,7 @@ export const composeOf = (composer: Composer): MailCompose => ({
 /** His words back on screen from what the brain still holds of them. */
 export const composerOf = (compose: MailCompose, key: string): Composer => ({
   key, account: compose.account, kind: compose.forward ? "forward" : compose.thread ? "reply" : "new", to: compose.to, cc: compose.cc ?? [], bcc: compose.bcc ?? [],
-  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, opened: compose.opened, base: compose.base, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: [] }),
+  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, opened: compose.opened, base: compose.base, card: !compose.thread, touched: true, ...(compose.files?.length && { files: filesOf(compose.files) }), ...(compose.draft_files && { kept: [] }),
 })
 
 /** Whether there's anything in it worth keeping. */

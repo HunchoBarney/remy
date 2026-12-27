@@ -2,7 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { same } from "./feed.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, draftIds, draftMade, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, sentProof, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, draftIndex, draftMade, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -74,9 +74,10 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
   return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
 };
 
-export async function checkDraft(run: MailRun, draft: string, opened?: string): Promise<string> {
-  const ids = opened && await draftIds(run).catch(() => undefined);
-  if (!opened || !ids || ids.get(opened) !== draft) {
+export async function checkDraft(run: MailRun, draft: string, opened?: string, allowMissing = false): Promise<string | undefined> {
+  const index = opened || allowMissing ? await draftIndex(run).catch(() => undefined) : undefined;
+  if (allowMissing && index?.missing(draft)) return;
+  if (!opened || index?.ids.get(opened) !== draft) {
     throw new Refusal("You changed this draft somewhere else or Gmail couldn't verify it. Open it again to check its files");
   }
   return opened;
@@ -87,14 +88,10 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
   if (mail.draft_files && mail.draft) {
     // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
     await checkDraft(read, mail.draft, mail.opened);
-    let updated: ReturnType<typeof draftMade>;
-    await saveDraft(async (tool, args) => {
-      const data = await run(tool, args);
-      updated = draftMade(data);
-      return data;
-    }, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
-    const revision = await checkDraft(read, mail.draft, updated?.draft === mail.draft ? updated.message : undefined);
-    written?.(revision);
+    const updated = await saveDraftCopy(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
+    const revision = updated.draft === mail.draft ? updated.revision : undefined;
+    await checkDraft(read, mail.draft, revision);
+    if (revision) written?.(revision);
     const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
     return gmailId(thread) ? thread : undefined;
   }
@@ -132,13 +129,18 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
 
 /** Saves what he has so far in Gmail's own Drafts; returns its draft id. */
 export async function saveDraft(run: MailRun, mail: MailCompose, signature = false): Promise<string> {
+  return (await saveDraftCopy(run, mail, signature)).draft;
+}
+
+export async function saveDraftCopy(run: MailRun, mail: MailCompose, signature = false): Promise<{ draft: string; revision?: string }> {
   const said = { ...people(mail), body: mail.text, is_html: false, include_signature: signature, ...attachment(mail.files) };
   const saved = await (mail.draft
     ? run("GMAIL_UPDATE_DRAFT", { draft_id: mail.draft, ...said, cc: mail.cc ?? [], bcc: mail.bcc ?? [], ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })
     : run("GMAIL_CREATE_EMAIL_DRAFT", { ...said, ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })) as Raw | undefined;
   const id = [saved?.id, saved?.draft_id, saved?.draftId, saved?.draft?.id, saved?.response_data?.id, mail.draft].find((value) => typeof value === "string" && value);
   if (!id) throw new Error("Gmail did not name the draft");
-  return id;
+  const made = draftMade(saved);
+  return { draft: id, ...(made && made.draft === id && { revision: made.message }) };
 }
 
 const LABELS: Record<string, { add?: string[]; remove?: string[] }> = {
