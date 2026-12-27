@@ -583,6 +583,41 @@ describe("words that a closed run left", () => {
       assert.deepEqual(mac.sent, ["Go on."]);
     }));
 
+  test("a last catalog change holds carried, new and amended words separately without a checkout pin", () =>
+    left(unread, async (mac, again) => {
+      const { adapter } = mac;
+      delete adapter.continueThread;
+      const client = {
+        rpc: {
+          "orchestration.getThreadProjection": () => ({ type: "read" }),
+          "server.refreshProviders": () => ({ type: "refresh" }),
+          "orchestration.dispatchCommand": (command) => command,
+        },
+        call: async ({ type, text }) => {
+          if (type === "read") return { thread: { projectId: "p", runtimeMode: "approval-required" }, runs: [] };
+          if (type === "refresh") return { providers: [{ ...PROVIDER, models: [{ slug: "different" }] }] };
+          mac.sent.push(text);
+        },
+      };
+      adapter.call = (go) => go(client);
+      adapter.connection = { client };
+      const words = ["Words.", "Go on.\n\nKeep this together.", "More.\n\nAnd this."];
+      adapter.harness.install = async (threadId) => {
+        adapter.harness.amend(threadId, mac.state.task(threadId).turnId, words[2], "swift-3");
+      };
+      await mac.say(words[1], "swift-2");
+      await mac.rests();
+      assert.deepEqual(mac.sent, []);
+      assert.deepEqual(await mac.waits(), words);
+      mac.core.shut();
+      const reopened = await again();
+      assert.deepEqual(await reopened.waits(), words);
+      assert.equal(reopened.state.task("task").queue.some((one) => one.checkPin), false);
+      const [, middle] = reopened.state.task("task").queue;
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: middle.turnId })).result.removed, true);
+      assert.deepEqual(await reopened.waits(), [words[0], words[2]]);
+    }));
+
   test("go with his next message in Code, once, and never again with one from the Brain, also after another restart", () =>
     left(unread, async (mac, again) => {
       await mac.say("Go on.", "swift-2");

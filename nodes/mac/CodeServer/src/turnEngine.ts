@@ -325,6 +325,7 @@ export abstract class TurnEngine {
 
   private async handoff<T>(client: T3Client, turn: Turn, model: string, send: () => Promise<T>): Promise<T> {
     const rejected = (error: unknown): never => {
+      if (isUnanswered(error) || (!(error instanceof ProtocolError) && this.connection?.client !== client)) throw error;
       const harness = this.harness;
       if (harness && turn.preparing && !turn.stopRequested && !turn.preparing.abort.signal.aborted) {
         this.note(() => this.waits(harness, turn.threadId, harness.unsent(turn.threadId, turn.messageId)));

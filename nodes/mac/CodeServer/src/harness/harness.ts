@@ -863,7 +863,7 @@ export class Harness {
   amend(threadId: string, turnId: string, more: string, commandId?: string) {
     const task = this.state.task(threadId);
     if (!task) return;
-    const queue = (task.queue ?? []).map((message) => (message.turnId === turnId ? { ...message, ...(message.checkPin && { messageEnds: [...(message.messageEnds ?? []), message.text.length] }), text: `${message.text}\n\n${more}` } : message));
+    const queue = (task.queue ?? []).map((message) => (message.turnId === turnId ? { ...message, messageEnds: [...(message.messageEnds ?? []), message.text.length], text: `${message.text}\n\n${more}` } : message));
     this.state.saveTask({ ...task, queue }, { commandId, turnId });
   }
 
@@ -923,7 +923,7 @@ export class Harness {
       if (!message.next || !runs(message)) return [];
       const sent = task.sent?.find((one) => one.messageId === message.messageId);
       const first = task.pinned && (sent?.checkPin || message.messageId === `remy-${task.firstTurnId}`);
-      return [first ? { ...message.next, checkPin: true as const, ...(sent?.messageEnds && { messageEnds: sent.messageEnds }) } : message.next];
+      return [{ ...message.next, ...(first && { checkPin: true as const }), ...(sent?.messageEnds && { messageEnds: sent.messageEnds }) }];
     });
     const replaced = messages.flatMap((message) => (message.next && runs(message) && message.next.messageId === undefined ? [message.messageId] : []));
     const { outcome, ...rest } = without(task, ({ messageId }) => messages.some((message) => message.messageId === messageId));
