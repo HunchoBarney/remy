@@ -56,7 +56,7 @@ interface Core {
 }
 const [load] = Object.values(import.meta.glob<{ Core: new (...args: unknown[]) => Core }>("../../../../../brain/src/core/core.ts"))
 
-async function home() {
+async function home(workHome?: () => string | null) {
   const { Core } = await load()
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite")
   const db = new DatabaseSync(":memory:")
@@ -73,6 +73,7 @@ async function home() {
   const mac = { online: false, deaf: false, sent: [] as CoreInbound[], runners: [] as { type: string; id?: string; runner?: string }[], record: [] as { type: string; id?: string; before?: number; activities?: string[] }[] }
   const core = new Core(sql, transaction, () => (mac.online ? [window] : []), { online: () => [], send: () => false })
   const client = new RemyClient({
+    workHome,
     subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
     send: (raw: Outbound, owner?: string | null) => {
       const message = raw as unknown as CoreInbound
@@ -1638,7 +1639,7 @@ it("says nothing stopped when he changes a plan while Remy writes its last line,
 
 it("waits for the next native home after sign-out and tags only that home's reads and changes", async () => {
   vi.stubGlobal("window", { remyHomeKey: "a", webkit: { messageHandlers: { remy: {} } } })
-  const h = await open()
+  const h = await open(() => window.remyHomeKey ?? null)
   await h.connect()
   expect(h.owners.length).toBeGreaterThan(0)
   expect(new Set(h.owners)).toEqual(new Set(["a"]))

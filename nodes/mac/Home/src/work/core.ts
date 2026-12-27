@@ -1,17 +1,16 @@
-import { homeKey } from "@/bridge/snapshot"
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { isShown, onShown } from "@/hooks/use-awake"
 import { doneRows } from "@/lib/did"
 import { share } from "@/lib/share"
-import { hasTime, isoDay } from "@/lib/format"
+import { editIssue, type IssueCommand } from "./core-issue"
 import type { About, Contact, ContactDraft, CoreCommand, CoreEvent, CoreFile, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Carrier } from "./carry"
 import { Copy } from "./copy"
 import { CONTACTS, CORE, DELETE, FILES, neededBy, PLAN, REMINDERS, RUNNERS, TELL } from "./features"
 import * as from from "./from-core"
-import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type FileInfo, type Invite, type IssuePatch, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
+import { draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type FileInfo, type Invite, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
 import { printedBy } from "./printed"
 import { OFFLINE, Refused, UNSURE } from "./refused"
 import { Seen } from "./seen"
@@ -108,7 +107,7 @@ export class CoreSource implements WorkSource {
   /** What arrived while opening, kept so nothing falls between the answer and the first change after it. */
   private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
   generation = 0
-  private owner = homeKey()
+  private owner?: string | null
   private home: number
   private timers = new Map<"live" | "retry" | "people", ReturnType<typeof setTimeout>>()
   /** Steps or words came while the window was out of sight. */
@@ -121,6 +120,7 @@ export class CoreSource implements WorkSource {
   private told?: string
 
   constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "undoDid" | "loadDid" | "completeTask" | "files">) {
+    this.owner = bridge.workHome?.()
     this.home = client.state.homeGeneration
     this.seen = new Seen()
   }
@@ -497,25 +497,8 @@ export class CoreSource implements WorkSource {
         return { unconfirmed: [...new Set(left.map((run) => copy.get("run", run)?.thread ?? run))] }
       }
       case "request.answer": await this.change({ op: "request.answer", request: command.request, ...("yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }) }); return {}
-      case "issue.create": {
-        const { made } = await this.change({ op: "issue.create", issue: { title: command.title, ...this.issuePatch(command.patch ?? {}) } }, command.key)
-        return { id: made }
-      }
-      case "issue.update": {
-        const { issue, patch, was } = command
-        return was ? this.inTurn(issue, () => this.reword(issue, patch, was)) : this.updateIssue(issue, patch)
-      }
-      // What he saw when he pressed it: an issue someone added to since then stays.
-      case "issue.delete": return this.remove({ op: "issue.delete", issue: command.issue, expect: copy.get("issue", command.issue)?.revision }, command.undone)
-      case "issue.remind": {
-        if (!this.reminds) throw new Refused("Remy can’t remind you right now.", "unsent")
-        await this.change({ op: "issue.remind", issue: command.issue, at: command.at ?? null, was: command.was })
-        return {}
-      }
-      case "issue.comment":
-        this.saved(undefined, command.issue)
-        await this.change({ op: "issue.comment", issue: command.issue, text: command.text }, command.key)
-        return {}
+      case "issue.create": case "issue.update": case "issue.delete": case "issue.remind": case "issue.comment":
+        return this.issue(command)
       case "agent.create": {
         const { name, instructions, face, kind, project, schedule, connections } = command.agent
         const grants = this.read().connections.flatMap((c) => (connections[c.id] ? [grant(c, connections[c.id])] : []))
@@ -766,88 +749,14 @@ export class CoreSource implements WorkSource {
     })
   }
 
-  private issuePatch(all: IssuePatch) {
-    const { state, priority, assignee, ...patch } = all
-    return {
-      ...patch, ...(this.reminds && "due" in all && { due_day: all.due === undefined || hasTime(all.due) ? undefined : isoDay(new Date(all.due)) }), ...(state && { state: from.coreState[state] }), ...(priority !== undefined && { priority: from.corePriority[priority] }),
-      ...("assignee" in all && { assignee: assignee === "me" ? "me" as const : assignee === undefined ? undefined : { agent: assignee } }),
-    }
-  }
-
-  private async updateIssue(id: string, patch: IssuePatch): Promise<Answer> {
-    if (id.startsWith(from.TASK)) {
-      const task = id.slice(from.TASK.length)
-      if (Object.keys(patch).join() !== "state" || !["todo", "done"].includes(patch.state!)) throw new Refused("Change this one in the app it came from.")
-      this.client.completeTask(task, patch.state === "done")
-      return {}
-    }
-    const { copy } = this
-    const issue = copy.get("issue", id)
-    if (!issue) throw new Refused("That issue is gone.")
-    const { assignee } = patch
-    const now = issue.assignee === "me" ? "me" : issue.assignee?.agent
-    if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing")) {
-      const { agents, projects } = this.read()
-      const who = agents.find((a) => a.id === assignee)
-      if (cantCode(projects.find((p) => p.id === issue.project), who)) throw new Refused(`${who!.name} can’t write code, so it can’t take ${id}. Give it to Remy or a coding bot.`)
-    }
-    const busy = copy.all("thread").some((t) => (t.issue === id || issue.links.some((l) => l.kind === "thread" && l.id === t.id)) && t.active)
-    const blocked = issue.blocked_by.some((b) => { const state = copy.get("issue", b)?.state; return state && state !== "done" && state !== "canceled" })
-    const open = !["done", "canceled"].includes(from.coreState[patch.state ?? "todo"]) && (patch.state || !["done", "canceled"].includes(issue.state))
-    let started: string | undefined
-    const left = { ...patch }
-    // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
-    if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing") && open && !busy && !blocked) {
-      this.saved(issue.project, id, assignee)
-      const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
-      const project = at && from.project(at), agent = who && from.agent(who, copy)
-      const coding = from.codes(project, agent)
-      const coder = coding ? from.coderFor(from.coders(copy.all("runner")), project, agent) : undefined
-      const why = coding && from.refusal(coder, project)
-      if (why) throw new Refused(why)
-      // The issue's own words can be someone else's, so they reach the bot as the issue and never as what he said.
-      started = (await this.change({ op: "thread.create", agent: assignee, issue: id, runner: coder?.id, repo: coder && project?.repo, text: "Work on this issue." }).catch((error) => {
-        const there = copy.all("thread").find((t) => t.issue === id && t.active && t.agent === assignee)
-        if (error instanceof Refused && error.code === "conflict" && there) return { made: there.id }
-        throw error
-      })).made
-      this.check(copy)
-      // The brain also takes a reviewed one back into progress, unless a pull request holds it there.
-      if (issue.state === "todo" || issue.state === "backlog" || issue.state === "in_review") {
-        if (left.state === "doing") delete left.state
-        if (!issue.assignee) delete left.assignee
-      }
-    }
-    if (Object.keys(left).length) await this.change({ op: "issue.update", issue: id, set: cleared(this.issuePatch(left)) })
-    return { id: started }
-  }
-
-  /** New words over the ones he started from. If another device got there first, nothing is written over. */
-  private async reword(id: string, { title, body }: IssuePatch, was: IssuePatch, again = true): Promise<Answer> {
-    const found = (reply: Reply) => reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === id ? [c.object as Issue] : [])).at(0)
-    const { copy } = this
-    const read = await this.get({ op: "read", kind: "issue", id })
-    this.check(copy)
-    const issue = found(read)
-    if (!issue) throw new Refused("That issue is gone.")
-    const moved = (now: string, from?: string, to?: string) => from !== undefined && now !== from && now !== to
-    if (moved(issue.title, was.title, title) || moved(read.body ?? "", was.body, body)) {
-      this.take({ changes: read.changes })
-      this.bodies.set(id, { at: issue.body_at, text: read.body ?? "" })
-      this.changed()
-      throw new Refused("That was changed somewhere else, so nothing was written over.", "conflict")
-    }
-    try {
-      const made = found(await this.change({ op: "issue.update", issue: id, expect: issue.revision, set: { title, body } }))
-      this.check(copy)
-      if (made && body !== undefined) this.bodies.set(id, { at: made.body_at, text: body })
-      this.changed()
-      return {}
-    } catch (error) {
-      this.check(copy)
-      if (again && error instanceof Refused && error.code === "conflict") return this.reword(id, { title, body }, was, false)
-      throw error
-    }
+  private issue(command: IssueCommand) {
+    const { copy, client, bodies, read, get, reminds } = this
+    return editIssue(command, {
+      copy, client, bodies, read, get, reminds, check: () => this.check(copy),
+      take: (reply) => this.take(reply), changed: () => this.changed(),
+      saved: this.saved.bind(this), inTurn: (id, edit) => this.inTurn(id, edit),
+      change: (op, key) => this.change(op, key), remove: (op, undone) => this.remove(op, undone),
+    })
   }
 
   // The connection.
@@ -864,7 +773,7 @@ export class CoreSource implements WorkSource {
 
   private follow() {
     const { state } = this.client
-    const key = homeKey()
+    const key = this.bridge.workHome?.()
     if (state.homeGeneration !== this.home || key !== this.owner) {
       this.starting++
       this.generation++
@@ -899,7 +808,7 @@ export class CoreSource implements WorkSource {
       this.history = { since: Infinity, whole: new Set() }
       this.ready = this.loaded = this.people = false
     }
-    const ready = state.connection === "online" && this.offered && (typeof window === "undefined" || Boolean(key))
+    const ready = state.connection === "online" && this.offered && key !== null
     if (ready !== this.ready) {
       this.ready = ready
       if (ready) void this.begin()
@@ -1193,6 +1102,3 @@ export class CoreSource implements WorkSource {
 }
 
 const ids = (files?: readonly FileInfo[]) => (files?.length ? files.map(({ id }) => id) : undefined)
-
-/** A field he emptied is cleared, not left as it was. */
-const cleared = <T extends object>(fields: T) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value ?? null])) as { [K in keyof T]: T[K] | null }
