@@ -15,6 +15,8 @@ import { DRAFTS, INBOX, initial, MailError, MailReader, type MailState, type Pla
 export { MailError, type Aside, type MailList, type MailState, type Opened, type OpenThread, type Sorted } from "./mail-reader"
 export type { Composer, ComposerFile }
 
+const holdNotice = (key: string) => "mail-hold-" + key
+
 /**
  * All of Mail while Home is open, in memory only: nothing here is written to the saved Home or to storage but the messages
  * he hasn't sent, which are kept with his other unsent words, and it all goes when he signs out. A change shows at once as an overlay on what Gmail last said, so a refused one simply comes off.
@@ -85,6 +87,7 @@ export class MailDesk extends MailReader {
   snapshot = () => this.state
 
   protected set(change: Partial<MailState>) {
+    if (change.outbox) this.dismissHolds(change.outbox)
     this.state = { ...this.state, ...change, revision: this.state.revision + 1 }
     this.unsent.keep()
     this.writing.follow()
@@ -145,6 +148,7 @@ export class MailDesk extends MailReader {
     this.sends.clear()
     this.started = this.heard = false
     this.untoast()
+    this.dismissHolds([])
     for (const key of this.told) toast.dismiss("mail-send-" + key)
     this.told.clear()
     for (const id of this.draftNotes) toast.dismiss(id)
@@ -246,6 +250,12 @@ export class MailDesk extends MailReader {
     this.show()
   }
 
+  private dismissHolds(next: MailOut[]) {
+    for (const out of this.state.outbox) {
+      if (out.state === "held" && !next.some((item) => item.key === out.key && item.state === "held")) toast.dismiss(holdNotice(out.key))
+    }
+  }
+
   private told = new Set<string>()
   private sentFrom = new Map<string, Composer>()
   /** Messages he pressed Undo on that nobody has said came back. */
@@ -256,7 +266,8 @@ export class MailDesk extends MailReader {
   /** Says how a message he sent is getting on, wherever he is in Home by then. */
   private tell(was: MailOut | undefined, out: MailOut) {
     if (was?.state === out.state) return
-    const id = "mail-send-" + out.key
+    const id = out.state === "held" ? holdNotice(out.key) : "mail-send-" + out.key
+    if (out.state === "held" && was) toast.dismiss("mail-send-" + out.key)
     const to = out.to.length > 1 ? `${out.to[0]} +${out.to.length - 1}` : out.to[0]
     this.told.add(out.key)
     if (out.state === "held" && out.due === out.at) toast.dismiss(id)

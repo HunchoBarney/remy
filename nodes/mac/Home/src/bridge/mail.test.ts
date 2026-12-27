@@ -565,6 +565,55 @@ describe("conversations", () => {
 const compose = (change: Partial<MailCompose> = {}): MailCompose => ({ key: "k1", account: "work", to: ["ana@example.com"], subject: "Hi", text: "Words he wrote", ...change })
 
 describe("sending", () => {
+  it("keeps the confirmed result separate from the expiring Undo notice", async () => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    const held = t.desk.snapshot().outbox[0]
+    const undo = vi.mocked(toast).mock.lastCall![1]!
+    expect(undo.action).toMatchObject({ label: "Undo" })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [held] })
+    await sending
+    vi.advanceTimersByTime(held.due! - NOW)
+    t.say({ type: "mail.outbox", items: [{ ...held, state: "sending" }] })
+    expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
+    vi.advanceTimersByTime(100)
+    for (let i = 0; i < 2; i++) t.say({ type: "mail.outbox", items: [{ ...held, state: "sent" }] })
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending", "Sent"])
+    const result = vi.mocked(toast).mock.lastCall![1]!
+    expect(result.id).not.toBe(undo.id)
+    expect(result.action).toBeUndefined()
+    expect(t.count("mail.send")).toBe(1)
+    t.desk.clear()
+    expect(toast.dismiss).toHaveBeenCalledWith(result.id)
+  })
+
+  it.each(["failed", "unsure"] as const)("replaces Undo with an error, never success, when delivery is %s", async (state) => {
+    const t = setup(["work"])
+    const sending = t.desk.sendMail(compose())
+    const undo = vi.mocked(toast).mock.lastCall![1]!
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...t.desk.snapshot().outbox[0], state }] })
+    await sending
+    expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(toast.error).mock.lastCall![1]!.id).not.toBe(undo.id)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
+  })
+
+  it.each(["undo", "clear"])("retires Undo without a success notice on %s", async (end) => {
+    const t = setup(["work"])
+    void t.desk.sendMail(compose())
+    const undo = vi.mocked(toast).mock.lastCall![1]!
+    if (end === "clear") t.desk.clear()
+    else {
+      const back = t.desk.unsend("k1")
+      t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+      await back
+    }
+    expect(toast.dismiss).toHaveBeenCalledWith(undo.id)
+    expect(vi.mocked(toast).mock.calls.map(([title]) => title)).toEqual(["Sending"])
+  })
+
   it("sends one message however often he presses, and shows what the brain says of it", async () => {
     const t = setup(["work"])
     void t.desk.sendMail(compose())
