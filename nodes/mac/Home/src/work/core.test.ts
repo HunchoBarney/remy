@@ -1753,6 +1753,48 @@ it("finds and loads conversations older than the first ones", async () => {
   expect(h.source.older()).toBeUndefined()
 })
 
+it("asks for his latest chat first and counts the open task before batching the other histories", async () => {
+  const h = await open()
+  const { store } = h.core
+  h.core.change((work) => {
+    const project = work.createProject({ name: "Northstar" }).id
+    const chat = work.createThread({ title: "Weekend" }).id
+    store.set("thread", store.need("thread", chat), { last_at: 1 })
+    const done = (thread: string, id: string) => store.add("run", {
+      id, thread, agent: "remy", runner: "brain", title: "Check", state: "done", root: id, depth: 0, access: "read", usage: { input: 8, output: 2 },
+    })
+    for (let i = 0; i < 10; i++) done(work.createThread({ title: "Check " + i, project }).id, "run_old_" + i)
+    for (let i = 0; i < 49; i++) work.createThread({ title: "Newer " + i })
+    const recent = work.createThread({ title: "Today" }).id
+    for (let i = 0; i < 200; i++) done(recent, "run_recent_" + i)
+  })
+  await settle()
+
+  const tasks = () => h.read().threads.filter((t) => t.project)
+  const counts = new Set<number>()
+  const off = h.source.subscribe(() => counts.add(tasks().filter((t) => t.spent).length))
+  const lists: string[] = []
+  let selected = ""
+  h.before((message) => {
+    if (message.type !== "core.get" || message.query.op !== "list") return
+    const query = message.query
+    if (query.kind === "thread" && query.agent === "remy") lists.push("chat")
+    if (query.kind !== "run") return
+    lists.push(query.thread ?? "recent")
+    if (!query.thread) {
+      selected = tasks().at(-1)!.id
+      h.source.open(selected)
+    }
+  })
+  await h.connect()
+  await vi.waitFor(() => expect(counts.has(10)).toBe(true))
+  off()
+  expect(lists.slice(0, 3)).toEqual(["chat", "recent", selected])
+  expect(lists).toHaveLength(12)
+  expect([...counts]).toEqual([0, 1, 10])
+  expect(tasks().map((t) => t.spent?.tokens)).toEqual(Array(10).fill(10))
+})
+
 it("counts a project task's tokens only once every run of it is here", async () => {
   const h = await open()
   const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id

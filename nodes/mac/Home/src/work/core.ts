@@ -614,9 +614,24 @@ export class CoreSource implements WorkSource {
     if (this.counting || !this.synced) return
     this.counting = true
     const { copy, history } = this
+    let pending: ReturnType<typeof setTimeout> | undefined
+    const publish = () => {
+      clearTimeout(pending)
+      pending = undefined
+      if (history !== this.history || !this.synced) return
+      this.changed()
+      this.persist()
+    }
+    const missing = (t: Thread) => !t.archived && !this.whole(t) && (t.project || this.unsure(t))
     try {
-      if (history.since === Infinity && copy.all("project").length) await this.list({ op: "list", kind: "run", limit: 200 })
-      for (let next: Thread | undefined; history === this.history && (next = copy.all("thread").find((t) => !t.archived && !this.whole(t) && (t.project || this.unsure(t))));) {
+      if (history.since === Infinity && copy.all("project").length) {
+        await new Promise<void>((done) => setTimeout(done, 0))
+        if (history !== this.history || !this.synced) return
+        await this.list({ op: "list", kind: "run", limit: 200 })
+      }
+      while (history === this.history && this.synced) {
+        const next = [...this.shown.keys()].reverse().map((id) => copy.get("thread", id)).find((t) => t && missing(t)) ?? copy.all("thread").find(missing)
+        if (!next) break
         for (let cursor: string | undefined, more = true; more; more = Boolean(cursor)) {
           const reply: Reply = await this.get({ op: "list", kind: "run", thread: next.id, limit: 200, cursor })
           if (history !== this.history) return
@@ -624,10 +639,11 @@ export class CoreSource implements WorkSource {
           cursor = reply.cursor
         }
         history.whole.add(next.id)
-        this.changed()
-        this.persist()
+        if (this.shown.has(next.id)) publish()
+        else pending ??= setTimeout(publish, 200)
       }
     } catch { /* The next change or connection goes on from here. */ } finally {
+      if (pending !== undefined) publish()
       this.counting = false
       if (history !== this.history) void this.count()
     }
