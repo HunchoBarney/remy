@@ -47,6 +47,7 @@ test("a restart uses only the committed record, including both names at publicat
   restart().forget([id]);
   assert.ok(!existsSync(path) && !existsSync(coming));
   assert.equal(saved(), undefined);
+  assert.equal(readFileSync(record + ".next", "utf8"), "{");
 });
 
 test("a same-byte replacement and a legacy download are not adopted", (t) => {
@@ -535,7 +536,7 @@ for (const reopen of [false, true]) {
     });
     syncBuiltinESMExports();
     try {
-      try { store.forget([id]); } catch (error) { assert.match((error as Error).message, /confirm/); }
+      store.forget([id]);
     } finally {
       stop.mock.restore();
       syncBuiltinESMExports();
@@ -548,3 +549,33 @@ for (const reopen of [false, true]) {
     assert.deepEqual(readdirSync(join(root, "local-copies")), []);
   });
 }
+
+test("an unresolved or changed directory stays unconfirmed without keeping a fingerprint", (t) => {
+  const { root, work, id, run, saved, path, begin, restart } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  run.delete();
+  const store = restart();
+  const dir = join(root, "files", work, id);
+  const rmdir = fs.rmdirSync;
+  let attempts = 0;
+  const stop = t.mock.method(fs, "rmdirSync", (folder: string) => {
+    if (folder !== dir) return rmdir(folder);
+    attempts++;
+    if (attempts === 2) writeFileSync(path, "new");
+    throw new Error("busy");
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => store.forget([id]), /confirm/);
+  } finally {
+    stop.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(attempts, 2);
+  assert.equal(saved()?.[id], undefined);
+  assert.throws(() => restart().forget([id]), /confirm/);
+  restart().clear();
+  assert.equal(readFileSync(path, "utf8"), "new");
+});

@@ -29,10 +29,21 @@ export class Proofs {
     return [...new Set(readdirSync(this.dir).map((name) => name.replace(/\.next$/, "")).filter((name) => workID.test(name)))];
   }
 
-  discardStage(work: string): string[] {
+  empty(): boolean {
+    return !this.available() || !readdirSync(this.dir).length;
+  }
+
+  discardStage(work: string, absentId?: string): string[] {
     const next = this.path(work) + ".next";
-    if (!this.available() || !regular(next)) return [];
-    const staged = this.parse(next);
+    let staged: Record<string, LocalCopy>;
+    try {
+      if (!this.available() || !regular(next)) return [];
+      staged = this.parse(next);
+    } catch (error) {
+      if (absentId) return [];
+      throw error;
+    }
+    if (absentId && !staged[absentId]) return [];
     const committed = this.read(work);
     unlinkSync(next);
     return Object.keys(committed).filter((id) => !staged[id]);
@@ -62,7 +73,7 @@ export class Proofs {
 
   finishEmpty(work: string, prune: () => void): void {
     const file = this.path(work);
-    if (!this.available() || !regular(file) || regular(file + ".next") || Object.keys(this.parse(file)).length) return;
+    if (!this.available() || !regular(file) || Object.keys(this.parse(file)).length || lstatSync(file + ".next", { throwIfNoEntry: false })) return;
     prune();
     unlinkSync(file);
   }
@@ -74,7 +85,14 @@ export class Proofs {
     if (proof) copies[id] = proof;
     else delete copies[id];
     if (!this.available()) mkdirSync(this.dir, { mode: 0o700 });
-    regular(file + ".next");
+    if (regular(file + ".next")) {
+      try { this.parse(file + ".next"); } catch (error) {
+        if (proof || Object.keys(copies).length) throw error;
+        prune?.();
+        unlinkSync(file);
+        return;
+      }
+    }
     try { prune?.(); } finally { replace(file, JSON.stringify(copies), true); }
     if (!Object.keys(copies).length) unlinkSync(file);
   }
@@ -95,6 +113,12 @@ export class Proofs {
     } catch { return false; }
     return complete;
   }
+}
+
+export function noProofs(root: string): boolean {
+  try {
+    return lstatSync(root, { throwIfNoEntry: false })?.isDirectory() !== false && new Proofs(root).empty();
+  } catch { return false; }
 }
 
 export function retireProofs(root: string): boolean {

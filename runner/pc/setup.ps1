@@ -106,12 +106,20 @@ function Build-Image {
 function Join-Remy {
     Invoke-Once setup node src/setup.ts known
     if ($LASTEXITCODE -eq 0) { Write-Host 'This PC is already in Remy.'; return }
+    if ($LASTEXITCODE -eq 3) {
+        Stop-Runner
+        Invoke-Once setup node src/setup.ts retire
+        if ($LASTEXITCODE -ne 0) { Quit "Remy couldn't confirm removal and clear this PC's old task file records. Run setup again." }
+    } elseif ($LASTEXITCODE -ne 1) {
+        Quit "Remy couldn't check this PC's sign-in. Check the connection and run setup again."
+    }
     Write-Host 'The code is in Remy: open Devices, then Add a device. It works for ten minutes.'
     for (;;) {
         $code = Read-Host 'Code, like ABCD-EFGH-JKLM (empty to stop)'
         if (-not "$code".Trim()) { Quit 'Nothing was added. Run this again when you have a code.' }
         Invoke-Once setup node src/setup.ts join $Brain $Name "$code"
         if ($LASTEXITCODE -eq 0) { break }
+        if ($LASTEXITCODE -ne 1) { Quit "Remy couldn't confirm that this PC's old task file records were cleared. Run setup again." }
     }
     Write-Host 'Added.'
     # One that is still running from before would go on with the old sign-in for a while.

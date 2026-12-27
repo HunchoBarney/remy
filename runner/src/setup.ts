@@ -7,7 +7,7 @@
 import { chownSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { ownHome } from "./codex.ts";
 import { replace } from "./journal.ts";
-import { retireProofs } from "./retire-proofs.ts";
+import { noProofs, retireProofs } from "./retire-proofs.ts";
 import { join, knows, newSecret, readSignIn, type SignIn } from "./sign-in.ts";
 
 const GATEWAY = 10_003;
@@ -27,6 +27,13 @@ const secretFor = (who: "runner" | "gateway") => {
 };
 const forget = (...names: string[]) => { for (const who of ["runner", "gateway"]) for (const name of names) for (const file of [name, `${name}.next`]) rmSync(`/secrets/${who}/${file}`, { force: true }); };
 
+function intactPC(runner: SignIn, gateway: SignIn): boolean {
+  return gateway.kind === "pc" && gateway.brain === runner.brain && gateway.name === runner.name &&
+    typeof runner.brain === "string" && !!runner.brain && typeof runner.name === "string" && !!runner.name &&
+    typeof runner.runner === "string" && /^rnr_[0-9a-f]{32}$/.test(runner.runner) && runner.secret !== gateway.secret &&
+    [runner, gateway].every(({ secret }) => typeof secret === "string" && /^[A-Za-z0-9_-]{43}$/.test(secret));
+}
+
 const [step, brain, name, code, kind = "pc"] = process.argv.slice(2);
 const SIGN_INS = ["/secrets/runner/sign-in.json", "/secrets/gateway/sign-in.json"];
 if (step === "prepare") {
@@ -35,6 +42,8 @@ if (step === "prepare") {
     for (const who of ["runner", "gateway"] as const) keep(who, "key", key);
   }
   ownHome("/data/codex", { uid: CODEX, gid: CODEX });
+} else if (step === "join" && kind === "pc" && !noProofs("/data/runner")) {
+  process.exitCode = 2;
 } else if (step === "join") {
   try {
     const { runner, gateway } = await join(brain!.replace(/\/+$/, ""), code!.trim(), name!, kind as SignIn["kind"], undefined, { runner: secretFor("runner"), gateway: secretFor("gateway") });
@@ -45,19 +54,28 @@ if (step === "prepare") {
     console.log((error as Error).message);
     process.exitCode = 1;
   }
-} else if (step === "known") {
-  // Two of different joins are what a join that was cut short leaves.
-  const whole = SIGN_INS.every((file) => existsSync(file)) && new Set(SIGN_INS.map((file) => readSignIn(file).runner)).size === 1;
-  const answer = whole ? await knows(readSignIn(SIGN_INS[0]!)) : 401;
-  if (answer === 401) process.exitCode = 1;
-  // Only a sure answer: if the Brain is away, these may be all that is left of a code that was used.
-  if (answer === 426) forget("joining");
+} else if (step === "known" || step === "retire") {
+  try {
+    const [runner, gateway] = SIGN_INS.map((file) => existsSync(file) ? readSignIn(file) : undefined);
+    if (!runner || !gateway || runner.runner !== gateway.runner) {
+      process.exitCode = step === "known" && noProofs("/data/runner") ? 1 : 2;
+    } else if (runner.kind === "pc" && !intactPC(runner, gateway)) {
+      process.exitCode = 2;
+    } else {
+      const answer = await knows(runner);
+      if (step === "retire") {
+        if (runner.kind !== "pc" || answer !== 401 || !retireProofs("/data/runner")) process.exitCode = 2;
+      } else if (answer === 401) process.exitCode = runner.kind === "pc" ? 3 : 1;
+      else if (answer === 426) forget("joining");
+      else if (runner.kind === "pc") process.exitCode = 2;
+    }
+  } catch { process.exitCode = 2; }
 } else if (step === "forget") {
   try {
     if (readSignIn(SIGN_INS[0]!).kind === "pc" && !retireProofs("/data/runner")) console.warn("Some local task file records couldn't be cleared.");
   } catch { console.warn("Local task file cleanup couldn't be confirmed."); }
   forget("sign-in.json", "joining");
 } else {
-  console.error("prepare, join <brain> <name> <code> [kind], known or forget");
+  console.error("prepare, join <brain> <name> <code> [kind], known, retire or forget");
   process.exitCode = 2;
 }

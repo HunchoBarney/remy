@@ -33,7 +33,8 @@ if (state.fail && line.startsWith(state.fail)) end(1);
 if (args[0] === "info") state.off ? end(1) : end(0, state.info ?? "linux 20 33554432000 29.1.0");
 if (line.startsWith("build")) end(state.build ?? 0, "step one\\nno space left on device");
 if (line.endsWith("check.ts apart")) end(state.apart ?? 0, state.apart ? "  NO   An agent could reach the gateway's key" : "  OK   apart");
-if (line.endsWith("setup.ts known")) end(state.joined ? 0 : 1);
+if (line.endsWith("setup.ts known")) end(state.known ?? (state.joined ? 0 : 1));
+if (line.endsWith("setup.ts retire")) end(state.retire ?? 0);
 if (line.includes("setup.ts join")) { if (!line.endsWith("GOOD-CODE-0001")) end(1, "That code isn't right."); state.joined = true; save(); end(0); }
 if (line.endsWith("setup.ts forget")) { state.joined = false; save(); end(0); }
 if (line.endsWith("login status")) end(state.codex ? 0 : 1);
@@ -224,6 +225,34 @@ test("on real Docker it builds, proves itself safe, joins, and says what is miss
     assert.notEqual(uncertain.status, 0);
     assert.equal(kept(), "true true local keep");
   }
+  const guarded = setup(`
+    globalThis.fetch = async () => process.exit(99);
+    process.argv = ["node", "setup", "join", "http://example.invalid", "PC", "unused"];
+    await import("./src/setup.ts");
+  `);
+  assert.equal(guarded.status, 2);
+  assert.equal(kept(), "true true local keep");
+  const refused = `
+    globalThis.fetch = async () => new Response(null, { status: 401 });
+    process.argv = ["node", "setup", "retire"];
+    await import("./src/setup.ts");
+  `;
+  const split = setup(`
+    import { renameSync } from "node:fs";
+    const gateway = "/secrets/gateway/sign-in.json";
+    renameSync(gateway, gateway + ".away");
+    try { ${refused} } finally { renameSync(gateway + ".away", gateway); }
+  `);
+  assert.equal(split.status, 2);
+  assert.equal(kept(), "true true local keep");
+  const malformed = setup(files + `
+    writeFileSync(record + ".next", "{");
+    ${refused}
+    if (readFileSync(record + ".next", "utf8") !== "{") process.exit(99);
+    writeFileSync(record + ".next", "{}");
+  `);
+  assert.equal(malformed.status, 2);
+  assert.equal(kept(), "true true local keep");
   const third = await run(`${brain.code}\n`);
   assert.equal(third.code, 0, third.said);
   assert.equal(brain.joined.length, 2, "a removed PC is asked for a new code");
@@ -289,4 +318,20 @@ test("it can be checked, and taken away with its sign-ins but not its work", { s
   assert.doesNotMatch((await run("", ["-Do", "check"])).said, /Everything works/);
   set({ off: true });
   assert.equal((await run("", ["-Do", "check"])).code, 1);
+});
+
+test("PC setup stops before retiring records and cannot join on uncertainty", { skip }, async (t) => {
+  const { set, run } = pc(t);
+  for (const state of [{ known: 2 }, { known: 3, fail: "stop" }, { known: 3, retire: 2 }]) {
+    set(state);
+    const blocked = await run("GOOD-CODE-0001\n");
+    assert.equal(blocked.code, 1, blocked.said);
+    assert.ok(!blocked.calls.some((line) => /setup.ts join|up -d/.test(line)));
+    assert.equal(blocked.calls.some((line) => line.endsWith("setup.ts retire")), state.retire === 2);
+  }
+  set({ known: 3, codex: true });
+  const added = await run("GOOD-CODE-0001\n");
+  assert.equal(added.code, 0, added.said);
+  const at = (what: string) => added.calls.findIndex((line) => line.includes(what));
+  assert.ok(at("stop runner") >= 0 && at("stop runner") < at("setup.ts retire") && at("setup.ts retire") < at("setup.ts join"));
 });
