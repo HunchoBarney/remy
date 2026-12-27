@@ -71,6 +71,7 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
   });
   const each = async () => {
     for (let source = left.shift(); source; source = left.shift()) {
+      current();
       const { source: app, id } = source, route = app === "googlecalendar" ? google : undefined;
       const own = route ? id.slice(googleScope(route).length) : native(id);
       try {
@@ -78,15 +79,16 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
         const page = await calendar.cache.read<YearPage>(yearKey(prefix, from, end), async () => {
           const checked_at = calendar.now();
           let short = false;
-          const rows = await readMarks(calendar.cache, prefix, from, end, async () => {
+          const marks = await readMarks(calendar.cache, prefix, from, end, checked_at, async () => {
             const events = await yearEvents(source, own, route?.run ?? run!, from, end, timeZone, () => { short = true; });
             const timed = events.filter((event) => Number.isFinite(event.start) && Number.isFinite(event.end));
             short ||= timed.length < events.length;
             return timed.map((event) => markOf(source, event));
           });
-          if (calendar.now() - checked_at >= calendar.cache.keeps) throw new Error("Calendar read expired");
-          return { rows, incomplete: short, checked_at };
+          if (calendar.now() - marks.oldest_at >= calendar.cache.keeps) throw new Error("Calendar read expired");
+          return { ...marks, incomplete: short, checked_at };
         }, calendar.cache.keeps, undefined, (kept) => retry && kept.incomplete);
+        current();
         pages.set(id, page);
       } catch (error) {
         if (error instanceof Refusal) throw error;
@@ -101,7 +103,7 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
   for (const { id, source } of shown) {
     const page = pages.get(id);
     if (!page) continue;
-    if (calendar.now() - page.checked_at >= calendar.cache.keeps) { missing(source); continue; }
+    if (calendar.now() - (page.oldest_at ?? page.checked_at) >= calendar.cache.keeps) { missing(source); continue; }
     marks[id] = page.rows.map(sentMark);
     if (page.incomplete) { cut.calendars.push(id); missing(source); }
   }

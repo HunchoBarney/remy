@@ -27,7 +27,7 @@ test("Calendar prunes memory on an existing Home alarm and forgets it on restart
   const home = new Home(ctx as never, {} as never) as any;
   const key = "cal:googlecalendar:events:calendar:today:1-2", lists = "cal:googlecalendar:calendars";
   const scoped = home.plansFor({ connections: [{ app: "googlecalendar", key: "fixture" }] }).calendar.cache;
-  const noPages = () => assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map(row => row.key), [lists]);
+  const noPages = (expected = [lists]) => assert.deepEqual(sql.exec("SELECT key FROM plan_cache ORDER BY key").toArray().map(row => row.key), expected);
   const checked_at = now + 10 * 60_000;
   t.mock.timers.setTime(checked_at);
   const read = async () => ({ rows: ["Fresh", "Carried"], checked_at, oldest_at: now, carried_at: [now], incomplete: true });
@@ -48,14 +48,51 @@ test("Calendar prunes memory on an existing Home alarm and forgets it on restart
   assert.deepEqual(home.calendar.cache.saved(key).rows, ["Fresh"]);
   assert.deepEqual(scoped.saved(key).rows, ["Fresh"]);
   noPages();
+
+  const date = new Date(checked_at + hour + 1), from = +date - hour, to = +date + 2 * hour;
+  const events = "cal:googlecalendar:events:work:";
+  const list = { items: [{ id: "work", summary: "Work", primary: true, accessRole: "owner" }] };
+  const items = [{ id: "survivor-event", summary: "Survivor", start: { dateTime: date.toISOString() }, end: { dateTime: new Date(+date + hour).toISOString() } }];
+  home.calendar.cache.forget(lists);
+  let begin!: () => void, release!: () => void, retiredReads = 0, survivorReads = 0;
+  const started = new Promise<void>(resolve => { begin = resolve; });
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const retiring = async (tool: string) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return list;
+    retiredReads++;
+    begin();
+    await pause;
+    return { items: [] };
+  };
+  const readRange = (run: (tool: string) => Promise<unknown>, check = false) =>
+    home.calendar.cache.settled(() => home.calendar.get(["googlecalendar"], run, from, to, "UTC", true, undefined, undefined, check));
+  const old = readRange(retiring, true);
+  await started;
   await home.installSignedOut("fixture-node");
+  const surviving = async (tool: string) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return list;
+    survivorReads++;
+    return { items };
+  };
+  assert.equal((await readRange(surviving)).events[0].title, "Survivor");
+  const saved = home.calendar.cache.entries(events);
+  release();
+  await assert.rejects(old, /apps changed/);
+  assert.equal(retiredReads, 1);
+  assert.deepEqual(home.calendar.cache.entries(events), saved);
+  assert.equal((await readRange(surviving)).events[0].title, "Survivor");
+  assert.equal(survivorReads, 1);
+  items.length = 0;
+  assert.equal((await readRange(surviving, true)).behind, true);
+  assert.deepEqual((await readRange(surviving)).events, []);
+  assert.equal(survivorReads, 2);
   assert.equal(home.calendar.cache.saved(key), undefined);
   assert.equal(scoped.saved(key), undefined);
   await home.calendar.cache.read(key, async () => ({ rows: ["New"], checked_at: Date.now() }));
   assert.ok(home.calendar.cache.saved(key));
   assert.equal(await home.signOut(), true);
   assert.equal(home.calendar.cache.saved(key), undefined);
-  noPages();
+  noPages([lists, `${lists}:today`]);
   assert.deepEqual(scheduled, []);
   assert.equal(alarm, null);
 });

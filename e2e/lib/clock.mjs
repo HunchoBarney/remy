@@ -45,7 +45,7 @@ export const clocked = (Class: any) => class extends Class {
   async aged(ms: number) {
     for (const page of this.calendar?.cache.providerPages?.values() ?? []) {
       page.at -= ms;
-      for (const key of ["checked_at", "oldest_at", "rows_at"]) {
+      for (const key of ["checked_at", "started_at", "oldest_at", "rows_at"]) {
         if (typeof page.value[key] === "number") page.value[key] -= ms;
       }
       for (const key of ["carried_at", "matched_at"]) {

@@ -95,6 +95,32 @@ test("rewriting Year from a fresh day doesn't renew the original hour or write t
   assert.deepEqual(sql.exec("SELECT key FROM plan_cache WHERE instr(key, ':events:') > 0").toArray(), []);
 });
 
+
+test("a Year patched by an overlapping day keeps the day's earlier deadline", async () => {
+  const { at, calendar, google, year } = open({ [ME]: [timed("original", NOW + HOUR)] });
+  let begin!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { begin = resolve; });
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const day = calendar.get(["googlecalendar"], async (tool) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: ME, summary: ME, primary: true, accessRole: "owner" }] };
+    begin();
+    await pause;
+    return { items: [timed("changed", NOW + 2 * HOUR)] };
+  }, NOW, NOW + DAY, PACIFIC, true);
+  await started;
+  at.now += 10_000;
+  assert.deepEqual((await year()).marks[mine], [[NOW + HOUR, NOW + 2 * HOUR]]);
+  at.now += 10_000;
+  release();
+  await day;
+  at.now = NOW + HOUR - 1;
+  assert.deepEqual((await year()).marks[mine], [[NOW + 2 * HOUR, NOW + 3 * HOUR]]);
+  assert.equal(google.reads.length, 1);
+  at.now++;
+  assert.deepEqual((await year()).marks[mine], [[NOW + HOUR, NOW + 2 * HOUR]]);
+  assert.equal(google.reads.length, 2);
+});
+
 test("Year doesn't return marks that age out while another calendar responds", async () => {
   const { at, calendar, year } = open({ [ME]: [timed("old", NOW + HOUR)], other: [] });
   await year();

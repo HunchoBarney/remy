@@ -334,6 +334,99 @@ for (const revert of [false, true]) test(`Today keeps borrowed versions only to 
   assert.deepEqual(stored(), []);
 });
 
+
+test("overlapping Today reads keep the hour of the version they carry, even if the range started later", async () => {
+  const { at, calendar } = open([]);
+  let begin!: () => void, release!: () => void, reads = 0;
+  const started = new Promise<void>(resolve => { begin = resolve; });
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let items = [event("a", NOW + HOUR, "Original")], partial = false;
+  const run = async (tool: string) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "work", summary: "Work", primary: true, accessRole: "owner" }] };
+    if (++reads === 1) {
+      begin();
+      await wait;
+      return { items: [event("a", NOW + HOUR, "Changed")], nextPageToken: "next" };
+    }
+    return { items, ...(partial ? { nextPageToken: "next" } : {}) };
+  };
+  const get = (check: boolean) => calendar.get(["googlecalendar"], run, ...WEEK, PACIFIC, true, undefined, undefined, check);
+  const today = get(true);
+  await started;
+  at.now += 10_000;
+  assert.equal((await get(false)).events[0].title, "Original");
+  at.now += 10_000;
+  release();
+  assert.equal((await today).events[0].title, "Changed");
+  at.now += 10_000;
+  items = [event("b", NOW + 2 * HOUR, "Fresh")];
+  partial = true;
+  await get(true);
+  at.now = NOW + HOUR - 1;
+  const before = await get(false);
+  assert.deepEqual(before.events.map(e => e.title), ["Changed", "Fresh"]);
+  assert.equal(before.age, HOUR - 20_001);
+  assert.equal(reads, 3);
+  at.now++;
+  assert.ok(!calendar.cache.entries<{ rows: { title: string }[] }>("cal:googlecalendar:events:work:").some(([, page]) => page.rows.some(row => row.title === "Changed")));
+  assert.deepEqual((await get(false)).events.map(e => e.title), ["Fresh"]);
+  assert.equal(reads, 4);
+});
+
+for (const crossing of [false, true]) test(`a sibling calendar cannot extend a borrowed row's hour (crossed: ${crossing})`, async () => {
+  const { at, calendar } = open([]);
+  let begin!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { begin = resolve; });
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let partial = false, pause = false;
+  const run = async (tool: string, { calendarId }: { calendarId?: string }) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [
+      { id: "work", summary: "Work", primary: true, accessRole: "owner" },
+      { id: "other", summary: "Other", accessRole: "owner" },
+    ] };
+    if (calendarId === "other") {
+      if (pause) { begin(); await wait; }
+      return { items: [event("b", NOW + 2 * HOUR)] };
+    }
+    return partial ? { items: [], nextPageToken: "next" } : { items: [event("a", NOW + HOUR)] };
+  };
+  const get = (check: boolean) => calendar.get(["googlecalendar"], run, ...WEEK, PACIFIC, true, undefined, undefined, check);
+  await get(false);
+  at.now += HOUR / 2;
+  await get(true);
+  at.now += 60_000;
+  partial = true;
+  await get(true);
+  for (const [key] of calendar.cache.entries("cal:googlecalendar:events:other:")) calendar.cache.forget(key);
+  at.now = NOW + HOUR - 1;
+  pause = true;
+  const result = get(false);
+  await started;
+  if (crossing) at.now++;
+  release();
+  if (crossing) await assert.rejects(result, /Calendar reads expired/);
+  else {
+    const before = await result;
+    assert.deepEqual(before.events.map(e => e.title), ["a", "b"]);
+    assert.equal(before.age, HOUR / 2 - 1);
+    assert.equal(before.oldest_at, NOW);
+  }
+});
+
+test("Calendar checks the provider deadline again after saving the requested window bounds", async () => {
+  const { at, calendar } = open([]);
+  const run = async (tool: string) => tool === "GOOGLECALENDAR_LIST_CALENDARS"
+    ? { items: [{ id: "work", summary: "Work", primary: true, accessRole: "owner" }] } : { items: [event("a", NOW + HOUR)] };
+  await calendar.get(["googlecalendar"], run, ...WEEK, PACIFIC, true);
+  at.now += HOUR - 1;
+  let written = false;
+  await assert.rejects(calendar.get(["googlecalendar"], run, ...WEEK, PACIFIC, true, undefined, undefined, false, false, undefined, async () => {
+    written = true;
+    at.now++;
+  }), /Calendar reads expired/);
+  assert.ok(written);
+});
+
 test("restart keeps lists and source data but does not restore any server provider pages", async () => {
   const { at, week, sql, calendar } = open([event("a", NOW + HOUR, "Original")]);
   await calendar.create([], undefined, { calendar: "remy", title: "Owned", start: NOW + HOUR, end: NOW + 2 * HOUR }, PACIFIC);

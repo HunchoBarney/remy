@@ -570,7 +570,7 @@ export class Calendar {
   /** The calendars, and the events between `from` and `to` on the shown ones. With `later` they don't wait for the Gmail searches for meetings that have none kept: those come to it. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
     primaryRead?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void,
-    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at: number }> {
+    checkToday: Check = false, retry = false, later?: (prep: Promise<Map<string, Related[]>>) => void, beforeReturn?: () => Promise<void>): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[]; behind?: true; age: number; oldest_at: number }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
     const current = this.cache.guard();
@@ -603,7 +603,7 @@ export class Calendar {
     const key = google && lists.has("googlecalendar") ? await connectionKey("googlecalendar", google.account.id) : undefined;
     current();
     const unexpired = () => {
-      if (results.some(({ events, check }) => events.length && this.now() - (check.rows_at ?? check.checked_at ?? 0) >= this.cache.keeps)) {
+      if (results.some(({ events, check }) => events.length && this.now() - (check.oldest_at ?? check.checked_at ?? 0) >= this.cache.keeps)) {
         throw new Refusal("Calendar reads expired. Refresh and try again.");
       }
     };
@@ -640,6 +640,7 @@ export class Calendar {
     }
     current();
     unexpired();
+    if (beforeReturn) { await beforeReturn(); current(); unexpired(); }
     const incomplete = new Set(checks.filter(check => check.status !== "ok").map(check => CALENDAR_APPS[check.slug].name));
     for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some(c => c.source === app)) incomplete.add(CALENDAR_APPS[app].name);
     if (end < to && calendars.some(c => c.shown && c.source === REMY)) incomplete.add("Remy");
@@ -665,8 +666,8 @@ export class Calendar {
       if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end))) { cut = true; partial(); }
       read = events;
       return google ? events.map(({ answer, ...event }) => ({ ...event, ...(answer && calendar.default ? { answer } : {}), id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events.map(({ answer: _, ...event }) => event);
-    }, { check: checkToday, retry, onSaved: () => {
-      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, { from, to, events: read.map((event) => markOf(calendar, event)), cut });
+    }, { check: checkToday, retry, onSaved: (started_at) => {
+      markYears(this.cache, `${eventKey(calendar.source, google)}${id}:`, { from, to, started_at, events: read.map((event) => markOf(calendar, event)), cut });
       if (!page || !onFresh) return;
       const evidence = new Map<string, CalendarInviteEvidence>();
       for (const row of page.rows) {
@@ -679,7 +680,9 @@ export class Calendar {
 
   async cachePrimaryInvite(google: GoogleCalendarRoute, id: string, from: number, to: number, timeZone: string): Promise<void> {
     if (!google.writable || !id.startsWith(googleEventId(googleScope(google), ""))) return;
+    const current = this.cache.guard();
     const primary = (await this.calendars(["googlecalendar"], google.run, true, google)).find((calendar) => calendar.default);
+    current();
     if (primary) await this.readEvents(primary, google.run, from, to, timeZone, google);
   }
 
@@ -703,11 +706,13 @@ export class Calendar {
     // The year either side of now is read first: Google answers earliest first, so one long read would cut off the nearest past ones.
     // The far end is bounded, since a series with no end would fill every page.
     const sides = [[{ timeMin: today, timeMax: ahead }, { timeMin: ahead, timeMax: far }], [{ timeMin: behind, timeMax: today }, { timeMax: behind }]];
+    const current = this.cache.guard();
     await Promise.all(accounts.map(async (route, account) => {
       try {
         const key = `${calendarKey("googlecalendar", route)}:calendars:search`;
         const listed = await this.cache.read(key, () => searchableCalendars(route.run));
         if (listed.incomplete) {
+          current();
           failed = true;
           this.cache.forget(key);
         }

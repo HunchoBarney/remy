@@ -8,7 +8,7 @@ export class Refusal extends Error {
 }
 
 const providerPage = /^cal:(?:outlook(?::~[^~]+~)?|googlecalendar(?::~[^~]+~)?(?::(?:view:)?([^:]+))?):events:/;
-type CachedRead = { checked_at?: number; oldest_at?: number };
+type CachedRead = { checked_at?: number; started_at?: number; oldest_at?: number };
 type ProviderPage = { at: number; value: CachedRead & { rows: unknown[]; incomplete?: boolean; carried_at?: number[]; outdated?: true } };
 
 /** Each read is reused for an hour by default. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
@@ -41,9 +41,9 @@ export class PlanCache {
     const cutoff = now - this.keeps;
     for (const [key, { at, value }] of this.root.providerPages) {
       if (at > cutoff) continue;
-      const { checked_at, rows, carried_at, outdated } = value;
-      const fresh = checked_at !== undefined && checked_at > cutoff && carried_at?.length ? rows.slice(0, rows.length - carried_at.length) : [];
-      if (fresh.length && checked_at !== undefined) this.root.providerPages.set(key, { at: checked_at, value: { rows: fresh, checked_at, incomplete: true, outdated } });
+      const { checked_at, started_at = checked_at, rows, carried_at } = value;
+      const fresh = started_at !== undefined && started_at > cutoff && carried_at?.length ? rows.slice(0, rows.length - carried_at.length) : [];
+      if (fresh.length && started_at !== undefined) this.root.providerPages.set(key, { at: started_at, value: { rows: fresh, checked_at, started_at, oldest_at: started_at, incomplete: true, outdated: true } });
       else this.root.providerPages.delete(key);
     }
   }
@@ -147,7 +147,10 @@ export class PlanCache {
     if (providerPage.test(key)) {
       this.pruneProviderPages();
       const page = this.root.providerPages.get(key);
-      if (page) page.value = value as ProviderPage["value"];
+      if (page) {
+        page.value = value as ProviderPage["value"];
+        page.at = Math.min(page.at, page.value.oldest_at ?? page.at);
+      }
     } else this.sql.exec("UPDATE plan_cache SET value = ? WHERE key = ?", JSON.stringify(value), key);
   }
 

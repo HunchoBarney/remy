@@ -1,9 +1,9 @@
-import type { PlanCache } from "./calendar.ts";
+import { type PlanCache, Refusal } from "./plan-cache.ts";
 
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; matched_at?: number[]; moved?: number[]; outdated?: true };
+type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; started_at?: number; oldest_at?: number; rows_at?: number; carried_at?: number[]; matched_at?: number[]; moved?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -15,6 +15,7 @@ const daysOf = (key: string) => {
   return suffix ? { suffix, from: Number(from), to: Number(to) } : undefined;
 };
 const timeOf = (page: Kept | undefined) => (page && !Array.isArray(page) && page.checked_at) || 0;
+const oldestOf = (page: Kept) => !Array.isArray(page) && page.oldest_at !== undefined ? page.oldest_at : timeOf(page);
 const within = <T>(rows: T[], from: number, to: number) => (rows as (T & { start: number; end: number })[]).filter((row) => row.end > from && row.start < to);
 
 /** A cut-short read with what the read before it had. */
@@ -23,13 +24,14 @@ const together = <T extends { id: string }>(saved: Kept<T>, cut: Timed<T>): Time
   const newer = new Map(cut.rows.map((row) => [row.id, row]));
   const both = before.map((row) => newer.get(row.id) ?? row), had = new Set(before.map((row) => row.id));
   const rows = [...both, ...cut.rows.filter((row) => !had.has(row.id))];
-  let rows_at = cut.rows_at;
+  let { rows_at, oldest_at } = cut;
   before.forEach((row, index) => {
     if (newer.has(row.id)) return;
     const matched = cut.matched_at?.length === before.length && cut.matched_at[index];
     rows_at = Math.min(rows_at ?? timeOf(cut), matched || timeOf(saved));
+    oldest_at = Math.min(oldest_at ?? oldestOf(cut), oldestOf(saved));
   });
-  return rows_at === undefined ? { ...cut, rows } : { ...cut, rows, rows_at, oldest_at: timeOf(saved) };
+  return rows_at === undefined ? { ...cut, rows } : { ...cut, rows, rows_at, oldest_at };
 };
 
 function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cut: Timed<T>) {
@@ -56,12 +58,13 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
     }
   });
   if (matched_at.some(Boolean)) cut = { ...cut, matched_at };
-  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], carried_at, oldest_at: timeOf(saved), rows_at: Math.min(...carried_at) } : cut;
+  return keep.length ? { ...cut, rows: [...cut.rows, ...keep], carried_at, oldest_at: Math.min(oldestOf(saved), oldestOf(cut), oldestOf(checked)), rows_at: Math.min(...carried_at) } : cut;
 }
 
 /** Reads one range or the list, `key`, from what was saved or from the app. A read of the app marks the other saved ranges it proves out of date. */
 export async function readPage<T extends { id: string }>(cache: PlanCache, now: () => number, key: string, read: (partial: () => void) => Promise<T[]>,
-  { check, retry, onSaved }: { check: Check; retry: boolean; onSaved?: () => void }): Promise<Timed<T> & { behind?: true }> {
+  { check, retry, onSaved }: { check: Check; retry: boolean; onSaved?: (started_at: number) => void }): Promise<Timed<T> & { behind?: true }> {
+  const current = cache.guard();
   const saved = cache.saved<Kept<T>>(key), checked = cache.saved<Kept<T>>(checkOf(key));
   const old = saved && !Array.isArray(saved) && saved.outdated;
   const newer = checked && (old ? timeOf(checked) >= timeOf(saved) : timeOf(checked) > timeOf(saved)) ? checked as Timed<T> : undefined;
@@ -74,18 +77,27 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
       const kept = daysOf(name);
       return kept && kept.from <= days.from && kept.to >= days.to && recent(page);
     })?.[1] : last ?? saved;
-    if (recent(wide)) return { rows: days ? within((wide as Timed<T>).rows, days.from, days.to) : (wide as Timed<T>).rows, checked_at: timeOf(wide) };
+    if (recent(wide)) {
+      const page = wide as Timed<T>;
+      return days ? { ...page, rows: within(page.rows, days.from, days.to) } : { rows: page.rows, checked_at: timeOf(page) };
+    }
   }
   const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || (retry && page.incomplete === true));
-  if (!check && last && !again(last) && now() - timeOf(last) < cache.keeps) return last;
+  if (!check && last && !again(last) && now() - oldestOf(last) < cache.keeps) return last;
   let fresh: Timed<T> | undefined;
   const page = await cache.read<Kept<T>>(check ? checkOf(key) : key, async () => {
     let incomplete = false;
+    const started_at = now();
     const rows = await read(() => { incomplete = true; });
-    fresh = { rows, incomplete, checked_at: now() };
+    current();
+    const checked_at = now();
+    if (days && checked_at - started_at >= cache.keeps) throw new Refusal("Calendar reads expired. Refresh and try again.");
+    fresh = { rows, incomplete, checked_at, ...(days ? { started_at, oldest_at: started_at } : {}) };
     return days && check && incomplete ? keepChecked(cache, key, fresh) : fresh;
-  }, check ? 0 : cache.keeps, onSaved, check ? undefined : (kept) => last !== undefined || again(kept));
+  }, check ? 0 : cache.keeps, onSaved && (() => onSaved(fresh!.started_at ?? timeOf(fresh))), check ? undefined : (kept) => last !== undefined || again(kept));
+  current();
   if (!fresh) return Array.isArray(page) ? { rows: page } : page;
+  if (days && now() - oldestOf(fresh) >= cache.keeps) throw new Refusal("Calendar reads expired. Refresh and try again.");
   if (days) return { ...fresh, ...(dropBehind(cache, prefix!, days, fresh) && check ? { behind: true as const } : {}) };
   const before = last ?? saved;
   if (!check || !before || !differ(whole(before), whole(fresh))) return fresh;
