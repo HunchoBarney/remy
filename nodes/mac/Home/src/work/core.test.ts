@@ -1719,6 +1719,65 @@ it("gives a done issue to a bot without retrying its rejected instructions", asy
   expect(words.get(place)).toEqual({ ...draft, text: "Check buses too." })
 })
 
+it.each([
+  { moveFirst: true, accepted: true }, { moveFirst: false, accepted: true },
+  { moveFirst: true, accepted: false }, { moveFirst: false, accepted: false },
+])("only reassigns a card shown as Done while the move is pending: %o", async ({ moveFirst, accepted }) => {
+  const h = await sharedBot()
+  const words = new Words()
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const project = (await store.run({ type: "project.create", name: "Travel", key: crypto.randomUUID() }))!.id!
+  const issue = (await store.run({ type: "issue.create", title: "Check fares", patch: { project } }))!.id!
+  const place = "bot:" + h.id + ":instructions"
+  const draft = { text: "Only check trains.", was: h.bot().instructions }
+  sendDraft(words, place, draft, Promise.resolve(false))
+  await Promise.resolve()
+  expect(words.get(place)).toEqual(draft)
+  h.hold()
+  const moving = store.run({ type: "issue.update", issue, patch: { state: "done" } })
+  const request = h.mac.sent.at(-1)!
+  const [confirm] = h.take()
+  h.release()
+  expect(store.read().issues.find(i => i.id === issue)?.state).toBe("done")
+  expect(h.source.read().issues.find(i => i.id === issue)?.state).toBe("todo")
+  const finishMove = async () => {
+    if (accepted) confirm()
+    else h.push({ type: "error", id: request.id, error: "Not moved." })
+    expect(Boolean(await moving)).toBe(accepted)
+  }
+  let finish!: (saved: boolean) => void
+  if (moveFirst) sendDraft(words, "issue:" + issue + ":title", { text: "Check fares", was: "Check fares" }, new Promise(done => { finish = done }))
+  const before = h.mac.sent.length
+  const giving = store.run({ type: "issue.update", issue, patch: { assignee: h.id } })
+  const changes = () => h.mac.sent.slice(before).filter(m => m.type === "core.change").map(m => m.command)
+  if (moveFirst) {
+    expect(changes()).toEqual([])
+    await finishMove()
+    finish(true)
+  }
+  expect(await giving).toBeDefined()
+  if (!moveFirst) await finishMove()
+  expect(changes()).toEqual([{ op: "issue.update", issue, set: { assignee: { agent: h.id } } }])
+  expect(h.core.store.need("issue", issue)).toMatchObject({ state: accepted ? "done" : "todo", assignee: { agent: h.id } })
+  expect(h.bot().instructions).toBe(draft.was)
+  expect(words.get(place)).toEqual(draft)
+})
+
+it("saves instructions and starts when explicitly reopening a done issue", async () => {
+  const h = await sharedBot()
+  const words = new Words()
+  const store = new WorkStore(h.source, h.error, undefined, () => words)
+  const issue = (await store.run({ type: "issue.create", title: "Fares", patch: { state: "done" } }))!.id!
+  const place = "bot:" + h.id + ":instructions"
+  words.set(place, { text: "Only check trains.", was: h.bot().instructions })
+  const before = h.mac.sent.length
+  const answer = await store.run({ type: "issue.update", issue, patch: { assignee: h.id, state: "doing" } })
+  expect(answer?.id).toBeTruthy()
+  expect(h.mac.sent.slice(before).filter(m => m.type === "core.change").map(m => m.command.op)).toEqual(["agent.update", "thread.create", "issue.update"])
+  expect(h.bot().instructions).toBe("Only check trains.")
+  expect(words.get(place)).toBeUndefined()
+})
+
 it("does not start an issue with older bot instructions when the issue save succeeds last", async () => {
   const h = await sharedBot()
   const words = new Words()

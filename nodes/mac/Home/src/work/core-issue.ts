@@ -26,9 +26,9 @@ interface IssueHost {
 }
 
 export function startsIssue(copy: Copy, issue: Issue | undefined, { assignee, state }: IssuePatch) {
-  if (!issue || !assignee || assignee === "me") return false
+  if (!issue || !assignee || assignee === "me" || !state) return false
   if (issue.assignee !== "me" && issue.assignee?.agent === assignee && state !== "doing") return false
-  const next = state ? from.coreState[state] : issue.state
+  const next = from.coreState[state]
   if (next === "done" || next === "canceled") return false
   const busy = copy.all("thread").some((t) => (t.issue === issue.id || issue.links.some((l) => l.kind === "thread" && l.id === t.id)) && t.active)
   const blocked = issue.blocked_by.some((b) => { const state = copy.get("issue", b)?.state; return state && state !== "done" && state !== "canceled" })
