@@ -758,10 +758,12 @@ export class MailDesk {
         const drafts = await this.drafted(route, message.thread, Date.now());
         const thread = await this.from(route, (run) => mailThread(run, message.account, message.thread, undefined, () => this.sorter(route, true), drafts));
         for (const [key, entry] of this.drafts) {
-          if (entry.account !== route.key || entry.thread !== thread.id || !entry.saved || typeof entry.files === "boolean") continue;
+          if (entry.account !== route.key || entry.thread !== thread.id || !entry.saved || entry.files === true) continue;
           const { draft, revision } = entry.saved;
           const source = thread.messages.find((one) => one.draft === draft && one.id === revision);
-          if (source) source.upload_key = key;
+          if (!source) continue;
+          if (entry.files !== false) source.upload_key = key;
+          else if (!source.more && !source.inline && !source.files.length && !source.hidden && !source.clipped && source.text !== undefined) source.plain_key = key;
         }
         return send({ type: "mail.thread", id, thread });
       }

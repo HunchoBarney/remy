@@ -338,12 +338,18 @@ for (const action of ["remove", "replace"]) it(`keeps the proposal when another 
   for (const type of ["mail.send", "mail.draft.save", "mail.draft.discard"]) expect(next.of(type)).toEqual([])
 })
 
-for (const action of ["add", "cancel"]) for (const proof of ["plain", "cold", "wrong", "changed", "unlisted"]) it(`restarts a first upload: ${action}, ${proof}`, async () => {
+for (const action of ["add", "cancel"]) for (const proof of ["plain", "reopened", "cold", "wrong", "changed", "unlisted"]) it(`restarts a first upload: ${action}, ${proof}`, async () => {
   const start = () => open("home-a", ["work"], false, true)
   const first = start()
   first.desk.composer("k1", { ...saved, saved: undefined, draft: undefined, base: 0, touched: true })
   await vi.advanceTimersByTimeAsync(1_500)
   await first.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m2", version: 1 })
+  const verified = proof === "plain" || proof === "reopened"
+  if (proof === "reopened") {
+    first.desk.close("k1")
+    const { thread } = inGmail({ text: "Friday", plain_key: "k1" })
+    expect(first.desk.answer({ ...thread, seen: ["m1"], saved: 1, saved_draft: "d1" } as MailThread, "reply")).toBe("k1")
+  }
   first.desk.attach("k1", [new File(["first"], "A.pdf", { type: "application/pdf" })])
   await vi.waitFor(() => expect(first.of("mail.attach")).toHaveLength(1))
   await first.say("mail.attach", { type: "mail.attached", key: "A" })
@@ -351,7 +357,7 @@ for (const action of ["add", "cancel"]) for (const proof of ["plain", "cold", "w
   first.desk.dispose()
   expect(first.of("mail.draft.save")).toHaveLength(1)
   const next = start()
-  const { thread } = inGmail({ text: "Friday", plain_key: proof === "wrong" ? "k2" : ["plain", "changed"].includes(proof) ? "k1" : undefined,
+  const { thread } = inGmail({ text: "Friday", plain_key: proof === "wrong" ? "k2" : verified || proof === "changed" ? "k1" : undefined,
     upload_key: proof === "unlisted" ? "k1" : undefined })
   await vi.advanceTimersByTimeAsync(5_000)
   await next.say("mail.thread", { type: "mail.thread", thread: { ...thread, seen: ["m1"], saved_draft: "d1", saved: proof === "changed" ? 2 : 1 } })
@@ -360,25 +366,25 @@ for (const action of ["add", "cancel"]) for (const proof of ["plain", "cold", "w
   const local = next.composers().k1
   expect(local).toMatchObject({ draft: "d1", files: action === "cancel" ? [] : [{ key: "A" }], other: { review: { opened: "m2" } } })
   expect(next.of("mail.draft.save")).toEqual([])
-  expect(next.desk.writing.canKeep(local)).toBe(proof === "plain")
+  expect(next.desk.writing.canKeep(local)).toBe(verified)
   next.desk.writing.settle("k1", true)
   await vi.advanceTimersByTimeAsync(2_000)
   expect(next.of("mail.send")).toEqual([])
   expect(next.of("mail.draft.discard")).toEqual([])
-  if (proof !== "plain") return expect(next.of("mail.draft.save")).toEqual([])
+  if (!verified) return expect(next.of("mail.draft.save")).toEqual([])
   expect(next.of("mail.draft.save")).toMatchObject([{ opened: "m2", base: 1, compose: { draft: "d1", text: "Friday" } }])
   expect(next.of("mail.draft.save")[0].compose.files?.map(({ key }: { key: string }) => key)).toEqual(action === "cancel" ? undefined : ["A"])
   await next.say("mail.draft.save", { type: "mail.draft", draft: "d1", revision: "m3", version: 2 })
   expect(next.of("mail.draft.discard")).toEqual([])
 })
 
-for (const action of ["add", "swap", "remove"]) for (const source of ["same", "changed", "other", "cold", ...(action === "remove" ? ["id only"] : [])]) it(`reviews an unsaved upload after restart: ${action}, ${source}`, async () => {
+for (const action of ["unchanged", "add", "swap", "remove"]) for (const source of ["same", "changed", "other", "cold", ...(action === "remove" ? ["id only"] : [])]) it(`reviews an unsaved upload after restart: ${action}, ${source}`, async () => {
   const start = () => open("home-a", ["work"], false, true)
   const matches = source === "same" || source === "id only"
   const first = start()
   const a = { id: "local", key: "A", name: "A.pdf", mime: "application/pdf", size: 10 }
   const b = { ...a, id: "added", key: "B", name: "B.pdf" }
-  const files = action === "add" ? [a, b] : action === "swap" ? [b] : []
+  const files = action === "unchanged" ? [a] : action === "add" ? [a, b] : action === "swap" ? [b] : []
   first.desk.composer("k1", { ...saved, opened: "m2", base: 1, files: [a] })
   first.desk.composer("k1", { files, touched: true })
   first.desk.dispose()

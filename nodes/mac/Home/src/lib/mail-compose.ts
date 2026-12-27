@@ -61,10 +61,12 @@ export const lastDraft = (thread: MailThread) => {
 /** Whether its Gmail draft has words from somewhere else that he hasn't turned down, so it isn't this one's to delete. */
 export const theirs = ({ other }: Composer) => other?.version !== undefined || other?.review !== undefined
 
+export const additional = (value: string[], emails: string[]) => emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)
+
 /** A message with the addresses he had typed but not yet entered. */
 export function withTyped(composer: Composer): Composer {
   const { typing, to, cc, bcc } = composer
-  const more = (had: string[], text = "") => readAddresses(text).found.filter((email) => !had.some((one) => sameAddress(one, email)))
+  const more = (had: string[], text = "") => additional(had, readAddresses(text).found)
   const found = { to: more(to, typing?.to), cc: more(cc, typing?.cc), bcc: more(bcc, typing?.bcc) }
   if (!found.to.length && !found.cc.length && !found.bcc.length) return composer
   return { ...composer, to: [...to, ...found.to], cc: [...cc, ...found.cc], bcc: [...bcc, ...found.bcc], typing: undefined, touched: true }
@@ -90,13 +92,17 @@ export const composerOf = (compose: MailCompose, key: string): Composer => ({
   subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, opened: compose.opened, base: compose.base, card: !compose.thread, touched: true, ...(compose.files && { files: filesOf(compose.files) }), ...(compose.draft_files && { kept: Array.isArray(compose.draft_evidence) ? compose.draft_evidence : [], evidence: typeof compose.draft_evidence === "string" ? compose.draft_evidence : undefined }),
 })
 
+export const sourceKey = (message: MailMessage | undefined, files?: number) => files ? message?.upload_key : message?.plain_key
+
 export const reviewed = (message: MailMessage) => !!message.id && !message.more && !message.hidden && !message.clipped && !message.labels.includes("TRASH") && (message.text !== undefined || message.html !== undefined)
 
 export function edited(was: Composer | undefined, change: Partial<Composer>, viewed: (() => string[] | undefined) | null = null): Composer {
   const next = { ...was, ...change, ...(was?.pressed && change.touched && { pressed: "changed" }) } as Composer
   const address = (["to", "cc", "bcc"] as const).some((field) =>
-    change.typing?.[field] && change.typing[field] !== was?.typing?.[field] || change.touched && change[field] && !was?.typing?.[field])
-  if (viewed && was?.thread && (was.files || was.kept) && (address || change.touched && (change.text !== undefined || change.opened && was.other?.review))) {
+    change.typing?.[field] && !sameAddress(change.typing[field], was?.typing?.[field] ?? "") ||
+    change.touched && change[field] && was && !was.shut && !sameAddress(String(change[field]), String(was[field])) &&
+    !sameAddress(String(change[field]), String(withTyped(was)[field])))
+  if (viewed && was?.thread && (was.files || was.kept) && (address || change.touched && (change.text !== undefined && change.text !== was.text || change.opened && was.other?.review))) {
     next.saveShown = viewed() ?? []
     if (next.trouble === CHECK_REPLY) delete next.trouble
   }

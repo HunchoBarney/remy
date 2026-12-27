@@ -1,6 +1,6 @@
 import { toast } from "sonner"
 import type { MailFile, MailMessage, MailOut, MailThread } from "@/lib/mail"
-import { reviewed, savedDraft, written } from "@/lib/mail-compose"
+import { reviewed, savedDraft, sourceKey, written } from "@/lib/mail-compose"
 import type { Words } from "./words"
 
 /** A file on a message he's writing. With a `key` it's ready to send. */
@@ -181,14 +181,14 @@ export class UnsentMail {
     for (const composer of [...this.changed]) {
       const read = await this.inGmail(composer).catch(() => undefined)
       if (session !== this.desk.session()) return
-      if (read) this.found(composer, read.now, read.upload)
+      if (read) this.found(composer, read.now, read.message)
       else this.unread.add(composer.key)
     }
     this.reading = undefined
     if (this.unread.size || Object.keys(this.desk.composers()).length) this.desk.show(this.desk.composers())
   }
 
-  private found(composer: Composer, now?: Partial<Composer>, upload?: string) {
+  private found(composer: Composer, now?: Partial<Composer>, message?: MailMessage) {
     this.changed = this.changed.filter((one) => one !== composer)
     const { key, draft, subject } = composer, composers = this.desk.composers()
     const current = composers[key]
@@ -196,7 +196,7 @@ export class UnsentMail {
     if (now) {
       const sameReply = current.other.version === undefined && current.thread && now.base && now.base === current.base && now.opened && current.to.length === 1 && now.to?.length === 1 && current.to[0] === now.to[0] &&
         !current.cc.length && !current.bcc.length && !now.cc?.length && !now.bcc?.length && !current.kept && !now.kept && !current.files
-      const change = sameReply ? { opened: now.opened, other: undefined } : { other: { text: now.text, review: now, upload } }
+      const change = sameReply ? { opened: now.opened, other: undefined } : { other: { text: now.text, review: now, upload: sourceKey(message, now.kept?.length) } }
       this.desk.show({ ...composers, [key]: { ...current, ...change } })
       return
     }
@@ -211,12 +211,12 @@ export class UnsentMail {
     if (composer.other?.review !== null || !reviewed(message)) return
     const session = this.desk.session()
     void this.asSaved(composer, message, thread.subject).then((now) => {
-      if (session === this.desk.session()) this.found(composer, { ...now, base: savedDraft(thread) === composer.draft ? thread.saved : undefined }, message.upload_key)
+      if (session === this.desk.session()) this.found(composer, { ...now, base: savedDraft(thread) === composer.draft ? thread.saved : undefined }, message)
     }, () => {})
   }
 
   /** What Gmail's draft of it says now, or nothing when it has none. Throws when that can't be told. */
-  private async inGmail(composer: Composer): Promise<{ now?: Partial<Composer>; upload?: string }> {
+  private async inGmail(composer: Composer): Promise<{ now?: Partial<Composer>; message?: MailMessage }> {
     for (const last of [false, true]) {
       // Gmail can take a moment to list one he has just saved.
       if (last) await new Promise((resolve) => setTimeout(resolve, 3_000))
@@ -224,7 +224,7 @@ export class UnsentMail {
       for (const place of places) {
         const thread = await this.desk.thread(composer.account, place, last)
         const message = thread?.messages.find((one) => one.draft === composer.draft)
-        if (message) return { upload: message.upload_key, now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && savedDraft(thread!) === composer.draft && { base: thread!.saved }) } }
+        if (message) return { message, now: { ...await this.asSaved(composer, message, thread!.subject), ...(composer.thread && thread!.saved !== undefined && savedDraft(thread!) === composer.draft && { base: thread!.saved }) } }
         if (!thread || thread.messages.some((one) => one.draft === "")) throw new Error("Gmail didn't say")
       }
       if (more) throw new Error("Gmail didn't list all drafts")

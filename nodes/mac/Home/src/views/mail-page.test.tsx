@@ -261,7 +261,7 @@ async function opened(messages = 1, change?: (message: Inbound) => Inbound) {
   return { desk, row, of, changes: () => of("mail.change").flatMap(({ threads, change }) => threads.map((id: string) => [id, change])) }
 }
 
-for (const action of ["blur", "same paste", "changed paste", "backspace", "reopen"]) test(`reviewing a held PDF after a reread: ${action}`, async () => {
+for (const action of ["blur", "duplicate", "same paste", "changed paste", "backspace", "reopen"]) test(`reviewing a held PDF after a reread: ${action}`, async () => {
   let newer = false
   let release: (() => void) | undefined
   const { client, of } = await open((message) => {
@@ -298,7 +298,7 @@ for (const action of ["blur", "same paste", "changed paste", "backspace", "reope
   await type("first@example.com")
   act(() => field.blur())
   await see(() => expect(release).toBeTruthy())
-  if (!held) await type("second@example.com")
+  if (!held) await type(action === "duplicate" ? "second@example.com second@example.com" : "second@example.com")
   act(() => release!())
   await see(() => expect(desk.threadOf(row).thread?.seen).toEqual(["m1", "m2"]))
   if (held) {
@@ -314,7 +314,7 @@ for (const action of ["blur", "same paste", "changed paste", "backspace", "reope
     expect(desk.snapshot().composers[reply].bcc).toEqual(["first@example.com"])
   } else {
     expect(document.activeElement).toBe(field)
-    if (action === "blur") act(() => field.blur())
+    if (action === "blur" || action === "duplicate") act(() => field.blur())
     else act(() => {
       field.select()
       const event = new Event("paste", { bubbles: true, cancelable: true })
@@ -328,7 +328,11 @@ for (const action of ["blur", "same paste", "changed paste", "backspace", "reope
     await pass(1_700)
     expect(of("mail.draft.save")).toHaveLength(1)
     expect(desk.snapshot().composers[reply].trouble).toBe(CHECK_REPLY)
-    act(() => desk.composer(reply, { text: "Saturday", touched: true }))
+    if (held) act(() => desk.composer(reply, { text: "Saturday", touched: true }))
+    else {
+      await type("third@example.com")
+      act(() => field.blur())
+    }
   }
   await see(() => expect(of("mail.draft.save")).toHaveLength(2))
   expect(of("mail.draft.save")[1].compose.shown).toEqual(["m1", "m2"])

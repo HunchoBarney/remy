@@ -2737,6 +2737,36 @@ for (const field of ["to", "cc", "bcc"] as const) test(`a reopened Home PDF stil
   assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
 });
 
+for (const primary of [true, false]) for (const change of ["same", "first", "keep", "last"]) test(`Home autosave without shown: ${change}, primary ${primary}`, async (t) => {
+  const { say, compose, mine, composio, out } = await both(t);
+  if (!primary) mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  const tracked = await say({ type: "mail.draft.save", compose: compose(primary ? OLD : "Other reply"), base: 0 });
+  const [draft] = mine.drafts.keys();
+  const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+  const opened = thread.messages.find((one: any) => one.draft === draft).id;
+  const file = { key: "local-a", name: "A.pdf", mime: "application/pdf", size: 10 };
+  const original = change === "keep" || change === "last", key = "compose-edit";
+  const saved = await say({ type: "mail.draft.save", compose: compose(OLD, { key, draft, opened, ...(original && { files: [file] }) }), base: primary ? tracked.version : undefined });
+  assert.equal(saved.revision, mine.drafts.get(draft));
+  const read = (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+  const copy = read.messages.find((one: any) => one.draft === draft);
+  assert.deepEqual([copy.plain_key, copy.upload_key], original ? [undefined, key] : [key, undefined]);
+  const remove = change === "last", attach = change === "keep" || change === "first";
+  const edit = (cc?: string[]) => say({ type: "mail.draft.save", compose: compose(NEW, { key, ...(primary && { base: saved.version }), ...(cc && { cc }),
+    ...(!remove && { draft, opened: saved.revision }), ...(attach && { files: [file] }) }),
+    ...(primary && !remove && { base: saved.version }), ...((primary || remove) && { opened: saved.revision }) });
+  if (original) {
+    assert.equal((await edit(["lee@acme.example"])).error, CHECK_REPLY);
+    assert.equal(mine.drafts.get(draft), saved.revision);
+  }
+  const result = await edit();
+  assert.ok(result.revision && result.revision !== saved.revision);
+  assert.equal(result.draft !== draft, remove);
+  assert.deepEqual(mine.get(result.revision)?.files?.map((one) => one.id) ?? [], attach ? [file.key] : []);
+  if (!primary) assert.equal(mine.drafts.get(tracked.draft), tracked.revision);
+  assert.deepEqual([composio.of("GMAIL_DELETE_DRAFT"), out()], [[], []]);
+});
+
 for (const change of ["same", "phone", "cold"]) test(`reopening a plain reply identifies only its acknowledged copy: ${change}`, async (t) => {
   const { say, compose, mine, restart, out, composio } = await both(t);
   const saved = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });

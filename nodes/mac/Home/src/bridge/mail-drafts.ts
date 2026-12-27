@@ -1,4 +1,4 @@
-import { written, composeOf, newKey, filesOf, replySubject, sameAddress, savedDraft, theirs, uploading } from "@/lib/mail-compose"
+import { written, composeOf, newKey, filesOf, replySubject, sameAddress, savedDraft, sourceKey, theirs, uploading } from "@/lib/mail-compose"
 import { CHECK_REPLACEMENT, CHECK_REPLY, OVER_ERROR, type MailAnswer, type MailCompose, type MailMessage, type MailThread, type MailUpload } from "@/lib/mail"
 import type { Composer } from "./mail-unsent"
 import type { ConnectionAccount, FeedItem, KeptBase } from "./types"
@@ -146,8 +146,8 @@ export class MailDrafts {
     const files = this.uploads(thread.account, message.draft, message.id)
     const cached = this.files.get(message.draft)
     const source = thread.messages.find((one) => one.draft === message.draft && one.id === message.id)
-    const resume = !alone && message.files.length && files?.length === message.files.length && cached?.thread === thread.id &&
-      cached.key === source?.upload_key && !this.desk.sent(cached.key) && !this.saves.has(cached.key) && !this.desk.composers()[cached.key]
+    const resume = !alone && files?.length === message.files.length && cached?.thread === thread.id &&
+      cached.key === sourceKey(source, message.files.length) && !this.desk.sent(cached.key) && !this.saves.has(cached.key) && !this.desk.composers()[cached.key]
     const key = resume ? cached.key : newKey()
     this.desk.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
@@ -456,7 +456,7 @@ export class MailDrafts {
     if (fresh === undefined) return composer.other?.text !== undefined
     if (!fresh?.opened || (fresh.subject !== undefined && fresh.subject !== composer.subject)) return false
     if (!(["to", "cc", "bcc"] as const).every((key) => JSON.stringify(composer[key]) === JSON.stringify(fresh[key]))) return false
-    if (composer.thread && composer.files) return !!fresh.kept?.length && composer.other?.upload === composer.key &&
+    if (composer.thread && composer.files) return composer.other?.upload === composer.key &&
       fresh.base === composer.base && composer.files.every((file) => !!file.key)
     return JSON.stringify(composer.kept) === JSON.stringify(fresh.kept)
   }
@@ -469,7 +469,7 @@ export class MailDrafts {
     if (review !== undefined) {
       if (!review?.opened) return
       return this.desk.composer(key, {
-        ...(keep ? { opened: review.opened } : { ...review, typing: undefined }),
+        ...(keep ? { opened: review.opened, ...(!review.kept && !composer.files?.length && { files: undefined }) } : { ...review, typing: undefined }),
         base: review.base, other: undefined, touched: keep, saved: keep ? undefined : "saved",
       })
     }
