@@ -263,6 +263,43 @@ it("shows a reply Gmail had saved as Gmail has it now", async () => {
   expect(next.of("mail.draft.save")).toEqual([])
 })
 
+for (const result of ["ok", "error", "timeout", "clipped"]) it(`discards only the Gmail revision shown after reopening a saved reply (${result})`, async () => {
+  const first = open()
+  first.desk.composer("k1", { ...saved, draft: undefined, saved: undefined, text: "Friday", touched: true })
+  await vi.advanceTimersByTimeAsync(1_500)
+  await first.say("mail.draft.save", { type: "mail.draft", draft: "d1", version: 1, opened: "m1-draft" })
+  expect(first.composers().k1.discardRevision).toBe("m1-draft")
+  first.desk.dispose()
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  const read = inGmail({ text: "Saturday, from my phone", clipped: result === "clipped" })
+  await next.say("mail.thread", { ...read, thread: { ...read.thread, saved: 2 } })
+  const restored = next.composers().k1
+  expect(restored).toMatchObject({ text: "Saturday, from my phone", draft: "d1", base: 2 })
+  expect(restored.opened).toBeUndefined()
+  vi.mocked(toast).mockClear()
+  vi.mocked(toast.error).mockClear()
+  const reads = next.of("mail.thread").length
+  void next.desk.discard("k1")
+  const success = () => vi.mocked(toast).mock.calls.filter(([text]) => text === "Draft discarded")
+  expect(success()).toHaveLength(0)
+  if (result === "clipped") expect(next.of("mail.draft.discard")).toEqual([])
+  else {
+    expect(next.of("mail.draft.discard")).toMatchObject([{ draft: "d1", opened: "m2" }])
+    if (result === "timeout") await vi.advanceTimersByTimeAsync(30_000)
+    else await next.say("mail.draft.discard", result === "ok" ? { type: "ok" } : { type: "error", error: "Review it again" })
+  }
+  await flush()
+  expect(success()).toHaveLength(result === "ok" ? 1 : 0)
+  if (result !== "ok") {
+    expect(toast.error).toHaveBeenCalledWith("Couldn’t confirm discard", expect.objectContaining({ description: expect.stringContaining("Open the conversation") }))
+    expect(next.of("mail.thread")).toHaveLength(reads + 1)
+    expect(next.desk.threadOf({ account: "work", id: "t1" }).thread?.messages.at(-1)?.draft).toBe("d1")
+  }
+  expect(next.of("mail.draft.save")).toEqual([])
+  expect(next.of("mail.send")).toEqual([])
+})
+
 it("drops a reply whose draft he sent from his phone", async () => {
   open().desk.composer("k1", saved)
   const next = open()

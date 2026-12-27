@@ -17,6 +17,9 @@ export interface ComposerFile {
   error?: string
 }
 
+export const shownRevision = (message: MailMessage) =>
+  message.more || message.hidden || message.clipped || message.inline || (message.text === undefined && message.html === undefined) ? undefined : message.id
+
 export interface Composer {
   key: string
   kind: "reply" | "all" | "forward" | "new"
@@ -214,10 +217,13 @@ export class UnsentMail {
     const text = whole.text ?? (whole.html ? (await import("@/lib/mail-html")).mailText(whole.html) : "")
     const plain = (words: string) => words.replace(/\s+/g, " ").trim()
     const files = whole.files
+    const reply = composer.kind === "reply" || composer.kind === "all"
+    const changed = reply && whole.id !== (composer.discardRevision ?? composer.opened)
     return {
-      text: plain(text) === plain(composer.text) ? composer.text : text, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? composer.bcc, ...(!composer.thread && { subject }),
-      ...(files.length !== (composer.files ?? composer.kept ?? []).length && { files: undefined, kept: files.length ? files : undefined }),
+      ...(reply && { discardRevision: whole.id === message.id ? shownRevision(whole) : undefined }),
+      text: !changed && plain(text) === plain(composer.text) ? composer.text : text, to: whole.to.map((one) => one.email), cc: whole.cc.map((one) => one.email),
+      bcc: whole.bcc?.map((one) => one.email) ?? (changed ? [] : composer.bcc), ...(!composer.thread && { subject }),
+      ...(((changed && files.length) || files.length !== (composer.files ?? composer.kept ?? []).length) && { files: undefined, kept: files.length ? files : undefined }),
     }
   }
 }

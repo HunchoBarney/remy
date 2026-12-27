@@ -587,6 +587,36 @@ describe("writing", () => {
     expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "m1" })
   })
 
+  for (const result of ["ok", "error", "missing"]) it(`uses the second autosave when a cleared reply closes (${result})`, async () => {
+    const t = await reply()
+    t.sync({ features: ["mail.v1", "mail.one_draft"] })
+    for (const version of [1, 2]) {
+      t.desk.composer(t.key, { text: "Revision " + version, touched: true })
+      await vi.advanceTimersByTimeAsync(1_500)
+      const save = t.last("mail.draft.save")
+      expect(save).toMatchObject({ base: version - 1, compose: { key: t.key, text: "Revision " + version } })
+      t.say({ type: "mail.draft", id: save.id, draft: "d1", version, opened: version === 2 && result === "missing" ? undefined : "m" + version })
+      await flush()
+    }
+    t.desk.composer(t.key, { text: "", touched: true })
+    const reads = t.count("mail.thread")
+    t.desk.close(t.key)
+    expect(t.writer()).toBeUndefined()
+    expect(t.count("mail.draft.save")).toBe(2)
+    expect(t.count("mail.draft.discard")).toBe(result === "missing" ? 0 : 1)
+    if (result !== "missing") {
+      const discard = t.last("mail.draft.discard")
+      expect(discard).toMatchObject({ account: "work", draft: "d1", opened: "m2" })
+      t.say(result === "ok" ? { type: "ok", id: discard.id } : { type: "error", id: discard.id, error: "Review it again" })
+    }
+    await flush()
+    if (result === "ok") expect(toast.error).not.toHaveBeenCalled()
+    else {
+      expect(t.count("mail.thread")).toBe(reads + 1)
+      expect(toast.error).toHaveBeenCalledWith("Couldn’t confirm discard", expect.objectContaining({ description: expect.stringContaining("Open the conversation") }))
+    }
+  })
+
   for (const copies of [true, false]) it(`retries against the confirmed save after Home reports two failures (copied: ${copies})`, async () => {
     const t = await reply()
     t.sync({ features: ["mail.v1", "mail.one_draft"] })

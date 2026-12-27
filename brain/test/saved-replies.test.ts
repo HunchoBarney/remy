@@ -1160,6 +1160,30 @@ test("a replacement saved in Mail cannot be discarded with the first acknowledgm
   assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [false, 1]);
 });
 
+for (const restore of [false, true]) test(`discard after two autosaves needs the last shown copy (Gmail edit and restart: ${restore})`, async (t) => {
+  const { say, compose, mine, composio, restart } = await both(t);
+  const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  const second = await say({ type: "mail.draft.save", compose: compose(NEW, { draft: first.draft }), base: first.version });
+  const { draft } = second;
+  assert.equal(draft, first.draft);
+  assert.ok(first.opened && second.opened && first.opened !== second.opened);
+  const discard = (opened?: string) => say({ type: "mail.draft.discard", account: work, draft, opened });
+  for (const stale of [undefined, first.opened]) assert.equal((await discard(stale)).type, "error");
+  let reviewed = second.opened;
+  if (restore) {
+    restart();
+    const { message } = mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: "Edited in Gmail" });
+    const { thread } = await say({ type: "mail.thread", account: work, thread: "a" });
+    reviewed = thread.messages.find((one: { draft?: string }) => one.draft === draft).id;
+    assert.equal(reviewed, message.id);
+    assert.notEqual(reviewed, second.opened);
+    assert.equal((await discard(second.opened)).type, "error");
+  }
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [reviewed, 0]);
+  assert.equal((await discard(reviewed)).type, "ok");
+  assert.deepEqual([mine.drafts.has(draft), composio.of("GMAIL_DELETE_DRAFT").length], [false, 1]);
+});
+
 test("Mail Send without a reviewed draft does not adopt a later save or an older base with matching words", async (t) => {
   for (const stale of [false, true]) {
     const { say, compose, inside, mailed, settle, mine, out, composio } = await both(t);
