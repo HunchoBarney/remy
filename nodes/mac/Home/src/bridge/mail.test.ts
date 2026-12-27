@@ -529,7 +529,7 @@ describe("sending", () => {
     await expect(late).resolves.toBeUndefined()
   })
 
-  it("saves one draft at a time and discards one that lands after he sent", async () => {
+  it("saves one draft at a time and never discards one just because Send is held", async () => {
     const t = setup(["work"])
     t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "" })
     void t.desk.saveDraft(compose({ text: "One" }))
@@ -543,7 +543,7 @@ describe("sending", () => {
     t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
     await flush()
     expect(t.count("mail.draft.save")).toBe(2)
-    expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1" })
+    expect(t.count("mail.draft.discard")).toBe(0)
   })
 })
 
@@ -707,6 +707,28 @@ describe("writing", () => {
     t.say({ type: "error", id: t.last("mail.help").id, error: "Remy is offline." })
     expect(await asked).toBe(false)
     expect(t.writer()).toMatchObject({ text: "", drafting: false })
+  })
+
+  for (const before of [true, false]) it(`keeps a first reply autosave that lands ${before ? "before" : "after"} Undo`, async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Yes" })
+    void t.desk.saveDraft(composeOf(t.writer()!))
+    const saved = async () => {
+      t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1", version: 1 })
+      await flush()
+      expect(t.count("mail.draft.discard")).toBe(0)
+    }
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose.draft).toBeUndefined()
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
+    await flush()
+    if (before) await saved()
+    const back = t.desk.takeBack(t.key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    if (!before) await saved()
+    expect(t.writer()).toMatchObject({ text: "Yes", kind: "reply" })
+    expect(t.count("mail.draft.discard")).toBe(0)
   })
 
   it("sends once, and Undo opens it again as a new message", async () => {

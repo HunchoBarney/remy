@@ -33,7 +33,7 @@ export interface SavedReply {
   triedHere?: true;
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
-  revisions?: (Omit<UnsentDraft, "text"> & { beside?: UnsentDraft })[];
+  revisions?: (Omit<UnsentDraft, "text"> & { beside?: UnsentDraft; savedVersion?: number })[];
   /** The message in Mail it was saved from. */
   composer?: string;
 }
@@ -175,8 +175,11 @@ export class SavedReplies {
     const plain = mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files && mail.text.length <= TEXT_MAX && mail.text.trim();
     const before = this.find(mailbox, thread);
     const prior = before && before.state !== "native" && (before.composer === mail.key || (mail.draft && mail.draft === before.draft)) ? before.revisions : undefined;
+    const confirmed = before?.state === "saved" && before.composer === mail.key && mail.draft && mail.draft === before.draft;
+    const revisions = confirmed ? prior?.map((one) => ({ ...one, savedVersion: before.version })) : prior;
+    const copies = before?.state === "failed" && prior?.[0]?.savedVersion ? before.copies.slice(1) : before?.copies;
     return this.put(mailbox, thread, { text: plain ? mail.text : "", to: plain ? mail.to[0].toLowerCase() : undefined, draft: mail.draft, composer: mail.key, state: "saving",
-      revisions: prior, copies: [mail.text, ...(before?.copies ?? [])].slice(0, 5) });
+      revisions, copies: [mail.text, ...(copies ?? [])].slice(0, 5) });
   }
 
   /** Everything kept of the reply in a conversation, to put back if Gmail doesn't take the one saved over it. */

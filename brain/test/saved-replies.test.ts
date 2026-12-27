@@ -1080,6 +1080,34 @@ for (const changed of [false, true]) test(`Mail sends a final edit against its o
   assert.deepEqual([out(), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [[NEW], changed ? revision : undefined, changed ? 0 : 1]);
 });
 
+for (const undo of [false, true]) for (const edited of [false, true]) test(`a first autosave pending at Send stays (Undo: ${undo}, Gmail edit: ${edited})`, async (t) => {
+  const { say, compose, mine, composio, inside, mailed, settle, replies, out } = await both(t);
+  const hold = Promise.withResolvers<void>();
+  composio.delay = (tool) => tool === "GMAIL_CREATE_EMAIL_DRAFT" ? hold.promise : undefined;
+  const saving = say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+  await until(() => composio.of("GMAIL_CREATE_EMAIL_DRAFT").length === 1);
+  try {
+    await say({ type: "mail.send", compose: compose(OLD), hold: 30_000 });
+  } finally { hold.resolve(); }
+  const { draft, version } = await saving;
+  if (edited) mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: OLD });
+  const revision = mine.drafts.get(draft);
+  assert.ok(revision);
+  const discard = () => say({ type: "mail.draft.discard", account: work, draft });
+  assert.equal((await discard()).type, "error");
+  if (undo) await say({ type: "mail.unsend", key: "compose-1" });
+  else {
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 10);
+    await inside.mailDesk.desk.outbox.run();
+    await mailed();
+  }
+  await settle();
+  if (edited) assert.equal((await discard()).type, "error");
+  assert.deepEqual([replies(), out()], undo ? [[], []] : [[OLD], [OLD]]);
+  assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], [revision, 0]);
+  assert.equal(inside.feed.sql.exec("SELECT version FROM feed_saved").toArray()[0]?.version, version);
+});
+
 test("Mail Send without a reviewed draft does not adopt a later save or an older base with matching words", async (t) => {
   for (const stale of [false, true]) {
     const { say, compose, inside, mailed, settle, mine, out, composio } = await both(t);
@@ -1150,6 +1178,31 @@ test("Keep cannot use an old draft handle to edit a longer Gmail reply Home did 
   for (const opened of [undefined, old]) assert.match((await keep(changed.version, opened)).error, /check your draft in Gmail/i);
   assert.deepEqual([mine.drafts.get(draft), composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [message.id, 0, 0]);
   assert.equal((await keep(changed.version, message.id)).draft, draft);
+});
+
+for (const kind of ["copies", "long"]) test(`only the prior confirmed composer can retry a rejected ${kind} update`, async (t) => {
+  const { say, compose, mine, composio, inside, restart } = await both(t);
+  const extra = kind === "copies" ? { cc: ["lee@acme.example"], bcc: ["pat@acme.example"] } : {};
+  const text = kind === "long" ? "x".repeat(10_001) : OLD;
+  const { draft, version } = await say({ type: "mail.draft.save", compose: compose(text, extra), base: 0 });
+  const original = mine.drafts.get(draft);
+  assert.ok(original);
+  const retry = (base = version, more = {}) => say({ type: "mail.draft.save", compose: compose(text + "!", { draft, ...extra, ...more }), base });
+  composio.fault = (tool) => tool === "GMAIL_UPDATE_DRAFT" ? { status: 400 } : undefined;
+  assert.equal((await retry()).type, "error");
+  assert.equal((await retry()).type, "error");
+  composio.fault = undefined;
+  restart();
+  const failed = inside.feed.sql.exec("SELECT version FROM feed_saved WHERE state = 'failed'").toArray()[0].version;
+  assert.ok(failed > version);
+  assert.match((await retry(failed, { key: "compose-2", opened: original })).error, /review/i);
+  assert.match((await retry(failed)).error, /review/i);
+  assert.match((await retry(version, { bcc: ["other@acme.example"] })).error, /review/i);
+  assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, mine.drafts.get(draft)], [2, original]);
+  const saved = await retry();
+  assert.deepEqual([saved.draft, draftsOf(mine), composio.of("GMAIL_UPDATE_DRAFT").length], [draft, [text + "!"], 3]);
+  assert.notEqual(mine.drafts.get(draft), original);
+  assert.equal(composio.of("GMAIL_DELETE_DRAFT").length, 0);
 });
 
 for (const edit of [false, true]) test(`a rejected update is retried only against the last verified draft (edited: ${edit})`, async (t) => {

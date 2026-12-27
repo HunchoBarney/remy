@@ -488,7 +488,11 @@ export class MailDesk {
     if (other.state === "native" ? !sameNative(other, current) : !this.replies.tracked(other, observed)) return { changedDrafts: current };
     const opened = given.draft && given.opened === first.id;
     const inMail = new Refusal("Review your unsent reply in Mail before replacing it.");
-    if (other.state === "native") {
+    const retry = other.state === "failed";
+    if (retry) {
+      if (!first.savedVersion || first.savedVersion !== base || other.composer !== given.key || !given.draft || given.draft !== other.draft
+        || other.copies[1] === undefined || !editingDraft(raw, other.copies[1], given)) throw inMail;
+    } else if (other.state === "native") {
       if (!given.draft && current.some((one) => one.copied)) throw inMail;
     } else if (other.to) {
       if (observed.plainTo !== other.to) throw check;
@@ -509,7 +513,7 @@ export class MailDesk {
       } else if (!reviewable(other, given.to[0]) || current[0].plainTo !== given.to[0].toLowerCase()) throw check;
     }
     const beside = first.beside;
-    if (beside && other.state === "saved" && base === other.version && given.draft === draft
+    if (beside && (retry || (other.state === "saved" && base === other.version)) && given.draft === draft
       && current.some((one) => sameBeside(one, beside)) && (!beside.draft || ids.get(beside.id) === beside.draft)) return { beside };
     return {};
   }
@@ -726,6 +730,19 @@ export class MailDesk {
         if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");
         const route = await this.route(message.account);
         const { draft } = message, mailbox = await sha256(route.id);
+        const thread = this.replies.threadOf(mailbox, draft);
+        if (thread) {
+          const saved = this.replies.find(mailbox, thread);
+          const revision = saved?.revisions?.[0]?.id;
+          const check = new Refusal("Open the conversation again and check your draft before discarding it.");
+          if (!saved || saved.state === "saving" || !revision) throw check;
+          const run = this.reader(route);
+          const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw check; });
+          const raw = messages.find((one) => messageId(one) === revision && gmailLabels(one).has("DRAFT") && !gmailLabels(one).has("TRASH"));
+          if (!raw || ids.get(revision) !== draft || !this.replies.tracked(saved, unsentDraft(raw))
+            || this.replies.find(mailbox, thread)?.version !== saved.version
+            || this.outbox.items().some((one) => one.key === saved.composer && (one.state === "held" || one.state === "sending"))) throw check;
+        }
         const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {
           // A window that was away may still have it open, and is told by its words.
