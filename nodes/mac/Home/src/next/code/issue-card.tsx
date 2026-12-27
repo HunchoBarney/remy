@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react"
 import { ArrowUpRight, Folder, Play, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
@@ -32,13 +32,23 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const now = useMinute()
   const [text, setText, sendText] = useLine("comment:" + id)
   const composer = useRef<HTMLInputElement>(null)
+  const [dirtyComments, setDirtyComments] = useState(0)
+  const blockStart = useCallback(() => {
+    setDirtyComments((count) => count + 1)
+    return () => setDirtyComments((count) => count - 1)
+  }, [])
+  const blocked = dirtyComments > 0
+  const beforeStart = "Save or cancel your comment changes before starting work."
   const [sub, setSub, sendSub] = useLine("smaller:" + id)
   const { source } = useStore()
   useEffect(() => (id ? source.open(id) : undefined), [source, id])
   const issue = work.issues.find((i) => i.id === id)
   const close = onClose ?? (() => { const { id: _, ...page } = route.read(); route.go(page) })
   if (!issue) return <DetailCard open={false} onOpenChange={() => {}} container={container} layoutId="issue-none" title="" />
-  const set = (patch: Parameters<typeof run>[0] extends infer C ? C extends { type: "issue.update"; patch: infer P } ? P : never : never) => void run({ type: "issue.update", issue: issue.id, patch })
+  const set = (patch: Parameters<typeof run>[0] extends infer C ? C extends { type: "issue.update"; patch: infer P } ? P : never : never) => {
+    if (blocked && patch.assignee && patch.assignee !== "me") return void toast.error(beforeStart)
+    void run({ type: "issue.update", issue: issue.id, patch })
+  }
   const worked = (t: Thread) => Number(live(t.state)) * 2 + Number(t.issue === issue.id)
   const threads = work.threads.filter((t) => t.issue === issue.id || issue.threads.includes(t.id)).sort((a, b) => worked(b) - worked(a) || b.at - a.at)
   const children = work.issues.filter((i) => i.parent === issue.id)
@@ -98,7 +108,8 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         : <p className={cn("text-body leading-5 whitespace-pre-wrap text-pretty", !issue.body && "text-muted-foreground")}>{issue.body ?? "No description"}</p>}
       {(result || startable) && <div className="mt-3 flex flex-wrap gap-2">
         {result && <Button size="sm" className="rounded-full px-3.5" onClick={() => route.go(threadPlace(result))}>See the result</Button>}
-        {startable && <Button size="sm" variant={result ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => set({ assignee: startable.id, state: "doing" })}><Play className="size-3! fill-current" /> Start {result && "again "}with {startable.name}</Button>}
+        {startable && <Button size="sm" disabled={blocked} variant={result ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => set({ assignee: startable.id, state: "doing" })}><Play className="size-3! fill-current" /> Start {result && "again "}with {startable.name}</Button>}
+        {startable && blocked && <p role="status" className="self-center text-small text-muted-foreground">{beforeStart}</p>}
       </div>}
       {threads.length > 0 && <section aria-label="Work" className="mt-5">
         <Rows>
@@ -117,7 +128,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         </form>}
       </section>
       {own && <section aria-label="Comments" className="mt-5 border-t pt-4">
-        {issue.comments?.map((c) => <IssueComment key={c.id} issue={issue.id} comment={c} now={now} onRemoved={() => composer.current?.focus()} />)}
+        {issue.comments?.map((c) => <IssueComment key={c.id} issue={issue.id} comment={c} now={now} blockStart={blockStart} onRemoved={() => composer.current?.focus()} />)}
         <form onSubmit={(e) => { e.preventDefault(); void sendText((text, key) => run({ type: "issue.comment", key, issue: issue.id, text })) }}>
           <input ref={composer} aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
@@ -126,8 +137,8 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   )
 }
 
-function IssueComment({ issue, comment, now, onRemoved }: {
-  issue: string; comment: NonNullable<Issue["comments"]>[number]; now: number; onRemoved: () => void
+function IssueComment({ issue, comment, now, blockStart, onRemoved }: {
+  issue: string; comment: NonNullable<Issue["comments"]>[number]; now: number; blockStart: () => () => void; onRemoved: () => void
 }) {
   const work = useWork()
   const run = useRun()
@@ -137,6 +148,8 @@ function IssueComment({ issue, comment, now, onRemoved }: {
   const action = useRef<HTMLButtonElement>(null)
   const removing = draft?.text === null
   const changed = draft && draft.was !== text
+  const dirty = draft && draft.text !== null && draft.text.trim() !== draft.was
+  useLayoutEffect(() => dirty ? blockStart() : undefined, [dirty, blockStart])
   const cancel = () => {
     setDraft(undefined)
     requestAnimationFrame(() => action.current?.focus())
@@ -146,7 +159,7 @@ function IssueComment({ issue, comment, now, onRemoved }: {
     const next = draft.text === null ? null : draft.text.trim()
     if (next === "" || next === text) return
     setSaving(true)
-    if (await run({ type: "issue.comment.update", issue, seq, was: draft.was, text: next })) {
+    if (await run({ type: "issue.comment.update", issue, seq, comment: comment.id, was: draft.was, text: next })) {
       if (removing) onRemoved()
       else cancel()
     }
@@ -173,11 +186,12 @@ function IssueComment({ issue, comment, now, onRemoved }: {
             : <textarea aria-label="Edit comment" autoFocus rows={3} maxLength={32000} value={draft.text} readOnly={saving}
                 onChange={(e) => setDraft({ ...draft, text: e.target.value })}
                 className="w-full rounded-md border bg-card px-2 py-1 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />}
+          {seq === undefined && <p role="status" className="text-small text-muted-foreground">This version of Remy can’t change comments. Cancel or reconnect to an updated version.</p>}
           {changed && !saving && <p role="status" className="text-small text-muted-foreground wrap-anywhere">Changed somewhere else.{!removing && ` It now says: “${text}”`}</p>}
           <div className="flex flex-wrap gap-1.5">
             <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" autoFocus={removing} disabled={saving} onClick={cancel}>Cancel</Button>
             <Button type="submit" size="xs" variant={removing ? "destructive" : "primary"} className="rounded-full px-3"
-              disabled={saving || changed || (!removing && (!draft.text?.trim() || draft.text.trim() === text))}>{removing ? "Remove comment" : "Save"}</Button>
+              disabled={saving || seq === undefined || changed || (!removing && (!draft.text?.trim() || draft.text.trim() === text))}>{removing ? "Remove comment" : "Save"}</Button>
           </div>
         </form>}
       </div>

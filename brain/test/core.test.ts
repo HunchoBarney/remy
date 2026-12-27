@@ -132,7 +132,8 @@ test("only the person can correct or remove their own comment, leaving replies i
   const issue = change({ op: "issue.create", issue: { title: "Export notes" } }).made!;
   const [posted] = change({ op: "issue.comment", issue, text: "Fix teh title" }).events!;
   const [reply] = core.change((work) => work.comment(issue, "Fix teh title", "agent")).events;
-  const edit = { op: "issue.comment.update", issue, seq: posted.seq, was: "Fix teh title", text: "Fix the title" } as const;
+  assert.ok(posted.body.type === "message" && posted.body.comment);
+  const edit = { op: "issue.comment.update", issue, seq: posted.seq, comment: posted.body.comment, was: "Fix teh title", text: "Fix the title" } as const;
   assert.equal(refused({ ...edit, seq: 1 }).code, "not_found");
   assert.equal(refused({ ...edit, text: "  " }).code, "invalid");
   assert.equal(refused({ ...edit, seq: reply.seq }).code, "refused");
@@ -151,6 +152,33 @@ test("only the person can correct or remove their own comment, leaving replies i
   assert.deepEqual(read().slice(1), [{ ...posted, body: { type: "changed", what: "Comment removed", edited: removed.revision } }, reply]);
   assert.equal(again.refused(remove).code, "not_found");
   assert.equal(again.change({ op: "issue.comment", issue, text: "One more" }).events![0].seq, reply.seq + 1);
+});
+
+test("an old edit or removal cannot target a matching comment on a reused issue key", () => {
+  const { change, get, refused } = harness();
+  const issue = "AB-1";
+  const bring = (id: string) => change({ op: "issue.import", issues: [{
+    key: issue, title: "Export", source: { app: "tracker", id }, created_at: 1000,
+    comments: [{ from: "me", text: "Thanks", at: 1500 }],
+  }] });
+  const read = () => get({ op: "read", kind: "issue", id: issue }).events![1];
+  bring("first");
+  const original = read();
+  assert.ok(original.body.type === "message" && original.body.comment);
+  const stale = { op: "issue.comment.update", issue, seq: original.seq, comment: original.body.comment, was: "Thanks" } as const;
+  change({ op: "issue.delete", issue });
+  bring("replacement");
+  const next = read();
+  assert.ok(next.body.type === "message" && next.body.comment);
+  assert.equal(next.seq, original.seq);
+  assert.notEqual(next.body.comment, stale.comment);
+  assert.equal(refused({ ...stale, text: null }).code, "conflict");
+  assert.equal(refused({ ...stale, text: "Changed" }).code, "conflict");
+  assert.equal(refused({ ...stale, comment: issue + ":" + original.seq, text: null }).code, "conflict");
+  assert.deepEqual(read(), next);
+  change({ ...stale, comment: next.body.comment, text: "Thanks again" });
+  const saved = read();
+  assert.ok(saved.body.type === "message" && saved.body.text === "Thanks again");
 });
 
 test("importing issues again, whole, in part or after his own changes, never makes a copy or undoes what he did", () => {

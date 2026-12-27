@@ -152,7 +152,7 @@ const command = z.union([
   send.extend(beside),
   z.strictObject({ op: z.literal("file.put"), file: fileId, name: line(200).regex(/^[^/\\]+$/), type: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), size: z.number().int().min(1).max(MAX_FILE * 100), at: z.number().int().nonnegative(), data: z.base64().min(1).max(700_000) }),
   z.strictObject({ op: z.literal("file.delete"), file: fileId }),
-  z.strictObject({ op: z.literal("issue.comment.update"), issue: id, seq: z.number().int().positive(), was: z.string().min(1).max(MAX_WORDS), text: words.nullable() }),
+  z.strictObject({ op: z.literal("issue.comment.update"), issue: id, comment: id, seq: z.number().int().positive(), was: z.string().min(1).max(MAX_WORDS), text: words.nullable() }),
   z.strictObject({ op: z.literal("issue.remind"), issue: id, at: z.number().int().nonnegative().max(8.64e15).nullable(), was: when }),
   z.strictObject({ op: z.literal("issue.import"), issues: z.array(imported).min(1).max(100) }),
   z.strictObject({ op: z.literal("thread.import"), threads: z.array(importedThread).min(1).max(100).refine((threads) => threads.reduce((sum, { messages }) => sum + messages.length, 0) <= 1000) }),
@@ -251,7 +251,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
     case "issue.comment.update":
       if (run || from !== "me") throw new CoreError("refused", "Only you can change your comments.");
-      work.updateComment(command.issue, command.seq, command.was, command.text);
+      work.updateComment(command.issue, command.seq, command.comment, command.was, command.text);
       return {};
     case "issue.remind": return { made: work.remind(command.issue, command.at, command.was).id };
     case "issue.import": return { imported: command.issues.map((issue) => work.importIssue(issue)) };

@@ -155,7 +155,7 @@ export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[], editabl
   id: i.id, key: i.project || i.source ? i.id : "", title: i.title, body: body ?? (i.excerpt || undefined), ...(body === undefined && i.excerpt && { partial: true as const }), state: states[i.state], priority: corePriority.indexOf(i.priority), labels: i.labels,
   assignee: i.assignee === "me" ? "me" : i.assignee?.agent ?? (i.project ? undefined : "me"), project: i.project, parent: i.parent, blocked_by: i.blocked_by.length ? i.blocked_by : undefined,
   threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due_day ? dueAt(i.due_day, "") : i.due, remind_at: i.remind_at, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"), url: i.source?.url,
-  comments: events?.flatMap(({ seq, at, body }) => (body.type === "message" ? [{ id: i.id + ":" + seq, ...(editable && body.from === "me" && { seq }), by: body.from === "me" ? "me" : body.agent, name: body.name, at, text: body.text }] : [])),
+  comments: events?.flatMap(({ seq, at, body }) => (body.type === "message" ? [{ id: body.comment ?? i.id + ":" + seq, ...(editable && body.from === "me" && { seq }), by: body.from === "me" ? "me" : body.agent, name: body.name, at, text: body.text }] : [])),
 })
 
 export const connections = (apps: ConnectedApp[], agents: CoreAgent[]): Connection[] => apps.flatMap((app) => {

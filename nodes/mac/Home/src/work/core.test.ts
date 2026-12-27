@@ -1691,15 +1691,15 @@ it("keeps an open issue's comment corrections through late delivery and a remova
   await settle()
   await h.store.run({ type: "issue.comment", issue, text: "Teh title" })
   const comments = () => h.read().issues[0].comments!
-  const seq = comments()[0].seq!
-  const change = { type: "issue.comment.update", issue, seq, was: "Teh title", text: "The title" } as const
+  const seq = comments()[0].seq!, comment = comments()[0].id
+  const change = { type: "issue.comment.update", issue, seq, comment, was: "Teh title", text: "The title" } as const
   await h.store.run(change)
   expect(comments().map((c) => c.text)).toEqual(["The title"])
-  const next = h.elsewhere({ op: change.type, issue, seq, was: change.text, text: "The heading" })
+  const next = h.elsewhere({ op: change.type, issue, seq, comment, was: change.text, text: "The heading" })
   await settle()
   expect(comments().map((c) => c.text)).toEqual(["The heading"])
   h.drop()
-  h.elsewhere({ op: change.type, issue, seq, was: "The heading", text: null })
+  h.elsewhere({ op: change.type, issue, seq, comment, was: "The heading", text: null })
   await settle()
   await h.connect(features)
   expect(comments()).toEqual([])
@@ -1720,7 +1720,7 @@ it("refreshes earlier comments on reconnect without losing the part before the l
   expect(comments()).toHaveLength(60)
   const first = comments()[0]
   h.drop()
-  h.elsewhere({ op: "issue.comment.update", issue, seq: first.seq, was: first.text, text: "Correction" })
+  h.elsewhere({ op: "issue.comment.update", issue, seq: first.seq, comment: first.id, was: first.text, text: "Correction" })
   await settle()
   await h.connect(features)
   expect(comments()).toHaveLength(60)

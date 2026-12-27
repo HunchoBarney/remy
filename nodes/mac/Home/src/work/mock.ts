@@ -340,7 +340,7 @@ export class MockWork implements WorkSource {
       case "issue.comment.update": {
         const issue = this.work.issues.find((i) => i.id === command.issue)
         const comment = issue?.comments?.find((c) => c.seq === command.seq)
-        if (!issue || comment?.by !== "me" || comment.text !== command.was) throw new Error("That comment changed. Check it and try again.")
+        if (!issue || comment?.by !== "me" || comment.id !== command.comment || comment.text !== command.was) throw new Error("That comment changed. Check it and try again.")
         const comments = issue.comments!.flatMap((c) => c !== comment ? [c] : command.text === null ? [] : [{ ...c, text: command.text }])
         this.set({ issues: this.work.issues.map((i) => i === issue ? { ...i, comments } : i) })
         return {}

@@ -758,7 +758,7 @@ export class Work {
     };
     const issue = this.createIssue({ ...draft, ...(parent ? { parent: from(parent) } : {}), blocked_by: blocked_by.map(from) },
       { source, key: key && !store.get("issue", key) ? key : undefined, at: created_at });
-    for (const { at, ...comment } of comments) store.append(issue.id, { type: "message", ...comment }, undefined, at);
+    for (const { at, ...comment } of comments) store.append(issue.id, { type: "message", ...comment, ...(comment.from === "me" && { comment: id("comment") }) }, undefined, at);
     const times = { created_at, updated_at: updated_at ?? created_at, ...(issue.closed_at === undefined ? {} : { closed_at: closed_at ?? updated_at ?? created_at }) };
     store.dated("issue", issue, Object.fromEntries(Object.entries(times).filter(([, at]) => at !== undefined)));
     return { issue: issue.id, new: true };
@@ -840,16 +840,17 @@ export class Work {
 
   comment(name: string, text: string, from: "me" | "agent" = "me", run?: Run): void {
     const issue = this.store.need("issue", name);
-    this.store.append(name, { type: "message", from, ...(run ? { agent: run.agent } : {}), text }, run?.id);
+    this.store.append(name, { type: "message", from, ...(from === "me" && { comment: id("comment") }), ...(run ? { agent: run.agent } : {}), text }, run?.id);
     this.store.set("issue", issue, {});
   }
 
-  updateComment(name: string, seq: number, was: string, text: string | null): void {
+  updateComment(name: string, seq: number, comment: string, was: string, text: string | null): void {
     const { store } = this;
     const issue = store.need("issue", name);
     const [event] = store.events(name, { after: seq - 1, limit: 1 }).events;
     if (event?.seq !== seq || event.body.type !== "message") throw new CoreError("not_found", "That comment is no longer here.");
     if (event.body.from !== "me" || event.run) throw new CoreError("refused", "You can only change your own comments.");
+    if ((event.body.comment ?? name + ":" + seq) !== comment) throw new CoreError("conflict", "That comment was replaced. Reopen the issue to see it.");
     if (event.body.text !== was) throw new CoreError("conflict", "That comment changed. Check it and try again.");
     store.replaceComment(event, text === null ? { type: "changed", what: "Comment removed" } : { ...event.body, text });
     store.set("issue", issue, {});

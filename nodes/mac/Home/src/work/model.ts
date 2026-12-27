@@ -381,7 +381,7 @@ export type Command =
   /** `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "issue.delete"; issue: string; undone?: Promise<boolean> }
   | { type: "issue.comment"; issue: string; text: string; key?: string }
-  | { type: "issue.comment.update"; issue: string; seq: number; was: string; text: string | null }
+  | { type: "issue.comment.update"; issue: string; seq: number; comment: string; was: string; text: string | null }
   /** Reminds him at `at`, or no more without it. `was` is the reminder he answered, so one with a new time from elsewhere stays. */
   | { type: "issue.remind"; issue: string; at?: number; was?: number }
   | { type: "agent.create"; agent: NewAgent; key?: string }
