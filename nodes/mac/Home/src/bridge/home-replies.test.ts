@@ -18,7 +18,8 @@ function open({ features = [MAIL_CAPABILITY, ONE_DRAFT, "feed.send"], mail = tru
   push({ type: "connection", state: "online" })
   push({ type: "settings", settings: { epoch: "e", account_key: "a", hotkey: "", apps: [] } } as Inbound)
   push({ type: "features", types: features } as Inbound)
-  push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: [{ key: "work", account: "me@example.com", status: "connected" }] }] } as Inbound)
+  const apps = (id?: string) => push({ type: "apps", id, apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: [{ key: "work", account: "me@example.com", status: "connected" }] }] } as Inbound)
+  apps()
   push({ type: "feed", items })
   if (mail) client.mail.start(MailDesk)
   const last = (type: string) => sent.filter((m) => m.type === type).at(-1)!
@@ -28,7 +29,7 @@ function open({ features = [MAIL_CAPABILITY, ONE_DRAFT, "feed.send"], mail = tru
     push({ type: "mail.draft", id: last("mail.draft.save").id, ...answer } as never)
     await flush()
   }
-  return { client, push, sent, last, composers, saved, count: (type: string) => sent.filter((m) => m.type === type).length }
+  return { client, push, sent, last, apps, composers, saved, count: (type: string) => sent.filter((m) => m.type === type).length }
 }
 
 beforeEach(() => { vi.useFakeTimers(); localStorage.clear() })
@@ -240,6 +241,10 @@ it("saves what he closed soon after the connection is back, also with a save cut
   desk.composer("mail-key-1", { text: "From Mail, all of it", touched: true })
   desk.close("mail-key-1")
   t.push({ type: "connection", state: "online" } as never)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.composers()[0].text).toBe("From Mail, all of it")
+  t.apps(t.last("apps.list").id)
   await vi.advanceTimersByTimeAsync(3_000)
   expect(t.count("mail.draft.save")).toBe(2)
   expect(t.last("mail.draft.save").compose.text).toBe("From Mail, all of it")
@@ -488,11 +493,16 @@ it("saves his next reply at once when the connection cut off a discard", async (
   const t = open()
   await flush()
   const desk = t.client.mail.desk!
-  desk.composer("mail-key-1", { ...mailReply, draft: "d1", saved: "saved", base: 1 })
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", opened: "v1", saved: "saved", base: 1 })
   desk.discard("mail-key-1")
+  expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1", opened: "v1" })
   t.push({ type: "connection", state: "offline" } as never)
   desk.composer("mail-key-2", { ...mailReply, key: "mail-key-2", text: "Another", touched: true })
   t.push({ type: "connection", state: "online" } as never)
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(t.count("mail.draft.save")).toBe(0)
+  expect(t.composers()[0].text).toBe("Another")
+  t.apps(t.last("apps.list").id)
   await vi.advanceTimersByTimeAsync(3_000)
   expect(t.last("mail.draft.save")?.compose.text).toBe("Another")
 })

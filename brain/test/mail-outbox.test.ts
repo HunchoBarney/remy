@@ -302,6 +302,49 @@ for (const timing of ["before", "during"]) test(`a plain draft changed ${timing}
   }
 });
 
+test("a detached standalone save cannot claim the last acknowledged draft by local key", async () => {
+  const { ask, mine, composio } = setup();
+  const save = (text: string, target: Partial<MailCompose> = {}) => ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, subject: "Lunch", to: ["priya@acme.example"], text, ...target } });
+  const first = await save("V1");
+  const second = await save("V2", { draft: first.draft, opened: first.revision });
+  assert.equal(second.draft, first.draft);
+  const local = await save("More locally");
+  assert.deepEqual([mine.drafts.size, mine.drafts.get(first.draft), mine.get(local.revision)?.text, composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [2, second.revision, "More locally", 1, 0]);
+});
+
+for (const thread of [undefined, "a"]) test(`a previous send at the start of the same second is not a receipt: ${thread}`, async (t) => {
+  const start = Math.floor(Date.now() / 1000) * 1000;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const { ask, send, rest, mine, composio } = setup();
+  const to = "priya@acme.example";
+  if (thread) mine.add({ thread, from: to, subject: "Lunch", text: "When?", at: start - 1_000 });
+  const compose = { account: work, key: "compose-1", thread, to: [to], subject: "Lunch", text: "Noon?" };
+  const { draft, revision } = await ask({ type: "mail.draft.save", compose });
+  await send({ key: "compose-2", thread });
+  assert.equal((await rest())[0].state, "sent");
+  now += 500;
+  const tool = thread ? "GMAIL_REPLY_TO_THREAD" : "GMAIL_SEND_EMAIL";
+  composio.fault = (name) => name === tool ? { status: 503 } : undefined;
+  await send({ thread, draft, opened: revision });
+  const result = (await rest()).find((out) => out.key === "compose-1");
+  assert.deepEqual([result?.state, composio.of(tool).length, mine.messages.filter((one) => one.labels.includes("SENT")).map((one) => one.at), mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["unsure", 2, [start], revision, 0]);
+});
+
+for (const thread of [undefined, "a"]) test(`read the whole Sent envelope before inferring no Cc: ${thread}`, async () => {
+  const { send, rest, mine, composio } = setup();
+  mine.whole = false;
+  if (thread) mine.add({ thread, from: "priya@acme.example", subject: "Lunch", text: "When?" });
+  const tool = thread ? "GMAIL_REPLY_TO_THREAD" : "GMAIL_SEND_EMAIL";
+  composio.fault = (name) => {
+    if (name !== tool) return;
+    mine.add({ from: mine.address, ...(thread && { thread }), to: "priya@acme.example", cc: "other@example.com", subject: "Lunch", text: "Noon?", labels: ["SENT"], at: Date.now() });
+    return { status: 503 };
+  };
+  await send({ thread });
+  assert.deepEqual([(await rest())[0].state, composio.of(tool).length], ["unsure", 1]);
+});
+
 for (const thread of ["a", undefined]) for (const changed of [true, false]) test(`an existing draft while Send is held: ${thread}, changed: ${changed}`, async () => {
   const { send, ask, mine, rest, composio } = setup();
   const to = "priya@acme.example";

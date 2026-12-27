@@ -1563,6 +1563,46 @@ for (const changed of [true, false]) test(`saving the second draft after the pri
   if (changed) assert.equal(mine.drafts.get(draft), before);
 });
 
+for (const whole of [true, false]) test(`Home needs every recipient before counting a Sent reply, whole: ${whole}`, async (t) => {
+  const { mine, item, say, save, row, composio, said } = await both(t);
+  const draft = await save(NEW);
+  const revision = mine.drafts.get(draft);
+  const saved = (await row()).saved_reply.version;
+  composio.fault = (tool) => {
+    if (tool !== "GMAIL_REPLY_TO_THREAD") return;
+    mine.whole = whole;
+    mine.add({ from: mine.address, thread: "a", to: "dana@acme.example", cc: "other@example.com", subject: "Re: Contract", text: NEW, labels: ["SENT"], at: Date.now() });
+    return { status: 503 };
+  };
+  const result = await say(fromHome(item, NEW, { saved }));
+  assert.deepEqual([result.sent, result.failed?.[0].maybe_sent, composio.of("GMAIL_REPLY_TO_THREAD").length, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length, said("mail.replied")], [[], true, 1, revision, 0, []]);
+});
+
+for (const second of ["lost", "refused"]) test(`replaying the first Home approval cannot claim a different one: ${second}`, async (t) => {
+  const { mine, item, say, composio, restart, inside, replies, out } = await both(t);
+  const press = (key: string) => say(fromHome(item, NEW, { key }));
+  const run = mine.run.bind(mine);
+  let hidden = true;
+  mine.run = (tool, args) => {
+    const data = run(tool, args) as any;
+    if (hidden && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+    return data;
+  };
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? second === "lost" ? { status: 503 } : "lost" : undefined;
+  assert.equal((await press("compose-1")).failed?.[0].maybe_sent, true);
+  composio.fault = unclear(second === "lost" ? "lost" : { status: 400 });
+  const next = await press("compose-2");
+  assert.equal(replies().length, 2);
+  assert.equal(next.failed?.[0].maybe_sent, second === "lost" ? true : undefined);
+  assert.deepEqual(out(), [NEW]);
+  composio.fault = undefined;
+  const counts = inside.feed.sql.exec("SELECT unsure FROM mail_from_home ORDER BY at").toArray().map((row: any) => row.unsure);
+  restart();
+  hidden = false;
+  const replay = await press("compose-1");
+  assert.deepEqual([replay.sent, replay.failed?.[0].maybe_sent, replies().length], second === "lost" ? [[], true, 2] : [[item], undefined, 2], JSON.stringify({ counts, replay: [replay.type, replay.sent, replay.failed] }));
+});
+
 for (const prune of [true, false]) test(`Home's reply cannot settle an independent new message after restart, pruned: ${prune}`, async (t) => {
   const { say, compose, mine, composio, sent, inside, reply, out, restart } = await both(t);
   const mail = compose(OLD, { thread: undefined });

@@ -388,6 +388,24 @@ for (const outcome of ["stopped", "connected", "removed"]) it(`a cached connecti
   else expect(next.composers().k1.text).toBe(words.text)
 })
 
+it("detaches the unreviewed target after switching away and back before autosave", async () => {
+  const first = open()
+  first.desk.composer("k1", { ...words, draft: "d1", opened: "m1", saved: "saved", touched: true, text: "More locally" })
+  first.desk.dispose()
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  const asked = next.of("mail.list").find((one) => one.view.label === "DRAFT")!
+  next.desk.receive({ id: asked.id, type: "mail.page", left: 0, page: { account: "work", rows: [{ id: "t1", account: "work", subject: "Dinner", draft: true }] } } as unknown as Inbound)
+  await flush()
+  await next.say("mail.thread", inGmail({ text: "V2" }))
+  expect(next.composers().k1.other?.text).toBe("V2")
+  next.desk.from("k1", "home")
+  next.desk.from("k1", "work")
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.draft.save").map(({ compose }) => [compose.key, compose.account, compose.text, compose.draft, compose.opened])).toEqual([["k1", "work", "More locally", undefined, undefined]])
+  expect(next.of("mail.draft.discard")).toEqual([])
+})
+
 it("cancels a pending autosave when Apps goes stale, until the same mailbox is fresh", async () => {
   const home = open()
   home.desk.composer("k1", { ...words, touched: true })
