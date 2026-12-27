@@ -1482,16 +1482,18 @@ for (const enabled of [false, true]) for (const mode of ["confirmed", "disputed"
 
 for (const enabled of [false, true]) for (const delayed of [false, true]) {
   for (const mode of ["overlap", "equal", "competing", "precise earlier", "second earlier", "same attempt", "precise same",
-    "rounded question", "both rounded", "all equal", "saved rounded question", "saved both rounded", "saved all equal", "saved overlap",
+    "five ms rounded question", "rounded question", "both rounded", "all equal", "saved rounded question", "saved both rounded", "saved all equal", "saved overlap",
     "same rounded question", "same both rounded", "same all equal", "later rounded question", "later both rounded", "missing question"]) {
     test("ordering a Home copy and a reviewed question: " + JSON.stringify({ enabled, delayed, mode }), async (t) => {
       const start = Math.floor(Date.now() / 1000) * 1000;
       const same = mode.startsWith("same") || mode === "precise same";
       const rounded = mode.endsWith("rounded question") || mode.endsWith("both rounded");
       const tied = mode.endsWith("all equal");
-      let now = start + (same || rounded || tied ? 25 : 0);
+      const fiveMs = mode === "five ms rounded question";
+      let now = start + (!fiveMs && (same || rounded || tied) ? 25 : 0);
       t.mock.method(Date, "now", () => now);
       const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, enabled);
+      if (fiveMs) mine.get("a1")!.at = start;
       if (same) mine.get("a1")!.at = start + (tied ? 25 : 10);
       if (rounded || tied) mine.add({ id: "a0", thread: "a", from: "dana@acme.example", text: "Earlier", at: start - 2 * HOUR });
       await open();
@@ -1510,11 +1512,12 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
       composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
       assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
       const original = mine.messages.find((one) => one.labels.includes("SENT"))!;
+      if (fiveMs) original.at = start + 5;
       if (mode === "equal") original.at = start + 19;
-      const offset = mode === "second earlier" || mode.startsWith("later") ? 1000 : tied ? 25 : rounded ? 500 : 19;
+      const offset = mode === "second earlier" || mode.startsWith("later") ? 1000 : tied ? 25 : rounded && !fiveMs ? 500 : 19;
       if (!same) mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "And now?", at: start + offset });
       if (mode === "competing") mine.add({ ...original, id: "later", at: start + 2000 });
-      now += 180_000;
+      now += fiveMs ? 300_000 : 180_000;
       restart(true);
       hidden = delayed;
       composio.fault = undefined;
@@ -1549,6 +1552,66 @@ for (const enabled of [false, true]) for (const delayed of [false, true]) {
       }
       assert.deepEqual([before, checked, await status(), replies().length, out().length, composio.of("GMAIL_DELETE_DRAFT").length],
         [delayed ? held : expected, expected, expected, fresh ? 2 : 1, fresh || mode === "competing" ? 2 : 1, 0]);
+    });
+  }
+}
+
+for (const enabled of [false, true]) for (const delayed of [false, true]) {
+  for (const mode of ["tie", "later", "rounded", "earlier", "no question"]) {
+    test("matching a Mail write across an unseen question: " + JSON.stringify({ enabled, delayed, mode }), async (t) => {
+      const start = Math.floor(Date.now() / 1000) * 1000;
+      let now = start - 1000;
+      t.mock.method(Date, "now", () => now);
+      const { say, mine, composio, restart, replies, out, compose, desk } = await both(t, enabled);
+      if (!enabled) restart(true);
+      const next = compose(NEW, { shown: ["a1"] });
+      const saved = await say({ type: "mail.draft.save", compose: next });
+      assert.ok(saved.draft && saved.version);
+      const mail = { ...next, draft: saved.draft, base: saved.version };
+      const delivered = mode === "earlier" || mode === "no question";
+      let attempted = false, hidden = delayed;
+      composio.fault = (tool) => {
+        if (tool !== "GMAIL_REPLY_TO_THREAD") return;
+        attempted = true;
+        return delivered ? "lost" : { status: 503 };
+      };
+      const run = mine.run.bind(mine);
+      t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+        if (attempted && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && now < start) {
+          now = start + 2000;
+          if (mode !== "no question") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Another?", at: start });
+          if (!delivered) mine.add({ id: "other", thread: "a", from: mine.address, to: next.to[0], text: NEW, labels: ["SENT"], at: start + (mode === "later" ? 100 : 0) });
+        }
+        const data = run(tool, args) as any;
+        if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" && hidden) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+        if (mode === "rounded") for (const one of data?.messages ?? [data]) {
+          if (one?.messageTimestamp) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+        }
+        return data;
+      });
+      const press = async () => {
+        const box = desk().outbox;
+        box.recheckMs = 0;
+        await say({ type: "mail.send", compose: mail, hold: 0 });
+        await box.run();
+      };
+      const status = async (check?: string) => {
+        const row = (await say({ type: "mail.outbox", check })).items.find((one: any) => one.key === mail.key);
+        return [row.state, row.compose];
+      };
+      await press();
+      const before = await status();
+      hidden = false;
+      restart(true);
+      const after = await status(mail.key);
+      restart(true);
+      await press();
+      const held = ["unsure", mail], expected = delivered ? ["sent", undefined] : held;
+      const kept = desk().replies.find(await sha256("ca_work"), "a");
+      assert.deepEqual([before, after, await status(), replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length,
+        kept?.version, mine.get(mine.drafts.get(saved.draft) ?? "")?.text],
+        [delayed ? held : expected, expected, expected, [NEW], [NEW], Number(delivered),
+          delivered ? undefined : saved.version, delivered ? undefined : NEW]);
     });
   }
 }
