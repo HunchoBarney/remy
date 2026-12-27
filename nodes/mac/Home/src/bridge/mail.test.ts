@@ -615,6 +615,7 @@ describe("search", () => {
     ["silent", "limit met"], ["terminal", "limit met"],
   ])("settles Sent at its original deadline with work %s and home %s", async (work, home) => {
     const t = setup()
+    const searches = () => t.sent.filter(message => message.type === "mail.list" && message.view.query === "in:sent")
     const directory = new ContactDirectory(vi.fn())
     const sources = new ContactSources(directory)
     sources.loadSent(t.desk.find.bind(t.desk))
@@ -635,12 +636,12 @@ describe("search", () => {
     const read = directory.snapshot().sent!
     expect(read.state).toBe(home === "needs more" ? "failed" : "ready")
     expect(read.rows.map(row => row.id)).toEqual(rows.map(row => row.id))
-    expect(t.count("mail.list")).toBe(continued ? 2 : 1)
-    t.page(t.last("mail.list").id, "home", [row("late", 0)], 0, "more")
+    expect(searches().length).toBe(continued ? 2 : 1)
+    t.page(searches().at(-1)!.id, "home", [row("late", 0)], 0, "more")
     await flush()
     expect(directory.snapshot().sent).toBe(read)
     expect(t.desk.recipientRows).toHaveLength(rows.length)
-    expect(t.count("mail.list")).toBe(continued ? 2 : 1)
+    expect(searches().length).toBe(continued ? 2 : 1)
   })
 
   it.each(["slow", "refused", "request error", "silent"])("settles Sent without renewing carried rows when work is %s", async (answer) => {
