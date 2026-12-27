@@ -137,6 +137,7 @@ export interface RemyState {
   planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | { kind: "spending"; percent: number; key: string; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
+  featuresCurrent: boolean
   errors: Record<string, string>
   writing: Record<string, boolean>
   readonly composerDraft: string
@@ -218,6 +219,7 @@ const initial: RemyState = {
   billing: null,
   planEvent: null,
   features: [],
+  featuresCurrent: false,
   errors: {},
   writing: {},
   composerDraft: "",
@@ -516,7 +518,7 @@ export class RemyClient {
   }
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
-  private forgetSaved() {
+  private forgetSaved(featuresCurrent = false) {
     this.words = forgetWords(this.words)
     this.files = this.files.forget()
     this.cancelSignIns()
@@ -537,7 +539,7 @@ export class RemyClient {
     this.known.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
-    this.set({ bots: undefined, waitingOn: undefined })
+    this.set({ bots: undefined, waitingOn: undefined, featuresCurrent })
     this.key = null
     // What reads the key by itself keeps nothing more either, until the Mac says whose home it is.
     setHomeKey(null)
@@ -587,8 +589,8 @@ export class RemyClient {
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
       feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, newerMail: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
-      did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
-      loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
+      activity: [], did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
+      loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false, activity: false },
     })
     for (const [id, finish] of this.writes) if (id.startsWith("write-home-") || id.startsWith("card-home-")) finish()
     this.feedWrites.clear()
@@ -1741,6 +1743,7 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    if ((message.type === "activity" || message.type === "did") && message.workHome !== undefined && message.workHome !== this.words.key) return
     if (this.mail.receive(message)) return
     if (this.phone.receive(message) || this.whoop.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
@@ -1796,7 +1799,7 @@ export class RemyClient {
       (this.state.calendarGrid || this.state.calendarYear || this.state.calendar?.checkedAt || (this.state.calendar && (message.from !== this.state.calendar.from || message.to !== this.state.calendar.to)))
     if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings)) ||
         (message.type === "home.key" && typeof window !== "undefined" && isNative() && this.words.key && this.words.key !== message.key)) {
-      this.forgetSaved()
+      this.forgetSaved(message.type === "home.key" && this.state.featuresCurrent)
     }
     if (message.type === "apps" && !listed(message)) {
       const removed = message.removed
@@ -1953,7 +1956,7 @@ export class RemyClient {
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
         const stale = this.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: this.freshAt.apps }
         clearTimeout(this.feedTimer)
-        this.set({ connection, stale, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        this.set({ connection, featuresCurrent: false, stale, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         // A read cut off part way shows what he had for these days again
         if (s.connection === "online" && this.state.calendarGrid && !hello) this.browseCalendar(this.state.calendarGrid.from, this.state.calendarGrid.to, true)
         const year = this.state.calendarYear
@@ -2113,7 +2116,8 @@ export class RemyClient {
         return this.set({ suggestions: list(message.suggestions, s.suggestions).filter(row => this.contacts.mailVisible(row.id)), suggestionsUsed: message.used ?? 0 })
       case "features": {
         const scans = !s.features.includes("scan.connect")
-        this.set({ features: list(message.types, s.features) })
+        if (!Array.isArray(message.types)) return
+        this.set({ features: message.types, featuresCurrent: true })
         if (!s.features.includes(PHONE_FEATURE)) this.loadPhone()
         if (!s.features.includes(WHOOP_FEATURE)) this.loadWhoop()
         if (this.state.features.includes("billing.test")) this.loadUsage()

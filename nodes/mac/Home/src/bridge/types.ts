@@ -221,7 +221,7 @@ export type BrainIn =
   | { type: "usage.notice"; usage?: undefined; spending: { /** Of `limit`, which is in cents. */ percent: number; limit: number }; resets_at: number }
   | { type: "billing.url"; id: string; action: BillingAction; url: string }
   | { type: "undone"; id: string; undone: string[]; failed: string[] }
-  | { type: "did"; id?: string; items: Did[]; more?: boolean; gone?: string[] }
+  | { type: "did"; workHome?: string | null; id?: string; items: Did[]; more?: boolean; gone?: string[] }
   | { type: "phone"; id?: string; phone: Phone }
   | { type: "phone.call"; id?: string; call: PhoneCall | PhoneCallDetail }
   | WhoopIn
@@ -239,8 +239,8 @@ export type NodeIn =
   | { type: "home.key"; key: string }
   | { type: "voice"; state: VoiceState; level?: number; partial?: string; /** What he asked for in this talk, by the brain's names for those requests, oldest first. */ said?: string[]; error?: string }
   | { type: "agenda"; items: AgendaItem[] }
-  | { type: "activity"; items: ActivityItem[] }
-  | { type: "activity"; item: ActivityItem }
+  | { type: "activity"; workHome?: string | null; items: ActivityItem[] }
+  | { type: "activity"; workHome?: string | null; item: ActivityItem }
   | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[]; taught?: TaughtSender[] }
   | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[]; made?: CardMade }
   | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[]; behind?: true; /** How long ago the oldest of these days was read from its app, in ms. */ age?: number; oldest_at?: number; /** For a year: when its events are, by calendar. One that couldn't be read is left out. */ marks?: Record<string, Mark[]>; /** For a year: the calendars with only some of their marks, and the apps with only some of their calendars. */ cut?: { calendars: string[]; lists: string[] }; /** The other days asked for were read again too. */ also_read?: true; deleted?: true }
@@ -372,7 +372,8 @@ export type NodeOut =
 export type Outbound = BrainOut | NodeOut | MailRequest | MailFileOut
 
 export interface Bridge {
-  send(message: Outbound): void
+  workHome?(): string | null
+  send(message: Outbound, workHome?: string | null): void
   subscribe(listener: (message: Inbound) => void): () => void
 }
 
