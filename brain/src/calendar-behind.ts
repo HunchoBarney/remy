@@ -5,7 +5,7 @@ import { type ReadCheck, ReadFailure } from "./feed-core.ts";
 type Page = { rows: { id: string; start?: number; end?: number }[]; incomplete?: boolean };
 /** A read as the cache keeps it; ones from before it was timed are only their rows. `outdated`: a later one showed something else, so the next asks the app again. */
 type Kept<T = unknown> = T[] | Timed<T>;
-export type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; row_origins?: number[]; confirmed_from?: number; confirmed_at?: number[]; outdated?: true };
+export type Timed<T> = { rows: T[]; incomplete?: boolean; checked_at?: number; oldest_at?: number; read_at?: number; rows_at?: number; row_origins?: number[]; pruned?: true; confirmed_from?: number; confirmed_at?: number[]; outdated?: true };
 /** `true` asks the app again. "just_read" may take the days, or the list, from a read of a moment ago, and "days" only the list. */
 export type Check = boolean | "just_read" | "days";
 const JUST_READ_MS = 30_000;
@@ -72,7 +72,7 @@ function keepChecked<T extends { id: string }>(cache: PlanCache, key: string, cu
   const saved = cache.saved<Kept<T>>(key);
   if (!saved || Array.isArray(saved) || timeOf(cut) - oldest(saved) >= cache.keeps) return cut;
   const checked = cache.saved<Kept<T>>(checkOf(key));
-  if (!checked || Array.isArray(checked) || checked.outdated || timeOf(checked) < timeOf(saved)) return cut;
+  if (!checked || Array.isArray(checked) || checked.outdated || checked.pruned || timeOf(checked) < timeOf(saved)) return cut;
   const missed = new Map(saved.rows.map((row) => [row.id, row]));
   for (const row of cut.rows) missed.delete(row.id);
   if (!missed.size) return cut;
@@ -110,7 +110,7 @@ export async function readPage<T extends { id: string }>(cache: PlanCache, now: 
     if (recent(wide)) return { rows: days ? within((wide as Timed<T>).rows, days.from, days.to) : (wide as Timed<T>).rows, checked_at: timeOf(wide),
       ...(days && !Array.isArray(wide) ? { read_at: wide?.read_at, oldest_at: wide?.oldest_at, rows_at: wide?.rows_at } : {}) };
   }
-  const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || (retry && page.incomplete === true));
+  const again = (page: Kept<T>) => !Array.isArray(page) && (page.outdated === true || page.pruned === true || (retry && page.incomplete === true));
   if (!check && last && !again(last) && now() - timeOf(last) < cache.keeps) return last;
   const current = days ? cache.guard() : undefined;
   let fresh: Timed<T> | undefined;

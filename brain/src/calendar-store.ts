@@ -172,7 +172,7 @@ export class PlanCache {
       if (!mixed?.row_origins || mixed.read_at === undefined || mixed.read_at <= cutoff) continue;
       const { row_origins, read_at, checked_at, outdated } = mixed;
       const rows = mixed.rows.filter((_, i) => row_origins[i] === read_at);
-      if (rows.length) this.calendarPages.pages.set(key, { at: read_at, value: { rows, incomplete: true, read_at, checked_at, outdated } });
+      if (rows.length) this.calendarPages.pages.set(key, { at: read_at, value: { rows, incomplete: true, pruned: true, read_at, checked_at, outdated } });
     }
   }
 
