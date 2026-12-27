@@ -960,7 +960,7 @@ it.each([
     t.push({ type: "home.key", key: "a" })
     t.client.mail.start(MailDesk)
     const email = "bob@example.com"
-    vi.spyOn(t.client.mail.desk!, "recipientRows", "get").mockReturnValue([{ people: [{ email }] }] as never)
+    vi.spyOn(t.client.mail.desk!, "recipientRows", "get").mockReturnValue([{ people: [{ name: "Bob", email }] }] as never)
     return t
   }
   const first = signedIn([ana])
