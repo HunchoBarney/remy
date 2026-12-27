@@ -621,7 +621,7 @@ export async function sentEvidence(run: MailRun, id: string) {
     }
     if (mail.thread && !threadId(raw)) return true;
     const match = matchesMessage(raw, id, mail, raw);
-    return match === true || match === undefined;
+    return match !== false && match !== "other recipients";
   };
   return { thread: threadId(raw), matches };
 }
@@ -639,7 +639,7 @@ function matchingRecipients(raw: Raw, mail: MailCompose): boolean | undefined {
 
 const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
 
-function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sent?: Raw): boolean | "other recipients" | undefined {
+function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sent?: Raw): boolean | "other recipients" | "possible" | undefined {
   const flat = sent && raw && mail.thread && !hasParts(raw) && !raw.payload?.body && !raw.payload?.parts && typeof raw.messageText === "string" && !!raw.messageText.trim();
   const current = raw && message(raw, !!flat);
   if (!raw || !current || current.more || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
@@ -654,7 +654,7 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
   if (current.html !== undefined || current.inline) {
     if (!sent) return;
     if (matchingRecipients(raw, mail) === false) return current.text === undefined ? false : "other recipients";
-    return;
+    if (!mail.thread || !body || current.inline || current.files.length || mail.files?.length || mail.draft_files) return;
   }
   if (flat && current.files.length) return;
   if (mail.draft_files) {
@@ -675,7 +675,8 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
   }
   const recipients = matchingRecipients(raw, mail);
   if (recipients === false) return "other recipients";
-  return body === expected ? recipients : undefined;
+  if (body === expected && current.html === undefined) return recipients;
+  return recipients && threadId(raw) === mail.thread ? "possible" : undefined;
 }
 
 export const deliveryText = (text: string) => text.replace(/\r\n/g, "\n");
@@ -717,7 +718,7 @@ async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run
   });
   if (near.length > 100) throw new Error("Too many Sent messages to check");
   let earlier = false, otherRecipients = false;
-  const verified = new Map<string, Raw>();
+  const verified = new Map<string, { copy: Raw; exact: boolean }>();
   for (const copy of near) {
     const at = stamp(copy);
     const seconds = /^\d{10}$/.test(String(copy.messageTimestamp));
@@ -737,6 +738,10 @@ async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run
     if (match === false) continue;
     if (!match || verified.has(id)) throw new Error("Gmail did not identify a single matching copy");
     sentProof([copy], mail, earliest, 0, stamp);
+    if (match === "possible") {
+      verified.set(id, { copy, exact: false });
+      continue;
+    }
     if (at < (seconds ? Math.floor(since / 1000) * 1000 : since) || at < after) {
       earlier = true;
       continue;
@@ -746,7 +751,7 @@ async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run
       if (!thread || (threadId(copy) && threadId(copy) !== thread)) throw new Error("Gmail didn't identify the conversation");
       if (!await eligible(thread, at)) continue;
     }
-    verified.set(id, eligible ? raw! : copy);
+    verified.set(id, { copy: eligible ? raw! : copy, exact: true });
   }
   if (!verified.size && mail.thread && otherRecipients) throw new DisputedCopy("The same reply went to someone else");
   if (!verified.size && earlier) throw new DisputedCopy("That copy could belong to an earlier send");
@@ -755,13 +760,14 @@ async function verifiedSent(copies: Raw[], mail: MailCompose, since: number, run
 
 export async function uniqueSent(...args: Parameters<typeof verifiedSent>) {
   const found = await verifiedSent(...args);
+  if (found.some(({ exact }) => !exact)) throw new Error("Gmail did not identify a single matching copy");
   if (found.length > 1) throw new DisputedCopy("More than one Sent copy matches this reply");
-  return found.at(0);
+  return found.at(0)?.copy;
 }
 
 export async function onlyEarlierSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, later: (raw: Raw) => boolean) {
   const found = await verifiedSent(copies, mail, since, run);
-  return found.length > 0 && !found.some(later);
+  return found.some(({ exact }) => exact) && found.every(({ copy }) => !later(copy));
 }
 
 export async function sameDraft(run: MailRun, draft: string, mail: MailCompose): Promise<boolean> {
