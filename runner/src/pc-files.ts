@@ -32,6 +32,7 @@ export class PcFiles extends FileStore {
     for (const work of works) {
       try {
         for (const id of this.proofs.discardStage(work)) this.checkProof(work, id);
+        this.proofs.finishEmpty(work, () => this.prune(work));
       } catch { continue; }
     }
   }
@@ -88,14 +89,17 @@ export class PcFiles extends FileStore {
     };
   };
 
-  private prune(work: string, id: string): void {
-    if (!/^run_[0-9a-f-]{36}$/.test(work) || !/^fil_[0-9a-f-]{36}$/.test(id)) return;
-    const folder = join(this.root, work), dir = join(folder, id);
-    if (this.active.has(dir)) return;
+  private prune(work: string, id?: string): void {
+    if (!/^run_[0-9a-f-]{36}$/.test(work) || (id !== undefined && !/^fil_[0-9a-f-]{36}$/.test(id))) return;
+    const folder = join(this.root, work);
     for (const path of [this.root, folder]) {
       if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return;
     }
-    if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && !readdirSync(dir).length) rmdirSync(dir);
+    if (id) {
+      const dir = join(folder, id);
+      if (this.active.has(dir)) return;
+      if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && !readdirSync(dir).length) rmdirSync(dir);
+    }
     if (!readdirSync(folder).length && ![...this.active.keys()].some((path) => dirname(path) === folder)) rmdirSync(folder);
   }
 
@@ -125,8 +129,12 @@ export class PcFiles extends FileStore {
         unlinkSync(path);
       } else outstanding = true;
     }
-    if (proof && mode !== "retire") this.proofs.set(work, id);
-    if (remove && (proof || names.includes(id) || parts.length)) this.prune(work, id);
+    if (proof && mode !== "retire") {
+      this.proofs.set(work, id, undefined, mode === "restart" ? undefined : () => this.prune(work, id));
+    } else if (remove) {
+      if (proof || names.includes(id) || parts.length) this.prune(work, id);
+      this.proofs.finishEmpty(work, () => this.prune(work));
+    }
     if (remove && outstanding) throw unconfirmed();
   }
 
@@ -150,6 +158,14 @@ export class PcFiles extends FileStore {
     if (pending) throw unconfirmed();
   };
 
+  pruneRun(run: Journal): void {
+    for (const { files } of [run.saved.spec, ...(run.saved.said ?? [])]) {
+      for (const { id } of files ?? []) {
+        try { this.prune(place(run), id); } catch { continue; }
+      }
+    }
+  }
+
   override clear(work = ""): void {
     for (const path of this.checked.keys()) if (!work || basename(dirname(dirname(path))) === work) this.checked.delete(path);
     let works: string[] = [];
@@ -165,15 +181,11 @@ export class PcFiles extends FileStore {
       for (const id of ids) {
         try { this.reconcile(place, id, work ? "remove" : "retire"); } catch { continue; }
       }
-    }
-    for (const run of this.runs.values()) {
-      if (work && place(run) !== work) continue;
-      for (const { files } of [run.saved.spec, ...(run.saved.said ?? [])]) {
-        for (const { id } of files ?? []) {
-          try { this.prune(place(run), id); } catch { continue; }
-        }
+      if (!ids.length) {
+        try { this.proofs.finishEmpty(place, () => this.prune(place)); } catch { continue; }
       }
     }
+    for (const run of this.runs.values()) if (!work || place(run) === work) this.pruneRun(run);
     if (!work && !this.proofs.retire()) throw unconfirmed();
   }
 }

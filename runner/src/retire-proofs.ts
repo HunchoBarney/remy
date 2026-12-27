@@ -60,7 +60,14 @@ export class Proofs {
     return copies;
   }
 
-  set(work: string, id: string, proof?: LocalCopy) {
+  finishEmpty(work: string, prune: () => void): void {
+    const file = this.path(work);
+    if (!this.available() || !regular(file) || regular(file + ".next") || Object.keys(this.parse(file)).length) return;
+    prune();
+    unlinkSync(file);
+  }
+
+  set(work: string, id: string, proof?: LocalCopy, prune?: () => void) {
     const file = this.path(work);
     const copies = this.read(work);
     if (!fileID.test(id) || (proof && copies[id])) throw invalid();
@@ -68,7 +75,7 @@ export class Proofs {
     else delete copies[id];
     if (!this.available()) mkdirSync(this.dir, { mode: 0o700 });
     regular(file + ".next");
-    replace(file, JSON.stringify(copies), true);
+    try { prune?.(); } finally { replace(file, JSON.stringify(copies), true); }
     if (!Object.keys(copies).length) unlinkSync(file);
   }
 

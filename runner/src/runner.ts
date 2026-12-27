@@ -379,7 +379,7 @@ export class Runner {
       await this.sweep(spec);
       this.workspaces.remove(spec);
       this.files.clear(basename(this.workspaces.tree(spec)));
-    }
+    } else if (this.files instanceof PcFiles) this.files.pruneRun(journal);
     this.shut(journal.id);
     this.runs.delete(journal.id);
     journal.delete();

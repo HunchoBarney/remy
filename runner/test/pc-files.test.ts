@@ -418,7 +418,7 @@ test("cleanup waits for an active PC fetch and prunes its empty path on rejectio
 });
 
 for (const cut of ["parent", "staged", "committed"] as const) {
-  for (const action of ["retry", "close", "retire"] as const) {
+  for (const action of ["retry", "reconnect", "close", "retire", "reopen and close", "reopen and retire"] as const) {
     test(`PC ${action} finishes the last attachment after a ${cut} cleanup interruption`, (t) => {
       const { root, run, work, id, path, record, saved, begin, restart } = fixture(t);
       const copy = begin();
@@ -459,10 +459,13 @@ for (const cut of ["parent", "staged", "committed"] as const) {
         assert.ok(saved()[id]);
         assert.deepEqual(JSON.parse(readFileSync(record + ".next", "utf8")), {});
       }
-      if (cut === "committed") assert.deepEqual(saved(), {});
-      const again = action === "retry" ? store : restart();
-      if (action === "retry") again.forget([id]);
-      else again.clear(action === "close" ? work : undefined);
+      if (cut === "committed") {
+        assert.deepEqual(saved(), {});
+        assert.equal(existsSync(parent), false);
+      }
+      const again = action === "reconnect" || action.startsWith("reopen") ? restart() : store;
+      if (action === "retry" || action === "reconnect") again.forget([id]);
+      else again.clear(action.endsWith("close") ? work : undefined);
       assert.deepEqual({
         files: readdirSync(files, { recursive: true }),
         records: readdirSync(join(root, "local-copies")),
@@ -470,3 +473,22 @@ for (const cut of ["parent", "staged", "committed"] as const) {
     });
   }
 }
+
+test("an empty committed map is recovered on startup without sweeping neighboring folders", (t) => {
+  const { root, record, work, path, begin, restart, run } = fixture(t);
+  const copy = begin();
+  copy.publish();
+  copy.close();
+  run.delete();
+  const files = join(root, "files");
+  const other = "run_" + randomUUID();
+  mkdirSync(join(files, other));
+  const unrelated = join(files, work, "fil_" + randomUUID());
+  mkdirSync(unrelated);
+  writeFileSync(record, "{}");
+  restart();
+  assert.equal(existsSync(record), false);
+  assert.deepEqual(readdirSync(join(files, other)), []);
+  assert.deepEqual(readdirSync(unrelated), []);
+  assert.equal(readFileSync(path, "utf8"), "first");
+});
