@@ -162,9 +162,9 @@ export class MailOutbox {
   }
 
   /** Takes a message to send once Undo has passed. The same key again is the same message, unless he's trying one that failed again. */
-  hold(mail: MailCompose, hold: unknown = SEND_HOLD_MS): boolean {
+  hold(mail: MailCompose, hold: unknown = SEND_HOLD_MS): void {
     const before = this.row(mail.key);
-    if (before && (this.working.has(mail.key) || (before.state !== "failed" && before.state !== "unsure"))) return false;
+    if (before && (this.working.has(mail.key) || (before.state !== "failed" && before.state !== "unsure"))) return;
     const now = this.now();
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const recheck = before?.state === "unsure";
@@ -175,7 +175,10 @@ export class MailOutbox {
     this.courier.changed();
     this.start(mail.key, due);
     this.courier.wake(due);
-    return !recheck;
+  }
+
+  sendingDraft(mail: MailCompose): void {
+    this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ? AND state = 'sending'", JSON.stringify(mail), mail.key);
   }
 
   /** Sends one he already said yes to and waits for the outcome; undefined when its mailbox was removed meanwhile. The same key never sends twice, not even after an unclear answer: that takes a new yes. */

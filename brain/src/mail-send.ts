@@ -3,7 +3,7 @@ import { Refusal } from "./calendar-store.ts";
 import { same } from "./feed-core.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, type Raw, sentProof, sentReceipt, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, type Raw, sameSent, sentProof, sentReceipt, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -64,7 +64,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
-    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
+    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}), ...(from.shown ? { shown: from.shown } : {}), ...(!draft && Number.isSafeInteger(from.base) ? { base: from.base } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(!from.thread && from.draft && gmailId(from.opened) ? { opened: from.opened } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
 const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};
@@ -112,6 +112,13 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   if (!Array.isArray(data?.messages)) {
     if ((data?.resultSizeEstimate ?? data?.result_size_estimate) === 0) return undefined;
     throw new Error("Gmail did not list his sent mail");
+  }
+  if (!mail.forward) {
+    const candidates = data.messages.filter((raw: Raw) => raw && messageId(raw) && gmailLabels(raw).has("SENT") && raw.subject === mail.subject
+      && typeof raw.messageText === "string" && raw.messageText.replace(/\r\n/g, "\n") === mail.text.replace(/\r\n/g, "\n"));
+    const found = sentProof(candidates, mail, since);
+    if (!found || candidates.some((other: Raw) => other !== found && messageAt(other) >= Math.floor(since / 1000) * 1000) || !await sameSent(run, found, mail)) return;
+    return { ...(threadId(found) ? { thread: threadId(found) } : {}) };
   }
   const found = sentProof(data.messages.filter((raw: Raw) => raw && messageId(raw) && gmailLabels(raw).has("SENT") && plain(String(raw.subject ?? "")) === about
     && (!mail.forward || /^\s*fwd?\s*:/i.test(String(raw.subject))) && (!mail.text.trim() || same(raw.messageText, mail.text))), mail, since);

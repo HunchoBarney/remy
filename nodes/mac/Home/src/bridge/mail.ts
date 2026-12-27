@@ -387,7 +387,7 @@ export class MailDesk extends MailReader {
   private restore(compose: MailCompose, key: string) {
     const from = this.sentFrom.get(compose.key)
     this.sentFrom.delete(compose.key)
-    const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
+    const composer: Composer = from ? { ...from, key, draft: compose.draft ?? from.draft, opened: compose.opened ?? from.opened, saved: undefined, touched: true, shut: undefined, pressed: undefined } : composerOf(compose, key)
     if (composer.thread && !composer.card) for (const other of Object.values(this.state.composers)) if (!other.card && other.thread === composer.thread && other.account === composer.account) this.close(other.key)
     this.composer(key, composer)
     if (composer.thread && !composer.card) openMail({ account: composer.account, thread: composer.thread })
@@ -560,10 +560,11 @@ export class MailDesk extends MailReader {
     const alone = thread.messages.every((one) => one.draft !== undefined)
     const his = alone ? undefined : this.writing.find(thread.account, thread.id)
     if (his) return this.composer(his.key, { shut: undefined })
-    const files = this.writing.files.get(message.draft)
+    const cached = this.writing.files.get(message.draft)
+    const files = !alone || cached?.opened === message.id ? cached?.files : undefined
     this.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
+      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, ...(alone && { opened: message.id }), saved: "saved", base: message.draft === savedDraft(thread) ? thread.saved : undefined,
       ...(message.files.length && (files?.length === message.files.length ? { files: filesOf(files) } : { kept: message.files })),
     })
   }

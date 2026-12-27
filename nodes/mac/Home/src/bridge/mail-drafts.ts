@@ -58,7 +58,7 @@ export class MailDrafts {
   private asked = new Map<string, number>()
   private items: FeedItem[] = []
   /** What each draft saved from here carries, so more can be added to it. */
-  readonly files = new Map<string, MailUpload[]>()
+  readonly files = new Map<string, { opened?: string; files: MailUpload[] }>()
 
   constructor(private desk: Desk) {}
 
@@ -132,15 +132,15 @@ export class MailDrafts {
   }
 
   private async run(compose: MailCompose, entry: Saving) {
-    let draft = compose.draft
+    let draft = compose.draft, opened = compose.opened
     let next: MailCompose | undefined = compose
     while (next && !this.desk.sent(entry.key)) {
       entry.next = undefined
       try {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
-        const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.length ? draft : undefined
-        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft }, old ? undefined : this.desk.composers()[entry.key]?.base)
+        const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.files.get(draft)?.files.length ? draft : undefined
+        const answer = await this.desk.save({ ...next, draft: old ? undefined : draft, ...(!next.thread && { opened: old ? undefined : opened }) }, old ? undefined : this.desk.composers()[entry.key]?.base)
         const { key } = entry
         if (answer.changed) {
           const { version, text } = answer.changed, now = this.desk.composers()[key]
@@ -154,9 +154,10 @@ export class MailDrafts {
           if (draft) this.desk.discard(next.account, draft)
           draft = undefined
         } else {
-          if (draft) this.files.set(draft, next.files ?? [])
+          opened = answer.opened
+          if (draft) this.files.set(draft, { opened, files: next.files ?? [] })
           this.failed.delete(key)
-          this.desk.composer(key, { draft, saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
+          this.desk.composer(key, { draft, ...(!next.thread && { opened }), saved: entry.next ? "saving" : "saved", ...(answer.version !== undefined && { base: answer.version }) })
         }
       } catch (error) {
         if (draft && next.account !== entry.account) this.desk.discard(next.account, draft)

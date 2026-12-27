@@ -229,9 +229,9 @@ test("once its copy was found, a restart never sends it again, even if Gmail sho
 test("a send found in Sent, now or after a restart, leaves no draft behind", async () => {
   for (const restarts of [false, true]) {
     const { composio, mine, ask, send, restart, rest, desk } = setup();
-    const { draft } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
     composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? restarts ? "hang" : "lost" : undefined;
-    await send({ draft });
+    await send({ draft, opened });
     if (restarts) {
       while (!composio.of("GMAIL_SEND_EMAIL").length) await pause(1);
       mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lunch", text: "Noon?", labels: ["SENT"], at: Date.now() });
@@ -270,31 +270,31 @@ test("no answer and nothing in Sent is unsure, never sent again on its own, and 
 
 test("a repeated send after a restart only checks Sent while the accepted copy is delayed", async (t) => {
   const { composio, mine, ask, send, rest, restart } = setup();
-  const { draft } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
   const run = mine.run.bind(mine);
   const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
   composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
-  await send({ draft });
+  await send({ draft, opened });
   assert.equal((await rest())[0].state, "unsure");
   assert.equal(mine.messages.filter((one) => one.labels.includes("SENT")).length, 1);
   restart();
   composio.fault = undefined;
-  await send({ draft });
+  await send({ draft, opened });
   const [out] = await rest();
   assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, out.state, out.compose?.text, mine.drafts.has(draft)], [1, "unsure", "Noon?", true]);
   hidden.mock.restore();
-  await send({ draft });
+  await send({ draft, opened });
   assert.deepEqual([(await rest())[0].state, mine.drafts.size, composio.of("GMAIL_SEND_EMAIL").length], ["sent", 0, 1]);
 });
 
 test("finding a delayed send never deletes a new draft revision in Gmail", async (t) => {
   for (const change of [{ body: "Later?" }, { subject: "Dinner" }, { bcc: ["sam@acme.example"] }, { attachment: [{ name: "new.pdf", mimetype: "application/pdf", s3key: "file" }] }]) {
     const { composio, mine, ask, send, rest, restart } = setup();
-    const { draft } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" } });
     const run = mine.run.bind(mine);
     const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
     composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
-    await send({ draft });
+    await send({ draft, opened });
     assert.equal((await rest())[0].state, "unsure");
     hidden.mock.restore();
     mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, recipient_email: "priya@acme.example", body: "Noon?", subject: "Lunch", ...change });
@@ -311,13 +311,13 @@ test("an uploaded file goes with a new message, but only its unchanged saved rev
     const { ask, send, mine, composio, restart, rest, sql } = setup();
     const files = [{ key: "uploaded-1", name: "menu.pdf", mime: "application/pdf", size: 10 }];
     const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", files };
-    const { draft } = await ask({ type: "mail.draft.save", compose });
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose });
     const original = mine.drafts.get(draft)!;
     assert.equal(mine.get(original)?.files?.length, 1);
     const run = mine.run.bind(mine);
     const hidden = t.mock.method(mine, "run", (tool: string, args: Record<string, unknown>) => tool === "GMAIL_FETCH_EMAILS" ? { messages: [] } : run(tool, args));
     if (scenario !== "immediate") composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
-    await send({ ...compose, draft });
+    await send({ ...compose, draft, opened });
     const [out] = await rest();
     hidden.mock.restore();
     if (scenario !== "immediate") {
@@ -342,7 +342,7 @@ for (const delayed of [false, true]) test(`a new message keeps a different Remy 
     const { ask, send, mine, composio, desk, restart, rest, sql } = setup();
     const file = { key: "upload-A", name: "menu.pdf", mime: "application/pdf", size: 10 };
     const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", files: [file] };
-    const { draft } = await ask({ type: "mail.draft.save", compose });
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose });
     const original = mine.drafts.get(draft);
     const during = when.includes("Undo"), same = when === "same upload during Undo";
     const replacement = { ...compose, draft, key: when === "same composer" || same ? compose.key : "compose-2", files: [{ ...file, key: same ? file.key : "upload-B" }] };
@@ -359,7 +359,7 @@ for (const delayed of [false, true]) test(`a new message keeps a different Remy 
       await updating;
       const box = desk().outbox;
       t.after(() => { for (const timer of (box as any).timers.values()) clearTimeout(timer); });
-      assert.equal((await send({ ...compose, draft }, 30_000)).items[0].state, "held");
+      assert.equal((await send({ ...compose, draft, opened }, 30_000)).items[0].state, "held");
       release();
     }
     assert.equal((await saving).draft, draft);
@@ -371,7 +371,7 @@ for (const delayed of [false, true]) test(`a new message keeps a different Remy 
     if (during) {
       sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 1);
       await desk().outbox.run();
-    } else await send({ ...compose, draft });
+    } else await send({ ...compose, draft, opened });
     const [out] = await rest();
     hidden.mock.restore();
     if (delayed) {
@@ -389,11 +389,16 @@ for (const delayed of [false, true]) test(`a new message can change keys before 
     const { ask, send, mine, composio, restart, rest } = setup();
     const file = { key: "upload-A", name: "menu.pdf", mime: "application/pdf", size: 10 };
     const original = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?", ...(when === "reopened" ? {} : { files: [file] }) };
-    const { draft } = await ask({ type: "mail.draft.save", compose: original });
-    const reopened = { ...original, draft, key: "compose-2", text: when === "edited" ? "One?" : original.text };
-    if (when === "edited") assert.equal((await ask({ type: "mail.draft.save", compose: reopened })).draft, draft);
+    const { draft, opened } = await ask({ type: "mail.draft.save", compose: original });
+    const reopened = { ...original, draft, opened, key: "compose-2", text: when === "edited" ? "One?" : original.text };
+    if (when === "edited") {
+      const saved = await ask({ type: "mail.draft.save", compose: reopened });
+      assert.equal(saved.draft, draft);
+      assert.ok(saved.opened && saved.opened !== opened);
+      reopened.opened = saved.opened;
+    }
     if (when.startsWith("undo")) {
-      assert.equal((await send({ ...original, draft }, 30_000)).items[0].state, "held");
+      assert.equal((await send({ ...original, draft, opened }, 30_000)).items[0].state, "held");
       assert.equal((await ask({ type: "mail.unsend", key: original.key })).items.length, 0);
       assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
     }
@@ -481,6 +486,15 @@ for (const change of ["replaced", "unknown"]) test(`a standalone Gmail attachmen
   sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 1);
   await box.run();
   assert.deepEqual([(await rest())[0].state, mine.drafts.get("d1"), composio.of("GMAIL_UPDATE_DRAFT").length, composio.of("GMAIL_SEND_DRAFT").length], ["failed", current, 0, 0]);
+});
+
+test("a standalone approval without a displayed revision cannot retire the latest draft", async () => {
+  const { ask, mine, composio, send, rest } = setup();
+  const compose = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const { draft, opened } = await ask({ type: "mail.draft.save", compose });
+  assert.ok(opened);
+  await send({ ...compose, draft });
+  assert.deepEqual([(await rest())[0].state, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length], ["sent", opened, 0]);
 });
 
 test("Check Sent looks up only an uncertain key, never delivering it or a refused message", async () => {
@@ -657,21 +671,21 @@ test("a draft goes with the files it already has in Gmail and his latest words, 
   const files = [{ id: "f", name: "lease.pdf", mime: "application/pdf" }];
   const saved = (id: string) => mine.drafts.set(id, mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lease", labels: ["DRAFT"], text: "so far", files }).id);
   saved("r-1");
-  await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "nearly", draft: "r-1" } });
-  await send({ subject: "Lease", text: "Signed", draft: "r-1", draft_files: true });
+  await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "nearly", draft: "r-1", opened: mine.drafts.get("r-1") } });
+  await send({ subject: "Lease", text: "Signed", draft: "r-1", opened: mine.drafts.get("r-1"), draft_files: true });
   assert.equal((await rest())[0].state, "sent");
   assert.deepEqual(mine.messages.map((one) => [one.labels, one.text, one.files]), [[["SENT"], "Signed", files]]);
   assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_SEND_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [0, 1, 0]);
 
   saved("r-2");
   composio.fault = (tool) => tool === "GMAIL_UPDATE_DRAFT" ? { status: 500 } : undefined;
-  await send({ key: "compose-2", text: "Changed", draft: "r-2", draft_files: true });
+  await send({ key: "compose-2", text: "Changed", draft: "r-2", opened: mine.drafts.get("r-2"), draft_files: true });
   assert.deepEqual((await rest())[0].error, "Gmail couldn't save what you changed");
   assert.equal((await rest())[0].state, "failed");
   assert.equal(composio.of("GMAIL_SEND_DRAFT").length, 1);
 
   composio.fault = (tool) => tool === "GMAIL_SEND_DRAFT" ? "lost" : undefined;
-  await send({ key: "compose-2", subject: "Lease", text: "Changed", draft: "r-2", draft_files: true });
+  await send({ key: "compose-2", subject: "Lease", text: "Changed", draft: "r-2", opened: mine.drafts.get("r-2"), draft_files: true });
   assert.equal((await rest())[0].state, "sent");
   for (const wrong of [{ draft: undefined }, { files: [{ key: "k", name: "a", mime: "a/b", size: 1 }] }, { forward: "a1" }]) assert.equal((await send({ key: "compose-3", draft: "r-2", draft_files: true, ...wrong })).type, "error");
 });

@@ -516,24 +516,52 @@ export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<
   }));
 }
 
-export async function sameDraft(run: MailRun, draft: string, mail: MailCompose, approved: (revision: string) => Promise<boolean>): Promise<boolean> {
-  if (mail.draft && draft !== mail.draft) return false;
-  const ids = [...await draftIds(run)].filter(([, id]) => id === draft);
-  if (ids.length !== 1 || !await approved(ids[0][0])) return false;
-  const [[id]] = ids;
+const agrees = (raw: Raw, files: MailFile[]) => {
+  if (raw.attachmentList === undefined) return true;
+  const list = attached(raw);
+  return Array.isArray(raw.attachmentList) && raw.attachmentList.length === files.length && list.length === files.length
+    && list.every((file, i) => file.name === files[i].name && file.mime.toLowerCase() === files[i].mime
+      && (!file.id || file.id === files[i].id) && (file.size === undefined || file.size === files[i].size));
+};
+
+async function exactMessage(run: MailRun, id: string, mail: MailCompose, sent?: Raw): Promise<boolean> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
   const current = raw && message(raw, true);
-  if (!raw || !current || current.id !== id || !current.labels.includes("DRAFT") || !hasParts(raw) || current.clipped || current.html !== undefined || current.inline) return false;
-  const files = mail.files ?? [];
-  if (current.files.length !== files.length || attached(raw).length > files.length) return false;
-  if (files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase() || current.files[i].size !== file.size)) return false;
+  if (!raw || !current || current.id !== id || !current.labels.includes(sent ? "SENT" : "DRAFT") || current.labels.includes("TRASH")
+    || !hasParts(raw) || current.clipped || current.html !== undefined || current.inline || !agrees(raw, current.files) || (sent && !agrees(sent, current.files))) return false;
+  if (sent && messageAt(raw) !== messageAt(sent)) return false;
+  if (mail.draft_files) {
+    if (mail.opened !== id || !current.files.length) return false;
+  } else {
+    const files = mail.files ?? [];
+    if (current.files.length !== files.length || files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase()
+      || current.files[i].size !== file.size || (sent && current.files[i].id !== file.key))) return false;
+  }
   if (current.text?.replace(/\r\n/g, "\n") !== mail.text.replace(/\r\n/g, "\n") || headerText(header(raw, "subject") ?? raw.subject) !== mail.subject) return false;
   for (const field of ["to", "cc", "bcc"] as const) {
     const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
     const actual = shown(raw, field).map((email) => email.toLowerCase());
     if (actual.some((email) => !expected.includes(email)) || expected.some((email) => !actual.includes(email))) return false;
   }
-  return (await draftIds(run)).get(id) === draft;
+  return true;
+}
+
+export async function sameSent(run: MailRun, raw: Raw, mail: MailCompose): Promise<boolean> {
+  const id = messageId(raw);
+  return !!id && exactMessage(run, id, mail, raw);
+}
+
+export async function sameDraft(run: MailRun, draft: string, mail: MailCompose): Promise<boolean> {
+  return !!mail.opened && mail.draft === draft && await exactMessage(run, mail.opened, mail) && (await draftIds(run)).get(mail.opened) === draft;
+}
+
+export async function draftFiles(run: MailRun, draft: string, opened?: string): Promise<string | undefined> {
+  if (!opened) return;
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: opened, format: "full" }));
+  const current = raw && message(raw, true);
+  if (!raw || !current || current.id !== opened || !current.labels.includes("DRAFT") || current.labels.includes("TRASH") || !hasParts(raw)
+    || current.inline || !current.files.length || !agrees(raw, current.files) || current.files.some((file) => !file.id || file.id.startsWith("part:"))) return;
+  if ((await draftIds(run)).get(opened) === draft) return JSON.stringify(current.files);
 }
 
 /** The draft Gmail says it has just written, and the message in it, when it names both. */

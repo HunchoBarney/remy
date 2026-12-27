@@ -31,6 +31,7 @@ export interface Composer {
   shown?: string[]
   forward?: string
   draft?: string
+  opened?: string
   files?: ComposerFile[]
   /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
   kept?: MailFile[]
@@ -215,7 +216,8 @@ export class UnsentMail {
     return {
       text: plain(text) === plain(composer.text) ? composer.text : text, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
       bcc: message.bcc?.map((one) => one.email) ?? composer.bcc, ...(!composer.thread && { subject }),
-      ...(files.length !== (composer.files ?? composer.kept ?? []).length && { files: undefined, kept: files.length ? files : undefined }),
+      ...(composer.kind === "new" && { opened: message.id }),
+      ...((files.length !== (composer.files ?? composer.kept ?? []).length || (composer.kind === "new" && composer.opened !== message.id)) && { files: undefined, kept: files.length ? files : undefined }),
     }
   }
 }

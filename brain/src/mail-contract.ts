@@ -126,6 +126,7 @@ export interface MailCompose {
   files?: MailUpload[];
   /** The Gmail draft it was saved as, deleted once it's sent. */
   draft?: string;
+  opened?: string;
   /** On mail.send, the version of the conversation's reply these words build on. A later one from another window stays. */
   base?: number;
   /** Sends the files that draft already has in Gmail, as they are there. Not together with `files`, which would replace them. */
@@ -196,7 +197,7 @@ export type MailAnswer =
   /** Pushed, never an answer: a reply he sent from Home is in this conversation now, or, with no `thread`, a new email of his went or was thrown away. `draft` is the one that is over with it, which it was saved as or took the place of, and `key` the message in Mail that was. */
   | { type: "mail.replied"; id?: undefined; account: string; thread: string; draft?: string; key?: string }
   /** `version`: what it is now, for the next `base`. `changed`: nothing was saved, because he has since saved this one somewhere else; no `text` when only Gmail can show it. */
-  | { type: "mail.draft"; id: string; draft: string; version?: number; changed?: { version: number; text?: string } }
+  | { type: "mail.draft"; id: string; draft: string; opened?: string; version?: number; changed?: { version: number; text?: string } }
   | { type: "mail.upload"; id: string; key: string; url: string; headers?: Record<string, string> }
   | ({ type: "mail.help"; id: string } & MailHelp);
 
