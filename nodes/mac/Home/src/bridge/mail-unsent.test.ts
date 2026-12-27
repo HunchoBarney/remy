@@ -380,6 +380,30 @@ for (const action of ["undo", "again", "conflict", "stopped", "unverified"]) it(
   } else expect(of("mail.send")).toEqual([])
 })
 
+for (const state of ["original", "changed", "missing"]) it(`never repeats an uncertain file-free replacement after relaunch: ${state}`, async () => {
+  const first = open("home-a", ["work"], false, true)
+  first.desk.composer("k1", { ...saved, opened: "m2", files: [{ id: "f", key: "A", name: "a.pdf", mime: "application/pdf", size: 5 }] })
+  first.desk.unattach("k1", "f")
+  first.desk.composer("k1", { text: "Without it", touched: true })
+  await vi.advanceTimersByTimeAsync(1_500)
+  expect(first.of("mail.draft.save")).toMatchObject([{ opened: "m2" }])
+  await first.say("mail.draft.save", { type: "error", error: "Gmail didn't answer" })
+  const next = open("home-a", ["work"], false, true)
+  const { thread } = inGmail({ draft: "primary", id: "p", text: "Other" })
+  thread.messages.push({ ...thread.messages[1], draft: "replacement", id: "new", text: "Without it" } as never)
+  if (state !== "missing") thread.messages.push({ ...thread.messages[1], draft: "d1", id: state === "changed" ? "m3" : "m2", text: "Friday", files: [{ id: "A", name: "a.pdf", mime: "application/pdf", size: 5 }] } as never)
+  for (let i = 0; i < 2; i++) {
+    await vi.advanceTimersByTimeAsync(5_000)
+    if (next.of("mail.thread").length > i) await next.say("mail.thread", { type: "mail.thread", thread: { ...thread, saved: 1, saved_draft: "primary" } })
+  }
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(next.of("mail.draft.save")).toEqual([])
+  expect(next.composers().k1).toMatchObject({ draft: "d1", text: "Without it", files: [] })
+  expect(next.composers().k1.other).toBeDefined()
+  expect(next.of("mail.draft.discard")).toEqual([])
+  expect(next.of("mail.send")).toEqual([])
+})
+
 it("removing the final upload from a secondary discards only the revision he saved", async () => {
   const { desk, of, say, composers } = open("home-a", ["work"], false, true)
   desk.composer("k1", { ...saved, opened: "m2", touched: true, files: [{ id: "local", key: "upload", name: "terms.pdf", mime: "application/pdf", size: 5 }] })
