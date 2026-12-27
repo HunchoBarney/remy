@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type ComponentRef, ty
 import { Brain, Download, Ellipsis, History, Network, Pin, PinOff, Trash2, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Textarea } from "@/components/ui/textarea"
 import { NoteEditor, type TitleMove } from "@/components/note-editor"
@@ -124,6 +124,39 @@ function useNoteTitle({ id, trashed }: Note, book: Notebook) {
   return { text, title, held, toTitle, moveTitle, titleKey, titlePaste }
 }
 
+function TrashActions({ book, note }: { book: Notebook; note: Note }) {
+  const [reviewed, review] = useState<Note>()
+  const { canDelete, deleting, saves } = book.get()
+  const busy = deleting === note.id
+  const saved = note.version > 0 && !saves[note.id]
+  const remove = async () => {
+    if (reviewed !== note) return
+    const error = await book.deletePermanently(reviewed)
+    review(undefined)
+    if (error && book.current()) toast.error(error)
+  }
+  return <>
+    <Button variant="ghost" size="sm" disabled={busy} onClick={() => book.edit(note.id, { trashed: false })}><Undo2 />Restore</Button>
+    {canDelete && <Dialog open={reviewed === note && saved} onOpenChange={open => { if (!busy) review(open ? note : undefined) }}>
+      <DialogTrigger asChild>
+        <Button variant="ghost" size="sm" className="text-destructive" disabled={!saved || !!deleting}>Delete permanently…</Button>
+      </DialogTrigger>
+      <DialogContent showCloseButton={false} className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
+        <DialogTitle>Delete this note forever?</DialogTitle>
+        <div className="min-w-0">
+          <p dir="auto" className="font-medium wrap-anywhere">{noteTitle(note)}</p>
+          <p className="text-muted-foreground">{date(note.editedAt)}</p>
+        </div>
+        <DialogDescription>This removes all versions from this Mac. Saved facts and exported copies stay separate.</DialogDescription>
+        <DialogFooter>
+          <Button variant="ghost" disabled={busy} onClick={() => review(undefined)}>Cancel</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => void remove()}>{busy ? "Deleting…" : "Delete permanently"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>}
+  </>
+}
+
 export function NoteDocument({ note, book, openNote, localGraph, openCode, reviewFacts }: Props) {
   const { notes, saves } = book.get()
   const { id, trashed } = note
@@ -166,7 +199,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
         <span role="status" className="mr-auto text-[11px]" title={`Edited ${date(note.editedAt)}`}>
           {saveError ? "Not saved" : saving ? "Saving…" : "Saved"}
         </span>
-        {trashed ? <Button variant="ghost" size="sm" onClick={() => book.edit(id, { trashed: false })}><Undo2 />Restore</Button> : <>
+        {trashed ? <TrashActions book={book} note={note} /> : <>
           {selection.trim() && <Button size="xs" variant="ghost" disabled={!available}
             title={!available ? "Memory unavailable" : "Save selected text to Memory"}
             onClick={() => { client.clearError("remember"); setPicked(selection.replace(/\s+/g, " ").trim()); setDialog("remember") }}>
@@ -176,7 +209,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
         <NoteMenu note={note} saving={Boolean(saving)} exporting={exporting} pin={() => book.edit(id, { pinned: !note.pinned })} localGraph={localGraph} download={() => void download()} show={setDialog} />
       </div>
       {saveError && <div role="alert" className="flex flex-wrap items-center gap-1 text-xs">
-        {saving === "conflict" ? <>A newer version exists.<Button size="xs" onClick={async () => {
+        {saving === "conflict" ? <>This note changed elsewhere.<Button size="xs" onClick={async () => {
           const copy = await book.recover(id)
           if (!book.current()) return
           if (copy) openNote(copy)
@@ -191,7 +224,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
         if (!e.currentTarget.contains(e.relatedTarget) && saving === "saving") void book.save(id)
       }}>
         <input ref={title} aria-label="Note title" className="mb-2 w-full bg-transparent text-[26px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint focus-visible:underline decoration-ring/40 underline-offset-4" readOnly={trashed} value={note.title} placeholder="Untitled" maxLength={titleLimit} autoFocus={!note.version && !note.body} onChange={e => book.edit(id, { title: e.target.value })} onKeyDown={titleKey} onPaste={titlePaste} />
-        <NoteEditor ref={text} key={generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onTitle={moveTitle} onBack={() => { held.current = true; toTitle(title.current!.value.length) }} onSelection={setSelection} />
+        <NoteEditor ref={text} key={trashed ? `trash:${note.version}:${note.editedAt}` : generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onTitle={moveTitle} onBack={() => { held.current = true; toTitle(title.current!.value.length) }} onSelection={setSelection} />
         {!trashed && <div className="mt-5 flex flex-wrap items-center gap-2">
           <NoteLinks note={note} change={links => book.edit(id, { links })} openCode={openCode} />
         </div>}

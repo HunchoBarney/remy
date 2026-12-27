@@ -200,7 +200,7 @@ export class RemyClient {
     this.session.known.clear()
     this.session.waitingRevision = -1
     this.cancelReads("load-feed")
-    this.set({ bots: undefined, waitingOn: undefined })
+    this.set({ bots: undefined, waitingOn: undefined, featuresCurrent: false })
     this.key = null
     setHomeKey(null)
     clearSnapshot()

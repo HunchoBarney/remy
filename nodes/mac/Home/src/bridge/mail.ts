@@ -85,6 +85,10 @@ export class MailDesk extends MailReader {
   snapshot = () => this.state
 
   protected set(change: Partial<MailState>) {
+    if (change.outbox) {
+      const next = new Set(change.outbox.map((out) => out.key))
+      for (const out of this.state.outbox) if (!next.has(out.key)) this.dismissSendNotice(out.key)
+    }
     this.state = { ...this.state, ...change, revision: this.state.revision + 1 }
     this.unsent.keep()
     this.writing.follow()
@@ -145,8 +149,8 @@ export class MailDesk extends MailReader {
     this.sends.clear()
     this.started = this.heard = false
     this.untoast()
-    for (const key of this.told) toast.dismiss("mail-send-" + key)
-    this.told.clear()
+    for (const id of this.sendNotices.values()) toast.dismiss(id)
+    this.sendNotices.clear()
     for (const id of this.draftNotes) toast.dismiss(id)
     this.draftNotes.clear()
     for (const timer of this.discarding.values()) clearTimeout(timer)
@@ -246,23 +250,41 @@ export class MailDesk extends MailReader {
     this.show()
   }
 
-  private told = new Set<string>()
+  private sendNotices = new Map<string, string>()
   private sentFrom = new Map<string, Composer>()
   /** Messages he pressed Undo on that nobody has said came back. */
   private takingBack = new Set<string>()
   /** Those of them where the brain never answered: its list says next time whether they came back. */
   private unheard = new Map<string, MailCompose>()
 
+  private dismissSendNotice(key: string) {
+    const id = this.sendNotices.get(key)
+    if (id) toast.dismiss(id)
+    this.sendNotices.delete(key)
+  }
+
+  private nextSendNotice(key: string) {
+    this.dismissSendNotice(key)
+    const id = "mail-send-" + newKey()
+    this.sendNotices.set(key, id)
+    return id
+  }
+
   /** Says how a message he sent is getting on, wherever he is in Home by then. */
   private tell(was: MailOut | undefined, out: MailOut) {
     if (was?.state === out.state) return
-    const id = "mail-send-" + out.key
+    if (out.state === "sending" || (out.state === "held" && out.due === out.at)) return this.dismissSendNotice(out.key)
+    const id = this.nextSendNotice(out.key)
     const to = out.to.length > 1 ? `${out.to[0]} +${out.to.length - 1}` : out.to[0]
-    this.told.add(out.key)
-    if (out.state === "held" && out.due === out.at) toast.dismiss(id)
-    else if (out.state === "held") toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: () => { void this.takeBack(out.key) } } })
-    else if (out.state === "sent") toast("Sent", { id, description: to, duration: 2_500, action: undefined })
-    else if (out.state !== "sending") toast.error(out.state === "failed" ? "Not sent" : "Gmail didn’t say it was sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { this.reopen(out.key) } } })
+    if (out.state === "held") {
+      const undo = () => {
+        if (this.sendNotices.get(out.key) !== id || this.takingBack.has(out.key)) return
+        const held = this.state.outbox.find((item) => item.key === out.key)
+        if (held?.state === "held" && (out.due === undefined || Date.now() < out.due)) void this.takeBack(out.key)
+      }
+      toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: undo } })
+    } else if (out.state === "sent") toast("Sent", { id, description: to, duration: 2_500, action: undefined })
+    else toast.error(out.state === "failed" ? "Not sent" : "Gmail didn’t say it was sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { if (this.sendNotices.get(out.key) === id) this.reopen(out.key) } } })
     if (out.state === "sent") this.sentFrom.delete(out.key)
   }
 
@@ -321,13 +343,12 @@ export class MailDesk extends MailReader {
         if (from) this.sentFrom.set(key, { ...from, key })
         this.sentFrom.delete(compose.key)
         this.local.delete(compose.key)
-        toast.dismiss("mail-send-" + compose.key)
         this.takeOutbox(items)
         return await this.sendMail({ ...compose, key }, hold)
       }
       if (!(spent?.includes(compose.key) ?? before)) return this.hold({ ...out, state: lost, due: undefined, error: "It wasn't sent" })
       this.takeOutbox(items, [compose.key])
-      toast("Already sent", { id: "mail-send-" + compose.key, description: compose.to[0], duration: 2_500, action: undefined })
+      toast("Already sent", { id: this.nextSendNotice(compose.key), description: compose.to[0], duration: 2_500, action: undefined })
     } catch (error) {
       if (session !== this.session || (error as MailError).kind === "gone" || !this.local.has(compose.key)) return
       if ((error as MailError).kind === "answer") return this.hold({ ...out, state: lost, due: undefined, error: (error as MailError).message })

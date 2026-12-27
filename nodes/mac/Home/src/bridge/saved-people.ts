@@ -1,5 +1,5 @@
 import { mailFinder } from "@/lib/contact-mail"
-import { emailKey, fold, named, savedId, sortKey, type Contact } from "@/lib/contacts"
+import { emailKey, fold, mailWorkId, named, savedId, sortKey, type Contact } from "@/lib/contacts"
 import { byName } from "@/lib/person"
 import type { RemyClient } from "./client"
 import { mark } from "./contacts"
@@ -157,8 +157,6 @@ class SavedPeople {
   private from: unknown[] = []
   private saving?: ReturnType<typeof setTimeout>
   private expiring?: ReturnType<typeof setTimeout>
-  /** When meetings and sent mail were last read whole; what they hold while they are read again is from then. */
-  private readAt: { meetings?: number; sent?: number } = {}
   private looking = 0
   private order: Order
   /** The apps and accounts he had. */
@@ -226,9 +224,6 @@ class SavedPeople {
     this.from = from
     const now = Date.now()
     const { contacts, state } = this.client
-    const { meetings, sent } = contacts.snapshot()
-    if (meetings?.state === "ready") this.readAt.meetings = meetings.at
-    if (sent?.state === "ready") this.readAt.sent = sent.at
     const held = this.shown.held && (this.looking > 0 || !allRead(this.client))
     const has = state.apps.flatMap(app => [app.slug, ...app.accounts?.map(account => account.key) ?? []])
     const answered = heard(this.client)
@@ -250,11 +245,12 @@ class SavedPeople {
 
   private seenAt() {
     const { contacts } = this.client
-    const work = new Set(contacts.snapshot().work)
-    const { meetings, sent } = this.readAt
-    const read = Math.min(meetings ?? Infinity, sent ?? Infinity)
+    const { work, meetings, sent } = contacts.snapshot()
+    const feed = new Set(work)
+    const events = new Map(meetings?.rows.map(event => [event.id, contacts.sources?.readAt.get(event)]))
+    const mail = new Map(sent?.rows.map(row => [mailWorkId(row), contacts.sources?.readAt.get(row)]))
     return (person: Contact, previous?: SavedPerson) => {
-      const from = person.work.map(row => work.has(row) ? contacts.workAt.get(row.app) : Number.isFinite(read) ? read : undefined)
+      const from = person.work.map(row => feed.has(row) ? contacts.workAt.get(row.app) : (row.app === "gmail" ? mail : events).get(row.id))
       if (person.mac) from.push(contacts.readAt)
       if (person.saved) from.push(contacts.savedAt)
       return Math.min(...from.map(at => at ?? previous?.at ?? 0))

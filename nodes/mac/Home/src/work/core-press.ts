@@ -22,6 +22,7 @@ interface PressHost {
   features: string[]
   durable: boolean
   current(): boolean
+  queued(id: string): boolean
   subscribe(listener: () => void): () => void
   changed(): void
   read(): Work
@@ -43,7 +44,7 @@ export class CorePress {
     if (command.type.startsWith("plan.") && !this.host.features.includes(PLAN)) throw new Refused("Remy can’t plan work right now.", "unsent")
     switch (command.type) {
       case "thread.start": {
-        this.saved(command.project ?? copy.get("issue", command.issue)?.project, command.issue)
+        this.saved(command.project ?? copy.get("issue", command.issue)?.project, command.issue, command.agent)
         await this.host.carrier.send(command.files)
         const { made } = await this.host.change({ op: "thread.create", text: command.text, files: ids(command.files), agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined, effort: command.effort, read_only: command.looks }, command.key)
         return { id: made }
@@ -110,6 +111,7 @@ export class CorePress {
 
   private async edit(command: Extract<Command, { type: `issue.${string}` | `agent.${string}` | `project.${string}` | `contact.${string}` | "connection.allow" | "computer.remove" | "did.undo" }>): Promise<Answer> {
     const { copy } = this.host
+    if (command.type === "issue.comment") this.saved(undefined, command.issue)
     switch (command.type) {
       case "issue.create": {
         const { made } = await this.host.change({ op: "issue.create", issue: { title: command.title, ...this.issuePatch(command.patch ?? {}) } }, command.key)
@@ -144,6 +146,7 @@ export class CorePress {
         return {}
       }
       case "agent.run": {
+        this.saved(undefined, undefined, command.agent)
         const { made } = await this.host.change({ op: "agent.run", agent: command.agent })
         return { id: made }
       }
@@ -320,9 +323,11 @@ export class CorePress {
   }
 
   /** Refuses while his edits to this project's repositories or this issue's words are on their way, because work would start with ones he doesn't see. */
-  private saved(project?: string, issue?: string) {
-    if (project && this.host.saving.has(project)) throw new Refused("The project’s repositories are still being saved. Try again in a moment.", "unsent")
-    if (issue && this.host.saving.has(issue)) throw new Refused("Your edit to this issue is still being saved. Try again in a moment.", "unsent")
+  private saved(project?: string, issue?: string, agent?: string) {
+    const pending = (id: string) => this.host.saving.has(id) || this.host.queued(id)
+    if (project && pending(project)) throw new Refused("The project’s repositories are still being saved. Try again in a moment.", "unsent")
+    if (issue && pending(issue)) throw new Refused("Your edit to this issue is still being saved. Try again in a moment.", "unsent")
+    if (agent && pending(agent)) throw new Refused("Your changes to this bot are still being saved. Try again in a moment.", "unsent")
   }
 
   /** This plan, unless its pieces are no longer the ones he saw. */
@@ -384,7 +389,7 @@ export class CorePress {
     const left = { ...patch }
     // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
     if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing") && open && !busy && !blocked) {
-      this.saved(issue.project, id)
+      this.saved(issue.project, id, assignee)
       const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
       const project = at && from.project(at), agent = who && from.agent(who, copy)
       const coding = from.codes(project, agent)
@@ -410,10 +415,12 @@ export class CorePress {
   /** New words over the ones he started from. If another device got there first, nothing is written over. */
   private async reword(id: string, { title, body }: IssuePatch, was: IssuePatch, again = true): Promise<Answer> {
     const found = (reply: Reply) => reply.changes?.flatMap((c) => ("object" in c && c.kind === "issue" && c.object.id === id ? [c.object as Issue] : [])).at(0)
+    if (!this.host.current()) throw new Refused("That was for another home.", "unsent")
     const read = await this.host.get({ op: "read", kind: "issue", id }).catch(error => {
       if (this.host.durable && this.host.current() && transient(error)) return undefined
       throw error
     })
+    if (!this.host.current()) throw new Refused("That was for another home.", "unsent")
     const issue = read ? found(read) : this.host.copy.get("issue", id)
     if (!issue) throw new Refused("That issue is gone.")
     const moved = (now: string, from?: string, to?: string) => from !== undefined && now !== from && now !== to
@@ -426,6 +433,7 @@ export class CorePress {
     }
     try {
       const made = found(await this.host.change({ op: "issue.update", issue: id, expect: issue.revision, set: { title, body } }))
+      if (!this.host.current()) throw new Refused("That was for another home.")
       if (made && body !== undefined) this.host.bodies.set(id, { at: made.body_at, text: body })
       this.host.changed()
       return {}

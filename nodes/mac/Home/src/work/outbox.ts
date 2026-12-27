@@ -94,6 +94,17 @@ export class Outbox {
   get count() { return this.active ? this.entries.length : 0 }
   get canSendDirectly() { return this.state !== "unread" && !this.appending && !this.count }
 
+  saving(id: string) {
+    return this.active && (this.state === "unread" || this.appending > 0 || this.entries.some(({ intent }) => {
+      switch (intent.type) {
+        case "issue.update": return intent.issue === id
+        case "project.repo": return intent.project === id
+        case "agent.update": case "connection.allow": return intent.agent === id
+        default: return false
+      }
+    }))
+  }
+
   project(base: Work): Work {
     if (!this.count) return { ...base, pendingCount: 0 }
     const projected = this.entries.reduce((work, entry) =>

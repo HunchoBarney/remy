@@ -165,6 +165,7 @@ export interface RemyState {
   planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | { kind: "spending"; percent: number; key: string; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
+  featuresCurrent: boolean
   errors: Record<string, string>
   writing: Record<string, boolean>
   readonly composerDraft: string
@@ -246,6 +247,7 @@ export const initial: RemyState = {
   billing: null,
   planEvent: null,
   features: [],
+  featuresCurrent: false,
   errors: {},
   writing: {},
   composerDraft: "",
