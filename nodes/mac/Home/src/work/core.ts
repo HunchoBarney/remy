@@ -428,6 +428,8 @@ export class CoreSource implements WorkSource {
     }
   }
 
+  watchEdits = (issue: string, agent: string) => this.outbox?.watchEdits(issue, agent)
+
   run = (command: Command): Promise<Answer> => {
     if (!this.synced && (command.type.endsWith(".rename") || command.type.endsWith(".delete") ||
       ["issue.create", "issue.comment", "thread.start", "thread.say", "plan.create", "tell"].includes(command.type))) {

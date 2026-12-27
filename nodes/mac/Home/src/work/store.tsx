@@ -12,6 +12,7 @@ export interface WorkSource {
   subscribe(listener: () => void): () => void
   /** Rejects with a message a person can read. */
   run(command: Command): Promise<Answer>
+  watchEdits?(issue: string, agent: string): { saved(): boolean; close(): void } | undefined
   entries(thread: string): Entry[] | undefined
   /** The thread is on screen: load it and keep it current until the returned call. */
   open(thread: string): () => void
@@ -249,8 +250,12 @@ export class WorkStore {
     }
     const comment = issue && lineAt(words, "comment:" + issue.id)
     if (!going.length && !unsaved.length && !comment?.read().trim()) return undefined
+    const replay = command.type === "issue.update" && target.agent ? this.source.watchEdits?.(command.issue, target.agent) : undefined
+    if (command.type === "issue.update") for (const { command: c, done } of this.pending) {
+      if (done && c.type === "issue.update" && c.issue === target.issue && ("title" in c.patch || "body" in c.patch)) going.push(done)
+    }
     const stop = (why = "") => { throw new Error(("Nothing started, because what you wrote isn’t saved yet. " + why).trim()) }
-    return (async () => {
+    const saving = (async () => {
       const torn = unsaved.find((at) => at.value !== at.draft.was && !at.partial)
       if (torn) stop(torn.of + " was changed somewhere else too. Open it and choose which to keep.")
       let why: string | undefined
@@ -265,12 +270,13 @@ export class WorkStore {
       // A comment changes the issue too, so it goes after the rest and never makes that save one of an older version.
       const rest = Promise.all(going)
       while (comment?.read().trim()) going.push(comment.send(async (text, key) => !(await rest).includes(false) && save({ type: "issue.comment", key, issue: issue!.id, text })))
-      if ((await Promise.all(going)).includes(false)) stop(why)
+      if ((await Promise.all(going)).includes(false) || replay?.saved() === false) stop(why)
       if (command.type === "issue.update" && agent && generation === this.source.generation) {
         const expected = unsaved.find((at) => at.field === "instructions")?.text ?? agent.instructions
         if (this.source.read().agents.find((a) => a.id === agent.id)?.instructions !== expected) stop("The bot’s instructions changed. Check them and try again.")
       }
     })()
+    return replay ? saving.finally(replay.close) : saving
   }
 
   /** Does what he pressed. `fail` hears why it didn't go through. */

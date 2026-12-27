@@ -539,7 +539,11 @@ describe("Home mutation outbox", () => {
     expect(h.store.read().issues[0].title).toBe("After")
   })
 
-  it.each(["refused", "refused on replay", "instructions first", "issue first"])("starts once with both edits or not at all: %s", async (order) => {
+  it.each([
+    ["instructions", "refused"], ["instructions", "refused on replay"], ["instructions", "accepted"], ["instructions", "accepted on replay"],
+    ["issue", "refused"], ["issue", "refused on replay"], ["issue", "accepted"], ["issue", "accepted on replay"],
+    ["other", "refused on replay"],
+  ])("starts once with both edits or not at all: %s %s", async (first, outcome) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     const db = database(), h = open(db)
     h.online()
@@ -557,38 +561,44 @@ describe("Home mutation outbox", () => {
     const start: Command = { type: "issue.update", issue: "REM-1", patch: { assignee: bot.id, state: "doing" } }
     const sent = h.store.run(start)
     expect(h.store.run({ ...start })).toBe(sent)
-    if (order === "issue first") {
-      h.accept(issue)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(h.changes).toHaveLength(2)
+    const accept = (change: Change) => {
+      if (change.command.op === "issue.update") h.accept(change)
+      else h.push({ type: "core", id: change.id, revision: 3, changes: [{ kind: "agent", object: { ...bot, revision: 3, instructions: "Ask first" } }] })
     }
-    if (order === "refused on replay") {
-      h.push({ type: "error", id: instructions.id, error: "offline" })
+    const refused = outcome.startsWith("refused"), replay = outcome.endsWith("on replay")
+    if (first === "other") void h.store.run({ type: "thread.set", thread: "thr_1", pinned: true })
+    const edit = first === "other" ? h.changes[2] : first === "issue" ? issue : instructions
+    let attempt = edit
+    if (replay) {
+      h.push({ type: "error", id: edit.id, error: "offline" })
       await vi.advanceTimersByTimeAsync(0)
-      expect(db.pending()).toMatchObject([{ id: instructions.key }])
+      expect(db.pending()).toMatchObject([{ id: edit.key }])
       await vi.advanceTimersByTimeAsync(2_000)
-      expect(h.changes[2].key).toBe(instructions.key)
-      h.push({ type: "error", id: h.changes[2].id, code: "refused", error: "No" })
-    } else if (order === "refused") {
-      h.push({ type: "error", id: instructions.id, code: "refused", error: "No" })
-    } else {
-      h.push({ type: "core", id: instructions.id, revision: 3, changes: [{ kind: "agent", object: { ...bot, revision: 3, instructions: "Ask first" } }] })
+      attempt = h.changes.at(-1)!
+      expect(attempt.key).toBe(edit.key)
+      expect(attempt.id).not.toBe(edit.id)
     }
-    h.mac.send = h.accept
+    if (refused) h.push({ type: "error", id: attempt.id, code: "refused", error: "No" })
+    else accept(attempt)
     await vi.advanceTimersByTimeAsync(0)
     expect(db.pending()).toEqual([])
-    if (order !== "issue first") h.accept(issue)
+    expect(h.changes).toHaveLength((first === "other" ? 3 : 2) + Number(replay))
+    h.mac.send = h.accept
+    if (first !== "issue") accept(issue)
+    if (first !== "instructions") accept(instructions)
     const result = await sent
     const starts = h.changes.filter(m => m.command.op === "thread.create")
-    if (order.startsWith("refused")) {
+    if (refused && first !== "other") {
       expect(result).toBeUndefined()
       expect(starts).toEqual([])
-      expect(h.changes.filter(m => m.command.op === "issue.update")).toEqual([issue])
-      expect(h.store.read().issues[0]).toMatchObject({ title: "Edited", state: "todo" })
+      expect(h.changes.filter(m => m.command.op === "issue.update")).toEqual(first === "issue" && replay ? [issue, attempt] : [issue])
+      expect(h.store.read().issues[0]).toMatchObject({ title: first === "issue" ? "Original" : "Edited", state: "todo" })
       expect(h.error).toHaveBeenCalledWith(expect.stringMatching(/^Nothing started/))
     } else {
       expect(result).toBeDefined()
       expect(starts).toMatchObject([{ command: { agent: bot.id, issue: "REM-1" } }])
+      expect(h.store.read().issues[0].title).toBe("Edited")
+      expect(h.store.read().agents.find(a => a.id === bot.id)?.instructions).toBe("Ask first")
       expect(h.error).not.toHaveBeenCalled()
     }
   })
