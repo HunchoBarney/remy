@@ -384,7 +384,7 @@ export function Ask(props: AskProps) {
   </>
 
   return (
-    <div className="relative">
+    <div className={cn("relative", Boolean(bar) && "flex min-h-0 flex-col")}>
       {matches.length > 0 && <Matches all={matches} at={at} below={quiet} setAt={setAt} choose={choose} />}
       {composer.unconfirmed && <div className="mb-1 px-2 text-small text-muted-foreground">
         <div className="flex flex-wrap items-center gap-1">
@@ -395,10 +395,10 @@ export function Ask(props: AskProps) {
         {draft.earlier && <p className="max-h-20 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{draft.earlier.text}</p>}
       </div>}
       {sending && draft.going?.files && <Going files={draft.going.files} />}
-      <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
+      <div data-box {...attach.drop} className={cn("group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]", Boolean(bar) && "flex min-h-0 flex-col overflow-y-auto [&>ul]:min-h-16", attach.over && "border-ring/50 shadow-[0_0_0_3px_rgb(80_126_236/0.14)]")} onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         {attach.list}
         {no && <p role="status" className="px-4 pt-2 text-small text-coral">{no}</p>}
-        <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
+        <div className={cn("flex gap-1.5 py-1.5 pr-1.5 pl-4", bar ? "min-h-11 flex-col" : "items-end")}>
           <textarea
             ref={area} onPaste={attach.paste} rows={1} autoFocus={autoFocus} value={text}
             maxLength={splits ? 4000 : undefined}
@@ -424,15 +424,15 @@ export function Ask(props: AskProps) {
               e.preventDefault()
               if (!e.repeat) void send(e.altKey && bar && running ? !waits : waits)
             }}
-            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint", team && "min-h-[72px]")}
+            className={cn("field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-lead outline-none placeholder:text-faint", Boolean(bar) && "flex-auto", team && "min-h-[72px]")}
           />
           {!team && !bar && buttons}
         </div>
-        {bar && <div className="flex min-w-0 items-center gap-1 pr-1.5 pb-1.5 pl-2">
+        {bar && <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 pr-1.5 pb-1.5 pl-2">
           {attach.button}
           {here?.runner_id && <How effort={here.effort} looks={here.looks} now={running ? Boolean(here.looking) : undefined} onEffort={(effort) => void run({ type: "thread.set", thread: here.id, effort: effort ?? null })} onLooks={(looks) => void run({ type: "thread.set", thread: here.id, looks })} />}
           <div className="@container/facts flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1 text-small text-muted-foreground">{bar}</div>
-          <span className="flex shrink-0 items-center gap-1.5">{buttons}</span>
+          <span className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">{buttons}</span>
         </div>}
         {!thread && !about && <AskOptions props={props} composer={composer} buttons={buttons} />}
       </div>
