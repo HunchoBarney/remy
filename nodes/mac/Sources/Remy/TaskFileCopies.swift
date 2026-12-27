@@ -44,25 +44,22 @@ struct TaskFileCopies {
         let links = Dictionary(grouping: try shown?.names() ?? []) { String(($0 as NSString).deletingPathExtension.suffix(37)) }
         for run in try files.names() where run.hasPrefix("run_") && UUID(uuidString: String(run.dropFirst(4))) != nil {
             guard let recorded = inputs[run], let work = try files.child(run, entry: true) else { continue }
-            for entry in try work.names() {
+            let entries = try work.names()
+            var partials: [String: [String]] = [:]
+            for entry in entries {
                 let parts = entry.split(separator: ".", omittingEmptySubsequences: false)
-                guard let id = parts.first, id.hasPrefix("fil_"), UUID(uuidString: String(id.dropFirst(4))) != nil,
-                      let input = recorded[String(id)] else { continue }
-                if parts.count == 3, UInt(parts[1]) != nil, UInt(parts[2]) != nil, try work.file(entry) != nil {
-                    try work.unlink(entry)
-                } else if parts.count == 1, let copy = try work.child(entry, entry: true) {
-                    let expected = input.diskName
-                    if let name = try copy.names().first(where: { $0 == expected }),
-                       let source = try copy.file(name), source.st_size == input.size {
-                        for link in links["-" + id.dropFirst(4)] ?? [] {
-                            guard let image = try shown?.file(link), image.st_dev == source.st_dev, image.st_ino == source.st_ino,
-                                  ["png", "jpg", "gif", "webp"].contains((link as NSString).pathExtension) else { continue }
-                            try shown?.unlink(link)
-                        }
-                        try copy.unlink(name)
-                    }
-                    try work.unlink(entry, emptyFolder: true)
+                guard parts.count == 3, UInt(parts[1]) != nil, UInt(parts[2]) != nil,
+                      recorded[String(parts[0])] != nil else { continue }
+                partials[String(parts[0]), default: []].append(entry)
+            }
+            for (id, input) in recorded where id.hasPrefix("fil_") && UUID(uuidString: String(id.dropFirst(4))) != nil {
+                let downloads = partials[id] ?? []
+                if entries.contains(id), let copy = try work.child(id, entry: true) {
+                    try removeLinkedInput(input, copy: copy, work: work, partials: downloads,
+                                          shown: shown, links: links["-" + id.dropFirst(4)] ?? [])
+                    try work.unlink(id, emptyFolder: true)
                 }
+                for name in downloads where try work.file(name)?.st_nlink == 1 { try work.unlink(name) }
             }
             try files.unlink(run, emptyFolder: true)
         }

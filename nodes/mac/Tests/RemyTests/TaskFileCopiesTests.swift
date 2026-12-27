@@ -75,6 +75,8 @@ struct TaskFileCopiesTests {
         let laterCopy = copy.helper.appending(path: "harness/files/\(run)/\(laterID)/report_.txt")
         try fm.createDirectory(at: laterCopy.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data([5]).write(to: laterCopy)
+        let laterImage = copy.image.deletingLastPathComponent().appending(path: "more-\(laterID.dropFirst(4)).png")
+        try fm.linkItem(at: laterCopy, to: laterImage)
         let journal = copy.helper.appending(path: "harness/runs/\(later)/run.json")
         try fm.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
         let file: [String: Any] = ["id": laterID, "name": " report?.txt ", "size": 1, "type": "text/plain"]
@@ -85,7 +87,7 @@ struct TaskFileCopiesTests {
         let owner = try #require(link.codeAccount())
         link.window.codeHost.forgetTaskFiles(of: owner)
         #expect(try Data(contentsOf: notes) == Data([4]))
-        for url in [copy.picture, copy.image, copy.partial, laterCopy, copy.helper.appending(path: "harness/files/.cleanup-pending")] {
+        for url in [copy.picture, copy.image, copy.partial, laterCopy, laterImage, copy.helper.appending(path: "harness/files/.cleanup-pending")] {
             #expect(!fm.fileExists(atPath: url.path))
         }
         #expect(fm.fileExists(atPath: journal.path))
@@ -342,6 +344,62 @@ struct TaskFileCopiesTests {
         fresh.directory = { root.appending(path: "two") }
         fresh.resumeTaskCleanup()
         for url in [marker, copy.picture, copy.image, copy.partial] { #expect(!fm.fileExists(atPath: url.path)) }
+    }
+
+    @Test func aRenamedPictureAndItsReplacementAcrossInterruption() throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let folder = copy.picture.deletingLastPathComponent()
+        let renamed = folder.appending(path: "renamed.png")
+        let neighbor = folder.appending(path: "other.png")
+        try fm.moveItem(at: copy.picture, to: renamed)
+        try Data([7]).write(to: copy.picture)
+        try Data([8]).write(to: neighbor)
+        let owner = try #require(link.codeAccount())
+        let marker = copy.helper.appending(path: "harness/files/.cleanup-pending")
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        try #require(fm.fileExists(atPath: marker.path))
+        try #require(!fm.fileExists(atPath: copy.image.path))
+        try #require(fm.fileExists(atPath: renamed.path))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.resumeTaskCleanup()
+        #expect(!fm.fileExists(atPath: renamed.path))
+        #expect(!fm.fileExists(atPath: marker.path))
+        let work = folder.deletingLastPathComponent()
+        #expect(try fm.contentsOfDirectory(atPath: work.path) == ["fil_\(id)"])
+        fresh.forgetTaskFiles(of: owner)
+        #expect(try Data(contentsOf: copy.picture) == Data([7]))
+        #expect(try Data(contentsOf: neighbor) == Data([8]))
+        #expect(!fm.fileExists(atPath: marker.path))
+    }
+
+    @Test func aStandaloneFileIsNotProofAndDoesNotHoldUpRejoin() async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let copy = try fixture(link)
+        let owner = try #require(link.codeAccount())
+        try fm.removeItem(at: copy.image)
+        try fm.removeItem(at: copy.picture)
+        try Data([9]).write(to: copy.picture)
+        link.window.codeHost.forgetTaskFiles(of: owner)
+        let fresh = CodeHost()
+        fresh.directory = { root.appending(path: "two") }
+        fresh.helperExecutable = { nil }
+        fresh.resumeTaskCleanup()
+        try fresh.attach(to: WKWebView(), account: owner)
+        #expect(await fresh.shutdown())
+        #expect(try Data(contentsOf: copy.picture) == Data([9]))
+        #expect(!fm.fileExists(atPath: copy.helper.appending(path: "harness/files/.cleanup-pending").path))
+        let other = try home("two", account: "other")
+        let otherOwner = try #require(other.codeAccount())
+        #expect(otherOwner != owner)
+        let otherRoot = try fresh.directory().appending(path: "\(otherOwner.uuidString)/Helper/harness/files")
+        #expect(!fm.fileExists(atPath: otherRoot.path))
     }
 
     @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {

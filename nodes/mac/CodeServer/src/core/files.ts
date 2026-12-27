@@ -1,5 +1,6 @@
 import { linkSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, extname, join } from "node:path";
+import { lstatSync as imageInfo } from "node:fs";
 import { checkTaskFiles } from "../owner.ts";
 import type { ChatAttachment, ChatAttachmentId } from "@t3tools/contracts";
 import { FileStore } from "../../../../../runner/src/files.ts";
@@ -18,6 +19,7 @@ export class SentFiles extends FileStore {
     this.shown = shown;
   }
 
+  protected override readonly currentFiles = new Set<string>();
   protected override checkAccess = () => checkTaskFiles(this.root);
 
   /** The pictures that came with these words, for T3 to show the model. The agent opens every other file by its path. */
@@ -32,6 +34,9 @@ export class SentFiles extends FileStore {
         linkSync(path, join(this.shown, name + ENDS[type]));
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const existing = imageInfo(join(this.shown, name + ENDS[type]), { bigint: true });
+        const source = imageInfo(path, { bigint: true });
+        if (!existing.isFile() || existing.dev !== source.dev || existing.ino !== source.ino) return [];
       }
       return [{ type: "image", id: name as ChatAttachmentId, name: basename(path), mimeType: type, sizeBytes: bytes.length }];
     });

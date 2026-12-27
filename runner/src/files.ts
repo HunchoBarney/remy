@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, chownSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, sep } from "node:path";
 import type { Identity } from "./proc.ts";
 import type { Down, FileRef, Up } from "./protocol.ts";
@@ -49,6 +49,7 @@ export function nameOnDisk(name: string): string {
 export class FileStore {
   protected readonly root: string;
   protected checkAccess?: () => void;
+  protected readonly currentFiles?: Set<string>;
   private readonly ask: (message: Extract<Up, { type: "file" }>) => void;
   private readonly waiting = new Map<string, { ask(): void; got(part: Part): void }>();
   private asked = 0;
@@ -68,14 +69,19 @@ export class FileStore {
     const missed = new Set<FileRef>();
     for (const file of files) {
       this.checkAccess?.();
-      if (!existsSync(at(file))) await this.fetch(runId, file, at(file), as, signal).catch((error) => {
+      const path = at(file);
+      if (this.currentFiles && existsSync(path)) {
+        this.currentFiles.delete(path);
+        if (await this.available(runId, file, path, signal)) this.currentFiles.add(path);
+        else missed.add(file);
+      } else if (!existsSync(path)) await this.fetch(runId, file, path, as, signal).catch((error) => {
         if (!late || signal.aborted) throw error;
         missed.add(file);
       });
     }
     this.checkAccess?.();
     // One that came first can be removed while a later one is still on its way.
-    const lines = files.map((file) => (existsSync(at(file)) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
+    const lines = files.map((file) => (existsSync(at(file)) && (!this.currentFiles || this.currentFiles.has(at(file))) ? `- ${JSON.stringify(at(file))} (${/^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "file"}, ${sized(file.size)})`
       : missed.has(file) ? `- A file that this computer couldn't store. Tell him, so he can make room and send it again: ${JSON.stringify(nameOnDisk(file.name))}` : "- A file that he removed again."));
     return [...(text ? [text] : []), [LEAD, ...lines].join("\n")].join("\n\n");
   }
@@ -93,7 +99,7 @@ export class FileStore {
     return [...text.matchAll(LINE)].flatMap(([, quoted]) => {
       let path: string;
       try { path = JSON.parse(quoted!); } catch { return []; }
-      if (!path.startsWith(this.root + sep)) return [];
+      if (!path.startsWith(this.root + sep) || (this.currentFiles && !this.currentFiles.has(path))) return [];
       const [place, id, name, ...more] = path.slice(this.root.length + 1).split(sep);
       if (!place || !id || !name || more.length || [place, id, name].includes("..") || (work !== undefined && place !== work)) return [];
       try {
@@ -123,6 +129,30 @@ export class FileStore {
 
   private remove(path: string): void { rmSync(path, { recursive: true, force: true, maxRetries: 5 }); }
 
+  private async available(runId: string, file: FileRef, path: string, signal: AbortSignal): Promise<boolean> {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stored = fstatSync(fd, { bigint: true });
+      if (!stored.isFile() || stored.size !== BigInt(file.size)) return false;
+      let offset = 0;
+      for (;;) {
+        const part = await this.part(runId, file.id, offset, signal);
+        this.checkAccess?.();
+        if (part.error !== undefined) return false;
+        const bytes = Buffer.from(part.data ?? "", "base64");
+        const existing = Buffer.alloc(bytes.length);
+        if (readSync(fd, existing, 0, bytes.length, null) !== bytes.length || !existing.equals(bytes)) return false;
+        offset += bytes.length;
+        if (part.next === undefined) break;
+        if (!bytes.length || part.next !== offset) return false;
+      }
+      const now = statSync(path, { bigint: true });
+      return offset === file.size && stored.dev === now.dev && stored.ino === now.ino && stored.ctimeNs === now.ctimeNs;
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   /** Gets one, part by part. Leaves nothing when he removed it. */
   private async fetch(runId: string, { id, name, size }: FileRef, path: string, as: Identity | undefined, signal: AbortSignal): Promise<void> {
     const folder = join(path, "..");
@@ -137,7 +167,10 @@ export class FileStore {
       for (let at: number | undefined = 0, had = 0; at !== undefined; ) {
         const part: Part = await this.part(runId, id, at, signal);
         this.checkAccess?.();
-        if (part.error !== undefined) return void rmSync(folder, { recursive: true, force: true });
+        if (part.error !== undefined) {
+          if (!this.currentFiles) rmSync(folder, { recursive: true, force: true });
+          return;
+        }
         const bytes = Buffer.from(part.data ?? "", "base64");
         appendFileSync(coming, bytes);
         had += bytes.length;
@@ -146,7 +179,10 @@ export class FileStore {
       }
       if (as) chownSync(coming, as.uid, as.gid);
       this.checkAccess?.();
-      renameSync(coming, path);
+      if (this.currentFiles) {
+        linkSync(coming, path);
+        this.currentFiles.add(path);
+      } else renameSync(coming, path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOSPC") throw new Error(`There is no room for ${name} on this computer.`);
       throw error;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -39,4 +39,33 @@ test("retirement fences a late part, old pictures and a replacement helper", asy
   await assert.rejects(own(base, assert.fail), /not available/);
   unlinkSync(marker);
   (await own(base, assert.fail)).close();
+});
+
+test("a new helper cannot present a leftover as an attachment for the next login", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "remy-rejoin-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "files");
+  const shown = join(base, "shown");
+  const work = "run_00000000-0000-4000-8000-000000000001";
+  const file = { id: "fil_00000000-0000-4000-8000-000000000002", name: "a.gif", size: 6, type: "image/gif" };
+  const path = join(root, work, file.id, file.name);
+  const fixture = (bytes) => {
+    const store = new SentFiles({ root, shown, ask: (part) => queueMicrotask(() => store.got({
+      ...part, ...(bytes ? { data: Buffer.from(bytes).toString("base64") } : { error: "removed" }),
+    })) });
+    return store;
+  };
+  const bring = (store) => store.bring({ runId: work, work, text: "", files: [file], signal: new AbortController().signal });
+  const text = await bring(fixture("GIF89a"));
+  const refused = fixture();
+  assert.deepEqual(refused.attach("thread", text), []);
+  assert.ok(!(await bring(refused)).includes(path));
+  const rejoined = fixture("GIF89a");
+  assert.equal(await bring(rejoined), text);
+  writeFileSync(path, "GIF87a");
+  const fresh = fixture("GIF89a");
+  assert.ok(!(await bring(fresh)).includes(path));
+  assert.deepEqual(fresh.attach("thread", text), []);
+  assert.equal(readFileSync(path, "utf8"), "GIF87a");
+  assert.equal(existsSync(shown), false);
 });
