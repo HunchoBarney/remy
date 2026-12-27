@@ -9,13 +9,13 @@ type Source = CalendarSource & { default?: boolean };
 type Event = Parameters<typeof markOf>[1];
 
 /** Every event of one calendar in a part of a year, in as few reads as its app allows. `cut` hears that some are missing. */
-async function yearEvents(source: Source, id: string, run: Execute, from: number, to: number, timeZone: string, cut: () => void): Promise<Event[]> {
+async function yearEvents(cache: Calendar["cache"], source: Source, id: string, run: Execute, from: number, to: number, timeZone: string, cut: () => void): Promise<Event[]> {
   if (source.source !== "googlecalendar") {
     // Outlook gives no way to its next page, so its year is read in shorter ranges, and a full one again in halves
     const found = new Map<string, Event>();
     const read = async (start: number, end: number) => {
       let short = false;
-      const events = await CALENDAR_APPS[source.source].events(run, id, start, end, timeZone, undefined, () => { short = true; }, true);
+      const events = await CALENDAR_APPS[source.source].events(run, id, start, end, timeZone, undefined, () => { short = true; }, true, { cache, kind: "year" });
       const middle = start + Math.ceil((end - start) / 2);
       if (short && events.length > EVENT_PAGE_SIZE / 2 && end - start > DAY) return void (await read(start, middle), await read(middle, end));
       if (short) cut();
@@ -80,7 +80,7 @@ export async function readYear(calendar: Calendar, { apps, run, google }: { apps
           const checked_at = calendar.now();
           let short = false;
           const marks = await readMarks(calendar.cache, prefix, from, end, checked_at, async () => {
-            const events = await yearEvents(source, own, route?.run ?? run!, from, end, timeZone, () => { short = true; });
+            const events = await yearEvents(calendar.cache, source, own, route?.run ?? run!, from, end, timeZone, () => { short = true; });
             const timed = events.filter((event) => Number.isFinite(event.start) && Number.isFinite(event.end));
             short ||= timed.length < events.length;
             return timed.map((event) => markOf(source, event));

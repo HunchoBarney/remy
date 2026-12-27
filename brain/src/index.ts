@@ -7,7 +7,8 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
 import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, question, receipt, repliesByMail, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
-import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, googleEvent, Undos } from "./calendar.ts";
+import { feedCheck, matchesInvite } from "./calendar-behind.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -91,7 +92,7 @@ import { draftTool, planGuide } from "./tools/plan.ts";
 import { copied, copyBots, ranHere } from "./core/old-bots.ts";
 import { REMY_AGENT, type Work } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
-import { deletePressed, type PressedDelete } from "./calendar-delete.ts";
+import { deletePressed, editPress, outlookPressCheck, type PressedDelete } from "./calendar-delete.ts";
 import { type EventEdit, REMY_EVENT } from "./tools/events.ts";
 import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
@@ -256,6 +257,7 @@ type ClarificationPrompt = ClarificationSelection & {
   scope: ClarificationScope; run: string; at: number; address: string; question: string; recipient?: RecipientQuestion;
 };
 type RequestContext = {
+  calendarPress?: (() => boolean) & { until?: number; finish?: () => void };
   botLive?: () => boolean;
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
@@ -3932,13 +3934,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       for (const heard of this.hearing.values()) if (heard.waits) this.unhear(heard);
     }
     const ingress: RequestContext = {
+      calendarPress: message.type === "calendar.update" || message.type === "calendar.delete" ? editPress(this.calendar, message)
+        : message.type === "feed.act" && message.action === "rsvp" && !(message.shown && message.answer === "yes") ? this.calendar.pressCheck(message.item)
+        : message.type === "event.rsvp" && message.shown === undefined ? this.calendar.pressCheck(message.event) : undefined,
       heard: message.type === "request" && message.via === "voice" && node && !this.wiped && typeof message.id === "string" && isRequestId(message.id) && typeof message.text === "string" && message.text.trim() && this.speaks(ws)
         ? this.hear(ws, message.id, message.text) : undefined,
       clarificationScope,
       prompt: clarificationScope ? this.clarifications.get(ws) : undefined,
       confirmation: message.type === "request" && this.waiting(ws) ? this.pendingConfirm?.id : undefined,
       admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id, conn)
-        : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node, undefined, conn) : undefined,
+        : message.type === "calendar.delete" || message.type === "calendar.update" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node, undefined, conn) : undefined,
     };
     ingress.halfHeard = message.type === "request" && message.via === "voice" && message.final !== true && (message.final === false || this.usesCore(ws))
       && typeof message.text === "string" && stopsEverything(message.text);
@@ -3965,8 +3970,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     const handle = () => {
       const handled = this.handleMessage(ws, message, ingress);
-      return ingress.admission || ingress.withdrawal || ingress.heard ? handled.finally(() => {
+      return ingress.admission || ingress.withdrawal || ingress.heard || ingress.calendarPress?.finish ? handled.finally(() => {
         if (!ingress.started) {
+          ingress.calendarPress?.finish?.();
           if (ingress.heard && ingress.heard.run === undefined) {
             const { key, turn, next } = ingress.heard;
             this.hearing.delete(key);
@@ -4103,7 +4109,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (this.pendingRecipient?.node === before.node) this.pendingRecipient = undefined;
         }
         const waiting = this.pendingConfirm;
-        if (waiting?.sent && (!this.pendingRun || !isReceiptRun(this.pendingRun.id) || (this.receiptSocket(ws) && this.receiptOpen(this.pendingRun.id))) && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
+        if (waiting?.sent && (!this.pendingRun || !isReceiptRun(this.pendingRun.id) || (this.receiptSocket(ws) && this.receiptOpen(this.pendingRun.id))) && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) {
+          if (this.calendarCurrent()) ws.send(JSON.stringify(waiting.sent));
+          else this.clearConfirm();
+        }
         if (place) this.ctx.waitUntil(this.forecast(ws, true));
         break;
       }
@@ -4558,7 +4567,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         });
         if (ingress.withdrawal) return handled;
         ingress.started = true;
-        this.ctx.waitUntil(ingress.admission ? handled.finally(ingress.admission.finish) : handled);
+        this.ctx.waitUntil(ingress.admission || ingress.calendarPress?.finish ? handled.finally(() => {
+          ingress.admission?.finish();
+          ingress.calendarPress?.finish?.();
+        }) : handled);
         break;
     }
   }
@@ -5116,7 +5128,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
   private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>,
-    { withdrawal, admission, botLive }: Pick<RequestContext, "withdrawal" | "admission" | "botLive"> = {}, inventoryRequest?: { order: number; generation: number }): Promise<void> {
+    { withdrawal, admission, botLive, calendarPress }: Pick<RequestContext, "withdrawal" | "admission" | "botLive" | "calendarPress"> = {}, inventoryRequest?: { order: number; generation: number }): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const mailActions = attached(ws).mailActions === true;
@@ -5143,6 +5155,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
       return send({ type: "error", id: (message as { id?: unknown }).id, error: "device_key_required" });
     }
+    if (calendarPress?.() === false) throw new Refusal("Refresh the calendar first.");
     switch (message.type) {
       case "bots.get":
       case "bots.change": {
@@ -5526,11 +5539,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             return;
           }
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
-          const { apps, run, google } = await this.inviteRoute(home, item.id, timeZone);
+          const { apps, run, google, current } = await this.inviteRoute(home, item.id, timeZone, item, calendarPress);
+          if (!current()) throw new Refusal("Refresh the calendar first.");
           const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
           if (ws.readyState >= 2) return;
           if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          this.calendar.keepReview(ask.action, feedCheck(this.feed, item));
+          this.calendar.keepReview(ask.action, current);
+          this.calendar.keepReview(ask.action, calendarPress);
           this.invites.set(ask.action, item.id);
           this.ask(ws, ask);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
@@ -5867,6 +5884,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
         if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
+            || (this.pendingAction && Date.now() >= (this.calendar.reviewed.get(this.pendingAction)?.until ?? Infinity))
             || (cloud && cloud.requester !== ws)) {
           return expired();
         }
@@ -5947,8 +5965,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         this.clearConfirm(true);
         if (approved?.asked && node) this.openChats.put({ run: approved.id, node, ...approved.asked, changed: true, state: "working", at: Date.now(), card: message.id });
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
-        const canDispatch = cloud || receiptRun
+        const allowed = cloud || receiptRun
           ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || this.receiptDispatch(receiptRun)) : localWrite?.live;
+        const check = this.calendar.reviewed.get(action);
+        const canDispatch = check ? () => check() && allowed?.() !== false : allowed;
         if (cloud && stop) {
           this.remoteWrites.set(cloud, stop);
           this.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
@@ -6126,9 +6146,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           this.undos.claim(key);
         } : undefined;
         if (key && !recheck) this.undos.claim(key);
-        const { apps, run, google } = await this.cloudReads(home);
+        const current = message.type === "calendar.update" ? this.calendar.inviteCheck(String(message.event?.id ?? "")) : undefined;
+        let dispatch: (() => boolean) | undefined;
+        const allowed = () => message.type !== "calendar.update" || (this.reachable(ws) && admission?.live() !== false
+          && calendarPress?.() !== false && current?.() !== false && dispatch?.() !== false);
+        const { apps, run, google } = await this.cloudReads(home, true, allowed);
+        if (!allowed()) throw new Refusal("Refresh the calendar first.");
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google);
+          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google, (check) => { dispatch = check; });
         const action = this.undos.peek(item.id);
         const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
         const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
@@ -6140,15 +6165,21 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return send({ type: "activity", item });
       }
       case "calendar.delete": {
-        const googleTarget = String(message.event?.calendar ?? "").startsWith("googlecalendar:");
-        const { google, run } = googleTarget || message.seen ? await this.cloudReads(home) : {};
+        const target = String(message.event?.calendar ?? "");
+        const googleTarget = target.startsWith("googlecalendar:");
+        const press = target.startsWith("outlook:") && Array.isArray(message.seen) ? this.calendar.remove(message.event, timeZone, undefined, true) : undefined;
+        const check = press && "prompt" in press ? outlookPressCheck(this.calendar, press, message as unknown as PressedDelete) : undefined;
+        const stopped = () => ws.readyState >= 2 || admission?.live() === false || calendarPress?.() === false;
+        const { google, run } = googleTarget || message.seen ? await this.cloudReads(home, true, check && (() => !stopped() && check())) : {};
         if (ws.readyState >= 2) return;
         if (admission?.live() === false) throw new Refusal("Stopped before deleting the event.");
         if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
-        const asked = this.calendar.remove(message.event, timeZone, google);
-        const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(this.calendar, asked, message as unknown as PressedDelete, run, timeZone, () => ws.readyState >= 2 || admission?.live() === false) : asked;
-        if ("prompt" in done) this.ask(ws, done);
-        else this.didWrite(message, done);
+        const asked = press ?? this.calendar.remove(message.event, timeZone, google);
+        const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(this.calendar, asked, message as unknown as PressedDelete, run, timeZone, stopped, check) : asked;
+        if ("prompt" in done) {
+          this.calendar.keepReview(done.action, calendarPress);
+          this.ask(ws, done);
+        } else this.didWrite(message, done);
         send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...("prompt" in done ? {} : { deleted: true }) });
         if (!("prompt" in done)) send({ type: "activity", item: done });
         return;
@@ -6156,7 +6187,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "event.rsvp": {
         if (message.shown !== undefined) return this.answerShown(ws, home, message, timeZone, admission?.live);
         const id = String(message.event ?? "");
-        const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
+        const { apps, run, google } = await this.inviteRoute(home, id, timeZone, undefined, calendarPress);
         const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
         this.didWrite(message, item);
         const [calendar] = await Promise.all([this.calendarNow(home, timeZone), this.inviteAnswered(home, id)]);
@@ -6643,14 +6674,22 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     })) };
   }); }
 
-  private async inviteRoute(home: string | undefined, id: string, timeZone: string) {
-    const { apps, run, google } = await this.cloudReads(home);
-    const invite = this.feed.item(id, true);
-    if (google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined && !this.calendar.cached(id, google)) {
+  private async inviteRoute(home: string | undefined, id: string, timeZone: string, pressed?: Kept, first?: () => boolean) {
+    let current = this.calendar.inviteCheck(id, pressed, timeZone);
+    if (!current && pressed && this.calendar.inviteCheck(id)) throw new Refusal("Refresh the calendar first.");
+    const { apps, run, google } = await this.cloudReads(home, true, () => first?.() !== false && current?.() !== false);
+    const latest = this.feed.item(id, true);
+    const invite = latest && (pressed ?? latest);
+    if (!current && google && invite?.ref?.calendar === "primary" && invite.due_at !== undefined) {
       const day = localDay(invite.due_at, timeZone);
-      await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
+      await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone, ({ rows }) => {
+        const matches = rows.filter((row) => typeof row.id === "string" && googleEventId(`googlecalendar:${google.key}:`, row.id) === id);
+        if (matches.length !== 1 || !matchesInvite(googleEvent(matches[0], timeZone), invite, (day) => startOfDay(day, timeZone))) throw new Refusal("Refresh the calendar first.");
+      });
+      current = this.calendar.inviteCheck(id, invite, timeZone);
     }
-    return { apps, run, google };
+    if (first?.() === false || !current?.() || (pressed && (!latest || !this.calendar.inviteCheck(id, latest, timeZone)))) throw new Refusal("Refresh the calendar first.");
+    return { apps, run, google, current };
   }
 
   /**
@@ -6799,8 +6838,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Whether a question asked of this install is still waiting for its yes. */
+  private calendarCurrent(): boolean {
+    return !this.pendingAction || this.calendar.reviewed.get(this.pendingAction)?.() !== false;
+  }
+
   private waiting(ws: WebSocket): boolean {
-    return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+    return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS && this.calendarCurrent();
   }
 
   private sendDestinations(action?: AppAction) {
@@ -7141,6 +7184,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   private ask(ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: NonNullable<Home["pendingConfirm"]>, run?: Home["pendingRun"]): void {
+    const review = this.calendar.reviewed.get(ask.action);
+    if (review && !review()) throw new Refusal("Refresh the calendar first.");
     ask.action.from ??= this.reaches(ask.action);
     const { recipient, continued, following, group, stopAction, editSpan } = before ?? {};
     const confirm: NonNullable<typeof this.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now(), recipient, continued, following, group, stopAction, editSpan };
@@ -7157,7 +7202,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.pendingConfirm = confirm;
     if (run?.asked && this.pendingNode) this.openChats.put({ run: run.id, node: this.pendingNode, ...run.asked, state: "card", at: confirm.at, card: confirm.id });
     this.stayAwake();
-    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, ...(run && isReceiptRun(run.id) ? { run: run.id } : {}), app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
+    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, ...(run && isReceiptRun(run.id) ? { run: run.id } : {}), app: ask.app, kind: ask.kind ?? "delete", expires_at: Math.min(this.pendingConfirm.at + CONFIRM_TTL_MS, review?.until ?? Infinity) };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
 
@@ -7169,6 +7214,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
     if (action.tool === REMY_FORGET) return this.forgetApproved(action, context);
+    if (this.calendar.reviewed.get(action)?.() === false) return Promise.resolve({ ok: false, text: "Refresh the calendar and check that event again. Nothing was sent." });
     const invite = this.invites.get(action);
     if (invite) return this.calendar.answerOnce(invite, async () => await (context.apps ?? await this.apps(context.home, true, context.canDispatch, context.approval))?.run(action, context.signal)
       ?? { ok: false, text: "Cloud apps aren't available." });
@@ -9540,7 +9586,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     let approvalFor = replay ? original : undefined;
     let approval = replay ? this.pendingSend(requester) : undefined;
     if (mine && this.pendingConfirm && !replay) {
-      const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
+      const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS || !this.calendarCurrent();
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
       if (outcome === "yes") {
@@ -9597,6 +9643,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
     const canDispatch = (read = false) => {
+      if (asked && this.calendar.reviewed.get(asked)?.() === false) return false;
       const may = !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
         && (!clarification || sameClarificationScope(clarification.scope, this.clarificationScope(requester))) && this.receiptDispatch(id);
       if (may && !read) this.openChats.changing(id);

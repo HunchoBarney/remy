@@ -1157,8 +1157,12 @@ export class Feed {
     const key = scoped && /^[0-9a-f]{64}$/.test(account ?? "") ? account : undefined;
     if (requireAccount && scoped && !key) return undefined;
     const cached = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0];
-    if (!cached) return key ? this.listed(id) : undefined;
+    if (!cached) return key && !(requireAccount && app === "googlecalendar") ? this.listed(id) : undefined;
     const read = JSON.parse(String(cached.value)) as AppRead;
+    if (app === "googlecalendar" && requireAccount) {
+      const matches = readItems(read).filter((item) => item.id === id);
+      return matches.length === 1 ? matches[0] : undefined;
+    }
     const item = readItems(read).find((item) => item.id === id);
     if (item || !key || app === "googlecalendar") return item;
     const mail = app === "outlook" && !Array.isArray(read) ? read.mail?.find((one) => one.id === id && one.message && one.account) : undefined;

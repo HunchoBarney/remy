@@ -9,7 +9,7 @@ export class Refusal extends Error {
 
 const providerPage = /^cal:(?:outlook(?::~[^~]+~)?|googlecalendar(?::~[^~]+~)?(?::(?:view:)?([^:]+))?):events:/;
 type CachedRead = { checked_at?: number; started_at?: number; oldest_at?: number };
-type ProviderPage = { at: number; value: CachedRead & { rows: unknown[]; incomplete?: boolean; carried_at?: number[]; outdated?: true } };
+type ProviderPage = { at: number; order: number; value: CachedRead & { rows: unknown[]; incomplete?: boolean; carried_at?: number[]; pruned?: true; outdated?: true } };
 
 /** Each read is reused for an hour by default. Keys start "<kind>:<app>:", so a write or a disconnect drops just that app. */
 export class PlanCache {
@@ -18,7 +18,10 @@ export class PlanCache {
   /** Bumped by the drops that are of more than events: an account came, went or changed. */
   private apps = 0;
   private readonly refreshing = new Map<string, Promise<unknown>>();
+  private providerOrder = 0;
+  private readonly observers = new Set<(prefix: string, range: string, order: number, page: ProviderPage["value"]) => void>();
   private readonly providerPages = new Map<string, ProviderPage>();
+  private readonly providerTokens = new Map<string, symbol>();
   private readonly root: PlanCache;
   /** How long a read is reused, in ms. */
   readonly keeps = PLAN_CACHE_MS;
@@ -39,11 +42,11 @@ export class PlanCache {
 
   private pruneProviderPages(now = this.now()): void {
     const cutoff = now - this.keeps;
-    for (const [key, { at, value }] of this.root.providerPages) {
+    for (const [key, { at, order, value }] of this.root.providerPages) {
       if (at > cutoff) continue;
       const { checked_at, started_at = checked_at, rows, carried_at } = value;
       const fresh = started_at !== undefined && started_at > cutoff && carried_at?.length ? rows.slice(0, rows.length - carried_at.length) : [];
-      if (fresh.length && started_at !== undefined) this.root.providerPages.set(key, { at: started_at, value: { rows: fresh, checked_at, started_at, oldest_at: started_at, incomplete: true, outdated: true } });
+      if (fresh.length && started_at !== undefined) this.root.providerPages.set(key, { at: started_at, order, value: { rows: fresh, checked_at, started_at, oldest_at: started_at, incomplete: true, pruned: true, outdated: value.outdated } });
       else this.root.providerPages.delete(key);
     }
   }
@@ -52,12 +55,21 @@ export class PlanCache {
     this.root.generation++;
     this.root.apps++;
     this.root.providerPages.clear();
+    this.root.providerTokens.clear();
     for (const key of this.root.refreshing.keys()) if (key.startsWith("cal:")) this.root.refreshing.delete(key);
   }
 
   expireCalendars(now = this.now()): void {
     this.pruneProviderPages(now);
     this.sql.exec("DELETE FROM plan_cache WHERE at <= ? AND substr(key, 1, 4) = 'cal:'", now - this.keeps);
+  }
+
+  providerCurrent(prefix: string) {
+    const key = this.own(prefix);
+    const token = this.root.providerTokens.get(key) ?? Symbol();
+    this.root.providerTokens.set(key, token);
+    const until = this.now() + this.keeps;
+    return Object.assign(() => this.now() < until && this.root.providerTokens.get(key) === token, { until });
   }
 
   guard(): () => void {
@@ -80,6 +92,26 @@ export class PlanCache {
     return this.scope ? key.replace(/^\w+:\w+/, `$&:~${this.scope}~`) : key;
   }
 
+  observeProvider(observe: (prefix: string, range: string, order: number, page: ProviderPage["value"]) => void) {
+    this.observers.add(observe);
+    return () => this.observers.delete(observe);
+  }
+
+  outlookRead(calendar: string, from: number, to: number, today?: boolean, kind?: "year" | "duplicate" | "delete") {
+    const prefix = `cal:outlook:events:${calendar}:`;
+    const range = kind ? `${kind}:${from}:${to}` : today ? `today:${from}-${to}` : `${from}:${to}`;
+    const order = ++this.root.providerOrder, current = this.providerCurrent("cal:outlook:events:");
+    return (rows: unknown[]) => {
+      if (!this.observers.size || !current()) return;
+      this.pruneProviderPages();
+      const previous = kind ? undefined : this.root.providerPages.get(this.own(prefix + range));
+      for (const observe of this.observers) {
+        if (previous) observe(prefix, range, previous.order, previous.value);
+        observe(prefix, range, order, { rows });
+      }
+    };
+  }
+
   async read<T>(name: string, find: () => Promise<T>, ttl = PLAN_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
     const key = this.own(name), provider = providerPage.test(key);
     const pending = this.root.refreshing.get(key);
@@ -96,6 +128,7 @@ export class PlanCache {
       }
     }
     const started = this.root.generation;
+    const order = provider ? ++this.root.providerOrder : 0;
     const work = find();
     if (refresh) this.root.refreshing.set(key, work);
     let value: T;
@@ -108,7 +141,9 @@ export class PlanCache {
     if (provider) {
       this.pruneProviderPages(now);
       if (now - at >= this.keeps) return value;
-      this.root.providerPages.set(key, { at, value: value as ProviderPage["value"] });
+      const later = this.root.providerPages.get(key);
+      if (later && later.order > order) return later.value as T;
+      this.root.providerPages.set(key, { at, order, value: value as ProviderPage["value"] });
     } else {
       this.expireCalendars(now);
       this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", now - PLAN_CACHE_MS);
@@ -177,6 +212,7 @@ export class PlanCache {
     this.root.refreshing.clear();
     const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
     for (const start of [prefix, `${scoped}:~`]) {
+      for (const key of this.root.providerTokens.keys()) if (key.startsWith(start)) this.root.providerTokens.delete(key);
       for (const key of this.root.providerPages.keys()) if (key.startsWith(start)) this.root.providerPages.delete(key);
       this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
     }
