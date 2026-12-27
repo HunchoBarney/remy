@@ -3660,3 +3660,48 @@ for (const owner of [false, true]) {
     assert.deepEqual([replay.sent, replay.failed?.[0]?.maybe_sent, replies(), out()], [[], true, [NEW], [NEW]]);
   });
 }
+
+for (const gap of ["write", "prune"]) test(`old Home won't release a replay after an edited recovery with a record gap: ${gap}`, async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+  t.mock.method(Date, "now", () => now);
+  const { item, open, inside, say, restart, composio, replies, out } = await both(t);
+  await open();
+  const first = oldPress(item, 1);
+  composio.fault = unclear("lost");
+  assert.equal((await say(first)).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  if (gap === "write") t.mock.method(inside.record, "record", () => { throw new Error("write failed"); });
+  const edit = { ...oldPress(item, 2), replies: [{ item, text: OLD }] };
+  assert.deepEqual((await say(edit)).sent, []);
+  now += 63 * 60_000;
+  if (gap === "prune") {
+    const { DID_ROWS } = await import("../src/did.ts");
+    for (let i = 0; i < DID_ROWS; i++) inside.feed.sql.exec("INSERT INTO did (id, at, agent, data) VALUES (?, ?, 'remy', '{}')", `other-${i}`, now);
+    inside.record.prune();
+  } else {
+    assert.equal(inside.feed.unsent(item)?.text, NEW);
+  }
+  restart();
+  await say(first);
+  assert.deepEqual([replies(), out()], [[NEW], [NEW]]);
+});
+
+test("old Home can review the next question after its first press found the earlier delivery", async (t) => {
+  let now = Math.floor(Date.now() / 1000) * 1000 + 13;
+  t.mock.method(Date, "now", () => now);
+  const { item, open, say, asksAgain, restart, composio, replies, out } = await both(t);
+  await open();
+  composio.fault = unclear("lost");
+  assert.equal((await say(oldPress(item, 1))).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  now += 5000;
+  const next = await asksAgain(now);
+  assert.notEqual(next.id, item);
+  now += 5000;
+  const check = await say(oldPress(next.id, 2));
+  assert.deepEqual([check.sent, replies(), out()], [[], [NEW], [NEW]]);
+  assert.match(check.failed[0].error, /before this one did go/);
+  restart();
+  assert.deepEqual((await say(oldPress(next.id, 3))).sent, [next.id]);
+  assert.deepEqual([replies(), out()], [[NEW, NEW], [NEW, NEW]]);
+});
