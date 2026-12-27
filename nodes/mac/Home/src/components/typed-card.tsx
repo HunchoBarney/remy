@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, cardRef, destinations, hasExact, loadApplied, loadExact, pickCalendar, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, cardRef, cardTargets, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { openDetail } from "@/lib/detail"
 import { isoDay } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -93,8 +93,6 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
   const account = settings?.epoch
   const current = () => client.state.homeGeneration === homeGeneration && client.state.settings?.epoch === account
   const [chosen, setChosen] = useState(() => new Set(dateField ? ["ticket-day"] : card.steps.filter((step) => step.checked).map((step) => step.id)))
-  const waitingForDestination = card.steps.some((step) =>
-    chosen.has(step.id) && stale[step.kind === "event" ? "calendar" : "tasks"] !== undefined)
   const [applied, setApplied] = useState<Applied | undefined>(() => {
     const saved = loadApplied()[s.id]
     return !dateField || saved?.account === account ? saved : undefined
@@ -105,34 +103,44 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
   const exact = choice && choice.owner === owner && choice.epoch === account ? choice.on : loadExact(owner)
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
-  const count = card.steps.filter((step) => chosen.has(step.id)).length
+  const where = { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }
+  const { steps, calendar: target, key, hold } = cardTargets(card, chosen, where, { stale, connection })
+  const count = steps.length
   const writing = exact && hasExact(card, chosen)
-  const places = destinations(card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [] })
-  const target = card.steps.some((step) => step.kind === "event" && chosen.has(step.id)) ? pickCalendar(calendar?.calendars ?? []) : undefined
+  const places = destinations(card, chosen, where)
+  const waitingForDestination = Boolean(hold)
   const undoNotice = target && (target.source === "googlecalendar" || target.source === "outlook") ? "Undo unavailable for this calendar" : "Undo for 24 hours"
   const expired = () => s.expires_at !== undefined && s.expires_at <= Date.now()
   const unavailable = dateField && (!account || connection !== "online" || stale.suggestions !== undefined || !target || expired())
+  const notice = dateField && expired() ? "This offer expired"
+    : unavailable && count ? "Waiting for a connected, writable calendar"
+    : hold ?? [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")
   const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
     if (waitingForDestination || unavailable) return
     if (busy || !count) return
     if (dateField && (card.steps[0]?.events?.[0]?.start ?? 0) < new Date(Date.now()).setHours(0, 0, 0, 0)) return
+    const state = client.state
     if (dateField) {
-      const state = client.state
       if (expired() || state.connection !== "online" || state.proactive?.on === false || !state.suggestions.includes(s)
-        || state.stale.suggestions !== undefined || state.stale.calendar !== undefined || pickCalendar(state.calendar?.calendars ?? []) !== target) {
+        || state.stale.suggestions !== undefined) {
         toast.error("Check the ticket and calendar again before adding.")
         return
       }
     }
-    const live = client.state.settings
+    const liveTargets = cardTargets(card, chosen, where, state)
+    if (liveTargets.hold || liveTargets.key !== key) {
+      toast.error(liveTargets.hold ?? "Check where these items will go, then add again.")
+      return
+    }
+    const live = state.settings
     if (!current() || (live?.account_key || undefined) !== owner) {
       toast.error("Remy's Home changed", { description: "Check this card again, then add." })
       return
     }
     setBusy("adding")
-    const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
+    const done = await applyCard(client, s.id, card, chosen, where, Date.now(),
       { account, alive: current, progress: (receipt) => { if (current()) saveApplied(receipt) }, exact: writing })
     if (!current()) return
     setBusy(undefined)
@@ -216,10 +224,10 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
               </>
             ) : (
               <>
-                <Button key={waitingForDestination ? "saved" : "live"} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
+                <Button key={waitingForDestination ? "saved" : key} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination || Boolean(unavailable)} onClick={() => void add()}>
                   {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
                 </Button>
-                <span className="min-w-0 text-small text-faint wrap-anywhere">{dateField && expired() ? "This offer expired" : unavailable && count ? "Waiting for a connected, writable calendar" : [places.length ? "To " + places.join(" and ") : "", undoNotice].filter(Boolean).join(" · ")}</span>
+                <span className="min-w-0 text-small text-faint wrap-anywhere">{notice}</span>
               </>
             )}
           </div>}
