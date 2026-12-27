@@ -102,6 +102,10 @@ async function reader(order: string) {
         return
       }
       if (order === "missing") first.one(true)
+      if (order === "changed") {
+        expect(first.desk.snapshot().outbox).toEqual([{ ...full, compose: { ...compose, text: "Monday" } }])
+        expect(first.desk.snapshot().composers).toEqual({})
+      }
     }
     if (before || order === "after") first.one()
     if (order !== "missing") {
@@ -109,9 +113,15 @@ async function reader(order: string) {
       first.one()
     }
   } finally { first.close() }
-  const next = await open(order === "missing" ? { ...partial, ...{ draft } } : full)
+  const next = await open(order === "missing" ? { ...partial, draft } : full)
   try {
-    next.one(order === "missing")
+    const retry = next.one(order === "missing")
+    if (order === "missing") {
+      await act(async () => retry.click())
+      await next.push({ type: "mail.outbox.item", id: next.last("mail.outbox.item"), item: full })
+      expect(next.sent.some(({ type }) => type === "mail.prepare")).toBe(false)
+      next.one()
+    }
     await next.refresh()
     next.one()
   } finally { next.close(); localStorage.clear() }

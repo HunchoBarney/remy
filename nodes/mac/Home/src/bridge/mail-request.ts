@@ -30,7 +30,7 @@ const snapshot = (item: MailOut) => JSON.stringify(item, (_, value) => value && 
   ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value)
 
 export type LocalSend = MailOut & { resume?: boolean; previous?: MailOut }
-export type Checking = { previous?: MailOut; abbreviated: boolean }
+export type Checking = { previous?: MailOut; abbreviated: boolean | "reading" }
 
 export function holding(compose: MailCompose, hold: number, resume = false, previous?: MailOut): LocalSend {
   const at = Date.now()
@@ -38,10 +38,17 @@ export function holding(compose: MailCompose, hold: number, resume = false, prev
     subject: compose.subject, thread: compose.thread, at, due: at + hold, compose, ...(resume && { resume }), ...(previous && { previous }) }
 }
 
-const abbreviated = (item: MailOut) => ({ ...item, compose: undefined, more: true as const })
-
 function matches(full: MailOut, row: MailOut) {
-  return snapshot(row.more ? abbreviated(full) : full) === snapshot(row)
+  const compact = { ...full, more: true, draft: row.draft === undefined ? undefined : full.compose?.draft, compose: undefined }
+  return row.more ? snapshot(compact) === snapshot({ ...row, compose: undefined }) : snapshot(full) === snapshot(row)
+}
+
+export function refreshed(item: MailOut, was?: MailOut): MailOut {
+  return item.more && was?.more && was.compose && matches(was, item) ? was : item
+}
+
+export function verifyWords(out: MailOut, item: MailOut) {
+  if (out.compose && snapshot(out.compose) !== snapshot(item.compose)) throw new MailError("The message changed. Review it before sending.", "answer")
 }
 
 export function checkedItem(out: MailOut, item: MailOut, current: MailOut | undefined) {
@@ -57,8 +64,13 @@ export function unchanged(check: Checking | undefined, item: MailOut) {
   return true
 }
 
-export function cancelled(check: Checking | undefined) {
-  return check?.abbreviated && check.previous ? abbreviated(check.previous) : check?.previous
+export function cancelReview(key: string, preparing: Map<string, Checking>, local: Map<string, LocalSend>) {
+  const check = preparing.get(key)
+  if (!check?.previous) return
+  preparing.delete(key)
+  local.delete(key)
+  toast.dismiss("mail-send-" + key)
+  return check.abbreviated ? { ...check.previous, more: true as const } : check.previous
 }
 
 export async function reviewAgain(
@@ -70,7 +82,8 @@ export async function reviewAgain(
     if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message })
   }) : words
   if (!compose) return
-  const previous = local ? local.previous : out.more ? { ...out, more: undefined, compose } : out
+  if (out.more && out.draft && !out.compose) return void toast("Review the reply before sending")
+  const previous = local ? local.previous : out.more ? { ...out, draft: undefined, more: undefined, compose } : out
   const check: Checking = { previous, abbreviated: false }
   const valid = () => {
     const now = current()
@@ -105,10 +118,11 @@ export async function sendChecked(
     if (!valid()) throw review()
     for (let reads = 0; check.abbreviated; reads++) {
       if (reads >= 2) throw review()
-      check.abbreviated = false
+      check.abbreviated = "reading"
       const full = await ask({ type: "mail.outbox.item", key }, "mail.outbox.item").catch(() => undefined)
       if (!current()) return
       if (!valid() || !previous || !full?.item?.compose || snapshot(full.item) !== snapshot(previous)) throw review()
+      if (check.abbreviated === "reading") check.abbreviated = false
     }
     if (ready.replacement !== undefined) {
       if (!resume || previous?.state === "unsure" || typeof ready.replacement !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(ready.replacement) || ready.replacement === key) throw review()

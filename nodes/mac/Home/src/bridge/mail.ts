@@ -4,7 +4,7 @@ import { MAIL_CAPABILITY, ONE_DRAFT, openMail, SEND_HOLD_MS, showMail } from "@/
 import { MailDrafts } from "./mail-drafts"
 import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
-import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, cancelled, checkedItem, holding, notifyOutbox, reviewAgain, sendChecked, unchanged, UPLOAD, WAIT } from "./mail-request"
+import { AGAIN, type Answer, type Ask, type Asking, MailError, type Pending, type Said, type Checking, type LocalSend, cancelReview, checkedItem, holding, notifyOutbox, refreshed, reviewAgain, sendChecked, unchanged, verifyWords, UPLOAD, WAIT } from "./mail-request"
 export { MailError } from "./mail-request"
 import { capture, composeOf, composerOf, edited, reviewed, FILES_MAX, forwardSubject, lastDraft, lastWritten, newKey, replyPeople, replySubject, theirs, uploading, withTyped, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailChange, MailCompose, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
@@ -168,7 +168,7 @@ export class MailDesk {
       session: () => this.session,
       saving: (key) => this.writing.saving(key) !== undefined,
       taken: (composer) => Boolean(composer.thread && !composer.card && this.replyIn({ account: composer.account, id: composer.thread }))
-        || Object.values(this.state.composers).some((one) => one.draft === composer.draft) || this.state.outbox.some((out) => out.compose?.draft === composer.draft),
+        || Object.values(this.state.composers).some((one) => one.draft === composer.draft) || this.state.outbox.some((out) => (out.compose?.draft ?? out.draft) === composer.draft),
       show: (composers) => this.set({ composers }),
       thread: (account, id, fresh) => this.thread(account, id, fresh),
       body: (account, id) => this.body(account, id),
@@ -1177,25 +1177,22 @@ export class MailDesk {
   // Sending
 
   private takeOutbox(items: MailOut[], spent: string[] = []) {
-    for (const [key, check] of this.preparing) if (check.previous && !items.some((item) => item.key === key)) {
-      this.preparing.delete(key)
-      this.local.delete(key)
-      toast.dismiss("mail-send-" + key)
-    }
+    for (const key of this.preparing.keys()) if (!items.some((item) => item.key === key)) cancelReview(key, this.preparing, this.local)
     const mine = items.filter((item) => this.allows(item.account) && !unchanged(this.preparing.get(item.key), item))
-    for (const item of mine) {
+    const rows = mine.map((item) => {
       this.preparing.delete(item.key)
       this.local.delete(item.key)
       const was = this.state.outbox.find((out) => out.key === item.key)
       if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, Math.min(this.pressed.get(item.key) ?? item.at, item.at))
       if (was) this.tell(was, item)
       if ((item.state === "sent" || item.state === "failed") && was?.state !== item.state && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
-    }
+      return refreshed(item, was)
+    })
     for (const key of spent) {
       this.local.delete(key)
       this.sentFrom.delete(key)
     }
-    this.set({ composers: this.unsent.arrived(mine, spent), outbox: [...this.local.values(), ...mine].sort((a, b) => b.at - a.at) })
+    this.set({ composers: this.unsent.arrived(mine, spent), outbox: [...this.local.values(), ...rows].sort((a, b) => b.at - a.at) })
     this.show()
   }
 
@@ -1315,8 +1312,8 @@ export class MailDesk {
   }
 
   private wordsOf(out: MailOut) {
-    const from = out.more ? undefined : this.sentFrom.get(out.key)
-    return out.compose ?? (from && composeOf(from))
+    const from = this.sentFrom.get(out.key)
+    if (!out.more) return out.compose ?? (from && composeOf(from))
   }
 
   /** His words, when the brain left them out of a long list. */
@@ -1325,6 +1322,7 @@ export class MailDesk {
     const { item } = await this.ask({ type: "mail.outbox.item", key: out.key }, "mail.outbox.item")
     const compose = checkedItem(out, item, this.state.outbox.find((one) => one.key === out.key))
     this.set({ outbox: this.state.outbox.map((one) => one.key === out.key ? item : one) })
+    verifyWords(out, item)
     return compose
   }
 
@@ -1376,13 +1374,8 @@ export class MailDesk {
   /** Undo on a message still being held: it opens again as he wrote it. Sent once more, it's a new message to the brain. */
   async takeBack(key: string) {
     if (this.stuck(key)) return
-    const previous = cancelled(this.preparing.get(key))
-    if (previous && this.local.get(key)?.state === "held") {
-      this.preparing.delete(key)
-      this.local.delete(key)
-      toast.dismiss("mail-send-" + key)
-      return this.set({ outbox: this.state.outbox.map((one) => one.key === key ? previous : one) })
-    }
+    const previous = this.local.get(key)?.state === "held" && cancelReview(key, this.preparing, this.local)
+    if (previous) return this.set({ outbox: this.state.outbox.map((one) => one.key === key ? previous : one) })
     this.takingBack.add(key)
     this.unsent.keep()
     const compose = await this.unsend(key)
@@ -1480,7 +1473,7 @@ export class MailDesk {
     const open = this.replyIn(thread) ?? this.writing.find(thread.account, thread.id)
     const begun = open ? undefined : this.writing.begun(thread)
     const draft = open || begun ? undefined : lastDraft(thread)
-    const out = draft && this.state.outbox.find((one) => one.account === thread.account && one.compose?.draft === draft.draft)
+    const out = draft && this.state.outbox.find((one) => one.account === thread.account && (one.compose?.draft ?? one.draft) === draft.draft)
     if (draft && !out) return this.pickUp(thread, draft, kind === "all" ? { kind, ...people } : {})
     if (out?.state === "failed") return this.reopen(out.key)
     const key = open?.key ?? newKey()
@@ -1512,7 +1505,7 @@ export class MailDesk {
   resume(thread: MailThread, message: MailMessage, text = message.text ?? "") {
     const open = Object.values(this.state.composers).find((c) => c.account === thread.account && c.draft === message.draft)
     if (message.draft && open) return this.unsent.resume(open, message, thread)
-    if (!message.draft || !reviewed(message) || this.state.outbox.some((out) => out.account === thread.account && out.compose?.draft === message.draft)) return
+    if (!message.draft || !reviewed(message) || this.state.outbox.some((out) => out.account === thread.account && (out.compose?.draft ?? out.draft) === message.draft)) return
     this.writing.resume(thread, message, text)
   }
 

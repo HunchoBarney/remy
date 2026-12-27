@@ -90,11 +90,12 @@ export class MailOutbox {
   /** Everything in it, newest first. What he wrote is left out of the older ones, marked `more`, when all of it is too big for one answer. */
   items(): MailOut[] {
     const items = this.whole();
-    let left = FRAME_BYTES - jsonBytes(items.map(({ compose: _, ...item }) => item));
+    const compact = ({ compose, ...item }: MailOut) => compose ? { ...item, more: true as const, draft: compose.draft } : item;
+    let left = FRAME_BYTES - jsonBytes(items.map(compact));
     return items.map(({ compose, ...item }) => {
       if (!compose) return item;
       left -= jsonBytes(compose);
-      return left > 0 ? { ...item, compose } : { ...item, more: true };
+      return left > 0 ? { ...item, compose } : compact({ ...item, compose });
     });
   }
 

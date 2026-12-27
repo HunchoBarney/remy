@@ -154,6 +154,7 @@ export interface MailOut {
   error?: string;
   /** What he wrote, while it can still be edited: held, failed or unsure. */
   compose?: MailCompose;
+  draft?: string;
   /** `compose` was left out to keep the answer small: ask for it with mail.outbox.item. */
   more?: true;
 }

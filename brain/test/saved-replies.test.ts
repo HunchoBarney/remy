@@ -4593,3 +4593,64 @@ for (const change of ["B", "Undo A", "draft A", "remove A", "replace A", "lose A
   }
   assert.equal((await wire(commit)).type, "error");
 });
+
+test("an abbreviated outbox keeps the failed Gmail draft linked without its body", async (t) => {
+  const { compose, wire, composio, said, out, replies, mine } = await both(t);
+  const { draft, revision, version } = await wire({ type: "mail.draft.save", compose: compose(NEW) });
+  assert.ok(draft && revision);
+  const body = { compose: compose(NEW, { shown: ["a1"], draft, opened: revision, base: version }), hold: 0 };
+  const { key } = body.compose;
+  const { permit } = await wire({ type: "mail.prepare", ...body });
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+  assert.equal((await wire({ type: "mail.commit", ...body, permit })).type, "mail.outbox");
+  await until(() => said("mail.outbox").some((one) => one.items?.some((it: any) => it.state === "failed")));
+  composio.fault = undefined;
+  const [full] = (await wire({ type: "mail.outbox" })).items;
+  assert.equal(full.compose.draft, draft);
+  for (const other of ["newer-one", "newer-two"]) {
+    const next = { key: other, account: work, to: ["ana@example.com"], subject: other, text: "a".repeat(360_000) };
+    assert.equal((await wire({ type: "mail.send", compose: next, hold: 30_000 })).type, "mail.outbox");
+  }
+  const items = (await wire({ type: "mail.outbox" })).items;
+  const { compose: _, ...receipt } = full;
+  assert.deepEqual(items.find((one: any) => one.key === key), { ...receipt, draft, more: true });
+  assert.deepEqual((await wire({ type: "mail.outbox.item", key })).item, full);
+  const back = await wire({ type: "mail.unsend", key: "newer-two" });
+  assert.deepEqual(back.items.find((one: any) => one.key === key), full);
+  assert.deepEqual([replies(), out(), mine.drafts.get(draft)], [[NEW], [], revision]);
+});
+
+for (const moment of ["Undo held", "socket closed", "incoming", "working"]) test(`an accepted Mail hold and provider dispatch: ${moment}`, async (t) => {
+  const { compose, wire, inside, ws, mine, out, replies } = await both(t);
+  const body = { compose: compose(NEW, { shown: ["a1"] }), hold: 30_000 };
+  const { key } = body.compose;
+  const desk = await inside.homeMailDesk();
+  const { permit } = await wire({ type: "mail.prepare", ...body });
+  const held = await wire({ type: "mail.commit", ...body, permit });
+  assert.deepEqual([held.items[0].state, replies(), out()], ["held", [], []]);
+  if (moment === "Undo held") assert.deepEqual((await wire({ type: "mail.unsend", key })).items, []);
+  if (moment === "socket closed") await inside.webSocketClose(ws);
+  if (moment === "incoming") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", text: "Wait", labels: ["INBOX"], at: Date.now() });
+  const reached = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  if (moment === "working") {
+    const original = desk.pendingHome.bind(desk);
+    t.mock.method(desk, "pendingHome", async (mail: unknown) => {
+      reached.resolve();
+      await resume.promise;
+      return original(mail);
+    });
+  }
+  inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now());
+  const running = desk.outbox.run();
+  if (moment === "working") {
+    try {
+      await reached.promise;
+      assert.deepEqual([desk.outbox.item(key).state, replies(), out()], ["held", [], []]);
+      assert.equal((await wire({ type: "mail.unsend", key })).type, "error");
+    } finally { resume.resolve(); }
+  }
+  await running;
+  const deliver = moment === "socket closed" || moment === "working";
+  assert.deepEqual([replies(), out()], deliver ? [[NEW], [NEW]] : [[], []]);
+  assert.deepEqual(desk.outbox.items().map((item: any) => item.state), deliver ? ["sent"] : moment === "incoming" ? ["failed"] : []);
+});
