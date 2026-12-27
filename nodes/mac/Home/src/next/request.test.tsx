@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useState } from "react"
+import { act, Activity, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
@@ -7,10 +7,10 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import type { Request } from "@/work/model"
-import { WorkProvider, WorkStore } from "@/work/store"
+import { useWork, WorkProvider, WorkStore } from "@/work/store"
 import { RequestCard } from "./request"
-import { useRequestRows } from "./request-row"
-import { Route } from "./route"
+import { RequestRow, useRequestRows } from "./request-row"
+import { Route, usePlace } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
@@ -18,16 +18,106 @@ delete (Element.prototype as Partial<Element>).animate
 let root: Root | undefined
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear() })
 
-async function show(page: (route: Route) => React.ReactNode) {
-  const source = new MockWork("live"), route = new Route()
+async function show(page: (route: Route) => React.ReactNode, source = new MockWork("live")) {
+  const store = new WorkStore(source), route = new Route()
   const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
-  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{page(route)}</WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={store}>{page(route)}</WorkProvider></RemyProvider></TooltipProvider>))
   const press = (name: string) => act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === name)!.click())
-  return { el, source, route, press }
+  return { el, source, store, route, press }
 }
 const asked = () => new MockWork("live").read().requests.find((r) => r.id === "r-words")!
+
+async function approvals() {
+  const source = new MockWork("live"), base = source.read()
+  const mail = base.requests.find((r) => r.id === "r-mike")!
+  const read = vi.spyOn(source, "read").mockReturnValue({ ...base, requests: [mail] })
+  const run = vi.spyOn(source, "run").mockReturnValue(new Promise<never>(() => {}))
+  let notify: () => void
+  source.subscribe = (listener) => { notify = listener; return () => {} }
+  const push = (...requests: Request[]) => { read.mockReturnValue({ ...base, requests }); notify() }
+  function Both({ route }: { route: Route }) {
+    const [request] = useWork().requests
+    const home = usePlace(route).area === "home"
+    return <Activity mode={home ? "visible" : "hidden"}>
+      {request && <><RequestRow request={request} route={route} /><RequestCard request={request} route={route} /></>}
+    </Activity>
+  }
+  const { el, store, route } = await show((route) => <Both route={route} />, source)
+  const sends = () => [...el.querySelectorAll("button")].filter((b) => b.textContent === "Send")
+  return { mail, store, route, push, run, sends }
+}
+
+const activate = () => { document.activeElement?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })) }
+
+it.each([0, 1])("does not let keyboard focus approve changed words in view %i", async (view) => {
+  const { mail, store, push, run, sends } = await approvals()
+  const button = sends()[view]
+  button.focus()
+  await act(async () => push({ ...mail }))
+  expect(document.activeElement).toBe(button)
+  const text = "À demain, 李."
+  await act(async () => store.edit(mail, text))
+  await act(async () => activate())
+  expect(run).not.toHaveBeenCalled()
+  sends()[view].focus()
+  await act(async () => activate())
+  expect(run.mock.calls).toEqual([[{ type: "request.answer", request: mail.id, yes: true, text }]])
+})
+
+it("drops focus when a new request takes the open card's place", async () => {
+  const { mail, push, run, sends } = await approvals()
+  sends()[1].focus()
+  await act(async () => push({ ...mail, id: "next", replaces: mail.id }))
+  await act(async () => activate())
+  expect(run).not.toHaveBeenCalled()
+})
+
+it("checks the latest request even before the open card redraws", async () => {
+  const { mail, push, run, sends } = await approvals()
+  const card = sends()[1]
+  await act(async () => {
+    push({ ...mail, facts: [...mail.facts!, { label: "Attachment", value: "报价.pdf" }] })
+    card.click()
+  })
+  expect(run).not.toHaveBeenCalled()
+})
+
+it.each(["account", "recipient"])("requires a fresh yes after a change of %s", async (field) => {
+  const { mail, push, run, sends } = await approvals()
+  const [row, card] = sends()
+  row.focus()
+  const next = field === "account"
+    ? { ...mail, mail: { ...mail.mail, about: { ...mail.mail!.about!, account: "other" } } }
+    : { ...mail, facts: mail.facts!.map((f) => f.label === "To" ? { ...f, value: "new-address@example.test" } : f) }
+  await act(async () => { push(next); card.click() })
+  await act(async () => activate())
+  expect(run).not.toHaveBeenCalled()
+  sends()[0].focus()
+  await act(async () => activate())
+  expect(run.mock.calls).toEqual([[{ type: "request.answer", request: mail.id, yes: true }]])
+})
+
+it("doesn't carry a yes to a replacement on Back", async () => {
+  const { mail, route, push, run, sends } = await approvals()
+  sends()[1].focus()
+  await act(async () => route.enter("bots"))
+  await act(async () => push({ ...mail, id: "next", replaces: mail.id }))
+  await act(async () => route.step(-1))
+  await act(async () => activate())
+  expect(run).not.toHaveBeenCalled()
+  sends()[1].focus()
+  await act(async () => activate())
+  expect(run.mock.calls).toEqual([[{ type: "request.answer", request: "next", yes: true }]])
+})
+
+it("takes only one yes when the row and card are pressed before either redraws", async () => {
+  const { mail, run, sends } = await approvals()
+  const [row, card] = sends()
+  await act(async () => { row.click(); card.click() })
+  expect(run.mock.calls).toEqual([[{ type: "request.answer", request: mail.id, yes: true }]])
+})
 
 it("opens the conversation without sending the answers he has picked so far", async () => {
   const request: Request = { ...asked(), questions: [{ id: "days", text: "Which days?", options: ["Monday", "Tuesday"], several: true }] }

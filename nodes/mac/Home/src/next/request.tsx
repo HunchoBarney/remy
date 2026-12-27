@@ -49,6 +49,17 @@ function Questions({ place, questions, only, answer, after }: { place: string; q
   )
 }
 
+export function useDecision(request: Request) {
+  const { read, run } = useStore()
+  const version = JSON.stringify(request)
+  const say = (yes: boolean) => {
+    const current = read().requests.find((r) => r.id === request.id)
+    if (!current || current.closed || JSON.stringify(current) !== version) return
+    void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
+  }
+  return { version, say }
+}
+
 /** All of one "needs you", in the conversation that asked and in the card its row opens. */
 export function RequestCard({ request, route, inThread, bare: inBlock, inCard, leave }: { request: Request; /** Inside a block that already says who asks. */ bare?: boolean; /** In a card that already says who asks and what. */ inCard?: boolean; leave?: () => void } & ({ route: Route; inThread?: boolean } | { route?: undefined; inThread: true })) {
   const work = useWork()
@@ -58,7 +69,7 @@ export function RequestCard({ request, route, inThread, bare: inBlock, inCard, l
   const bare = inBlock || inCard
   const agent = agentOf(work, request.agent)
   const thread = work.threads.find((t) => t.id === request.thread)
-  const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
+  const { version, say } = useDecision(request)
   const open: ReactNode = !inThread && thread && <Button type="button" size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => { leave?.(); route.open(thread) }}>Open</Button>
   return (
     <article data-clear aria-label={request.title} className={cn(!bare && "rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]")}>
@@ -80,7 +91,7 @@ export function RequestCard({ request, route, inThread, bare: inBlock, inCard, l
         </div>
       ) : (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant={request.kind === "delete" ? "destructive" : inCard ? "primary" : "default"} disabled={request.edited?.trim() === ""} className="rounded-full px-3.5" onClick={(e) => { if (e.detail < 2) say(true) }}>{request.yes}</Button>
+          <Button key={version} size="sm" variant={request.kind === "delete" ? "destructive" : inCard ? "primary" : "default"} disabled={request.edited?.trim() === ""} className="rounded-full px-3.5" onClick={(e) => { if (e.detail < 2) say(true) }}>{request.yes}</Button>
           <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={(e) => { if (e.detail < 2) say(false) }}>Not now</Button>
           {request.before && <span className="text-small text-muted-foreground">{request.before}</span>}
           {open}
