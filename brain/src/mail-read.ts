@@ -635,7 +635,7 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
     if (current.files.length !== files.length || files.some((file, i) => current.files[i].name !== file.name || current.files[i].mime !== file.mime.toLowerCase()
       || current.files[i].size !== file.size || (sent && current.files[i].id !== file.key))) return false;
   }
-  if (current.text?.replace(/\r\n/g, "\n") !== mail.text.replace(/\r\n/g, "\n") || (!(sent && mail.thread) && headerText(header(raw, "subject") ?? raw.subject) !== mail.subject)) return false;
+  if (current.text === undefined || sentWords(current.text) !== sentWords(mail.text) || (!(sent && mail.thread) && headerText(header(raw, "subject") ?? raw.subject) !== mail.subject)) return false;
   for (const field of ["to", "cc", "bcc"] as const) {
     const expected = (mail[field] ?? []).map((email) => email.toLowerCase());
     const actual = shown(raw, field).map((email) => email.toLowerCase());
@@ -644,8 +644,10 @@ function matchesMessage(raw: Raw | undefined, id: string, mail: MailCompose, sen
   return true;
 }
 
+export const sentWords = (text: string) => text.replace(/\r\n/g, "\n");
+
 export function sameWords(raw: Raw, words: string) {
-  return typeof raw.messageText === "string" && raw.messageText.replace(/\r\n/g, "\n") === words.replace(/\r\n/g, "\n");
+  return typeof raw.messageText === "string" && sentWords(raw.messageText) === sentWords(words);
 }
 
 export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt) {

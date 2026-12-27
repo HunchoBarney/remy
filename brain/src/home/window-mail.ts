@@ -10,7 +10,8 @@ import { sha256 } from "../homes.ts";
 import { RANK, type Rank } from "../line.ts";
 import { OVER_ERROR } from "../mail-contract.ts";
 import type { MailDesk } from "../mail-desk.ts";
-import { gmailId, messageAt, unseen } from "../mail-read.ts";
+import { resolveApproval } from "../mail-outbox.ts";
+import { gmailId, messageAt, sentWords, unseen } from "../mail-read.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
 import type { OpenMail, RecentMails } from "../recent-mail.ts";
@@ -241,8 +242,16 @@ type FeedReplyInput = {
 
 type FeedSendFailure = { item: string; error: string; maybe_sent?: true; newer?: { seen: string[]; messages: Message[] } };
 
-function approvalWords(item: Kept, text: string) {
-  return sha256(JSON.stringify([item.gmailAccount, item.ref?.thread ?? item.id, item.from?.handle, text.replace(/\r\n/g, "\n")]));
+async function homeApprovals(feed: Feed, desk: MailDesk | undefined, item: Kept, account: string | undefined, text: string) {
+  const person = item.from?.handle ?? "", thread = item.ref?.thread ?? item.id;
+  const words = sentWords(text);
+  const scoped = (to: string) => JSON.stringify([item.gmailAccount, thread, to, words]);
+  const hashes = await Promise.all([...new Set([scoped(person.toLowerCase()), scoped(person), text, words, words.replace(/\n/g, "\r\n")])].map(sha256));
+  const markers = () => feed.approvalMarkers(hashes);
+  const find = (id?: string, at?: number) => desk && account
+    ? desk.outbox.homeAttempt({ key: "", account, thread, to: [person], subject: "", text }, markers, id, at)
+    : resolveApproval(text, markers, id, at);
+  return { find, markers, hash: hashes[0] };
 }
 
 function sinceApproval(item: Kept, attempt?: { after: number }) {
@@ -262,20 +271,23 @@ async function precheckFeedReply(
   name: string,
   failed: FeedSendFailure[],
   answered: (proof: Proof, text: string, used: SavedReply | undefined, recorded?: boolean, done?: boolean) => void,
-): Promise<{ stop: true; refused: boolean; repeated?: true } | { stop: false; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
+): Promise<{ stop: true; refused: boolean; repeated?: true } | { stop: false; approvals?: Awaited<ReturnType<typeof homeApprovals>>; mailbox?: string; thread?: string; used?: ReturnType<Feed["savedFor"]> }> {
   const unsent = host.feed.unsent(item.id), before = host.feed.savedFor(item);
-  const marker = approval && host.feed.unsent(`approval:${approval}`);
-  const replay = marker ? host.feed.approval(marker.text, reply.text, `approval:${approval}`)
-    : approval ? desk?.outbox.homeAttempt(approval) : undefined;
   const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
+  const approvals = approval ? await homeApprovals(host.feed, desk, item, mailbox, reply.text) : undefined;
+  const replay = approvals?.find(approval);
+  if (approval && !replay && (host.feed.unsent(`approval:${approval}`) || desk?.outbox.hasApproval(approval))) {
+    failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
+    return { stop: true, refused: false };
+  }
   const thread = item.ref?.thread;
   const earlier = replay ?? unsent ?? (host.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
   if (earlier) {
-    const attempt = replay ?? (unsent && mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", unsent.text)
-      ?? host.feed.approval(await approvalWords(item, unsent.text), unsent.text, undefined, unsent.at) : undefined);
+    const earlierScope = unsent && approval && unsent.text !== reply.text ? await homeApprovals(host.feed, desk, item, mailbox, unsent.text) : approvals;
+    const attempt = replay ?? (unsent ? earlierScope?.find(undefined, unsent.at) ?? earlierScope?.find() : undefined);
     const read = await within(source.sent!(run, sinceApproval(item, attempt), earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     const found = unsent?.confirmed && unsent.at === earlier.at && unsent.text === earlier.text ? { proof: { verified: true } } : read;
-    const conflict = replay && (replay.text !== reply.text || (unsent && unsent.text !== replay.text) || (marker && marker.text !== await approvalWords(item, reply.text) && marker.text !== await sha256(reply.text)));
+    const conflict = replay && !replay.confirmed && unsent && sentWords(unsent.text) !== sentWords(replay.text);
     if (!found || (replay && !found.proof) || conflict || (found.proof && attempt?.disputed())) {
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
       return { stop: true, refused: false };
@@ -322,7 +334,7 @@ async function precheckFeedReply(
   }
   const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
   const tried = used?.tried ? host.feed.unsent(used.tried) : undefined;
-  const unsure = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", reply.text) : undefined;
+  const unsure = approvals?.find();
   const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
   if (doubt) {
     const found = await within(source.sent!(run, { ...item, at: unsure?.after ?? 0 }, doubt.text, doubt.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
@@ -343,7 +355,7 @@ async function precheckFeedReply(
       return { stop: true, refused: true };
     }
   }
-  return { stop: false, mailbox, thread, used };
+  return { stop: false, mailbox, thread, used, approvals };
 }
 
 async function sendSingleFeedReply(
@@ -395,20 +407,22 @@ async function sendSingleFeedReply(
   host.sending.add(item.id);
   try {
     const approval = item.app === "gmail" ? await sha256(JSON.stringify([item.id, reply.key ? "compose" : "request", reply.key ?? messageId])) : undefined;
-    const marker = approval && !desk ? { id: `approval:${approval}`, words: await approvalWords(item, reply.text) } : undefined;
     const checked = await precheckFeedReply(host, apps, desk, item, source, run, reply, approval, totalReplies, name, failed, answered);
     if (checked.stop) {
       if (checked.repeated) sent.push(item.id);
       return checked.refused;
     }
-    const { mailbox, thread, used } = checked;
+    const { mailbox, thread, used, approvals } = checked;
     started = Date.now();
-    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval) : undefined;
-    if (marker) {
-      host.feed.unsure(marker.id, marker.words, started);
+    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval, approvals?.markers) : undefined;
+    if (approval && approvals && !desk) {
+      const marker = `approval:${approval}`;
+      host.feed.unsure(marker, approvals.hash, started);
+      const attempt = approvals.find(approval);
+      attempt?.remember();
       settled = (refused, unsure) => {
-        if (refused) host.feed.sure(marker.id);
-        else if (!unsure) host.feed.confirmedLate(marker.id, marker.words, started);
+        if (refused) host.feed.sure(marker);
+        else if (!unsure) attempt?.confirm();
       };
     }
     work = source.reply(run, item, reply.text);
@@ -420,7 +434,7 @@ async function sendSingleFeedReply(
       if (!unknownOutcome(error) || !source.sent) throw error;
       host.feed.unsure(item.id, reply.text, started);
       if (used) host.feed.saved.tried(used.mailbox, used.thread, used.version, item.id);
-      const attempt = marker ? host.feed.approval(marker.words, reply.text, marker.id) : approval ? desk?.outbox.homeAttempt(approval) : undefined;
+      const attempt = approvals?.find(approval);
       proof = await within(source.sent(run, sinceApproval(item, attempt), reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
       if (!proof || attempt?.disputed()) {
         console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));

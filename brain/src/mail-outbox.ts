@@ -1,8 +1,7 @@
 import { Refusal } from "./calendar.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
-import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
+import { FRAME_BYTES, jsonBytes, sentWords } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
-import { unchanged } from "./saved-replies.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
 export const LATE_MS = 3 * 60_000;
@@ -39,6 +38,33 @@ export interface MailCourier {
   wake(due: number): void;
 }
 type State = MailOut["state"] | "gone";
+
+export interface HomeApproval {
+  id: string;
+  at: number;
+  state: number | null;
+  set(state: 2 | 3 | null): void;
+}
+
+export function resolveApproval(text: string, read: () => HomeApproval[], id?: string, at?: number) {
+  const rows = read().sort((a, b) => b.at - a.at);
+  const own = rows.find((row) => id ? row.id === id : row.state != null && (at === undefined || row.at === at));
+  if (!own) return;
+  const confirmed = own.state == null;
+  const prior = own.state === 3 || rows.some((row) => row !== own && row.state == null);
+  return {
+    at: own.at, text, confirmed, after: !confirmed && prior ? own.at + 1 : 0,
+    disputed: () => !confirmed && read().some((row) => row.id === own.id ? row.state === 2 : row.state != null || row.at >= own.at),
+    remember: () => {
+      if (rows.some((row) => row !== own && row.state != null)) own.set(2);
+      else if (prior) own.set(3);
+    },
+    confirm: () => {
+      if (!confirmed) for (const row of read()) if (row.state != null) row.set(row.id === own.id ? null : 2);
+    },
+  };
+}
+
 
 /**
  * Messages he pressed Send on, from then until Gmail has them. Each is stored before anything else happens, so a
@@ -104,45 +130,50 @@ export class MailOutbox {
   }
 
   /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it, or didn't say. */
-  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string, id: string = crypto.randomUUID()): (refused: boolean, unsure?: boolean) => void {
+  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string, id: string = crypto.randomUUID(), markers: () => HomeApproval[] = () => []): (refused: boolean, unsure?: boolean) => void {
     const key = `${account}:${thread}`;
     const at = this.now();
-    const prior = this.sql.exec("SELECT 1 FROM mail_from_home WHERE key IS NULL AND unsure IS NULL AND account = ? AND thread = ? AND person = ? AND text = ? LIMIT 1", account, thread, person.toLowerCase(), text).toArray().length;
-    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, at, prior ? 3 : 1);
+    const mail = { key: "", account, thread, to: [person], subject: "", text };
+    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, at, 1);
+    this.homeAttempt(mail, markers, id)?.remember();
     this.fromHome.add(key);
     return (refused, unsure = false) => {
       this.fromHome.delete(key);
       if (refused) this.sql.exec("DELETE FROM mail_from_home WHERE id = ?", id);
-      else if (!unsure) this.homeAttempt(id)?.confirm();
+      else if (!unsure) this.homeAttempt(mail, markers, id)?.confirm();
     };
   }
 
-  homeAttempt(id: string) {
-    const row = this.sql.exec("SELECT account, thread, person, at, text, unsure FROM mail_from_home WHERE id = ?", id).toArray()[0];
-    if (!row) return;
-    const mail = this.homeMail(row);
-    return {
-      at: Number(row.at), text: mail.text, confirmed: row.unsure == null, after: row.unsure === 3 ? Number(row.at) + 1 : 0,
-      disputed: () => row.unsure != null && (this.sql.exec("SELECT unsure FROM mail_from_home WHERE id = ?", id).toArray()[0]?.unsure === 2
-        || this.sql.exec("SELECT 1 FROM mail_from_home WHERE id != ? AND key IS NULL AND unsure IS NOT NULL AND account = ? AND thread = ? AND person = ? AND text = ? LIMIT 1", id, mail.account, mail.thread!, mail.to[0], mail.text).toArray().length > 0
-        || this.pending(mail).some(({ mail: other, tried }) => tried !== undefined && other && this.possible(mail, other))),
+  hasApproval(id: string) {
+    return !!this.sql.exec("SELECT 1 FROM mail_from_home WHERE id = ?", id).toArray().length;
+  }
+
+  homeAttempt(mail: MailCompose, markers: () => HomeApproval[], id?: string, at?: number) {
+    const read = (): HomeApproval[] => {
+      const rows = this.sql.exec("SELECT id, at, text, unsure FROM mail_from_home WHERE key IS NULL AND account = ? AND thread = ? AND person = ? ORDER BY at DESC, rowid DESC", mail.account, mail.thread!, mail.to[0].toLowerCase()).toArray();
+      return [...markers(), ...rows.filter((row) => sentWords(String(row.text)) === sentWords(mail.text)).map(({ id, at, unsure }): HomeApproval => ({
+        id: String(id), at: Number(at), state: unsure == null ? null : Number(unsure),
+        set: (state) => { this.sql.exec("UPDATE mail_from_home SET unsure = ? WHERE id = ? AND unsure IS NOT NULL", state, String(id)); },
+      }))];
+    };
+    const attempt = resolveApproval(mail.text, read, id, at);
+    return attempt && {
+      ...attempt,
+      disputed: () => attempt.disputed() || (!attempt.confirmed && this.pending(mail).some(({ mail: other, tried }) => tried !== undefined && other && this.possible(mail, other))),
       confirm: () => {
-        if (row.unsure == null) return;
-        this.markCompeting(mail);
-        this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id != ? AND key IS NULL AND unsure IN (1, 3) AND account = ? AND thread = ? AND person = ? AND text = ?", id, mail.account, mail.thread!, mail.to[0], mail.text);
-        this.sql.exec("UPDATE mail_from_home SET unsure = NULL WHERE id = ?", id);
+        if (!attempt.confirmed) this.markCompeting(mail);
+        attempt.confirm();
       },
     };
   }
+
 
   private homeMail(row: Record<string, unknown>): MailCompose {
     return { key: "", account: String(row.account), thread: String(row.thread), to: [String(row.person)], text: String(row.text), subject: "" };
   }
 
   unsureFromHome(account: string, thread: string, person: string, text: string) {
-    const row = this.sql.exec("SELECT id, text FROM mail_from_home WHERE key IS NULL AND unsure IS NOT NULL AND account = ? AND thread = ? AND person = ? ORDER BY at DESC, rowid DESC", account, thread, person.toLowerCase()).toArray()
-      .find((row) => unchanged(row.text, text));
-    return row && this.homeAttempt(String(row.id));
+    return this.homeAttempt({ key: "", account, thread, to: [person], subject: "", text }, () => []);
   }
 
   /** Home sent what he had open in Mail as this message, so there's nothing left of it to send. */
@@ -158,8 +189,8 @@ export class MailOutbox {
   /** The reply from Home a message he pressed Send on at `pressed` may be again: when it went, and by when an email it answers had come. That's when Home sent it for the same draft, or else when he first pressed this one. */
   private homeSent(mail: MailCompose, pressed: number): { at: number; asked: number; unsure: boolean } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
-    const row = this.sql.exec(`SELECT at, draft, asked, unsure, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND text = ? AND (at > ? OR unsure IS NOT NULL))
-      ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), mail.text.trim(), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
+    const row = this.sql.exec(`SELECT at, draft, asked, unsure, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND replace(text, char(13) || char(10), char(10)) = ? AND (at > ? OR unsure IS NOT NULL))
+      ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), sentWords(mail.text.trim()), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
     if (!row) return undefined;
     const at = Number(row.at);
     return { at, asked: row.asked != null ? Number(row.asked) : mail.draft && row.draft === mail.draft ? at : pressed, unsure: !!row.unsure || row.key != null };
@@ -228,7 +259,7 @@ export class MailOutbox {
   private possible(mail: MailCompose, other: MailCompose) {
     if (mail.forward || other.forward) return true;
     if (mail.thread && other.thread && mail.thread !== other.thread) return false;
-    if (mail.text.replace(/\r\n/g, "\n") !== other.text.replace(/\r\n/g, "\n")) return false;
+    if (sentWords(mail.text) !== sentWords(other.text)) return false;
     if (!!(mail.draft_files || mail.files?.length) !== !!(other.draft_files || other.files?.length)) return false;
     return mail.to.some((to) => other.to.some((person) => person.toLowerCase() === to.toLowerCase()));
   }

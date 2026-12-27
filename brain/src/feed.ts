@@ -2,6 +2,7 @@ import { connectionKey } from "./apps.ts";
 import { type AppRead, automated, DAY, type Execute, FEED_CACHE_MS, feedFailure, type FeedItem, googleCalendarPage, googleEventId,
   type GoogleEvent, HOUR, type Kept, MINUTE, type ReadCheck, time } from "./feed-core.ts";
 import { GMAIL_HEADER_AGE, gmailMachine, gmailSentTimes, incomingMail, labelled, SOURCES } from "./feed-sources.ts";
+import type { HomeApproval } from "./mail-outbox.ts";
 import { mailHint } from "./gmail-metadata.ts";
 import { type MailKind, personLike } from "./mail-kind.ts";
 import { gmailId, messageAt, type Raw, threadId, type UnsentDraft } from "./mail-read.ts";
@@ -700,17 +701,20 @@ export class Feed {
     return row ? { at: Number(row.at), text: String(row.text), ...(row.item !== id && { confirmed: true as const }) } : undefined;
   }
 
-  approval(words: string, text: string, id?: string, at?: number) {
-    const rows = this.sql.exec("SELECT item, at FROM feed_unsure WHERE item GLOB 'approval:*' AND text = ? ORDER BY at DESC, rowid DESC", words).toArray();
-    const own = rows.find((row) => id ? row.item === id || row.item === id + ":confirmed" : row.at === at && !String(row.item).endsWith(":confirmed"));
-    if (!own) return;
-    const confirmed = String(own.item).endsWith(":confirmed");
-    const rivals = rows.filter((row) => row !== own);
-    return {
-      at: Number(own.at), text, confirmed, after: !confirmed && rivals.length ? Number(own.at) + 1 : 0,
-      disputed: () => !confirmed && rivals.some((row) => !String(row.item).endsWith(":confirmed") || Number(row.at) >= Number(own.at)),
-      confirm: () => { if (!confirmed) this.confirmedLate(String(own.item), words, Number(own.at)); },
-    };
+  approvalMarkers(hashes: string[]): HomeApproval[] {
+    const keys = hashes.flatMap((hash) => [hash, "2:" + hash, "3:" + hash]);
+    return this.sql.exec(`SELECT item, at, text FROM feed_unsure WHERE item GLOB 'approval:*' AND text IN (${keys.map(() => "?").join(",")}) ORDER BY at DESC, rowid DESC`, ...keys).toArray().map((row) => {
+      const [, id, confirmed] = String(row.item).split(":");
+      const parts = String(row.text).split(":");
+      const hash = parts.pop()!;
+      return {
+        id, at: Number(row.at), state: confirmed ? null : Number(parts[0] ?? 1),
+        set: (state) => {
+          const key = "approval:" + id;
+          this.sql.exec("UPDATE feed_unsure SET item = ?, text = ? WHERE item = ? AND at = ?", state ? key : key + ":confirmed", state ? state + ":" + hash : hash, key, Number(row.at));
+        },
+      };
+    });
   }
 
   legacyUnsent(id: string): boolean {
