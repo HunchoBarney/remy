@@ -265,6 +265,19 @@ describe("words that a closed run left", () => {
       assert.equal(await reopened.waits(), undefined);
     }));
 
+  test("the older single refusal keeps its follow-ups out of replay after the original is withdrawn", () =>
+    trial({ task: { pinned: true, outcome: "failed", refused: { turnId: "one", text: "Words." }, queue: [{ turnId: "two", text: "Other." }] }, saved: { state: "failed", pinRefused: true } }, async (first, again) => {
+      first.core.shut();
+      const reopened = await again();
+      reopened.ready();
+      assert.deepEqual(await reopened.waits(), ["Words.", "Other."]);
+      assert.equal((await reopened.ask("turn.unqueue", { turnId: "one" })).result.removed, true);
+      await reopened.say("New", "swift-3", "queue");
+      await reopened.rests();
+      assert.deepEqual(reopened.sent, ["New"]);
+      assert.deepEqual(await reopened.waits(), ["Other."]);
+    }));
+
   test("the pinned checkout can also disappear just before the engine receives it", () =>
     left(pinnedUnread, async (mac) => {
       delete mac.adapter.checkFolder;

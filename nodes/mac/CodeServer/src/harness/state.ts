@@ -152,8 +152,9 @@ export class State {
       if (read.version !== 1) throw new Error("unknown version");
       Object.assign(this.saved, read);
       for (const task of this.tasks) {
-        if (task.refused && !Array.isArray(task.refused)) {
-          this.saved.tasks[task.threadId] = { ...task, refused: [task.refused, ...(task.queue ?? [])], queue: [] };
+        const old = task.refused as Task["refused"] | Pick<Queued, "turnId" | "text">;
+        if (old && "turnId" in old) {
+          this.saved.tasks[task.threadId] = { ...task, refused: [old, ...(task.queue ?? [])], queue: [] };
         }
       }
     } catch {
