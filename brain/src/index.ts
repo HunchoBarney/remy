@@ -9,7 +9,7 @@ import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, c
 import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, question, receipt, repliesByMail, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, MultipleSent, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
+import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, type Related, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { readYear } from "./calendar-year.ts";
 import { answerInvite, invitePress } from "./invites.ts";
@@ -64,7 +64,7 @@ import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TA
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailAnswer, type MailOut, type MailRequest, ONE_DRAFT, OVER_ERROR } from "./mail-contract.ts";
-import { addresses, draftMade, gmailId, type HisDrafts, mailWords, messageAt, type Raw, unseen } from "./mail-read.ts";
+import { addresses, draftMade, gmailId, type HisDrafts, mailWords, messageAt, MultipleSent, type Raw, unseen } from "./mail-read.ts";
 import { HELP_MS, MailDesk, mailLooks, type Over } from "./mail-desk.ts";
 import { type SavedReply, sameReceipt, staleReply, unchanged } from "./saved-replies.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";

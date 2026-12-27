@@ -174,6 +174,28 @@ export async function sentMessage(run: MailRun, ...args: Parameters<typeof sentP
   return full;
 }
 
+export class MultipleSent extends Error {}
+
+export async function sentReply(
+  run: MailRun, mail: { to: string[]; thread: string; text: string }, since: number, after: number,
+  same: (copy: string, text: string) => boolean, stamp: (message: Raw) => number, receipt?: { page?: Raw },
+) {
+  const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: mail.thread }) as Raw | undefined;
+  if (!Array.isArray(data?.messages) || data.nextPageToken || data.next_page_token) throw new Error("Gmail didn't list the whole thread.");
+  if (receipt) receipt.page = data;
+  const messages = list(data.messages);
+  if (messages.length !== data.messages.length || messages.some((one) => !Array.isArray(one.labelIds))) throw new Error("Gmail didn't identify the thread's messages.");
+  const copies = messages.filter((one) => one.labelIds.includes("SENT") && (typeof one.messageText !== "string" || same(one.messageText, mail.text)));
+  const current = copies.filter((one) => !stamp(one) || stamp(one) >= since);
+  const matches = new Set<string>();
+  for (const message of current.length ? current : copies) {
+    const copy = await sentMessage(run, [message], mail, since, after, stamp);
+    if (copy) matches.add(messageId(copy)!);
+  }
+  if (matches.size > 1) throw new MultipleSent("Gmail showed more than one matching reply.");
+  return matches.size === 1;
+}
+
 function snippet(raw: Raw): string {
   const said = text(raw.snippet) || text(raw.preview?.body) || text(raw.messageText);
   return line(HTML.test(said) ? htmlText(said) : said, 200);
