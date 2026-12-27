@@ -1266,6 +1266,51 @@ describe("writing", () => {
     expect(t.writer()).toMatchObject({ text: "", drafting: false })
   })
 
+  it.each(["send", "edited", "first", "retry", "undo", "stop", "refused", "unverified"])("submitting during a standalone autosave: %s", async (mode) => {
+    const t = setup(["work"])
+    const file = { key: "upload", name: "terms.pdf", size: 10, mime: "application/pdf" }
+    const draft = { ...thread("a").messages[0], draft: "d1", to: [{ name: "", email: "ana@example.com" }], text: "Noon?", labels: ["DRAFT"] }
+    if (mode === "first") t.desk.composer("k1", { ...compose(), kind: "new", cc: [], bcc: [] })
+    else t.desk.resume({ ...thread("a"), subject: "Lunch", messages: [draft] }, draft)
+    const { key } = Object.values(t.desk.snapshot().composers)[0]
+    t.desk.composer(key, { text: "One?", touched: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    const saved = t.last("mail.draft.save")
+    expect(saved.compose.opened).toBe(mode === "first" ? undefined : "a-1")
+    if (mode === "edited") t.desk.composer(key, { text: "Two?", cc: ["cc@example.com"], files: [{ ...file, id: "one" }], touched: true })
+    const reviewed = composeOf(t.desk.snapshot().composers[key])
+    t.desk.submit(key)
+    t.desk.submit(key)
+    expect(t.count("mail.send")).toBe(0)
+    if (mode === "undo") await t.desk.takeBack(key)
+    if (mode === "stop") t.desk.removed("gmail", "work")
+    if (mode === "refused") t.say({ type: "error", id: saved.id, error: "Open it again" })
+    else t.say({ type: "mail.draft", id: saved.id, draft: "d1", ...(mode !== "unverified" && { opened: "a-2" }) })
+    await flush()
+    expect(t.count("mail.draft.discard")).toBe(0)
+    if (["stop", "undo", "refused", "unverified"].includes(mode)) {
+      expect(t.count("mail.send")).toBe(0)
+      if (mode === "undo") {
+        expect(t.count("mail.unsend")).toBe(0)
+        const [back] = Object.values(t.desk.snapshot().composers)
+        expect(back).toMatchObject({ text: "One?", draft: "d1", opened: "a-2" })
+        t.desk.submit(back.key)
+        expect(t.last("mail.send").compose.opened).toBe("a-2")
+      }
+      return
+    }
+    const sent = t.last("mail.send")
+    expect(t.count("mail.send")).toBe(1)
+    expect(sent.compose).toEqual({ ...reviewed, draft: "d1", opened: "a-2" })
+    if (mode === "retry") {
+      t.say({ type: "mail.outbox", id: sent.id, items: [out(key, "failed", { compose: sent.compose })] })
+      await flush()
+      t.desk.sendAgain(key)
+      expect(t.count("mail.send")).toBe(2)
+      expect(t.last("mail.send").compose).toEqual(sent.compose)
+    }
+  })
+
   it.each([false, true])("reopens a standalone draft and resends immediately after Undo (autosave: %s)", async (edit) => {
     const t = setup(["work"])
     await vi.advanceTimersByTimeAsync(500)

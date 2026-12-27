@@ -1006,6 +1006,52 @@ for (const homeFirst of [false, true]) for (const scenario of [
   });
 }
 
+for (const enabled of [false, true]) for (const seconds of [false, true]) {
+  test("a dismissed standalone send cannot become a Home receipt: " + JSON.stringify({ enabled, seconds }), async (t) => {
+    let now = Math.floor(Date.now() / 1000) * 1000;
+    t.mock.method(Date, "now", () => now);
+    const { item, say, mine, composio, restart, replies, out, open, compose, desk, inside } = await both(t, enabled);
+    await open();
+    let hidden = true;
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_SEND_EMAIL") mine.get(data.id)!.thread = data.threadId = "a";
+      if (hidden && data?.messages) data.messages = data.messages.filter((one: any) => !one.labelIds.includes("SENT"));
+      if (seconds) for (const one of data?.messages ?? [data]) {
+        if (one?.messageTimestamp && one.labelIds?.includes("SENT")) one.messageTimestamp = Math.floor(Date.parse(one.messageTimestamp) / 1000);
+      }
+      return data;
+    });
+    const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
+    const home = () => say(fromHome(item, mail.text));
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+    assert.equal((await home()).failed[0].maybe_sent, true);
+    restart(true);
+    now += 500;
+    const { draft, opened } = await say({ type: "mail.draft.save", compose: mail });
+    assert.ok(draft && opened);
+    const box = desk().outbox;
+    box.recheckMs = 0;
+    composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+    await say({ type: "mail.send", compose: { ...mail, draft, opened }, hold: 0 });
+    await box.run();
+    assert.equal((await say({ type: "mail.outbox" })).items[0].state, "unsure");
+    assert.deepEqual((await say({ type: "mail.outbox.clear", key: mail.key })).items, []);
+    restart(true);
+    hidden = false;
+    composio.fault = undefined;
+    const result = await home();
+    assert.deepEqual([result.sent, result.failed?.[0]?.maybe_sent, inside.feed.hidden(item)], [[], true, false]);
+    assert.deepEqual([replies(), out(), composio.of("GMAIL_SEND_EMAIL").length, mine.drafts.get(draft), composio.of("GMAIL_DELETE_DRAFT").length],
+      [[mail.text], [mail.text], 1, opened, 0]);
+    now += 3000;
+    hidden = true;
+    const fresh = await say(fromHome(item, "Later", { key: "compose-later" }));
+    assert.deepEqual([fresh.sent, replies(), out()], [[item], [mail.text, "Later"], [mail.text, "Later"]]);
+  });
+}
+
 test("a Home receipt cannot settle an independent standalone send after Home history expires", async (t) => {
   const { say, item, compose, mine, inside, composio, restart, said, out } = await both(t);
   const mail = compose("Noon?", { key: "standalone-1", thread: undefined });
