@@ -7,6 +7,7 @@ import { currentBranch, inspect, refuse, repositoryAt, type Ignores, type Projec
 import type { State } from "./state.ts";
 import type { Tools } from "./tools.ts";
 import { choosePlace, resolveBase } from "./worktree.ts";
+import { pinnedBase } from "./planCheckout.ts";
 
 export interface Plan {
   readonly projectId: string;
@@ -18,6 +19,7 @@ export interface Plan {
   readonly branch: string;
   readonly base: string;
   readonly baseCommit: string;
+  readonly pinned?: true;
   readonly title: string;
   readonly lfs: boolean;
   readonly includeUncommitted: boolean;
@@ -120,10 +122,15 @@ export class OpenProjects {
     if (!existsSync(project.root)) return refuse("notFound", "That folder isn't there any more.");
     const title = (text(titled, "title") ?? prompt.split("\n").find((line) => line.trim())?.trim() ?? "Task").slice(0, TITLE_LENGTH).trim();
     const fromOrigin = wanted.startFromOrigin === true;
+    const pinned = wanted.pinned === true;
+    if (pinned && (fromOrigin || wanted.includeUncommitted || typeof wanted.repository !== "string" || repositoryAt(project.commonDir) !== wanted.repository)) {
+      return refuse("unknownBase", "Reopen the earlier task's original folder and try again.");
+    }
     const named = text(wanted.base, "workspace.base") ?? (fromOrigin ? project.defaultBranch : undefined);
     const remote = fromOrigin ? ((await remoteName(this.context.git, project.root)) ?? refuse("noRemote", "This project has no remote to start from.")) : undefined;
     const remoteBranch = remote === undefined ? undefined : (named ?? "").startsWith(`${remote}/`) ? named!.slice(remote.length + 1) : (named ?? refuse("unknownBase", "This project's remote has no default branch. Choose a branch."));
-    const { base, commit } = await resolveBase(this.context.git, project.root, remoteBranch === undefined ? named : `${remote}/${remoteBranch}`, remote !== undefined);
+    const { base, commit } = pinned ? await pinnedBase(this.context.git, project.root, named)
+      : await resolveBase(this.context.git, project.root, remoteBranch === undefined ? named : `${remote}/${remoteBranch}`, remote !== undefined);
     const includeUncommitted = wanted.includeUncommitted === true;
     if (includeUncommitted && commit !== (await this.context.git.line(project.root, ["rev-parse", "HEAD"]))) {
       return refuse("uncommittedNeedsCurrent", "Your uncommitted changes can only come along when the task starts from the commit you have open.");
@@ -137,6 +144,7 @@ export class OpenProjects {
       ...(typeof wanted.repository === "string" ? { repository: wanted.repository } : {}),
       base,
       baseCommit: commit,
+      ...(pinned && { pinned: true as const }),
       title,
       lfs: project.lfs === "ready",
       includeUncommitted,
