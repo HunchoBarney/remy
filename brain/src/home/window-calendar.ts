@@ -169,6 +169,7 @@ export async function handleCalendarWindow(host: WindowCalendarHost, ctx: Window
       if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
       const asked = host.calendar.remove(message.event, timeZone, google);
       const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(host.calendar, asked, message as unknown as PressedDelete, run, timeZone, () => ws.readyState >= 2 || admission?.live() === false) : asked;
+      if ("prompt" in done && done.action.tool === "OUTLOOK_DELETE_CALENDAR_EVENT" && !host.calendar.reviews.has(done.action)) throw new Refusal("Refresh the calendar first.");
       if ("prompt" in done) host.ask(ws, done);
       else host.didWrite(message, done);
       send({ type: "calendar", id: message.id, ...(await host.calendarNow(home, timeZone)), ...("prompt" in done ? {} : { deleted: true }) });

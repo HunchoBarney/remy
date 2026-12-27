@@ -179,8 +179,8 @@ export function scopedMail<T extends Kept>(host: FeedHost, item: T): T {
 export function inviteAnswered(host: FeedHost, home: string | undefined, answered: string | string[], hideMs?: number): Promise<void> {
   const ids = [answered].flat();
   for (const id of ids) host.feed.answered(id, hideMs);
-  const pending = host.pendingAction && host.calendar.invites.get(host.pendingAction);
-  const asked = host.pendingConfirm && pending && ids.includes(pending.id) ? host.homeCtx.getWebSockets().find((ws) => attached(ws).node === host.pendingNode) : undefined;
+  const pending = host.pendingAction && host.calendar.reviews.get(host.pendingAction)?.invite;
+  const asked = host.pendingConfirm && pending && ids.includes(pending) ? host.homeCtx.getWebSockets().find((ws) => attached(ws).node === host.pendingNode) : undefined;
   if (asked) host.retireQuestion(asked, host.pendingConfirm!);
   for (const id of ids) for (const ws of host.homeCtx.getWebSockets()) if (attached(ws).home === home && attached(ws).fed) host.pushToSocket(ws, JSON.stringify({ type: "feed", accepted: id }));
   return host.feedChanged(home);

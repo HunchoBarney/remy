@@ -424,8 +424,7 @@ export class Calendar {
   readonly cache: PlanCache;
   /** Events whose RSVP is being written, so a second tap can't answer twice. */
   private readonly answering = new Set<string>();
-  /** The invite a question about answering one is for. */
-  readonly invites = new WeakMap<AppAction, { id: string; current: () => boolean }>();
+  readonly reviews = new WeakMap<AppAction, { invite?: string; until: number; current: () => boolean }>();
 
   private readonly undos: Undos;
   private readonly prep: CalendarPrep;
@@ -701,16 +700,18 @@ export class Calendar {
       const source = key.slice(prefix.length).split(":").slice(0, -2).join(":");
       if (calendar !== undefined && source !== calendar) return [];
       const rows = Array.isArray(page) ? page : page.rows;
-      const until = Array.isArray(page) || page.outdated || page.checked_at === undefined ? 0
+      const until = Array.isArray(page) || page.checked_at === undefined ? 0
         : Math.min(page.checked_at, page.oldest_at ?? Infinity, page.rows_at ?? Infinity) + this.cache.keeps;
-      return rows.filter((event) => event.id === id).map((cached) => ({ cached, calendar: source, until }));
+      const outdated = !Array.isArray(page) && page.outdated === true;
+      return rows.filter((event) => event.id === id).map((cached) => ({ cached, calendar: source, until, outdated }));
     });
     const now = this.now();
-    const fresh = matches.filter(({ until }) => until > now).sort((a, b) => b.until - a.until);
+    const fresh = matches.filter(({ until, outdated }) => !outdated && until > now).sort((a, b) => b.until - a.until);
     const [first, ...others] = fresh;
     const conflict = others.some((copy) => copy.calendar !== first.calendar || JSON.stringify(copy.cached) !== JSON.stringify(first.cached));
     const current = conflict ? undefined : first;
-    return { current, copies: matches.map(({ cached }) => cached) };
+    const recheck = matches.every(({ outdated, until }) => outdated && until > now);
+    return { current, copies: matches.map(({ cached }) => cached), recheck };
   }
 
   /**
@@ -740,8 +741,9 @@ export class Calendar {
     if (confirm) {
       if (app !== "googlecalendar" || !google?.writable) throw new Refusal("Refresh the calendar first.");
       const verb = answer === "yes" ? "accept" : answer === "no" ? "decline" : "say maybe to";
-      return { prompt: `Google Calendar: ${verb} ${title}? This tells its organizer.`, app: "Google Calendar", kind: "other",
-        action: { tool: "GOOGLECALENDAR_PATCH_EVENT", arguments: args, account: google.account },
+      const action = { tool: "GOOGLECALENDAR_PATCH_EVENT", arguments: args, account: google.account };
+      this.reviews.set(action, { invite: event, until: found.until, current: this.inviteCheck(event, google) });
+      return { prompt: `Google Calendar: ${verb} ${title}? This tells its organizer.`, app: "Google Calendar", kind: "other", action,
         receipt: { app, text: `${said} ${title}`, undoable: false, afterYes: true, verified: false } };
     }
     this.answering.add(event);
@@ -886,7 +888,8 @@ export class Calendar {
       console.log(JSON.stringify({ event: "calendar_write", app: REMY, op: "update" }));
       return activity({ app: REMY, text: said(Number(before.start_at)), undoable: false, verified: true });
     }
-    const cold = google && changed.id.startsWith(googleScope(google)) && !this.cachedCopies(changed.id, eventKey("googlecalendar", google)).copies.length;
+    const guard = this.cache.guard();
+    const initial = google && changed.id.startsWith(googleScope(google)) ? this.cachedCopies(changed.id, eventKey("googlecalendar", google)) : undefined;
     const target = await this.writable(changed.calendar, apps, run, google);
     const app = target.source;
     const route = app === "googlecalendar" ? google : undefined;
@@ -896,16 +899,25 @@ export class Calendar {
     if (!changed.id.startsWith(eventScope)) throw new Refusal("That event isn't on that calendar.");
     const id = changed.id.slice(eventScope.length);
     let live: CalEvent | undefined;
-    if (route && cold) {
-      const guard = this.cache.guard(), started = this.now();
+    if (route && initial?.recheck) {
+      guard();
+      const started = this.now();
       const result = await route.run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }) as GoogleEvent & { response_data?: GoogleEvent };
       guard();
       const row = result?.response_data ?? result;
       if (!id || row?.id !== id || row.status === "cancelled" || this.now() - started >= this.cache.keeps) throw new Refusal("Refresh the calendar first.");
-      live = { ...googleEvent(row, timeZone), calendar };
+      const { answer, ...event } = googleEvent(row, timeZone);
+      const scoped = { ...event, ...(answer && target.default ? { answer } : {}), id: changed.id };
+      if (initial.copies.some((copy) => JSON.stringify(copy) !== JSON.stringify(scoped))) throw new Refusal("Refresh the calendar first.");
+      live = { ...scoped, calendar };
       if (!Number.isFinite(live.start) || !Number.isFinite(live.end)) throw new Refusal("Refresh the calendar first.");
     }
-    const { current, copies } = this.cachedCopies(changed.id, eventKey(app, route), calendar);
+    const latest = this.cachedCopies(changed.id, eventKey(app, route), calendar);
+    if (route) {
+      guard();
+      if (JSON.stringify(initial) !== JSON.stringify(latest)) throw new Refusal("Refresh the calendar first.");
+    }
+    const { current, copies } = latest;
     if (live) copies.push(live);
     const before = live ?? current?.cached;
     if ((route || app === "outlook") && !before) throw new Refusal("Refresh the calendar first.");
@@ -942,9 +954,18 @@ export class Calendar {
     const guests = current?.cached.guests;
     if (!guests && copies.some((copy) => copy.guests)) throw new Refusal("Refresh the calendar first.");
     const eventId = route ? gone.id.slice(scope.length).replace(/^(?:p:|c:[^:]+:)/, "") : native(gone.id);
+    const action = { ...CALENDAR_APPS[app].remove(calendar, eventId), ...(route ? { account: route.account } : {}) };
+    if (app === "outlook" && current) {
+      const { until } = current, snapshot = JSON.stringify(current.cached);
+      this.reviews.set(action, { until, current: () => {
+        const next = this.cachedCopies(gone.id, eventKey(app), calendar);
+        return this.now() < until && JSON.stringify(next.current?.cached) === snapshot
+          && (guests || !next.copies.some((copy) => copy.guests));
+      } });
+    }
     return {
       prompt: prompt(CALENDAR_APPS[app].name, guests ? " Outlook will tell its guests it's cancelled." : ""), app: CALENDAR_APPS[app].name,
-      action: { ...CALENDAR_APPS[app].remove(calendar, eventId), ...(route ? { account: route.account } : {}) },
+      action,
       receipt: { app, text: said, undoable: false, afterYes: true, verified: false },
     };
   }

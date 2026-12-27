@@ -163,7 +163,6 @@ async function handleFeedAct(host: WindowMailHost, ctx: WindowContext, message: 
     if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
     if (host.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
     if (!current()) throw new Refusal("Refresh the calendar first.");
-    host.calendar.invites.set(ask.action, { id: item.id, current });
     host.ask(ws, ask);
     return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
   }

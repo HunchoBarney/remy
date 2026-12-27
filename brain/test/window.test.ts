@@ -6420,6 +6420,44 @@ test("switching the default Calendar separates overlapping IDs and never reroute
   assert.deepEqual(writes.at(-1), { tool: "GOOGLECALENDAR_PATCH_EVENT", account: "ca-b", calendar: "same-calendar", event: "same-event" });
 });
 
+test("reconnecting only replays an RSVP while its original calendar read is current", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const { instance, ws, sent, connect } = home();
+  const { calendar } = instance;
+  const route = { key: "account", account: { app: "googlecalendar", id: "fixture" }, writable: true, run: async (tool: string) => {
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: "primary", primary: true, accessRole: "owner" }] };
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return { items: [{ id: "invite", summary: "Review", start: { dateTime: new Date(now + 2 * HOUR).toISOString() },
+      end: { dateTime: new Date(now + 3 * HOUR).toISOString() }, attendees: [{ self: true, email: "me@example.test", responseStatus: "needsAction" }] }] };
+  } };
+  const peer = { home: "owner", node: "same-mac" };
+  ws.serializeAttachment(peer);
+  const [event] = (await calendar.get(["googlecalendar"], route.run, now, now + 4 * HOUR, "UTC", true, route)).events;
+  t.mock.timers.tick(HOUR - 1000);
+  instance.ask(ws as never, await calendar.rsvp(["googlecalendar"], route.run, event.id, "yes", "UTC", route, true));
+  const card = sent.find((frame) => frame.type === "confirm");
+  assert.equal(card.expires_at, now + HOUR);
+  const reconnect = async () => {
+    const other = connect();
+    other.ws.serializeAttachment(peer);
+    await other.say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    return other.sent.filter((frame) => frame.type === "confirm");
+  };
+  assert.deepEqual(await reconnect(), [card]);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(await reconnect(), []);
+});
+
+test("a legacy Outlook delete needs a current read to warn about guests", async () => {
+  const { sent, say } = home();
+  const start = Date.now() + HOUR;
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "calendar.delete", id: "cold", event: { id: "outlook:event", calendar: "outlook:main", title: "Review", start, end: start + HOUR } });
+  assert.equal(sent.find((frame) => frame.id === "cold")?.type, "error");
+  assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+});
+
 test("an invite retains its source calendar when another calendar in the same account has the same event ID", async (t) => {
   const now = Date.now();
   const writes: { account?: string; calendar: unknown; event: unknown }[] = [];

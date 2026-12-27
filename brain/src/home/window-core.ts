@@ -172,9 +172,9 @@ async function executeApprovedAction(
     const changed = approved.asked.changed || !viaApps || !allowed;
     host.openChats.put({ run: approved.id, node, ...approved.asked, changed, state: "working", at: Date.now(), card: message.id });
   }
-  const invite = host.calendar.invites.get(action);
-  const canDispatch = (allowed || invite) && ((read = false) => {
-    if (allowed?.() === false || (invite && !invite.current())) return false;
+  const review = host.calendar.reviews.get(action);
+  const canDispatch = (allowed || review) && ((read = false) => {
+    if (allowed?.() === false || (review && !review.current())) return false;
     if (!read && approved?.asked) host.openChats.changing(approved.id);
     return true;
   });

@@ -102,6 +102,21 @@ test("a cold scoped Google move checks the original event even when the new time
   assert.equal(patches[0].description, undefined);
 });
 
+test("an unrelated Today change leaves a later scoped move safe to recheck", async () => {
+  const { calendar, google, read, route, patches } = invitation();
+  google.rows = [{ ...event("late", NOW + 3 * DAY + 5 * HOUR), description: "n".repeat(3000) }, event("standup", NOW + 2 * HOUR)];
+  const late = (await read(WEEK)).events.find((e) => e.title === "late")!;
+  google.rows.push(event("budget", NOW + 5 * HOUR));
+  await read([NOW, NOW + 3 * DAY], true);
+  assert.equal(calendar.cached(late.id, route), false);
+  const reads = google.reads;
+  await calendar.update(["googlecalendar"], route.run, { ...late, start: late.start + 2 * HOUR, end: late.end + 2 * HOUR }, "UTC", route);
+  assert.equal(google.reads, reads + 1);
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].event_id, "late");
+  assert.equal("description" in patches[0], false);
+});
+
 test("an independent checked window can still answer when the original expires", async () => {
   const { at, google, row, patches, read, ask, send, calendar, id, route } = invitation();
   await read(MONTH);
