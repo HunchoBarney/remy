@@ -68,15 +68,15 @@ export function savedCalendar(home: () => Home, publish: (patch: Partial<RemySta
 
   return {
     watch, stop,
-    known(message: Extract<Inbound, { type: "calendar" }>, before?: Saved["parts"]["brain"]) {
+    localOnly(message: Extract<Inbound, { type: "calendar" }>, before?: Saved["parts"]["brain"]) {
       if (message.part === "mac" || message.oldest_at !== undefined || (message.id && message.incomplete) ||
           !Array.isArray(message.events) || !Array.isArray(message.calendars) ||
-          !message.checks?.some(check => check.status === "partial")) return message
-      const [, , waitingForMac, state] = home()
-      if (state.stale.calendar !== undefined && !waitingForMac.has("calendar")) before = undefined
+          !message.checks?.some(check => check.status === "partial")) return
+      const local = message.events.filter(e => e.calendar === "remy" && e.start < message.to && e.end > message.from)
       return {
-        ...message, oldest_at: before ? at.brain ?? 0 : 0, calendars: before?.calendars ?? [],
-        events: [...before?.events.filter(e => e.calendar !== "remy") ?? [], ...message.events.filter(e => e.calendar === "remy")],
+        ...message, oldest_at: before ? at.brain ?? 0 : local.length ? Date.now() : 0,
+        calendars: [...before?.calendars.filter(c => c.id !== "remy") ?? [], ...message.calendars.filter(c => c.id === "remy")],
+        events: [...before?.events.filter(e => e.calendar !== "remy") ?? [], ...local],
       }
     },
     clear() {
