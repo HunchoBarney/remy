@@ -459,22 +459,45 @@ it("expires Home rows on their original deadline after a Brain-only check and a 
   expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: true })
 })
 
-it.each([false, true])("uses the borrowed Home calendar's access after caching a different week (evidence: %s)", evidence => {
-  const { client, go, answer, asked, push, pass } = home()
-  go(NEXT)
-  answer([])
-  act(() => client.closeCalendarGrid())
-  pass(1)
-  act(() => client.refreshCalendar())
-  const days = asked().at(-1)!, checked_at = Date.now()
-  push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
-  push({ ...days, type: "calendar", part: "brain", calendars: [{ ...work, writable: false }], events: [standup],
-    checks: [{ slug: work.source, status: "ok", checked_at }], age: 0, oldest_at: checked_at,
-    ...(evidence && { calendar_evidence: { [work.id]: { list_at: checked_at, events_at: checked_at } } }) })
-  go(THIS)
-  push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
-  expect(client.shown.calendarGrid).toMatchObject({ events: [standup], calendars: [{ id: work.id, writable: false }], unseen: true, loading: false })
-})
+const authorityCases = [false, true].flatMap(evidence => [false, true].map(revokedInHome => ({ evidence, revokedInHome })))
+
+it.each(authorityCases)(
+  "borrows Home rows with the newest calendar permission (evidence: $evidence, revoked in Home: $revokedInHome)",
+  ({ evidence, revokedInHome }) => {
+    const { client, go, asked, push, pass } = home()
+    const read = (events: CalEvent[], writable: boolean) => {
+      const days = asked().at(-1)!, checked_at = Date.now()
+      push({ ...days, type: "calendar", part: "mac", calendars: [], events: [] })
+      push({ ...days, type: "calendar", part: "brain", calendars: [{ ...work, writable }], events,
+        checks: [{ slug: work.source, status: "ok", checked_at }], age: 0, oldest_at: checked_at,
+        ...(evidence && { calendar_evidence: { [work.id]: { list_at: checked_at, events_at: checked_at } } }) })
+    }
+    const homeRead = (writable: boolean) => {
+      act(() => client.refreshCalendar())
+      read([standup], writable)
+    }
+    const gridRead = (writable: boolean) => {
+      go(NEXT)
+      read([], writable)
+      act(() => client.closeCalendarGrid())
+    }
+    pass(1)
+    if (revokedInHome) gridRead(true)
+    else homeRead(true)
+    pass(1)
+    if (revokedInHome) homeRead(false)
+    else gridRead(false)
+    const reopen = () => {
+      go(THIS)
+      push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+      return client.shown.calendarGrid
+    }
+    expect(reopen()).toMatchObject({ events: [standup], calendars: [{ id: work.id, writable: false }], unseen: true, loading: false })
+    pass(1)
+    gridRead(true)
+    expect(reopen()).toMatchObject({ events: [standup], calendars: [{ id: work.id, writable: true }], unseen: true, loading: false })
+  },
+)
 
 it.each([false, true].flatMap(evidence => [false, true].map(split => ({ evidence, split }))))(
   "a newer calendar list cannot undo a newer placement (evidence: $evidence, later split: $split)",
@@ -498,7 +521,9 @@ it.each([false, true].flatMap(evidence => [false, true].map(split => ({ evidence
     frame([old], oldAt, oldAt, true, true)
     pass(MIN)
     go(later)
-    frame([moved], oldAt, Date.now(), true, true)
+    const movedAt = Date.now()
+    pass(1)
+    frame([moved], oldAt, movedAt, true, true)
     expect(grid().events).toEqual([moved])
     act(() => client.closeCalendarGrid())
     pass(MIN)
@@ -525,6 +550,44 @@ it.each([false, true].flatMap(evidence => [false, true].map(split => ({ evidence
     expect(grid()).toMatchObject({ events: [old], calendars: [{ writable: true }] })
   },
 )
+
+it.each(["moved", "stayed", "still ambiguous"])("checks overlapping legacy placement bounds once: %s", result => {
+  const { client, go, asked, push, pass } = home()
+  const later = [at(34), at(41)] as const
+  const a = { ...instance, start: at(27, 15), end: at(27, 16) }
+  const b = { ...a, start: at(35, 15), end: at(35, 16) }
+  const oldest_at = Date.now()
+  const checked_at = oldest_at + 2 * MIN
+  const proof = { age: 2 * MIN, oldest_at, checks: [{ slug: work.source, status: "ok" as const, checked_at }] }
+  pass(MIN)
+  go(NEXT)
+  const first = asked().at(-1)!
+  push({ ...first, type: "calendar", calendars: [work], events: [a], age: 0, oldest_at: Date.now(),
+    checks: [{ slug: work.source, status: "ok", checked_at: Date.now() }] })
+
+  pass(3 * MIN)
+  go(later)
+  const cached = asked().at(-1)!
+  push({ ...cached, type: "calendar", part: "brain", calendars: [work], events: [b], ...proof })
+  expect(client.shown.calendarGrid).toMatchObject({ events: [], unseen: true, loading: true })
+  const retry = asked().at(-1)!
+  expect(retry.id).not.toBe(cached.id)
+  expect(retry).toMatchObject({ from: later[0], to: later[1], check_today: true, open: true })
+  push({ ...cached, type: "calendar", part: "mac", calendars: [], events: [] })
+  expect(client.shown.calendarGrid?.loading).toBe(true)
+
+  const fresh = result === "still ambiguous" ? proof :
+    { age: 1, oldest_at, checks: [{ slug: work.source, status: "ok" as const, checked_at: Date.now() }] }
+  push({ ...retry, type: "calendar", part: "brain", calendars: [work], events: result === "stayed" ? [] : [b], ...fresh })
+  push({ ...retry, type: "calendar", part: "mac", calendars: [], events: [] })
+  expect(asked().at(-1)?.id).toBe(retry.id)
+  expect(client.shown.calendarGrid).toMatchObject({
+    events: result === "moved" ? [b] : [], unseen: result === "still ambiguous", loading: false,
+  })
+  go(NEXT)
+  push({ type: "error", id: asked().at(-1)!.id, error: "Not available" })
+  expect(client.shown.calendarGrid?.events).toEqual(result === "moved" ? [] : [a])
+})
 
 it.each(["newer", "first half", "omitted", "older", "failed", "calendar", "account", "provider", "repeats", "series"])(
   "only retires a confirmed move for a newer placement of that event (%s)", reply => {
