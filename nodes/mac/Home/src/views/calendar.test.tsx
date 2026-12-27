@@ -1079,6 +1079,91 @@ describe("an event he moves or stretches", () => {
     expect(provider.props.events.map(e => e.title)).toEqual(confirmed ? ["Review"] : [])
   })
 
+  it.each(["borrowed", "loaded", "replaced", "reset"])("guards a move saved after paging to its empty week (%s)", async mode => {
+    const view = open()
+    const { client, push, reads, sent } = view
+    const source = { ...work, connection_key: "studio" }
+    const fail = () => push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    push({ type: "features", types: ["event.edit"] })
+    act(() => client.refreshCalendar())
+    push({ ...reads().at(-1)!, type: "calendar", calendars: [source], events: [review] })
+    act(() => client.browseCalendar(at(0), at(168)))
+    if (mode === "loaded") push({ ...reads().at(-1)!, type: "calendar", calendars: [source], events: [review] })
+    else fail()
+    const details = provider.details as unknown as { edit: (id: string) => () => void }
+    act(() => details.edit(provider.props.events[0].id)())
+    const opened = sent.find(m => m.type === "event.open")!
+    await act(async () => push({ type: "event.opened", id: opened.id, event: review.id,
+      details: { title: review.title, start: review.start, end: review.end, can: "change", guests: [] } }))
+    type(field("Start date"), "2026-12-22")
+    await act(async () => press("Save").click())
+    const write = sent.find(m => m.type === "event.save")!
+    expect(write).toMatchObject({ event: review.id, change: { start: at(182, 23), end: at(183) } })
+    act(() => press("Close").click())
+    expect(dialog()).toBeNull()
+    act(() => view.button("Next week")!.click())
+    expect(provider.props.events).toEqual([])
+    if (mode === "replaced") push({ ...reads().at(-1)!, type: "calendar", calendars: [{ ...source, connection_key: "replacement" }], events: [] })
+    if (mode === "reset") push({ type: "snapshot.clear" })
+    await act(async () => push({ type: "event.saved", id: write.id, event: review.id, said: "Moved" }))
+    if (mode === "replaced" || mode === "reset") {
+      expect(provider.props.events).toEqual([])
+      act(() => client.browseCalendar(at(0), at(168)))
+      act(() => client.browseCalendar(at(168), at(336)))
+      expect(provider.props.events).toEqual([])
+      return
+    }
+    const remove = vi.spyOn(client.deletes, "remove").mockResolvedValue(undefined)
+    const held = () => {
+      expect(provider.props.events).toMatchObject([{ title: "Review", start: new Date(at(182, 23)), end: new Date(at(183)) }])
+      const [row] = provider.props.events
+      act(() => provider.props.onEventUpdate({ ...row, start: new Date(at(184)), end: new Date(at(185)) }))
+      act(() => provider.details.requestDelete(row.id))
+      expect(updates(view)).toEqual([])
+      expect(remove).not.toHaveBeenCalled()
+      expect(toast).toHaveBeenLastCalledWith("Remy is still refreshing this. Try again in a moment.", { id: "stale-held" })
+    }
+    held()
+    fail()
+    held()
+    act(() => client.browseCalendar(at(0), at(168)))
+    fail()
+    act(() => client.browseCalendar(at(168), at(336)))
+    fail()
+    held()
+    act(() => client.browseCalendar(at(0), at(168)))
+    vi.setSystemTime(Date.now() + 6 * 60_000)
+    act(() => client.browseCalendar(at(168), at(336)))
+    fail()
+    expect(provider.props.events).toEqual([])
+  })
+
+  it("applies local Undo without losing the original deadline of a restored Home move", () => {
+    const remy = { ...work, id: "remy", source: "remy" }
+    const local = { ...review, id: "local", calendar: remy.id, title: "Local" }
+    const calendars = [work, remy]
+    const { client, reads, push } = open()
+    act(() => client.browseCalendar(at(0), at(168)))
+    push({ type: "error", id: reads().at(-1)!.id, error: "Not available" })
+    const moved = { ...review, start: at(32), end: at(33) }
+    act(() => { client.edits.saved(review, moved); client.refreshCalendar() })
+    const [home, week] = reads().slice(-2)
+    const checks = [{ slug: work.source, status: "partial" as const, checked_at: Date.now() }]
+    push({ ...week, type: "calendar", calendars, events: [local], checks })
+    push({ ...home, type: "calendar", calendars, events: [moved, local], checks, incomplete: ["Google Calendar"],
+      oldest_at: Date.now() - 45 * 60_000 })
+    const titles = () => provider.props.events.map(e => e.title).sort()
+    expect(titles()).toEqual(["Local", "Review"])
+    act(() => { vi.advanceTimersByTime(6 * 60_000) })
+    push({ type: "calendar", from: home.from, to: home.to, calendars, events: [], checks })
+    expect(titles()).toEqual(["Review"])
+    for (const read of reads().slice(-2)) push({ type: "error", id: read.id, error: "Not available" })
+    act(() => { vi.advanceTimersByTime(9 * 60_000 - 1) })
+    expect(titles()).toEqual(["Review"])
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(titles()).toEqual([])
+  })
+
   it("honors a newer explicit read-only row even when its provider is partial", async () => {
     const other = { ...review, id: "other", title: "Other", start: at(36), end: at(37) }
     const view = grid([review, other])

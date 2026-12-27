@@ -114,6 +114,18 @@ export class EventEdits {
     this.add(change, event)
   }
 
+  saving(event: CalEvent) {
+    const { calendarGrid, calendar, homeGeneration } = this.client.state
+    const source = (calendarGrid ?? calendar)?.calendars.find(c => c.id === event.calendar)
+    return (part: Partial<CalEvent>) => {
+      const state = this.client.state
+      if (state.homeGeneration !== homeGeneration) return
+      const current = [state.calendarGrid, state.calendar].flatMap(days => days?.calendars ?? []).filter(c => c.id === event.calendar)
+      if (source && (!current.length || current.some(c => c.connection_key !== source.connection_key || c.source !== source.source))) return
+      this.saved(event, part)
+    }
+  }
+
   /** Shows what was saved of an event some other way, until its calendar is read again. */
   saved(event: CalEvent, part: Partial<CalEvent>) {
     const change = this.changes.find((one) => is(one, event)), before = change && now(change)

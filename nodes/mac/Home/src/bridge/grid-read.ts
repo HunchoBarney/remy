@@ -162,19 +162,20 @@ export class GridRead {
 
   moved(event: CalEvent) {
     const { calendar, id } = event
-    const { calendarGrid: grid } = this.home.state()
+    const { calendarGrid: grid, calendar: today } = this.home.state()
     const part = calendar.startsWith("mac:") ? "mac" : "brain"
-    const source = grid?.calendars.find(c => c.id === calendar) ?? this.seen.calendars.find(c => c.id === calendar)
+    const source = grid?.calendars.find(c => c.id === calendar) ?? today?.calendars.find(c => c.id === calendar) ?? this.seen.calendars.find(c => c.id === calendar)
     if (!source?.writable) return
     const sameEvent = (e: CalEvent) => e.calendar === calendar && e.id === id
-    let row = this.seen.events.find(sameEvent)
-    const borrowed = this.borrowed.has(part) && (!row || !this.seen.spans.length)
-    if (!row && grid?.events.some(sameEvent)) {
-      row = this.parts[part]?.events.find(sameEvent) ?? event
+    const kept = this.seen.events.find(sameEvent)
+    const borrowed = this.borrowed.has(part) && (!kept || !this.seen.spans.length)
+    const row = kept ?? this.parts[part]?.events.find(sameEvent) ?? event
+    if (!kept) {
       this.seen.events.push(row)
       if (!this.seen.calendars.some(c => c.id === calendar)) this.seen.calendars = [...this.seen.calendars, source]
     }
-    if (row) this.moves.set(occurrence(row), { calendar, start: row.start, end: row.end, at: clock(), account: source.connection_key, borrowed })
+    const preview = grid && row.start < grid.to && row.end > grid.from && !grid.events.some(sameEvent)
+    this.moves.set(occurrence(row), { calendar, start: row.start, end: row.end, at: clock(), account: source.connection_key, borrowed, ...(preview && { preview: true }) })
   }
 
   private move(event: CalEvent, calendars: CalendarSource[]) {
@@ -221,7 +222,8 @@ export class GridRead {
     const kept = new Set(this.seen.events.map(occurrence))
     const { calendar } = this.home.state()
     for (const [key, move] of this.moves) {
-      if (kept.has(key) || (move.answer && clock() - move.at <= FRESH_FOR)) continue
+      if (kept.has(key) || (move.answer && move.answer !== "missing" && move.answer.home)) continue
+      if (move.answer && clock() - move.at <= FRESH_FOR) continue
       if (!move.answer && move.preview && calendar && this.home.readingToday() && move.start < calendar.to && move.end > calendar.from &&
           calendar.calendars.some(c => c.id === move.calendar && c.connection_key === move.account)) continue
       this.moves.delete(key)
