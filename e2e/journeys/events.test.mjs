@@ -72,10 +72,10 @@ test("a line with a range and a place, and one with several days, are added as w
       await add.getByText("Waiting for current calendars", { exact: true }).waitFor()
       assert.equal(await confirm.isEnabled(), false)
       console.log("Calendar repro: Supper preview is visible while Add event is disabled")
-      try { await add.getByLabel("Event title and time").press("Enter") } finally { releaseToday?.() }
-      await confirm.and(me.page.locator(":enabled")).waitFor()
-      console.log("Calendar repro: the refresh arrived and enabled Add event, but the dialog is still open")
-    } else await add.getByLabel("Event title and time").press("Enter")
+      releaseToday()
+    }
+    await add.getByRole("button", { name: "Add event", exact: true }).and(me.page.locator(":enabled")).waitFor()
+    await add.getByLabel("Event title and time").press("Enter")
     await add.waitFor({ state: "detached" })
   }
   const made = (title) => [...google.rows.values()].find(({ summary }) => summary === title)
