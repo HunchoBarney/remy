@@ -21,10 +21,11 @@ const held = "Remy wasn’t ready. This attempt wasn’t sent."
 const errors = () => toast.getToasts().filter(t => "type" in t && t.type === "error").map(t => "title" in t && t.title)
 
 it("keeps one notice for a to-do tried offline and again before Core catches up, until its retry succeeds", async () => {
-  let receive!: (message: Inbound) => void
+  const listeners = new Set<(message: Inbound) => void>()
+  const receive = (message: Inbound) => listeners.forEach(listener => listener(message))
   const reads: string[] = [], sent: { id: string; key: string }[] = []
   const bridge = {
-    subscribe(listener: (message: Inbound) => void) { receive = listener; return () => {} },
+    subscribe(listener: (message: Inbound) => void) { listeners.add(listener); return () => listeners.delete(listener) },
     send(raw: Outbound) {
       const frame = raw as unknown as { type: string; id: string; key: string; query: { op: string } }
       if (frame.type === "core.get" && ["open", "sync"].includes(frame.query.op)) reads.push(frame.id)
@@ -32,6 +33,7 @@ it("keeps one notice for a to-do tried offline and again before Core catches up,
     },
   }
   const client = new RemyClient(bridge)
+  client.start()
   const source = new CoreSource(bridge, client, new WorkLocalCache({ storage: createIndexedDbStorage(null) }))
   const stop = source.start()
   const store = new WorkStore(source, sayRefused(() => new Route(), client))
@@ -42,10 +44,8 @@ it("keeps one notice for a to-do tried offline and again before Core catches up,
     return store.run({ type: "issue.create", title, key, patch: { assignee: "me" } })
   })
   const connect = (connection: "online" | "offline") => {
-    const features = connection === "online" ? [CORE] : []
-    client.state = { ...client.state, connection, features }
     receive({ type: "connection", state: connection })
-    receive({ type: "features", types: features })
+    if (connection === "online") receive({ type: "features", types: [CORE] })
   }
   const reply = (id: string) => receive({ type: "core", id, revision: 1, changes: [], events: [] } as unknown as Inbound)
   try {
