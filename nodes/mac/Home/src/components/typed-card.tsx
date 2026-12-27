@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { toast } from "sonner"
-import { BadgeCheck, BedDouble, CalendarCheck, CalendarClock, Car, CircleAlert, Mail, Plane, Receipt, RefreshCw, Ticket, Undo2 } from "lucide-react"
+import { BedDouble, CalendarCheck, CalendarClock, Car, Mail, Plane, Receipt, RefreshCw, Ticket, Undo2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -10,10 +10,12 @@ import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
 import { afterUndo, applyCard, cardRef, cardTargets, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { openDetail } from "@/lib/detail"
 import { isoDay } from "@/lib/format"
-import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
+import { later } from "./later"
 import { PressRow, RowActions } from "./press-row"
+
+const CardResults = later(() => import("./card-results").then((m) => m.CardResults))
 
 export const TYPES: Record<CardType, { label: string; Icon: typeof Plane }> = {
   trip: { label: "Trip", Icon: Plane }, flight: { label: "Flight", Icon: Plane }, car: { label: "Rental car", Icon: Car },
@@ -171,21 +173,7 @@ export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Sug
         <RowActions className="mt-2.5 flex-col items-stretch gap-0 cursor-default">
           {!applied && dateField && <fieldset disabled={Boolean(busy)} className="mb-1.5 min-w-0">{dateField}</fieldset>}
           {applied ? (
-            <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What Remy added">
-              {applied.steps.map((step) => {
-                const ok = !step.error && step.made.length > 0 && step.made.every((m) => m.verified !== false)
-                const StatusIcon = ok ? BadgeCheck : CircleAlert
-                return (
-                  <li key={step.step} className="flex min-w-0 items-start gap-2 text-small">
-                    <StatusIcon className={cn("mt-px size-4 shrink-0", ok ? "text-lime-600 dark:text-lime-400" : "text-coral")} aria-hidden />
-                    <span className="min-w-0">
-                      <span className="block">{step.label}</span>
-                      <span className="block text-small text-muted-foreground">{step.error ?? (!step.made.length ? "Not confirmed. Check before adding again." : step.made.every((m) => m.existing) ? "Already there" : step.made.some((m) => m.verified === false) ? "Added, not confirmed" : "Added")}</span>
-                    </span>
-                  </li>
-                )
-              })}
-            </ul>
+            <CardResults applied={applied} />
           ) : (
             <ul className="grid gap-1 group-data-[room~=640]/home:grid-cols-2" aria-label="What one yes adds">
               {card.steps.map((step) => (

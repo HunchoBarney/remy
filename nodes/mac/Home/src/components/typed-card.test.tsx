@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import { mockCardOffers } from "@/bridge/mock-cards"
 import type { Bridge, CalendarSource, Inbound, Suggestion, TaskList } from "@/bridge/types"
@@ -80,6 +80,8 @@ it.each(["calendar", "list"])("waits for an absent %s and a new Add before submi
   await act(async () => add().click())
   expect(writes).toEqual(["mac:home", "mac:reminders"])
   expect(loadApplied()[s.id].steps).toHaveLength(2)
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(el.querySelectorAll('ul[aria-label="What Remy added"] li')).toHaveLength(2)
 })
 
 it.each(["calendar", "list"])("requires a fresh press if the writable %s changes during Add", async (changed) => {
