@@ -459,8 +459,9 @@ export class MailDesk {
       this.replies.seen(mailbox, thread, active, since);
       const row = this.replies.find(mailbox, thread);
       if (row?.version !== before?.version) this.host.saved?.();
-      if (!row || (row.state !== "native" && !drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy))))) return { over: hidden };
-      const its = active.filter(({ draft, text }) => row.draft ? draft === row.draft : row.copies.some((copy) => unchanged(text, copy)));
+      const matches = ({ text }: UnsentDraft) => row?.copies.some((copy) => unchanged(text, copy));
+      if (!row || (row.state !== "native" && !drafts.some(matches))) return { over: hidden };
+      const its = active.filter((one) => row.draft ? one.draft === row.draft : matches(one));
       const one = its.length === 1 && its[0].draft ? its[0] : undefined;
       return { over: hidden, saved: row.version, ...(one && { saved_draft: one.draft }), ...(one && reviewable(row, one.plainTo) && sameNative(row, active) && { saved_opened: one.id }) };
     };
