@@ -519,7 +519,7 @@ export class MockWork implements WorkSource {
         const before = this.work.issues.find((i) => i.id === command.issue)!
         const { assignee } = command.patch
         const busy = this.work.threads.some((t) => (t.issue === before.id || before.threads.includes(t.id)) && live(t.state))
-        const starts = assignee && assignee !== "me" && (assignee !== before.assignee || command.patch.state === "doing") && before.state !== "done" && !busy
+        const starts = assignee && assignee !== "me" && command.patch.state === "doing" && !busy
         const at = this.work.projects.find((p) => p.id === before.project), who = this.work.agents.find((a) => a.id === assignee)
         const why = starts && codes(at, who) && refusal(coderFor(this.work.coders, at, who), at)
         if (why) throw new Error(why)

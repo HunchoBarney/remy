@@ -202,22 +202,37 @@ async function connectedReply() {
   const deliver = (id: string, code?: string) => receive((code
     ? { type: "error", id, error: "Try later", code }
     : { type: "core", id, revision: 1, changes: [], events: [] }) as unknown as Inbound)
+  const reads: string[] = []
+  const owners: (string | null | undefined)[] = []
+  page.push({ type: "features", types: [CORE] })
   const source = new CoreSource({
+    workHome: () => page.client.words.key,
     subscribe: (listener) => { receive = listener; return () => {} },
-    send: (message) => {
+    send: (message, owner) => {
       const frame = message as unknown as { type: string } & typeof frames[number]
-      if (frame.type === "core.change") frames.push(frame)
-      else if (frame.type === "core.get") queueMicrotask(() => deliver(frame.id))
+      if (frame.type === "core.change") {
+        owners.push(owner)
+        frames.push(frame)
+      } else if (frame.type === "core.get") {
+        reads.push(frame.id)
+        queueMicrotask(() => deliver(frame.id))
+      }
     },
   }, page.client)
   const stop = source.start()
-  const emit = (message: Inbound) => { page.push(message); receive(message) }
-  const disconnect = () => act(async () => { emit({ type: "connection", state: "offline" }) })
-  const reconnect = () => act(async () => {
-    emit({ type: "connection", state: "online" })
-    emit({ type: "features", types: [CORE] })
-  })
-  await reconnect()
+  expect(reads).toHaveLength(0)
+  const online = () => act(async () => { page.push({ type: "connection", state: "online" }) })
+  const disconnect = () => act(async () => { page.push({ type: "connection", state: "offline" }) })
+  const reconnect = async () => {
+    const count = reads.length, sent = frames.length
+    await online()
+    expect(reads).toHaveLength(count)
+    expect(frames).toHaveLength(sent)
+    await act(async () => { page.push({ type: "features", types: [CORE] }) })
+    expect(reads.length).toBeGreaterThan(count)
+  }
+  await online()
+  expect(reads.length).toBeGreaterThan(0)
   const close = shut
   shut = () => { stop(); close() }
   page.run.mockImplementation(source.run)
@@ -226,10 +241,11 @@ async function connectedReply() {
   const press = (button: string) => act(async () => { page.button(button)!.click() })
   await press("Send")
   expect(frames).toHaveLength(1)
+  expect(owners).toEqual(["home-a"])
   await page.type("Reply", "And the fare?")
   const timeout = () => act(async () => { await vi.advanceTimersByTimeAsync(20_001) })
   const answer = (index: number, code?: string) => act(async () => { deliver(frames[index].id, code) })
-  return { ...page, frames, deliver, answer, press, timeout, disconnect, reconnect }
+  return { ...page, frames, owners, deliver, answer, press, timeout, disconnect, reconnect }
 }
 
 it.each(["limit", "refused", "invalid"])("a retry rejected before lookup (%s) is not a refusal of the first press", async (code) => {
@@ -463,12 +479,29 @@ it("does not replay or settle the previous home's message after a direct key cha
   expect(page.button("Discard copy")).toBeUndefined()
 })
 
+it("drops the old press on a native profile switch while disconnected", async () => {
+  const page = await connectedReply()
+  const previous = page.client.words
+  await page.disconnect()
+  page.push({ type: "home.key", key: "home-b" })
+  expect(page.client.words).not.toBe(previous)
+  expect(page.client.words.key).toBe("home-b")
+  expect(previous.get("ask:thread:one")).toBeUndefined()
+  await act(async () => { page.client.words.set("ask:thread:one", { text: "Other plans" }) })
+  await page.reconnect()
+  await page.answer(0)
+  expect(page.owners).toEqual(["home-a"])
+  expect(page.client.words.get("ask:thread:one")).toEqual({ text: "Other plans" })
+  expect(new Words("home-b").get("ask:thread:one")).toEqual({ text: "Other plans" })
+})
+
 it("keeps the original key on a reconnect replay and on a subsequent manual retry", async () => {
   const page = await connectedReply()
   await page.disconnect()
   await page.reconnect()
   expect(page.frames).toHaveLength(2)
   expect(page.frames[1]).toEqual(page.frames[0])
+  expect(page.owners).toEqual(["home-a", "home-a"])
   await page.answer(1, "refused")
   expect(document.body.textContent).toContain("didn’t confirm")
   await page.press("Try again")

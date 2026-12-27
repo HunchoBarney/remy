@@ -1,4 +1,6 @@
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
+import { UnsentFiles } from "@/bridge/unsent-files"
+import { Carrier } from "./carry"
 import { isText, pictureIn, tooBig } from "@/bridge/adding"
 import { fromBase64, sized, toBase64, type FileInfo } from "./files"
 import { unfit, unfitGoal } from "./unfit"
@@ -33,6 +35,44 @@ it("says who can't take what he added before it is sent", () => {
   expect(unfit(Array.from({ length: 11 }, () => note), mac)).toBe("One message takes up to 10 files.")
   expect(unfitGoal([pdf], { ...emptyWork, coders: [old, mac] })).toBeUndefined()
   expect(unfitGoal([pdf], { ...emptyWork, coders: [old] })).toBe("Gaming PC can’t take files yet. Update Remy there first.")
+})
+
+it("drops a late attachment slice and keeps the next profile's transfers working", async () => {
+  const files = new UnsentFiles()
+  const blob = new Blob(["a"])
+  let finish!: (data: ArrayBuffer) => void
+  const slice = new Blob(["a"])
+  vi.spyOn(slice, "arrayBuffer").mockImplementation(() => new Promise(done => { finish = done }))
+  vi.spyOn(blob, "slice").mockReturnValueOnce(slice)
+  vi.spyOn(files, "read").mockResolvedValue(blob)
+  const put = vi.fn(async () => ({ next: 1 }))
+  const carrier = new Carrier(() => files, put, async () => ({}))
+  const attachment = file("note", "text/plain", 1)
+  const before = carrier.send([attachment])
+  await Promise.resolve()
+  expect(slice.arrayBuffer).toHaveBeenCalledOnce()
+  carrier.forget()
+  finish(new ArrayBuffer(1))
+  await expect(before).rejects.toMatchObject({ code: "unsent" })
+  expect(put).not.toHaveBeenCalled()
+  await carrier.send([attachment])
+  expect(put).toHaveBeenCalledOnce()
+})
+
+it("forgets a queued file read and ignores its late data", async () => {
+  let finish!: (part: { data: string }) => void
+  const fetch = vi.fn(async () => ({ data: toBase64(bytes("b")) }))
+    .mockImplementationOnce(() => new Promise(done => { finish = done }))
+  const carrier = new Carrier(() => new UnsentFiles(), async () => ({}), fetch)
+  const attachment = file("note", "text/plain", 1)
+  const before = carrier.read(attachment)
+  await Promise.resolve()
+  carrier.forget()
+  expect(await (await carrier.read(attachment)).text()).toBe("b")
+  finish({ data: toBase64(bytes("a")) })
+  await expect(before).rejects.toThrow()
+  expect(await (await carrier.read(attachment)).text()).toBe("b")
+  expect(fetch).toHaveBeenCalledTimes(2)
 })
 
 it("brings every byte back from the letters it was sent as", () => {
