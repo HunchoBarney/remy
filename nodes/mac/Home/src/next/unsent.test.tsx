@@ -202,8 +202,6 @@ async function connectedReply() {
   const deliver = (id: string, code?: string) => receive((code
     ? { type: "error", id, error: "Try later", code }
     : { type: "core", id, revision: 1, changes: [], events: [] }) as unknown as Inbound)
-  page.client.state = { ...page.client.state, connection: "online" }
-  page.push({ type: "features", types: [CORE] })
   const source = new CoreSource({
     subscribe: (listener) => { receive = listener; return () => {} },
     send: (message) => {
@@ -213,6 +211,13 @@ async function connectedReply() {
     },
   }, page.client)
   const stop = source.start()
+  const emit = (message: Inbound) => { page.push(message); receive(message) }
+  const disconnect = () => act(async () => { emit({ type: "connection", state: "offline" }) })
+  const reconnect = () => act(async () => {
+    emit({ type: "connection", state: "online" })
+    emit({ type: "features", types: [CORE] })
+  })
+  await reconnect()
   const close = shut
   shut = () => { stop(); close() }
   page.run.mockImplementation(source.run)
@@ -224,14 +229,6 @@ async function connectedReply() {
   await page.type("Reply", "And the fare?")
   const timeout = () => act(async () => { await vi.advanceTimersByTimeAsync(20_001) })
   const answer = (index: number, code?: string) => act(async () => { deliver(frames[index].id, code) })
-  const disconnect = () => act(async () => {
-    page.client.state = { ...page.client.state, connection: "offline", features: [] }
-    receive({ type: "connection", state: "offline" })
-  })
-  const reconnect = () => act(async () => {
-    page.client.state = { ...page.client.state, connection: "online", features: [CORE] }
-    receive({ type: "features", types: [CORE] })
-  })
   return { ...page, frames, deliver, answer, press, timeout, disconnect, reconnect }
 }
 

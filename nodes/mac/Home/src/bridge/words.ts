@@ -27,7 +27,7 @@ export class Words {
 
   entry(place: string) { return this.now.get(place) }
 
-  get<T>(place: string) { return this.now.get(place)?.value as T | undefined }
+  get<T>(place: string) { return this.entry(place)?.value as T | undefined }
 
   /** Everything kept at the places that start with `prefix`, by the rest of the place. */
   all<T>(prefix: string) {
@@ -36,12 +36,10 @@ export class Words {
 
   /** Keeps what is at a place, or nothing. `next` is what the place opens with next time, when that differs: words on their way are out of their box here, and back in it there. */
   set(place: string, value: unknown, next = value, at = Date.now()) {
-    if (value === undefined) this.now.delete(place)
-    else this.now.set(place, { at, value })
-    if (next === undefined) this.next.delete(place)
-    else this.next.set(place, { at, value: next })
-    this.write()
-    this.listeners.forEach((listener) => listener())
+    const save = (entries: Map<string, Kept>, value: unknown) => value === undefined ? entries.delete(place) : entries.set(place, { at, value })
+    save(this.now, value)
+    save(this.next, next)
+    this.changed()
   }
 
   /** He signed in while the page was open: what he typed before the key came is written down too. */
@@ -53,8 +51,7 @@ export class Words {
     const saved = this.saved()
     this.now = new Map([...saved, ...this.now])
     this.next = new Map([...saved, ...this.next])
-    this.write()
-    this.listeners.forEach((listener) => listener())
+    this.changed()
   }
 
   private saved(): Map<string, Kept> {
@@ -67,11 +64,17 @@ export class Words {
     } catch { return new Map() }
   }
 
+  private changed() {
+    this.write()
+    this.listeners.forEach((listener) => listener())
+  }
+
   private write() {
     if (!this.key) return
-    for (const [place, kept] of this.next) {
-      const draft = kept.value as { earlier?: { at: number } }
-      if (place.startsWith("ask:thread:") && draft.earlier && draft.earlier.at <= Date.now() - WORDS_MAX_AGE_MS) kept.value = { ...draft, earlier: undefined }
+    const old = Date.now() - WORDS_MAX_AGE_MS
+    for (const kept of this.next.values()) {
+      const draft = kept.value as { earlier?: { type: string; at: number } }
+      if (draft?.earlier?.type === "thread.say" && draft.earlier.at <= old) kept.value = { ...draft, earlier: undefined }
     }
     const store = () => this.next.size ? localStorage.setItem(WORDS_KEY, JSON.stringify({ key: this.key, places: Object.fromEntries(this.next) })) : localStorage.removeItem(WORDS_KEY)
     try { store() } catch {
