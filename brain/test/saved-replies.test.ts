@@ -294,6 +294,45 @@ test("Keep this one: a same-preview Gmail change needs a fresh review, then the 
   assert.deepEqual([(await send(thread.saved)).sent, replies(), mine.drafts.size], [[item], [NEW], 0]);
 });
 
+test("a native conflict version cannot replace the words until Mail opens the actual draft", async (t) => {
+  const { say, compose, mine, composio, later } = await both(t);
+  const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD }) as { id: string };
+  const read = () => say({ type: "mail.thread", account: work, thread: "a" });
+  const { thread } = await read(), opened = mine.drafts.get(id);
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: id, thread_id: "a", recipient_email: "dana@acme.example", body: "From the phone" });
+  later();
+  const changed = mine.drafts.get(id);
+  await read();
+  const save = (base: number, revision?: string) => say({ type: "mail.draft.save", compose: compose(NEW, { draft: id, opened: revision }), base });
+  const conflict = await save(thread.saved, opened);
+  assert.ok(conflict.changed.version && conflict.changed.text === undefined);
+  for (const pin of [opened, undefined]) {
+    const retry = await save(conflict.changed.version, pin);
+    assert.deepEqual([retry.type, mine.drafts.get(id), composio.of("GMAIL_UPDATE_DRAFT").length], ["error", changed, 0]);
+  }
+  const fresh = (await read()).thread;
+  const selected = fresh.messages.find((one: any) => one.draft === id);
+  assert.deepEqual([selected.text, selected.id], ["From the phone", changed]);
+  assert.equal((await save(fresh.saved, selected.id)).draft, id);
+  assert.deepEqual([composio.of("GMAIL_UPDATE_DRAFT").length, draftsOf(mine)], [1, [NEW]]);
+});
+
+for (const files of [false, true]) test(`ordinary Send uses a fully reopened Gmail edit, files: ${files}`, async (t) => {
+  const { say, compose, mine, later, mailed, out } = await both(t);
+  const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: OLD }) as { id: string };
+  const read = () => say({ type: "mail.thread", account: work, thread: "a" });
+  await read();
+  mine.run("GMAIL_UPDATE_DRAFT", { draft_id: id, thread_id: "a", recipient_email: "dana@acme.example", body: NEW,
+    ...(files && { attachment: { s3key: "one", name: "terms.pdf", mimetype: "application/pdf" } }) });
+  later();
+  const { thread } = await read();
+  const current = thread.messages.find((one: any) => one.draft === id);
+  assert.deepEqual([current.text, current.files.length, current.id], [NEW, Number(files), mine.drafts.get(id)]);
+  await say({ type: "mail.send", compose: compose(NEW, { draft: id, opened: current.id, base: thread.saved, ...(files && { draft_files: true }) }), hold: 0 });
+  await mailed();
+  assert.deepEqual(out(), [NEW]);
+});
+
 test("Keep this one cannot overwrite a plain native draft too long to show", async (t) => {
   const { say, compose, mine, composio, replies, item } = await both(t);
   const { id } = mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: "x".repeat(10001) }) as { id: string };

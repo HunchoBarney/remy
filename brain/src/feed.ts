@@ -709,6 +709,7 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_muted (app TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (app, sender))");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('feed_unsure') WHERE name = 'disputed'").toArray().length) sql.exec("ALTER TABLE feed_unsure ADD COLUMN disputed INTEGER");
     this.promises = new Promises(sql, now);
     // Conversations read before saved replies were known list his drafts as sent.
     if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_saved'").toArray().length) sql.exec("DELETE FROM feed_cache WHERE key LIKE 'gmail:%:detail:%'");
@@ -1251,15 +1252,15 @@ export class Feed {
   }
 
   /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */
-  unsure(id: string, text: string, at: number): void {
+  unsure(id: string, text: string, at: number, disputed = false): void {
     this.sql.exec("DELETE FROM feed_unsure WHERE at < ? AND item NOT IN (SELECT tried FROM feed_saved WHERE tried IS NOT NULL)", this.now() - UNSURE_AGE);
-    this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", id, at, text);
+    this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text, disputed) VALUES (?, ?, ?, ?)", id, at, text, disputed ? 1 : null);
   }
 
   /** The reply that may have posted to `id`, and when it was sent. */
-  unsent(id: string): { at: number; text: string } | undefined {
-    const row = this.sql.exec("SELECT at, text FROM feed_unsure WHERE item = ?", id).toArray()[0];
-    return row ? { at: Number(row.at), text: String(row.text) } : undefined;
+  unsent(id: string): { at: number; text: string; disputed?: true } | undefined {
+    const row = this.sql.exec("SELECT at, text, disputed FROM feed_unsure WHERE item = ?", id).toArray()[0];
+    return row ? { at: Number(row.at), text: String(row.text), ...(row.disputed === 1 && { disputed: true as const }) } : undefined;
   }
 
   legacyUnsent(id: string): boolean {

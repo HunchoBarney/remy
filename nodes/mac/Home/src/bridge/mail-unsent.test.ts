@@ -277,6 +277,33 @@ it("shows a reply Gmail had saved as Gmail has it now", async () => {
   expect(next.of("mail.draft.save")).toEqual([])
 })
 
+for (const files of [false, true]) it(`submits the reviewed phone revision from a complete read, files: ${files}`, async () => {
+  open().desk.composer("k1", { ...saved, base: 1 })
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  const result = inGmail({ text: "Saturday", files: files ? [{ id: "f", name: "lease.pdf", mime: "application/pdf", size: 5 }] : [] })
+  await next.say("mail.thread", { ...result, thread: { ...result.thread, saved: 2, saved_draft: "d1" } })
+  expect(next.composers().k1).toMatchObject({ text: "Saturday", draft: "d1", opened: "m2", base: 2 })
+  next.desk.submit("k1")
+  await flush()
+  expect(next.of("mail.send").at(-1)).toMatchObject({ compose: { text: "Saturday", draft: "d1", opened: "m2", base: 2, ...(files && { draft_files: true }) } })
+})
+
+it("does not detach and silently lose a missing secondary's Gmail files", async () => {
+  const kept = [{ id: "f", name: "lease.pdf", mime: "application/pdf", size: 5 }]
+  open().desk.composer("k1", { ...saved, kept, touched: true, text: "Friday at seven" })
+  const next = open()
+  for (let i = 0; i < 2; i++) {
+    await vi.advanceTimersByTimeAsync(5_000)
+    await next.say("mail.thread", inGmail({ draft: "other", text: "Primary" }))
+  }
+  expect(next.composers().k1).toMatchObject({ text: "Friday at seven", draft: "d1", kept, other: { review: null, missing: true } })
+  next.desk.writing.settle("k1", true)
+  next.desk.submit("k1")
+  await vi.advanceTimersByTimeAsync(8_000)
+  expect(next.sent.filter((m) => ["mail.draft.save", "mail.draft.discard", "mail.send"].includes(m.type))).toEqual([])
+})
+
 it("drops a reply whose draft he sent from his phone", async () => {
   open().desk.composer("k1", saved)
   const next = open()

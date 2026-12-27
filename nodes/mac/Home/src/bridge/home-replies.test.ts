@@ -413,6 +413,26 @@ it("keeps the card's words for his pick whatever becomes of the reply in Mail", 
   }
 })
 
+it("waits for the actual Gmail words after a version-only conflict, even after another pick", async () => {
+  const t = open()
+  await flush()
+  const desk = t.client.mail.desk!
+  desk.composer("mail-key-1", { ...mailReply, draft: "d1", opened: "v1", base: 1, touched: true })
+  await t.saved({ draft: "", changed: { version: 2 } })
+  expect.soft(desk.writing.canKeep(t.composers()[0])).toBe(false)
+  desk.writing.settle("mail-key-1", true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.count("mail.draft.save")).toBe(1)
+  expect(t.composers()[0]).toMatchObject({ text: "From Mail", draft: "d1", opened: "v1" })
+  const current = draftIn("d1", "From the phone")
+  desk.resume(Object.assign(thread(current), { saved: 2 }), current as never)
+  await flush()
+  expect(t.composers()[0].other).toMatchObject({ text: "From the phone", review: { opened: "m-d1" } })
+  desk.writing.settle("mail-key-1", true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(t.last("mail.draft.save")).toMatchObject({ base: 2, opened: "m-d1", compose: { draft: "d1", text: "From Mail", opened: "m-d1" } })
+})
+
 it("uses the newer plain reply he picked over, not the version he originally opened", async () => {
   const t = open()
   await flush()

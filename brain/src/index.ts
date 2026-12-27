@@ -5660,10 +5660,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
             const thread = item.ref?.thread;
             const unsent = this.feed.unsent(item.id), before = this.feed.savedFor(item);
+            const competing = !!mailbox && !!unsent && unchanged(unsent.text, reply.text);
             const earlier = unsent ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
               const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
-              if (!found || (found.proof && mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed)) {
+              if (!found || (found.proof && (unsent?.disputed || (mailbox && thread && desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", earlier.text)?.disputed)))) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
@@ -5676,7 +5677,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
                 }
                 continue;
               }
-              if (!mailbox || !unsent || !unchanged(unsent.text, reply.text)) this.feed.sure(item.id);
+              if (!competing) this.feed.sure(item.id);
             }
             const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
               { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at, replacing: !!before || reply.over !== undefined,
@@ -5701,7 +5702,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               if (unshown.drafts && reply.shows && (saved || reply.text !== this.feed.draft(item)?.trim())) this.feed.heldForDraft(item, unshown.drafts);
               if (unshown.drafts && unsent) {
                 // Nothing went this time, but the one before it still may have.
-                this.feed.unsure(item.id, unsent.text, unsent.at);
+                this.feed.unsure(item.id, unsent.text, unsent.at, unsent.disputed);
                 if (before?.tried === item.id) this.feed.saved.tried(before.mailbox, before.thread, before.version, item.id);
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
                 continue;
@@ -5717,7 +5718,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             if (doubt) {
               // Sent for an earlier email here, so it counts whatever has come in since.
               const found = await within(source.sent!(run, { ...item, at: 0 }, doubt.text, doubt.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
-              if (!found || (found.proof && unsure?.disputed)) {
+              if (!found || (found.proof && doubt.disputed)) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
@@ -5746,9 +5747,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               if (mailbox && !proof.verified) throw new UnconfirmedWrite();
             } catch (error) {
               if (!unknownOutcome(error) || !source.sent) throw error;
-              this.feed.unsure(item.id, reply.text, started);
+              this.feed.unsure(item.id, reply.text, started, competing || !!unsure);
               if (used) this.feed.saved.tried(used.mailbox, used.thread, used.version, item.id, used);
-              if (!unsure) proof = await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
+              proof = competing || unsure ? undefined : await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
               if (!proof) {
                 console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
                 failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
