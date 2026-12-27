@@ -101,7 +101,7 @@ export interface MailMessage {
   /** A draft: its Gmail draft id, which mail.send and mail.draft.* take as `draft`; "" when Gmail didn't say. */
   draft?: string;
 }
-export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[]; /** The version of the reply he has begun here, when there is one: what he saves next builds on it. */ saved?: number; /** The Gmail draft that reply is in, among the others here. */ saved_draft?: string }
+export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort; /** Every message there was when it was read, those left out here too. A reply sends them back as `shown`. */ seen?: string[]; /** The version of the reply he has begun here, when there is one: what he saves next builds on it. */ saved?: number; /** The Gmail draft that reply is in, among the others here. */ saved_draft?: string; saved_opened?: string }
 
 export type LabelEdit =
   | { kind: "create"; name: string; threads: string[] }

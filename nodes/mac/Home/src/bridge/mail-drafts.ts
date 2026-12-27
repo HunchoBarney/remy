@@ -239,7 +239,8 @@ export class MailDrafts {
         const base = old ? undefined : current?.base
         entry.uploads = !!request.files?.length
         entry.kept = reply && request.draft_files ? { request } : undefined
-        entry.pending = request.thread && (shown && (request.draft || base !== undefined && this.desk.one()) || entry.kept && request.draft)
+        const chosen = reply && base && !request.draft && this.desk.one()
+        entry.pending = request.thread && (chosen || shown && (request.draft || base !== undefined && this.desk.one()) || entry.kept && request.draft)
           ? { draft: request.draft, thread: request.thread, account: request.account, opened: request.opened, base } : undefined
         const answer = await this.desk.save(request, base)
         if (this.saves.get(entry.key) !== entry) return
@@ -252,7 +253,7 @@ export class MailDrafts {
           this.desk.composer(key, { other: text !== undefined && now && plain(now) ? { version, text, ...(answer.draft && { draft: answer.draft }) } : { version: 0 }, saved: undefined, touched: true, shut: undefined })
           return
         }
-        if (entry.pending || (reply && request.draft && answer.draft !== request.draft)) {
+        if ((entry.pending && (!chosen || shown || this.desk.sent(key))) || (reply && request.draft && answer.draft !== request.draft)) {
           const replacing = moved || !request.draft || request.opened_files !== undefined && !request.files?.length
           const valid = base === undefined ? answer.version === undefined : answer.version !== undefined && answer.version > base
           const handoff = moved && !entry.pending && base !== undefined && !request.opened_files && !request.draft_files && !request.files?.length

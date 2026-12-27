@@ -1366,6 +1366,78 @@ it("goes on in the draft a save made of what he added, when Home's Send ends bef
   expect(t.count("mail.draft.discard")).toBe(0)
 })
 
+for (const native of [true, false]) for (const home of [true, false]) for (const when of ["before", "during", "after", "undo", "undo during", "undo after"]) {
+  it(`Mail Send ${when} autosave: ${native ? "Gmail" : "Mail"} draft chosen in ${home ? "Home" : "Mail"}`, async () => {
+    const item = { ...ana, draft: undefined, saved_reply: { version: 7, thread: "t1", gmail: "Noon" } }
+    const t = open({ items: [home && native ? item : ana] })
+    await flush()
+    const desk = t.client.mail.desk!, text = "Make it two"
+    const read = { ...(thread(draftIn("d1", "Noon")) as object), saved: 7, saved_draft: "d1", ...(native && { saved_opened: "m-d1" }) }
+    if (home) {
+      t.client.setReplyDraft(ana.id, text)
+      if (!native) t.push({ type: "feed", items: [{ ...ana, draft: "Noon", saved_reply: { version: 7, thread: "t1", key: "other" } }] } as never)
+      await flush()
+      expect(t.composers()[0].other?.version).toBe(7)
+      t.client.settleReply(t.client.state.feed[0], true)
+    }
+    desk.go({ account: "work", id: "t1" })
+    t.push({ type: "mail.thread", id: t.last("mail.thread").id, thread: read } as never)
+    await flush()
+    if (!home) {
+      const key = desk.answer(read as never, "reply")!
+      desk.composer(key, { text, touched: true })
+    }
+    const { key } = t.composers()[0]
+    expect(t.composers()[0]).toMatchObject({ text, base: 7 })
+    const during = when.endsWith("during"), after = when.endsWith("after"), saving = during || after
+    if (saving) await vi.advanceTimersByTimeAsync(1_500)
+    const saved = async () => {
+      const request = t.last("mail.draft.save")
+      expect(request).toMatchObject({ base: 7, compose: { text } })
+      t.push({ type: "mail.draft", id: request.id, version: 8, draft: home && native ? "d2" : "d1", opened: "m8" } as never)
+      await flush()
+    }
+    if (after) await saved()
+    desk.submit(key)
+    const back = when.startsWith("undo") && desk.takeBack(key)
+    if (during) await saved()
+    if (home && !saving) {
+      expect(t.count("mail.send")).toBe(0)
+      t.push({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...read, seen: ["m1", "m2"] } } as never)
+      await flush()
+    }
+    const expected = { text, shown: ["m1"], base: saving ? 8 : 7, draft: home && native && saving ? "d2" : "d1" }
+    if (back) {
+      await flush()
+      if (after || (!home && !during)) t.push({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] } as never)
+      await back
+      const restored = t.composers()[0]
+      expect(restored).toMatchObject(expected)
+      if (!saving && native) expect(restored.opened).toBe("m-d1")
+      desk.submit(restored.key)
+    }
+    expect(t.last("mail.send").compose).toMatchObject(expected)
+    expect(t.last("mail.send").compose.opened).toBe(during ? "m8" : saving || (home && !native) ? undefined : "m-d1")
+    expect(t.count("mail.draft.discard")).toBe(0)
+  })
+}
+
+for (const change of ["version", "revision", "duplicate", "unrelated"]) it(`doesn't rebind a native choice: ${change}`, async () => {
+  const t = open({ items: [{ ...ana, draft: undefined, seen: ["m1"], saved_reply: { thread: "t1", version: 7, gmail: "Noon" } }] })
+  await flush()
+  t.client.setReplyDraft(ana.id, "Make it two")
+  t.client.settleReply(t.client.state.feed[0], true)
+  const desk = t.client.mail.desk!
+  desk.submit(t.composers()[0].key)
+  const msg = draftIn("d1", "Noon")
+  const messages = change === "duplicate" ? [msg, msg] : change === "unrelated" ? [draftIn("d2", "Noon")] : [msg]
+  t.push({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...(thread(...messages) as object),
+    saved: change === "version" ? 8 : 7, saved_draft: "d1", saved_opened: change === "revision" ? "other" : msg.id } } as never)
+  await flush()
+  expect(t.count("mail.send")).toBe(0)
+  expect(desk.snapshot().outbox[0].state).toBe("failed")
+})
+
 for (const action of ["keep", "use", "undo", "newer", "unnamed", "pending", "begun"]) it(`binds a Home version without reusing another draft or a later review (${action})`, async () => {
   const t = open()
   await flush()

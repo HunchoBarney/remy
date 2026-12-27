@@ -492,7 +492,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
 }
 
 /** Told of the unsent drafts in a conversation, says which are over and so aren't shown, and which version his reply is. */
-export type Drafts = (drafts: UnsentDraft[]) => { over: boolean[]; saved?: number; saved_draft?: string };
+export type Drafts = (drafts: UnsentDraft[]) => { over: boolean[] } & Pick<MailThread, "saved" | "saved_draft" | "saved_opened">;
 
 /** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
 export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal, sorting?: () => Promise<Sorter>, unsent?: Drafts): Promise<MailThread> {

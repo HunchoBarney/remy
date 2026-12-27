@@ -452,17 +452,17 @@ export class MailDesk {
   private async drafted(route: Route, thread: string, since: number): Promise<Drafts> {
     const mailbox = await sha256(route.id);
     return (drafts) => {
-      const before = this.replies.find(mailbox, thread);
-      const over = this.replies.over(mailbox, thread);
+      const before = this.replies.find(mailbox, thread), over = this.replies.over(mailbox, thread);
       const hidden = drafts.map((one) => !(one.draft && one.draft === before?.draft) && over.some((prior) => isOver(prior, one)));
       if (over.length) this.later(this.bury(route.key, thread));
-      this.replies.seen(mailbox, thread, drafts.filter((_, i) => !hidden[i]), since);
+      const active = drafts.filter((_, i) => !hidden[i]);
+      this.replies.seen(mailbox, thread, active, since);
       const row = this.replies.find(mailbox, thread);
       if (row?.version !== before?.version) this.host.saved?.();
-      const shown = row && (row.state === "native" || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy))));
-      if (!shown) return { over: hidden };
-      const its = drafts.filter(({ draft, text }, i) => !hidden[i] && (row.draft ? draft === row.draft : row.copies.some((copy) => unchanged(text, copy))));
-      return { over: hidden, saved: row.version, ...(its.length === 1 && its[0].draft ? { saved_draft: its[0].draft } : {}) };
+      if (!row || (row.state !== "native" && !drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy))))) return { over: hidden };
+      const its = active.filter(({ draft, text }) => row.draft ? draft === row.draft : row.copies.some((copy) => unchanged(text, copy)));
+      const one = its.length === 1 && its[0].draft ? its[0] : undefined;
+      return { over: hidden, saved: row.version, ...(one && { saved_draft: one.draft }), ...(one && reviewable(row, one.plainTo) && sameNative(row, active) && { saved_opened: one.id }) };
     };
   }
 

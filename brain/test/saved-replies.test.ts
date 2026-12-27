@@ -180,6 +180,54 @@ test("a draft he turned down keeps the words he has since changed in Gmail, and 
   assert.equal(shown?.draft, kept);
 });
 
+for (const native of [true, false]) for (const stage of ["choice", "pending", "saved", "resumed"]) for (const action of ["send", "undo", "edited", "incoming"]) {
+  test(`Mail delivery of a chosen ${native ? "Gmail" : "Mail"} draft: ${stage}, ${action}`, async (t) => {
+    const { say, compose, row, mine, inside, composio, settle, out, mailed } = await both(t);
+    const args = { thread_id: "a", recipient_email: "dana@acme.example", body: OLD };
+    const first = native ? mine.run("GMAIL_CREATE_EMAIL_DRAFT", args) : await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
+    const read = async () => (await say({ type: "mail.thread", account: work, thread: "a" })).thread;
+    const original = await read();
+    const choice = (await row()).saved_reply;
+    assert.equal(choice.version, original.saved);
+    if (native) assert.equal(choice.gmail, OLD);
+    const current = await read();
+    let draft = current.saved_draft, opened = current.saved_opened, base = current.saved, key = "compose-2";
+    assert.deepEqual([base, draft, opened], [choice.version, native ? first.id : first.draft, native ? first.message.id : undefined]);
+    if (stage !== "choice") {
+      const source = stage === "resumed" ? { draft, opened: mine.drafts.get(draft) } : {};
+      const saved = await say({ type: "mail.draft.save", compose: compose(NEW, { key, shown: ["a1"], ...source }), base });
+      assert.ok(saved.opened && saved.version > base);
+      draft = saved.draft;
+      base = saved.version;
+      opened = stage === "pending" ? saved.opened : undefined;
+      await settle();
+    }
+    const send = () => say({ type: "mail.send", compose: compose(NEW, { key, draft, base, opened, shown: ["a1"] }), hold: 30_000 });
+    await send();
+    const held = inside.mailDesk.desk.outbox.item(key);
+    assert.equal(held.compose.opened, mine.drafts.get(draft));
+    if (action === "undo") {
+      await say({ type: "mail.unsend", key });
+      assert.deepEqual([out(), draftsOf(mine)], [[], [OLD]]);
+      key = "compose-3";
+      await send();
+    }
+    if (action === "edited") mine.run("GMAIL_UPDATE_DRAFT", { ...args, draft_id: draft });
+    if (action === "incoming") mine.add({ id: "a2", thread: "a", from: "dana@acme.example", subject: "Contract", text: "Wait", at: Date.now(), labels: ["INBOX"] });
+    const before = mutations(composio), revision = mine.drafts.get(draft);
+    inside.feed.sql.exec("UPDATE mail_outbox SET due = ?", Date.now() - 5);
+    await inside.mailDesk.desk.outbox.run();
+    await settle();
+    if (action === "edited" || action === "incoming") {
+      assert.equal(inside.mailDesk.desk.outbox.item(key).state, "failed");
+      assert.deepEqual([out(), mutations(composio), mine.drafts.get(draft)], [[], before, revision]);
+    } else {
+      await mailed(key);
+      assert.deepEqual(out(), [NEW]);
+    }
+  });
+}
+
 for (const action of ["keep", "use", "newer", "Gmail", "incoming"]) {
   test(`a second window sends its choice before autosave: ${action}`, async (t) => {
     const { say, compose, mine, inside, composio, settle, out, mailed } = await both(t);

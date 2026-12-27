@@ -274,7 +274,7 @@ export class MailDesk extends MailReader {
 
   private sendNotices = new Map<string, string>()
   private sentFrom = new Map<string, Composer>()
-  private handingOff = new Map<string, { running: Promise<string | undefined>; undo: boolean }>()
+  private handingOff = new Map<string, { running: Promise<{ draft?: string; opened?: string } | undefined>; undo: boolean }>()
   /** Messages he pressed Undo on that nobody has said came back. */
   private takingBack = new Set<string>()
   /** Those of them where the brain never answered: its list says next time whether they came back. */
@@ -360,16 +360,16 @@ export class MailDesk extends MailReader {
       const { key, account, thread, shown, base } = compose
       const active = this.activeMailbox(account)
       const pending = saving?.pending
-      const running = pending && saving ? saving.running : this.chosenDraft(account, thread, base)
+      const running = pending && saving ? saving.running.then((draft) => ({ draft, opened: saving.opened })) : this.chosenDraft(account, thread, base)
       const wait = { running, undo: false }
       this.handingOff.set(key, wait)
-      const draft = await wait.running
+      const { draft, opened } = await wait.running ?? {}
       if (this.handingOff.get(key) !== wait) return
       this.handingOff.delete(key)
       if (this.local.get(key) !== out) return
       if (unbound && active() && draft && original) {
-        this.sentFrom.set(key, { ...original, shown, draft, discardOnly: undefined })
-        compose = { ...compose, draft }
+        this.sentFrom.set(key, { ...original, shown, draft, opened, discardOnly: undefined })
+        compose = { ...compose, draft, opened }
         out.compose = compose
       } else if (saving && pending && active() && original && draft && saving.opened && shown && thread && saving.key === key && saving.account === account
         && pending === saving.pending && pending.account === account && (!pending.opened || !compose.opened || pending.opened === compose.opened)
@@ -420,7 +420,9 @@ export class MailDesk extends MailReader {
     const answer = await this.ask({ type: "mail.thread", account, thread }, "mail.thread").catch(() => undefined)
     const read = answer?.thread
     if (!read || read.account !== account || read.id !== thread || read.saved !== base || !read.saved_draft) return
-    if (read.messages.some((one) => one.draft === read.saved_draft && one.labels.includes("DRAFT") && !one.labels.includes("TRASH"))) return read.saved_draft
+    const matches = read.messages.filter((one) => one.draft === read.saved_draft && one.labels.includes("DRAFT") && !one.labels.includes("TRASH"))
+    if (matches.length !== 1 || (read.saved_opened && read.saved_opened !== matches[0].id)) return
+    return { draft: read.saved_draft, opened: read.saved_opened }
   }
 
   private async settleSend(key: string) {
