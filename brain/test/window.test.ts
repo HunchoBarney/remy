@@ -6591,6 +6591,40 @@ test("an invite being accepted can't be answered from the calendar in another wi
   assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
 });
 
+test("a reconnected window can see a reviewed invite only for the rest of its original hour", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { ws, say, sent, instance, connect, invite, writes } = await invited(t);
+  ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "same-window" });
+  await say({ type: "calendar.get", id: "week", from: NOW, to: NOW + 7 * DAY });
+  t.mock.timers.tick(HOUR - 1000);
+  await say({ type: "feed.act", id: "review", item: invite.id, action: "rsvp", answer: "no" });
+  const question = sent.findLast((frame) => frame.type === "confirm");
+  assert.equal(question?.expires_at, NOW + HOUR);
+  const reconnect = async () => {
+    const next = connect();
+    next.ws.serializeAttachment({ home: "owner", node: "same-window" });
+    await next.say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    return next;
+  };
+  await instance.webSocketClose(ws as never);
+  const fresh = await reconnect();
+  assert.deepEqual(fresh.sent.find((frame) => frame.type === "confirm"), question);
+  await instance.webSocketClose(fresh.ws as never);
+  t.mock.timers.tick(2000);
+  const late = await reconnect();
+  assert.equal(late.sent.some((frame) => frame.type === "confirm"), false);
+  await late.say({ type: "confirm.answer", id: question.id, yes: true, source: "tap" });
+  assert.deepEqual(writes, []);
+});
+
+test("a legacy Outlook cancellation with no guest evidence needs a fresh review", async () => {
+  const { say, sent } = home();
+  const event = { id: "outlook:meeting", calendar: "outlook:work", title: "Review", start: NOW, end: NOW + HOUR };
+  await say({ type: "calendar.delete", id: "cold-delete", event });
+  assert.match(sent.find((frame) => frame.id === "cold-delete")?.error, /Refresh the calendar/);
+  assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+});
+
 test("an RSVP that expires during account setup never reaches the calendar", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const { say, sent, invite, writes } = await invited(t);

@@ -4101,7 +4101,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (this.pendingRecipient?.node === before.node) this.pendingRecipient = undefined;
         }
         const waiting = this.pendingConfirm;
-        if (waiting?.sent && (!this.pendingRun || !isReceiptRun(this.pendingRun.id) || (this.receiptSocket(ws) && this.receiptOpen(this.pendingRun.id))) && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
+        if (waiting?.sent && (!this.pendingRun || !isReceiptRun(this.pendingRun.id) || (this.receiptSocket(ws) && this.receiptOpen(this.pendingRun.id))) && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) {
+          if (this.calendarCurrent()) ws.send(JSON.stringify(waiting.sent));
+          else this.clearConfirm();
+        }
         if (place) this.ctx.waitUntil(this.forecast(ws, true));
         break;
       }
@@ -5529,7 +5532,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (ws.readyState >= 2) return;
           if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
-          if (!this.calendar.reviewed.get(ask.action)?.()) throw new Refusal("Refresh the calendar first.");
           this.invites.set(ask.action, item.id);
           this.ask(ws, ask);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
@@ -5865,7 +5867,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (ws.readyState >= 2) return;
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
-        if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
+        if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS || !this.calendarCurrent()
             || (cloud && cloud.requester !== ws)) {
           return expired();
         }
@@ -6126,10 +6128,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           this.undos.claim(key);
         } : undefined;
         if (key && !recheck) this.undos.claim(key);
-        let current: (() => boolean) | undefined;
+        let current: (() => boolean) | undefined = message.type === "calendar.update" ? this.calendar.inviteCheck(String(message.event?.id ?? "")) : undefined;
         const { apps, run, google } = await this.cloudReads(home, true, () => current?.() ?? true);
+        if (current?.() === false) throw new Refusal("Refresh the calendar first.");
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google, (check) => { current = check; });
+          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google, (check) => { current ??= check; });
         const action = this.undos.peek(item.id);
         const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
         const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
@@ -6146,7 +6149,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (ws.readyState >= 2) return;
         if (admission?.live() === false) throw new Refusal("Stopped before deleting the event.");
         if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
-        const asked = this.calendar.remove(message.event, timeZone, google);
+        const asked = this.calendar.remove(message.event, timeZone, google, !!run && Array.isArray(message.seen));
         const done = Array.isArray(message.seen) && "prompt" in asked ? await deletePressed(this.calendar, asked, message as unknown as PressedDelete, run, timeZone, () => ws.readyState >= 2 || admission?.live() === false) : asked;
         if ("prompt" in done) this.ask(ws, done);
         else this.didWrite(message, done);
@@ -6803,8 +6806,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Whether a question asked of this install is still waiting for its yes. */
+  private calendarCurrent(): boolean {
+    return !this.pendingAction || this.calendar.reviewed.get(this.pendingAction)?.() !== false;
+  }
+
   private waiting(ws: WebSocket): boolean {
-    return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+    return this.pending !== undefined && this.pendingNode === attached(ws).node && this.pendingConfirm !== undefined && Date.now() - this.pendingConfirm.at <= CONFIRM_TTL_MS && this.calendarCurrent();
   }
 
   private sendDestinations(action?: AppAction) {
@@ -7145,6 +7152,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   private ask(ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: NonNullable<Home["pendingConfirm"]>, run?: Home["pendingRun"]): void {
+    const review = this.calendar.reviewed.get(ask.action);
+    if (review && !review()) throw new Refusal("Refresh the calendar first.");
     ask.action.from ??= this.reaches(ask.action);
     const { recipient, continued, following, group, stopAction, editSpan } = before ?? {};
     const confirm: NonNullable<typeof this.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now(), recipient, continued, following, group, stopAction, editSpan };
@@ -7161,7 +7170,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.pendingConfirm = confirm;
     if (run?.asked && this.pendingNode) this.openChats.put({ run: run.id, node: this.pendingNode, ...run.asked, state: "card", at: confirm.at, card: confirm.id });
     this.stayAwake();
-    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, ...(run && isReceiptRun(run.id) ? { run: run.id } : {}), app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
+    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, ...(run && isReceiptRun(run.id) ? { run: run.id } : {}), app: ask.app, kind: ask.kind ?? "delete", expires_at: Math.min(this.pendingConfirm.at + CONFIRM_TTL_MS, review?.until ?? Infinity) };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
 
@@ -9545,7 +9554,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     let approvalFor = replay ? original : undefined;
     let approval = replay ? this.pendingSend(requester) : undefined;
     if (mine && this.pendingConfirm && !replay) {
-      const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
+      const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS || !this.calendarCurrent();
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
       if (outcome === "yes") {

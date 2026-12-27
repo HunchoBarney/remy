@@ -637,7 +637,7 @@ export class Calendar {
   readonly cache: PlanCache;
   /** Events whose RSVP is being written, so a second tap can't answer twice. */
   private readonly answering = new Set<string>();
-  readonly reviewed = new WeakMap<AppAction, () => boolean>();
+  readonly reviewed = new WeakMap<AppAction, (() => boolean) & { until?: number }>();
 
   private readonly undos: Undos;
   private readonly prep: CalendarPrep;
@@ -889,7 +889,7 @@ export class Calendar {
   }
 
   inviteCheck(id: string, shown?: Kept, timeZone = "UTC") {
-    return inviteCheck(this.cache, this.now, id, shown, (ms) => shown?.all_day ? startOfDay(new Date(ms).toISOString().slice(0, 10), timeZone) : ms);
+    return inviteCheck(this.cache, this.now, id, shown, (day) => startOfDay(day, timeZone));
   }
 
   /**
@@ -1077,17 +1077,18 @@ export class Calendar {
     const { current, copies } = cachedCopies(this.cache, this.now, changed.id, eventKey(app, route), calendar);
     const before = current?.cached;
     if (app === "outlook" && copies.some(({ guests }) => guests)) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
-    const cold = route && !initial.copies.length && !copies.length;
-    if ((route || app === "outlook") && !cold && (!current || !initial.current?.check())) throw new Refusal("Refresh the calendar first.");
-    if (current) guard?.(initial.current?.check ?? current.check);
-    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, calendar, changed.id.slice(eventScope.length), changed, timeZone, copies, !!cold || (!before && maybeCut(changed)));
+    const check = initial.current?.check ?? (route && initial.reread
+      ? () => cachedCopies(this.cache, this.now, changed.id, eventKey(app, route), calendar).reread === initial.reread : undefined);
+    if ((route || app === "outlook") && (!check?.() || (initial.current && !current))) throw new Refusal("Refresh the calendar first.");
+    if (check) guard?.(check);
+    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, calendar, changed.id.slice(eventScope.length), changed, timeZone, copies, !before && (!!route || maybeCut(changed)));
     this.cache.drop(eventKey(app, route));
     console.log(JSON.stringify({ event: "calendar_write", app, op: "update" }));
     return activity({ app, text: said(before?.start), undoable: false, ...proof(written.url) });
   }
 
   /** Deletes an event Remy made itself at once; any other event comes back as the question to ask, since a delete needs the person's yes. */
-  remove(event: unknown, timeZone: string, google?: GoogleCalendarRoute): ActivityItem | Ask {
+  remove(event: unknown, timeZone: string, google?: GoogleCalendarRoute, liveDelete = false): ActivityItem | Ask {
     const gone = checked(event);
     const said = `Deleted "${gone.title}" from your calendar`;
     const prompt = (name: string, note = "") => `${name}: delete "${gone.title}" on ${when(gone.start, timeZone, gone.all_day, this.now())}.${note} Should I go ahead?`;
@@ -1107,7 +1108,7 @@ export class Calendar {
       throw new Refusal("That event isn't on that calendar.");
     }
     const calendar = gone.calendar.slice(scope.length);
-    const { current, copies } = cachedCopies(this.cache, this.now, gone.id, eventKey(app, route), calendar);
+    const { current, copies } = cachedCopies(this.cache, this.now, gone.id, eventKey(app, route), calendar, liveDelete && app === "outlook");
     if ((route || copies.length) && !current) throw new Refusal("Refresh the calendar first.");
     const before = current?.cached;
     if (before && (before.title !== gone.title || before.start !== gone.start || before.end !== gone.end || !!before.all_day !== !!gone.all_day)) throw new Refusal("Refresh the calendar first.");

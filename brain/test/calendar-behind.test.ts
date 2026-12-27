@@ -109,6 +109,36 @@ test("a partial Today check cannot extend a carried invite", async () => {
   await assert.rejects(ask(), /Refresh/);
 });
 
+test("a scoped move past Today rereads the event when a different event invalidates its week", async () => {
+  const { calendar, at, run, google, patches } = open([{ ...event("late", NOW + 3 * DAY + 5 * HOUR), description: "n".repeat(3000) }]);
+  const gets: unknown[] = [];
+  const route = { key: "a".repeat(64), account: { app: "googlecalendar", id: "selected" }, writable: true,
+    run: async (tool: string, args: Record<string, unknown>) => {
+      if (tool === "GOOGLECALENDAR_EVENTS_GET") gets.push(args);
+      return run(tool, args as never);
+    } };
+  const apps = ["googlecalendar"];
+  const [shown] = (await calendar.get(apps, route.run, ...WEEK, "UTC", true, route)).events;
+  google.rows.push(event("new", NOW + HOUR));
+  at.now += 60_000;
+  assert.ok((await calendar.get(apps, route.run, NOW, NOW + 3 * DAY, "UTC", true, route, undefined, true)).behind);
+  assert.equal(calendar.cached(shown.id, route), false);
+  google.rows[0].description = "Different notes";
+  await calendar.update(apps, route.run, { ...shown, start: shown.start + 2 * HOUR, end: shown.end + 2 * HOUR }, "UTC", route);
+  assert.deepEqual(gets, [{ calendar_id: "me@example.com", event_id: "late" }]);
+  assert.deepEqual(patches.map((p) => [p.event_id, p.description]), [["late", undefined]]);
+});
+
+test("a previously current scoped edit cannot turn into a cold lookup during account checks", async () => {
+  const { calendar, apps, google, route, patches, read } = invitation();
+  const [shown] = (await read(WEEK)).events;
+  const pending = calendar.update(apps, route.run, { ...shown, title: "Changed" }, "UTC", route);
+  calendar.forget(route);
+  await assert.rejects(pending, /Refresh|changed/);
+  assert.equal(google.reads, 1);
+  assert.deepEqual(patches, []);
+});
+
 test("a cold Google move checks the original id even when its old and new times do not overlap", async () => {
   const { calendar, apps, google, patches, route, read, row } = invitation();
   google.rows = [{ ...row, description: "n".repeat(3000) }];
