@@ -489,6 +489,9 @@ struct ChatToolsTests {
         }
         let other = contact("Alex", "other@example.test")
         let cases = [
+            ("Alec", [contact("Alex Chen", "shared@example.test"), contact("Alen", "other@example.test")]),
+            ("Alec", [contact("Alex Chen", "shared@example.test"), contact("Alex Wang", "shared@example.test"),
+                      contact("Alex Hall", "shared@example.test"), contact("Alex Bell", "bell@example.test")]),
             ("Alex Chen", [contact("Alex Chen"), other]),
             ("Alex Chen", [contact("Alex Chen", "  "), other]),
             ("Alex", [contact("Alex"), other]),
@@ -499,9 +502,7 @@ struct ChatToolsTests {
             for people in [rows, Array(rows.reversed())] {
                 let mail = Mail()
                 let tools = tools(mail: mail, access: .notAsked)
-                tools.mailContacts = { query, recent, reachable in
-                    ContactsLookup.match(query, among: people, recent: recent, reachable: reachable)
-                }
+                tools.mailContacts = { $0(people) }
                 let (link, wire) = link(tools)
                 call(link, "c", "mail_draft", ["to": .string(name)])
                 await wait { wire.result("c") != nil }

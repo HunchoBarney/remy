@@ -25,7 +25,7 @@ final class ChatTools {
         await AppIntegrations.runAppleScriptOutcome($0, arguments: $1, timeout: $2)
     }
     var mailAccess: () -> Automation.Status = { Automation.status(of: "com.apple.mail") }
-    var mailContacts = ContactsLookup.people
+    var mailContacts = ContactsLookup.search
     var contactsRefused: () -> Bool = { [.denied, .restricted].contains(CNContactStore.authorizationStatus(for: .contacts)) }
     var reader = MessagesReadback.messages
     var recipient: (String) async -> MessagesTool.Recipient? = { await MessagesTool.recipient($0, onScreen: nil, recent: []) }

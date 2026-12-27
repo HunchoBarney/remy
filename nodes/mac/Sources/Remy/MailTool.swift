@@ -9,10 +9,10 @@ enum MailTool {
     static let names: Set<String> = ["mail_inbox", "mail_search", "mail_read", "mail_draft", "mail_reply", "mail_send"]
     private static let unit = "\u{1F}", record = "\u{1E}"
 
-    typealias ContactSearch = (String, [String], @escaping @Sendable (ContactsLookup.Person) -> Bool) async -> [ContactsLookup.Person]?
+    typealias ContactSearch = (@escaping @Sendable ([ContactsLookup.Person]) -> [ContactsLookup.Person]) async -> [ContactsLookup.Person]?
 
     static func run(_ tool: String, _ args: [String: JSONValue], _ integrations: AppIntegrations,
-                    contacts: ContactSearch = ContactsLookup.people,
+                    contacts: ContactSearch = ContactsLookup.search,
                     confirm: (_ question: String, _ send: String) -> NodeResult?) async -> NodeResult {
         let count = min(max(args["count"]?.integer ?? 10, 1), 25)
         switch tool {
@@ -30,7 +30,8 @@ enum MailTool {
             let subject = args["subject"]?.string ?? "", body = args["body"]?.string ?? ""
             guard !to.isEmpty else { return .failed("Who's the email to?") }
             if !to.contains("@") {
-                let people = await contacts(to, [], { _ in true }) ?? []
+                let name = to
+                let people = await contacts { ContactsLookup.match(name, among: $0, recent: [], shortlist: false) } ?? []
                 guard let address = uniqueAddress(people) else { return .failed("Which full email address should I use?") }
                 to = address
             }
