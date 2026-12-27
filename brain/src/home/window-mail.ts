@@ -10,7 +10,7 @@ import { sha256 } from "../homes.ts";
 import { RANK, type Rank } from "../line.ts";
 import { OVER_ERROR } from "../mail-contract.ts";
 import type { MailDesk } from "../mail-desk.ts";
-import { resolveApproval } from "../mail-outbox.ts";
+import { approvalHashes, resolveApproval } from "../mail-outbox.ts";
 import { gmailId, messageAt, deliveryText, unseen } from "../mail-read.ts";
 import type { MailSource } from "../mail-source.ts";
 import type { MailTaught } from "../mail-taught.ts";
@@ -244,9 +244,7 @@ type FeedSendFailure = { item: string; error: string; maybe_sent?: true; newer?:
 
 async function homeApprovals(feed: Feed, desk: MailDesk | undefined, item: Kept, account: string | undefined, text: string) {
   const person = item.from?.handle ?? "", thread = item.ref?.thread ?? item.id;
-  const words = deliveryText(text);
-  const scoped = (to: string) => JSON.stringify([item.gmailAccount, thread, to, words]);
-  const hashes = await Promise.all([...new Set([scoped(person.toLowerCase()), scoped(person), text, words, words.replace(/\n/g, "\r\n")])].map(sha256));
+  const hashes = await approvalHashes(item.gmailAccount, thread, person, text);
   const markers = () => feed.approvalMarkers(hashes);
   const find = (id?: string, at?: number) => desk && account
     ? desk.outbox.homeAttempt({ key: "", account, thread, to: [person], subject: "", text }, markers, id, at)

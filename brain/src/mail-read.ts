@@ -650,7 +650,7 @@ export function sameWords(raw: Raw, words: string) {
   return typeof raw.messageText === "string" && deliveryText(raw.messageText) === deliveryText(words);
 }
 
-export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt) {
+export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number, run: MailRun, after = 0, stamp = messageAt, eligible?: (thread: string | undefined, at: number) => Promise<boolean>) {
   if (!sentProof(copies, mail, since, after, stamp)) return;
   let found: Raw | undefined;
   for (const copy of copies) {
@@ -662,8 +662,13 @@ export async function uniqueSent(copies: Raw[], mail: MailCompose, since: number
     const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
     const match = matchesMessage(raw, id, mail.forward ? { ...mail, subject: String(copy.subject), text: String(copy.messageText) } : mail, copy);
     if (match === false) continue;
+    if (match && eligible) {
+      const thread = threadId(raw!);
+      if (!thread || (threadId(copy) && threadId(copy) !== thread)) throw new Error("Gmail didn't identify the conversation");
+      if (!await eligible(thread, at)) continue;
+    }
     if (!match || found) throw new Error("Gmail didn't identify a single matching copy");
-    found = copy;
+    found = eligible ? raw : copy;
   }
   return found;
 }

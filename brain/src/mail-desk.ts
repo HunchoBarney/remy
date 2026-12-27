@@ -129,7 +129,8 @@ export class MailDesk {
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail) => this.deliver(mail),
       evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
-      sent: async (mail, since, pressed) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed),
+      mailbox: async (account) => (await this.route(account)).id,
+      sent: async (mail, since, pressed, eligible) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed, eligible),
       gone: async (mail) => {
         const { account, thread = "" } = mail;
         const route = await this.route(account).catch(() => undefined);

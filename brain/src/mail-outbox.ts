@@ -1,4 +1,5 @@
 import { Refusal } from "./calendar.ts";
+import { sha256 } from "./homes.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
 import { FRAME_BYTES, jsonBytes, deliveryText } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
@@ -26,7 +27,8 @@ export interface MailCourier {
   deliver(mail: MailCompose): Promise<Receipt | string | undefined>;
   evidence?(account: string, id: string): Promise<((mail: MailCompose) => boolean) | undefined>;
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
-  sent(mail: MailCompose, since: number, asked?: number): Promise<Receipt | "earlier" | undefined>;
+  mailbox?(account: string): Promise<string>;
+  sent(mail: MailCompose, since: number, asked?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<Receipt | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
   /** Whether a send that failed may have gone through all the same. */
@@ -44,6 +46,28 @@ export interface HomeApproval {
   at: number;
   state: number | null;
   set(state: 2 | 3 | null): void;
+}
+
+export async function approvalHashes(account: string | undefined, thread: string, person: string, text: string) {
+  const words = deliveryText(text);
+  const scoped = (to: string) => JSON.stringify([account, thread, to, words]);
+  return Promise.all([...new Set([scoped(person.toLowerCase()), scoped(person), text, words, words.replace(/\n/g, "\r\n")])].map(sha256));
+}
+
+export function approvalMarkers(sql: Sql, hashes: string[]): HomeApproval[] {
+  const keys = hashes.flatMap((hash) => [hash, "2:" + hash, "3:" + hash]);
+  return sql.exec(`SELECT item, at, text FROM feed_unsure WHERE item GLOB 'approval:*' AND text IN (${keys.map(() => "?").join(",")}) ORDER BY at DESC, rowid DESC`, ...keys).toArray().map((row) => {
+    const [, id, confirmed] = String(row.item).split(":");
+    const parts = String(row.text).split(":");
+    const hash = parts.pop()!;
+    return {
+      id, at: Number(row.at), state: confirmed ? null : Number(parts[0] ?? 1),
+      set: (state) => {
+        const key = "approval:" + id;
+        sql.exec("UPDATE feed_unsure SET item = ?, text = ? WHERE item = ? AND at = ?", state ? key : key + ":confirmed", state ? state + ":" + hash : hash, key, Number(row.at));
+      },
+    };
+  });
 }
 
 export function resolveApproval(text: string, read: () => HomeApproval[], id?: string, at?: number) {
@@ -148,17 +172,26 @@ export class MailOutbox {
     return !!this.sql.exec("SELECT 1 FROM mail_from_home WHERE id = ?", id).toArray().length;
   }
 
+  private homeRows(mail: MailCompose, markers: () => HomeApproval[]) {
+    const rows = this.sql.exec("SELECT id, at, text, unsure FROM mail_from_home WHERE key IS NULL AND account = ? AND thread = ? AND person = ? ORDER BY at DESC, rowid DESC", mail.account, mail.thread!, mail.to[0].toLowerCase()).toArray();
+    return [...markers(), ...rows.filter((row) => deliveryText(String(row.text)) === deliveryText(mail.text)).map(({ id, at, unsure }): HomeApproval => ({
+      id: String(id), at: Number(at), state: unsure == null ? null : Number(unsure),
+      set: (state) => { this.sql.exec("UPDATE mail_from_home SET unsure = ? WHERE id = ? AND unsure IS NOT NULL", state, String(id)); },
+    }))];
+  }
+
+  private priorMail(mail: MailCompose, since: number, thread = mail.thread) {
+    return this.sql.exec(`SELECT 1 FROM mail_outbox WHERE account = ? AND key != ? AND state IN ('sent', 'gone')
+      AND tried IS NOT NULL AND tried <= ? AND at >= ? AND (thread IS NULL OR ? IS NULL OR thread IS ?) LIMIT 1`,
+      mail.account, mail.key, since, Math.floor(since / 1000) * 1000, thread ?? null, thread ?? null).toArray().length > 0;
+  }
+
   homeAttempt(mail: MailCompose, markers: () => HomeApproval[], id?: string, at?: number) {
-    const read = (): HomeApproval[] => {
-      const rows = this.sql.exec("SELECT id, at, text, unsure FROM mail_from_home WHERE key IS NULL AND account = ? AND thread = ? AND person = ? ORDER BY at DESC, rowid DESC", mail.account, mail.thread!, mail.to[0].toLowerCase()).toArray();
-      return [...markers(), ...rows.filter((row) => deliveryText(String(row.text)) === deliveryText(mail.text)).map(({ id, at, unsure }): HomeApproval => ({
-        id: String(id), at: Number(at), state: unsure == null ? null : Number(unsure),
-        set: (state) => { this.sql.exec("UPDATE mail_from_home SET unsure = ? WHERE id = ? AND unsure IS NOT NULL", state, String(id)); },
-      }))];
-    };
+    const read = () => this.homeRows(mail, markers);
     const attempt = resolveApproval(mail.text, read, id, at);
     return attempt && {
       ...attempt,
+      after: !attempt.confirmed && this.priorMail(mail, attempt.at) ? attempt.at + 1 : attempt.after,
       disputed: () => attempt.disputed() || (!attempt.confirmed && this.pending(mail).some(({ mail: other, tried }) => tried !== undefined && other && this.possible(mail, other))),
       confirm: () => {
         if (!attempt.confirmed) this.markCompeting(mail);
@@ -264,18 +297,31 @@ export class MailOutbox {
     return mail.to.some((to) => other.to.some((person) => person.toLowerCase() === to.toLowerCase()));
   }
 
-  private disputedHome(mail: MailCompose, at?: number) {
-    const attempt = mail.thread ? this.unsureFromHome(mail.account, mail.thread, mail.to[0], mail.text) : undefined;
-    return attempt && (attempt.disputed() || (at ?? 0) < attempt.after);
+  private async markers(mail: MailCompose, thread: string) {
+    if (!this.courier.mailbox || !this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_unsure'").toArray().length) return () => [];
+    const hashes = await approvalHashes(await this.courier.mailbox(mail.account), thread, mail.to[0], mail.text);
+    return () => approvalMarkers(this.sql, hashes);
+  }
+
+  private async eligible(mail: MailCompose, since: number, thread: string | undefined, at: number) {
+    if (at <= since && this.priorMail(mail, since, thread)) return false;
+    if (!thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return true;
+    const rows = this.homeRows({ ...mail, thread }, await this.markers(mail, thread));
+    return !rows.some((row) => row.state != null || row.at >= since || at <= since);
+  }
+
+  private lookup(mail: MailCompose, since: number, asked?: number) {
+    return this.courier.sent(mail, since, asked, asked === undefined ? (thread, at) => this.eligible(mail, since, thread, at) : undefined);
   }
 
   private async available(mail: MailCompose, { thread, id, at }: Receipt): Promise<boolean> {
     const row = this.row(mail.key);
     if (row?.error === AMBIGUOUS) return false;
-    if (row?.tried === undefined && this.homeSent(mail, this.now())) return !this.disputedHome(mail, at);
-    if (at && row?.tried && at <= row.tried && this.sql.exec(`SELECT 1 FROM mail_outbox WHERE account = ? AND key != ? AND state IN ('sent', 'gone')
-      AND tried IS NOT NULL AND tried <= ? AND at >= ? AND (thread IS NULL OR ? IS NULL OR thread IS ?) LIMIT 1`, mail.account, mail.key, row.tried, at, thread ?? null, thread ?? null).toArray().length) return false;
-    if (thread && this.sql.exec("SELECT account, thread, person, text FROM mail_from_home WHERE account = ? AND thread = ? AND key IS NULL", mail.account, thread).toArray().some((row) => this.possible(this.homeMail(row), mail))) return false;
+    const home = row?.tried === undefined && this.homeSent(mail, row?.at ?? this.now());
+    if (home && thread) {
+      const attempt = this.homeAttempt(mail, await this.markers(mail, thread), undefined, home.at);
+      if (attempt && (attempt.disputed() || (at ?? 0) < attempt.after)) return false;
+    } else if (row?.tried && at && !await this.eligible(mail, row.tried, thread, at)) return false;
     const matches = id && this.pending(mail).length ? await this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
     if (this.row(mail.key)?.error === AMBIGUOUS) return false;
     return !this.pending(mail).some(({ mail: other }) => other && (matches ? matches(other) : this.possible(mail, other)));
@@ -287,7 +333,7 @@ export class MailOutbox {
     const mail = row.mail;
     const home = row.tried === undefined ? this.homeSent(mail, row.at) : undefined;
     await this.hands(key, async () => {
-      const copy = await this.courier.sent(mail, row.tried ?? home?.at ?? row.at, home?.asked);
+      const copy = await this.lookup(mail, row.tried ?? home?.at ?? row.at, home?.asked);
       if (copy && copy !== "earlier" && await this.available(mail, copy) && this.row(key)?.state === "unsure") await this.sent(mail, copy);
     });
     return true;
@@ -366,7 +412,7 @@ export class MailOutbox {
     if (home) {
       const found = await this.courier.sent(mail, home.at, home.asked).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
-      if (!found || (home.unsure && (!found.copy || (found.copy !== "earlier" && this.disputedHome(mail, found.copy.at))))) {
+      if (!found || (home.unsure && !found.copy) || (found.copy && found.copy !== "earlier" && !await this.available(mail, found.copy))) {
         // Tried again, it's looked for as the same reply, however long after.
         this.sql.exec(`INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked)
           SELECT ?, ?, ?, '', '', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM mail_from_home WHERE key = ?)`,
@@ -395,22 +441,25 @@ export class MailOutbox {
   private async settle(mail: MailCompose, since: number, asked?: number): Promise<void> {
     for (let i = 0; i < 2; i++) {
       if (i) await new Promise((resolve) => setTimeout(resolve, this.recheckMs));
-      const copy = await this.courier.sent(mail, since, asked).catch(() => undefined);
+      const copy = await this.lookup(mail, since, asked).catch(() => undefined);
       if (copy && copy !== "earlier" && await this.available(mail, copy)) return this.sent(mail, copy);
     }
     this.set(mail.key, "unsure", this.row(mail.key)?.error === AMBIGUOUS ? AMBIGUOUS : NO_ANSWER);
   }
 
   private async sent(mail: MailCompose, { thread, id }: Receipt = {}): Promise<void> {
-    await this.courier.gone(mail);
+    const markers = thread && mail.to.length === 1 && !mail.cc?.length && !mail.bcc?.length && !mail.files?.length && !mail.draft_files
+      ? await this.markers(mail, thread).catch(() => undefined) : undefined;
     const homes = thread ? this.sql.exec("SELECT id, account, thread, person, text FROM mail_from_home WHERE account = ? AND thread = ? AND key IS NULL AND unsure IN (1, 3)", mail.account, thread).toArray() : [];
     const disputed = this.pending(mail).length || homes.length;
     const matches = disputed && id ? await this.courier.evidence?.(mail.account, id).catch(() => undefined) : undefined;
     this.markCompeting(mail, matches);
+    if (this.row(mail.key)?.tried !== undefined) for (const marker of markers?.() ?? []) if (marker.state != null) marker.set(2);
     if (this.row(mail.key)?.tried !== undefined) for (const row of homes) {
       const other = this.homeMail(row);
       if (matches ? matches(other) : this.possible(mail, other)) this.sql.exec("UPDATE mail_from_home SET unsure = 2 WHERE id = ? AND unsure IN (1, 3)", String(row.id));
     }
+    await this.courier.gone(mail);
     this.set(mail.key, "sent", undefined, thread);
   }
 

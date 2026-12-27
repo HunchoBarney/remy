@@ -98,13 +98,13 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
 const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
 
 /** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts; throws when some may be. With `pressed`, a reply from before the last email he had by then answered something else. */
-export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number): Promise<{ thread?: string; id?: string; at: number } | "earlier" | undefined> {
+export async function sentCopy(run: MailRun, mail: MailCompose, since: number, pressed?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<{ thread?: string; id?: string; at: number } | "earlier" | undefined> {
   if (mail.thread && !mail.forward) {
     const all = await threadMessages(run, mail.thread, undefined, true);
     const asked = pressed === undefined ? 0 : Math.max(0, ...all.filter((raw) => !gmailLabels(raw).has("SENT") && !gmailLabels(raw).has("DRAFT")).map(messageAt).filter((at) => at <= pressed));
     const later = (at: number) => !at || at >= (at % 1000 ? asked : Math.floor(asked / 1000) * 1000);
     const copies = all.filter((raw) => gmailLabels(raw).has("SENT") && sameWords(raw, mail.text));
-    const found = await uniqueSent(copies.filter((raw) => later(messageAt(raw))), mail, since, run);
+    const found = await uniqueSent(copies.filter((raw) => later(messageAt(raw))), mail, since, run, 0, messageAt, eligible);
     if (found) return { thread: mail.thread, id: messageId(found), at: messageAt(found) };
     return asked > since && await uniqueSent(copies, mail, since, run) ? "earlier" : undefined;
   }
@@ -118,7 +118,7 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number, p
   const candidates = data.messages.filter((raw: Raw) => raw && messageId(raw) && gmailLabels(raw).has("SENT")
     && (mail.forward ? /^\s*fwd?\s*:/i.test(String(raw.subject)) && plain(String(raw.subject)) === about : raw.subject === mail.subject)
     && (sameWords(raw, mail.text) || (original?.text !== undefined && !original.clipped && sameWords(raw, (mail.text.trim() ? mail.text : "") + "\n" + original.text))));
-  const found = await uniqueSent(candidates, mail, since, run);
+  const found = await uniqueSent(candidates, mail, since, run, 0, messageAt, eligible);
   return found ? { thread: threadId(found), id: messageId(found), at: messageAt(found) } : undefined;
 }
 
