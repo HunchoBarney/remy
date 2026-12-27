@@ -130,6 +130,7 @@ export class MailDesk {
       deliver: (mail) => this.deliver(mail),
       evidence: async (account, id) => sentEvidence(this.reader(await this.route(account)), id),
       mailbox: async (account) => (await this.route(account)).id,
+      retired: async (mail) => this.replies.sentAs(await sha256((await this.route(mail.account)).id), mail),
       sent: async (mail, since, pressed, eligible) => {
         const route = await this.route(mail.account);
         return sentCopy(this.reader(route), mail, since, pressed, eligible, () => this.homeQuestion(route, mail, since));

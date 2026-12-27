@@ -297,7 +297,7 @@ async function precheckFeedReply(
       attempt?.confirm();
       const his = host.feed.savedFor(item);
       if (unsent?.at === earlier.at) host.feed.sure(item.id);
-      answered(found.proof, earlier.text, his?.tried === item.id && his.version <= earlier.at ? his : undefined, !unsent, earlier.text === reply.text, replay ? reply.key : undefined);
+      answered(found.proof, earlier.text, his?.tried === item.id && his.triedHere && unsent?.at === earlier.at && unsent.text === earlier.text ? his : undefined, !unsent, earlier.text === reply.text, replay ? reply.key : undefined);
       if (earlier.text !== reply.text) {
         failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
         return { stop: true, refused: true };
@@ -326,7 +326,7 @@ async function precheckFeedReply(
     if (unshown.drafts && unsent) {
       // Nothing went this time, but the one before it still may have.
       host.feed.unsure(item.id, unsent.text, unsent.at);
-      if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id);
+      if (before?.tried === item.id) host.feed.saved.tried(before.mailbox, before.thread, before.version, item.id, !!before.triedHere);
       failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again. ${unshown.why}.`, maybe_sent: true });
       return { stop: true, refused: reply.shows };
     }
@@ -341,7 +341,7 @@ async function precheckFeedReply(
   const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
   const tried = used?.tried ? host.feed.unsent(used.tried) : undefined;
   const unsure = approvals?.find();
-  const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
+  const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.triedHere)) ? tried : undefined);
   if (doubt) {
     const found = await within(source.sent!(run, { ...item, at: unsure?.after ?? 0 }, doubt.text, doubt.at, unsure?.disputed, []), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
     if (!found || (found.proof && unsure?.disputed())) {
@@ -352,7 +352,7 @@ async function precheckFeedReply(
       unsure?.confirm();
       const original = tried?.at === doubt.at && tried.text === doubt.text ? used : undefined;
       if (original?.tried) host.feed.sure(original.tried);
-      answered(found.proof, doubt.text, original && original.version <= doubt.at && unchanged(original.copies[0], doubt.text) ? original : undefined, false, false);
+      answered(found.proof, doubt.text, original?.triedHere && unchanged(original.copies[0], doubt.text) ? original : undefined, false, false);
       failed.push({ item: item.id, error: "The reply you sent before this one did go. Check the conversation before sending this too." });
       return { stop: true, refused: true };
     }
@@ -420,7 +420,7 @@ async function sendSingleFeedReply(
     }
     const { mailbox, thread, used, approvals } = checked;
     started = Date.now();
-    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, approval, approvals?.markers, started) : undefined;
+    settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.version, approval, approvals?.markers, started) : undefined;
     if (approval && approvals && !desk) {
       const marker = `approval:${approval}`;
       host.feed.unsure(marker, approvals.hash, started);

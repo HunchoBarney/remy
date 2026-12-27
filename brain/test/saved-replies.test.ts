@@ -2161,6 +2161,22 @@ for (const delayed of [false, true]) for (const changed of [false, true]) {
   });
 }
 
+test("a legacy saved-reply marker keeps its hold without claiming this save", async (t) => {
+  const { say, item, open, mine, compose, composio, inside, restart, replies, out, desk } = await both(t);
+  await open();
+  const saved = await say({ type: "mail.draft.save", compose: compose(NEW) });
+  const press = () => say(fromHome(item, NEW, { saved: saved.version }));
+  composio.fault = unclear("lost");
+  assert.equal((await press()).failed[0].maybe_sent, true);
+  inside.feed.sql.exec("UPDATE feed_saved SET tried = ?", item);
+  restart();
+  assert.equal((await press()).failed[0].maybe_sent, true);
+  composio.fault = undefined;
+  assert.deepEqual((await press()).sent, [item]);
+  const kept = desk().replies.find(await sha256("ca_work"), "a");
+  assert.deepEqual([replies(), out(), kept?.version, kept?.tried, mine.drafts.size], [[NEW], [NEW], saved.version, undefined, 1]);
+});
+
 test("Home keeps a legacy quoted draft replaced after the final review", async (t) => {
   const { say, mine, composio, replies, out, compose, item, inside } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(NEW) });

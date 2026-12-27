@@ -28,6 +28,7 @@ export interface MailCourier {
   evidence?(account: string, id: string): Promise<{ thread?: string; matches: (mail: MailCompose) => boolean } | undefined>;
   /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
   mailbox?(account: string): Promise<string>;
+  retired?(mail: MailCompose): Promise<boolean>;
   sent(mail: MailCompose, since: number, asked?: number, eligible?: (thread: string | undefined, at: number) => Promise<boolean>): Promise<Receipt | "earlier" | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
@@ -49,6 +50,8 @@ export interface HomeApproval {
 }
 
 export const homeReplyText = (text: string) => text.trim();
+
+const savedRevision = (version?: number | string) => typeof version === "number" ? "v:" + version : null;
 
 const homeReply = (mail: MailCompose) => ({ ...mail, text: homeReplyText(mail.text) });
 
@@ -157,11 +160,11 @@ export class MailOutbox {
     return states.find((state) => state !== "sent") ?? states[0];
   }
 
-  /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it, or didn't say. */
-  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string, id: string = crypto.randomUUID(), markers: () => HomeApproval[] = () => [], at = this.now()): (refused: boolean, unsure?: boolean) => void {
+  /** Home is sending a reply in this conversation, bound to the saved revision if there is one, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it, or didn't say. */
+  sendingFromHome(account: string, thread: string, person: string, text: string, revision?: number | string, id: string = crypto.randomUUID(), markers: () => HomeApproval[] = () => [], at = this.now()): (refused: boolean, unsure?: boolean) => void {
     const key = `${account}:${thread}`;
     const mail = { key: "", account, thread, to: [person], subject: "", text };
-    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, at, 1);
+    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, savedRevision(revision), at, 1);
     this.homeAttempt(mail, markers, id)?.remember();
     this.fromHome.add(key);
     return (refused, unsure = false) => {
@@ -230,16 +233,17 @@ export class MailOutbox {
     return Boolean(this.row(mail.key) ?? this.homeSent(mail, this.now()));
   }
 
-  /** The reply from Home a message he pressed Send on at `pressed` may be again: when it went, and by when an email it answers had come. That's when Home sent it for the same draft, or else when he first pressed this one. */
+  /** The reply from Home a message he pressed Send on at `pressed` may be again: when it went, and by when an email it answers had come. That's when Home sent the same saved revision, or else when he first pressed this one. */
   private homeSent(mail: MailCompose, pressed: number, markers?: HomeApproval[]): { at: number; asked: number } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
+    const revision = savedRevision(mail.base);
     const row = this.sql.exec(`SELECT at, draft, asked, key FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND replace(text, char(13) || char(10), char(10)) = ? AND (at > ? OR unsure IS NOT NULL))
-      ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), deliveryText(homeReplyText(mail.text)), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
+      ORDER BY key IS NULL, (draft IS NOT NULL AND draft IS ?) DESC, at DESC, rowid DESC LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), deliveryText(homeReplyText(mail.text)), pressed - SHOWN_MS, revision).toArray()[0];
     const marker = markers?.find((one) => one.state != null || one.at > pressed - SHOWN_MS);
     if (marker && (!row || (row.key == null && marker.at > Number(row.at)))) return { at: marker.at, asked: pressed };
     if (!row) return undefined;
     const at = Number(row.at);
-    return { at, asked: row.asked != null ? Number(row.asked) : mail.draft && row.draft === mail.draft ? at : pressed };
+    return { at, asked: row.asked != null ? Number(row.asked) : revision && row.draft === revision ? at : pressed };
   }
 
   /** Whether another message he pressed Send on will take this draft with it. */
@@ -462,9 +466,11 @@ export class MailOutbox {
 
   private async send(mail: MailCompose, pressed: number): Promise<void> {
     let markers: (() => HomeApproval[]) | undefined;
+    let retired = false;
     if (mail.thread && this.couldBeHome(mail)) {
       try {
         markers = await this.markers(homeReply(mail), mail.thread, true);
+        if (mail.draft && mail.base === undefined && !mail.shown && !mail.seen) retired = await this.courier.retired?.(mail) ?? false;
       } catch (error) {
         return this.set(mail.key, "failed", this.courier.reason(error));
       }
@@ -472,6 +478,7 @@ export class MailOutbox {
     }
     const home = this.homeSent(mail, pressed, markers?.());
     if (home) {
+      if (retired) home.asked = home.at;
       const copy = await this.courier.sent(homeReply(mail), home.at, home.asked).catch(() => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (copy !== "earlier") {

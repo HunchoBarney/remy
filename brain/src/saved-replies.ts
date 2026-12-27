@@ -31,6 +31,7 @@ export interface SavedReply {
   replaced?: true;
   /** The feed item Home sent this reply for without Gmail saying whether it went, whatever he has written since. */
   tried?: string;
+  triedHere?: boolean;
   /** What Gmail's copy may say while it is still this one, his last words first. None for a row from before they were kept. */
   copies: string[];
   /** The message in Mail it was saved from. */
@@ -132,7 +133,7 @@ export class SavedReplies {
     const state = row.state === "saving" && this.now() - Number(row.since) >= SAVING_MS ? "failed" : row.state as SavedReply["state"];
     return { version: Number(row.version), text: state === "failed" ? "" : String(row.text), ...(row.person == null ? {} : { to: String(row.person) }),
       ...(row.draft == null ? {} : { draft: String(row.draft) }), state,
-      ...(state === "native" && row.composer != null ? { replaced: true as const } : {}), ...(row.tried == null ? {} : { tried: String(row.tried) }),
+      ...(state === "native" && row.composer != null ? { replaced: true as const } : {}), ...(row.tried == null ? {} : { tried: String(row.tried).replace(/^=/, ""), triedHere: String(row.tried).startsWith("=") }),
       ...(row.composer ? { composer: String(row.composer) } : {}), copies: row.copies != null ? JSON.parse(String(row.copies)) as string[] : row.text ? [String(row.text)] : [] };
   }
 
@@ -276,14 +277,21 @@ export class SavedReplies {
     return row && WHY[Number(row.refused)];
   }
 
+  sentAs(mailbox: string, mail: MailCompose): boolean {
+    if (!mail.thread || !mail.draft || this.find(mailbox, mail.thread)) return false;
+    const row = this.sql.exec("SELECT copies, refused FROM feed_over WHERE mailbox = ? AND thread = ? AND draft = ? AND composer = ? ORDER BY id DESC LIMIT 1",
+      mailbox, mail.thread, mail.draft, mail.key).toArray()[0];
+    return !!row && WHY[Number(row.refused)] === "sent" && JSON.parse(String(row.copies))[0] === mail.text;
+  }
+
   /** Home sent this version for `item` and nobody said whether it went. */
-  tried(mailbox: string, thread: string, version: number, item: string): void {
-    this.sql.exec("UPDATE feed_saved SET tried = ? WHERE mailbox = ? AND thread = ? AND version = ?", item, mailbox, thread, version);
+  tried(mailbox: string, thread: string, version: number, item: string, here = true): void {
+    this.sql.exec("UPDATE feed_saved SET tried = ? WHERE mailbox = ? AND thread = ? AND version = ?", here ? "=" + item : item, mailbox, thread, version);
   }
 
   /** It's settled whether that one went. */
   sure(item: string): void {
-    this.sql.exec("UPDATE feed_saved SET tried = NULL WHERE tried = ?", item);
+    this.sql.exec("UPDATE feed_saved SET tried = NULL WHERE tried IN (?, ?)", item, "=" + item);
   }
 
   /** A mailbox was removed, or Gmail altogether. */
