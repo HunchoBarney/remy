@@ -220,6 +220,30 @@ for (const words of [OLD, NEW]) test(`Home Send leaves a newer save from another
   assert.deepEqual([mine.drafts.get(second.draft), inside.feed.sql.exec("SELECT version FROM feed_saved").toArray()[0]?.version, composio.of("GMAIL_DELETE_DRAFT")], [revised, second.version, []]);
 });
 
+for (const timing of ["read", "send"]) test(`Home starts without a draft and leaves identical words saved during the Gmail ${timing}`, async (t) => {
+  const { say, compose, item, mine, composio, replies, inside, said } = await both(t);
+  const hold = Promise.withResolvers<void>();
+  const tool = timing === "read" ? "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" : "GMAIL_REPLY_TO_THREAD";
+  let paused = false;
+  composio.delay = (name) => {
+    if (name === tool && !paused) {
+      paused = true;
+      return hold.promise;
+    }
+  };
+  const sending = say({ type: "feed.send", replies: [{ item, text: OLD, key: "compose-1", seen: ["a1"] }] });
+  await until(() => paused);
+  const second = await say({ type: "mail.draft.save", compose: compose(OLD, { key: "compose-2" }), base: 0 });
+  const revision = mine.drafts.get(second.draft);
+  hold.resolve();
+  const answer = await sending;
+  assert.ok(revision && second.version);
+  assert.deepEqual([answer.sent, replies()], timing === "read" ? [[], []] : [[item], [OLD]]);
+  assert.deepEqual(said("mail.replied").map(({ key, draft }) => [key, draft]), timing === "read" ? [] : [["compose-1", undefined]]);
+  assert.deepEqual([mine.drafts.get(second.draft), draftsOf(mine), composio.of("GMAIL_DELETE_DRAFT")], [revision, [OLD], []]);
+  assert.deepEqual(inside.feed.sql.exec("SELECT version, composer FROM feed_saved").toArray().map((row: any) => [row.version, row.composer]), [[second.version, "compose-2"]]);
+});
+
 for (const kind of ["lost", "id only", "chat"]) test(`Home cannot reuse a saved version after a ${kind} mapping`, async (t) => {
   const { say, compose, inside, mine, item, replies, composio, said } = await both(t);
   const run = mine.run.bind(mine);
@@ -1022,6 +1046,7 @@ test("Keep this one: an unchanged plain Gmail draft is replaced and the chosen r
   const { mine, say, compose, open, reply, replies } = await both(t);
   mine.run("GMAIL_CREATE_EMAIL_DRAFT", { thread_id: "a", recipient_email: "dana@acme.example", body: "First draft" });
   const { saved_reply } = await open();
+  assert.equal(saved_reply.alternative, "First draft");
   const saved = await say({ type: "mail.draft.save", compose: compose(NEW), base: saved_reply.version });
   assert.deepEqual(draftsOf(mine), [NEW]);
   await reply(NEW, { saved: saved.version });

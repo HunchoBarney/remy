@@ -29,7 +29,7 @@ export function SavedReply({ item, disabled, onLeave }: { item: FeedItem; disabl
       {behind && text && <Button size="xs" variant="ghost" className="rounded-full" disabled={disabled} onClick={() => client.settleReply(item, true)}>Keep this one</Button>}
       {other
         ? <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={disabled} onClick={() => client.settleReply(item, false)}>Use Mail’s</Button>
-        : <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={open}>{inMail ? "Review in Mail" : "Review in Gmail"}</Button>}
+        : <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={open}>{behind ? "Review" : "Open"} in {inMail ? "Mail" : "Gmail"}</Button>}
     </div>
   )
 }

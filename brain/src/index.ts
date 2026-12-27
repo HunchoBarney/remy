@@ -5605,6 +5605,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
         // His reply as it is now, so what a window is told of it only ever moves forward.
         const read = { ...detail, draft: undefined, saved_reply: undefined, ...this.feed.reply(item) };
+        if (read.saved_reply && read.saved_reply.version === detail.saved_reply?.version && detail.saved_reply.alternative) read.saved_reply.alternative = detail.saved_reply.alternative;
         const shown = mailActions ? this.withMailReply(read) : read;
         // "" takes the place of a draft the window already has.
         return send({ type: "feed.detail", id: message.id, item: shown.saved_reply ? { ...shown, draft: shown.draft ?? "" } : shown });
@@ -5686,6 +5687,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             const mine = reply.key && item.gmailAccount ? { mailbox: await sha256(item.gmailAccount), key: reply.key } : undefined;
             const outdated = () => {
               const over = mine && this.feed.saved.overAs(mine.mailbox, { key: mine.key, text: reply.text, thread }), now = this.feed.savedFor(item);
+              if (now?.version !== before?.version) return "Your reply changed in Mail. Check it, then send.";
               if (now?.state === "saved" && now.to && now.to !== item.from?.handle?.toLowerCase()) return "Your unsent reply has a different recipient. Review it in Mail first.";
               return over ? OVER_ERROR[over] : mailbox && staleReply(reply, now, now && this.feed.reply(item).draft, this.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
             };
@@ -5709,7 +5711,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               failed.push({ item: item.id, error: replies.length > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
               continue;
             }
-            const used = shown !== undefined || reply.over !== undefined ? saved : undefined;
+            const used = shown !== undefined || reply.over !== undefined ? before : undefined;
             const tried = used?.tried ? this.feed.unsent(used.tried) : undefined;
             const unsure = mailbox && thread ? desk?.outbox.unsureFromHome(mailbox, thread, item.from?.handle ?? "", reply.text) : undefined;
             const doubt = unsure ?? (used && tried && (unchanged(reply.text, tried.text) || (reply.over === undefined && used.version <= tried.at)) ? tried : undefined);
@@ -7560,13 +7562,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const saved = this.feed.savedFor(item);
     // Before anything is waited for, so nothing else can send it again or save into its draft.
     const mail = { text, to: [item.from?.handle ?? ""] };
-    // An older Home sends over a reply it can't show without asking him, so that one stays.
-    const its = saved?.version === used?.version && (saved?.text || key || unchanged(saved?.copies[0], text));
-    if (saved && its) this.feed.saved.end(saved.mailbox, thread, saved, mail);
-    const over = its ? saved : undefined;
+    const over = used && saved?.version === used.version && (saved.text || key || unchanged(saved.copies[0], text)) ? saved : undefined;
+    if (over) this.feed.saved.end(over.mailbox, thread, over, mail);
     const account = await connectionKey("gmail", item.gmailAccount);
     if (key) desk?.outbox.spend(key, account);
-    const gone = over && await desk?.over(account, thread, over, its && key && picked ? mail.to[0].toLowerCase() : undefined);
+    const gone = over && await desk?.over(account, thread, over, key && picked ? mail.to[0].toLowerCase() : undefined);
     this.tellReplied(home, account, thread, { ...(key ? { key } : {}), ...gone });
   }
 

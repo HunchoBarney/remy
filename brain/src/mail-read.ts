@@ -2,6 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailCompose, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
+import { TEXT_MAX, unchanged } from "./saved-replies.ts";
 
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
 export type MailRun = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
@@ -457,7 +458,16 @@ export interface HisReply {
   asked?: number;
 }
 /** An unsent draft in a conversation. Gmail gives it a new `id` whenever its words change. */
-export interface UnsentDraft { id: string; text: string }
+export interface UnsentDraft { id: string; text: string; plain?: boolean }
+
+export function draftChoices(drafts: Raw[], recipient: string): UnsentDraft[] {
+  return drafts.map((message) => {
+    const text = String(message.messageText ?? message.preview?.body ?? "");
+    const plain = drafts.length === 1 && gmailId(message.messageId) && !gmailLabels(message).has("TRASH") &&
+      text.length <= TEXT_MAX && !unchanged(text, "") && plainDraft(message, text) && onlyTo(message, recipient);
+    return { id: String(message.messageId ?? ""), text, plain };
+  });
+}
 /** Which of a conversation's unsent drafts he wrote himself, so that a reply waits for them. */
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
 /** Whether he took everything out of a draft, going by all Gmail gives of it. */
