@@ -475,9 +475,9 @@ export class CoreStore {
   }
 
   /** Drops `runner`'s command and returns it, or undefined when it was already dropped. */
-  accepted(runner: string, command: string): RunnerCommand | undefined {
+  accepted(runner: string, command: string, keepForget = false): RunnerCommand | undefined {
     void this.open;
-    const [row] = this.sql.exec("DELETE FROM core_commands WHERE id = ? AND runner = ? RETURNING data", command, runner).toArray();
+    const [row] = this.sql.exec("DELETE FROM core_commands WHERE id = ? AND runner = ? AND (? = 0 OR op != 'forget') RETURNING data", command, runner, Number(keepForget)).toArray();
     return row && JSON.parse(String(row.data));
   }
 
