@@ -1495,7 +1495,7 @@ export class MailDesk {
   /** Opens a draft Gmail has: under its conversation, or by itself when nothing else is in it. */
   resume(thread: MailThread, message: MailMessage, text = message.text ?? "") {
     const open = Object.values(this.state.composers).find((composer) => composer.account === thread.account && composer.draft === message.draft)
-    if (message.draft && open) return void (open.shut && this.composer(open.key, { shut: undefined }))
+    if (message.draft && open) return this.unsent.resume(open, message, thread)
     if (!message.draft || !reviewed(message) || this.state.outbox.some((out) => out.account === thread.account && out.compose?.draft === message.draft)) return
     const key = newKey()
     const alone = thread.messages.every((one) => one.draft !== undefined)

@@ -126,7 +126,7 @@ export class MailDesk {
   constructor(private readonly host: MailHost) {
     this.replies = host.replies ?? new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
-      deliver: (mail, written) => this.deliver(mail, written),
+      deliver: (mail, written, approved) => this.deliver(mail, written, approved),
       sent: async (mail, since, pressed, written) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed, written),
       gone: async (mail, approved) => {
         if (mail.thread && !mail.forward) this.host.replied?.();
@@ -234,7 +234,7 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
-  private async deliver(mail: MailCompose, written: (draft: WrittenDraft) => void): Promise<string | undefined> {
+  private async deliver(mail: MailCompose, written: (draft: WrittenDraft) => void, approved?: ApprovedDraft): Promise<string | undefined> {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
     if (thread && seen) {
@@ -244,6 +244,16 @@ export class MailDesk {
     } else if (thread && shown) {
       const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
       if (unsent) throw new Refusal(unsent.why);
+    }
+    const draft = mail.draft ?? approved?.draft;
+    if (draft && !mail.draft_files && (mail.opened || mail.base !== undefined || !this.replies.ended(draft))) {
+      await checkDraft(this.reader(route), draft, mail.opened ?? approved?.revision);
+      if (thread && mail.base !== undefined) {
+        const row = this.replies.find(await sha256(route.id), thread);
+        if (row?.version !== mail.base || (row.draft !== draft && row.state !== "native")) {
+          throw new Refusal("You changed this draft somewhere else. Open it again before sending");
+        }
+      }
     }
     if (mail.draft_files && thread && mail.draft) {
       const saved = this.replies.find(await sha256(route.id), thread);
@@ -263,7 +273,7 @@ export class MailDesk {
     const held = this.drafts.get(mail.key);
     const own = held?.account === mail.account && held.thread === mail.thread ? held.saved : undefined;
     const draft = mail.draft ?? own?.draft;
-    const revision = this.replies.messageIn(draft);
+    const revision = this.replies.messageIn(draft) ?? (own?.draft === draft ? own?.revision : undefined);
     if (!draft || !revision || mail.forward || (mail.opened && mail.opened !== revision)) return;
     if (own?.draft === draft && own.revision !== revision && !mail.opened) return;
     if (!(own?.draft === draft && own.revision === revision) && !(mail.draft && (mail.base !== undefined || mail.opened))) return;
@@ -463,9 +473,12 @@ export class MailDesk {
         throw new Refusal("Your unsent reply has other recipients. Review it in Mail first.");
       }
       native = current.draft;
+    } else if (mail.draft && this.free(mail) && his?.draft !== mail.draft && base === undefined) {
+      await checkDraft(this.reader(route), mail.draft, opened);
     } else if (mail.draft && this.free(mail) && (base !== undefined || his?.draft === mail.draft)) {
       const revision = this.replies.messageIn(mail.draft);
-      if (!revision || his?.draft !== mail.draft || (base !== undefined && his.version !== base)) throw new Refusal(unverified);
+      if (!revision || his?.draft !== mail.draft || (base !== undefined && his.version !== base) ||
+          (opened !== undefined ? opened !== revision : base === undefined && his.composer !== mail.key)) throw new Refusal(unverified);
       const run = this.reader(route);
       const [messages, ids] = await Promise.all([threadMessages(run, thread, undefined, true), draftIds(run)]).catch(() => { throw new Refusal(unverified); });
       const current = messages.find((one) => messageId(one) === revision);
@@ -650,7 +663,7 @@ export class MailDesk {
         if (approved && mail.thread) {
           const row = this.replies.find(mailbox, mail.thread);
           if (row?.state !== "saved" || row.draft !== approved.draft || (mail.base === undefined ? row.composer !== mail.key : mail.base !== row.version) ||
-              this.replies.messageIn(approved.draft) !== approved.revision) approved = undefined;
+              (row.tracked && row.tracked !== approved.revision)) approved = undefined;
           else approved.version = row.version;
         }
         const repeated = over === "sent" && !!mail.draft && this.replies.ended(mail.draft) && this.replies.ended(mail.key) &&

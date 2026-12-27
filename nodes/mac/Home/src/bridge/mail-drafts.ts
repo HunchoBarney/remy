@@ -39,7 +39,7 @@ const REFUSED = 3
 const plain = ({ to, cc, bcc, files, kept }: Composer) => to.length === 1 && !cc.length && !bcc.length && !files?.length && !kept
 
 /** Whether a message goes to just the person Home would send this item's reply to, so both can show it. */
-export const forItem = (composer: Composer, item: FeedItem) => plain(composer) && sameAddress(composer.to[0], item.from?.handle ?? "")
+export const forItem = (composer: Composer, item: FeedItem) => composer.other?.review === undefined && plain(composer) && sameAddress(composer.to[0], item.from?.handle ?? "")
 
 export const replyFor = (composers: Record<string, Composer>, account?: string, thread?: string) =>
   Object.values(composers).find((one) => !one.card && (one.kind === "reply" || one.kind === "all") && one.thread === thread && one.account === account)
@@ -80,6 +80,7 @@ export class MailDrafts {
         ? one.key === lost.replacement : !before?.has(one.key) && one.account === lost.stopped))
       if (matches.length === 1) this.paused.set(account, { replacement: matches[0].key })
     }
+    if (previous.size || this.paused.size) this.follow()
   }
 
   retire(account: string, inventory: boolean) {
@@ -170,6 +171,7 @@ export class MailDrafts {
       if (again && again.refused >= REFUSED) continue
       const timer = setTimeout(() => {
         this.timers.delete(key)
+        if (this.desk.composers()[key] !== composer || !this.due(composer)) return
         this.desk.composer(key, { touched: false })
         void this.save(composeOf(composer))
       }, again ? AGAIN[Math.min(again.times, AGAIN.length) - 1] : AUTOSAVE)
@@ -211,6 +213,10 @@ export class MailDrafts {
       entry.next = undefined
       try {
         if (this.leaving.size && next.thread && this.desk.one()) await Promise.all(this.leaving)
+        if (this.stopped(next.account)) {
+          this.desk.composer(entry.key, { saved: undefined, touched: true })
+          break
+        }
         // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
         const editing = this.desk.composers()[entry.key]
         const removed = draft && (this.uploads(next.account, draft, opened)?.length ?? editing?.files?.length === 0)
@@ -270,7 +276,7 @@ export class MailDrafts {
     const saving = this.saves.get(key)
     if (saving) saving.next = undefined
     const restore = (draft?: string, opened?: string) => {
-      const next = newKey()
+      const next = draft && saving && this.saves.get(key) === saving ? key : newKey()
       this.desk.composer(next, { ...composer, key: next, draft, opened, saved: undefined, touched: true, pressed: undefined })
       return true
     }
@@ -317,6 +323,7 @@ export class MailDrafts {
     const { version, thread, key } = saved
     const composer = this.find(account, thread)
     if (!composer) return this.reread(account, thread, version)
+    if (composer.other?.review !== undefined) return
     if (composer.base === undefined || composer.base >= version || composer.pressed || composer.other?.version === version || this.saves.has(composer.key)) return
     if (key === composer.key || draft?.trim() === composer.text.trim()) return this.desk.composer(composer.key, { base: version })
     const fits = draft && forItem(composer, item)
@@ -368,10 +375,25 @@ export class MailDrafts {
     return key
   }
 
+  canKeep(composer: Composer) {
+    const fresh = composer.other?.review
+    if (fresh === undefined) return true
+    if (!fresh?.opened || (fresh.subject !== undefined && fresh.subject !== composer.subject)) return false
+    return (["to", "cc", "bcc", "kept"] as const).every((key) => JSON.stringify(composer[key]) === JSON.stringify(fresh[key]))
+  }
+
   /** He picked between this and the one saved somewhere else. That holds everywhere. */
   settle(key: string, keep: boolean) {
     const composer = this.desk.composers()[key]
     if (!composer?.other) return
+    const review = composer.other.review
+    if (review !== undefined) {
+      if (!review?.opened || (keep && !this.canKeep(composer))) return
+      return this.desk.composer(key, {
+        ...(keep ? { opened: review.opened } : { ...review, typing: undefined }),
+        base: review.base, other: undefined, touched: keep, saved: keep ? undefined : "saved",
+      })
+    }
     const { version, text, draft } = composer.other
     const base = version ?? composer.base
     if (keep) return this.desk.composer(key, { cleared: !written(composer), other: undefined, base, touched: true })

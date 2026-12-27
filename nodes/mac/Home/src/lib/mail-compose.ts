@@ -59,7 +59,7 @@ export const lastDraft = (thread: MailThread) => {
 }
 
 /** Whether its Gmail draft has words from somewhere else that he hasn't turned down, so it isn't this one's to delete. */
-export const theirs = ({ other }: Composer) => other?.version !== undefined
+export const theirs = ({ other }: Composer) => other?.version !== undefined || other?.review !== undefined
 
 /** A message with the addresses he had typed but not yet entered. */
 export function withTyped(composer: Composer): Composer {

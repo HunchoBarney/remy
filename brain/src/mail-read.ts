@@ -133,7 +133,7 @@ const SLACK_MS = 2 * 60_000;
  * The one of `copies`, his mail in Sent with the same words, that proves an email handed to Gmail at `since` went: no older than that
  * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
  */
-export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to" | "cc" | "bcc">, since: number, after = 0, stamp = messageAt): Raw | undefined {
+export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to"> & Partial<MailCompose> & { revision?: string; forwarded?: string }, since: number, after = 0, stamp = messageAt): Raw | undefined {
   /** When Gmail says it went, or 0: a time that hasn't come yet is one that was misread. */
   const time = (raw: Raw) => stamp(raw) < Date.now() + 86_400_000 ? stamp(raw) : 0;
   const near = copies.filter((raw) => {
@@ -145,6 +145,16 @@ export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to" | "cc" | "
   const proof = near.find((raw) => {
     const at = time(raw);
     const to = lower(shown(raw, "to"));
+    if (mail.text !== undefined) {
+      if ((!mail.thread && mail.subject !== undefined && typeof raw.subject !== "string") || !messageId(raw) || !to.length || gmailLabels(raw).has("TRASH") || gmailLabels(raw).has("DRAFT")) return false;
+      if (!unchanged(raw.messageText, mail.text) && !(mail.forwarded !== undefined && unchanged(raw.messageText, mail.text + "\n" + mail.forwarded))) return false;
+      if (mail.revision && messageId(raw) !== mail.revision) return false;
+      if (!mail.forward && !mail.files && !mail.draft_files && carries(raw)) return false;
+      for (const field of ["cc", "bcc"] as const) {
+        const found = lower(shown(raw, field));
+        if (lower(mail[field]).some((email) => !found.includes(email))) return false;
+      }
+    }
     // Gmail stamps some mail to the second.
     return at >= (at % 1000 ? since : Math.floor(since / 1000) * 1000) && at >= after
       && [...to, ...lower(shown(raw, "cc")), ...lower(shown(raw, "bcc"))].every((email) => meant.includes(email)) && (!to.length || lower(mail.to).every((email) => to.includes(email)));
@@ -195,7 +205,7 @@ function parts(raw: Raw): Body {
       const key = mime === "text/html" ? "html" : "text";
       const body = decode(data, /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
       found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
-    }
+    } else if ((!mime.startsWith("multipart/") && !list(part.parts).length) || part.body?.data || part.body?.size > 0) found.incomplete = true;
     list(part.parts).forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
   };
   if (raw.payload && typeof raw.payload === "object") walk(raw.payload, 0, "0");
@@ -372,10 +382,10 @@ const answered = (data: unknown): Raw | undefined => {
 export class NoWords extends Error { constructor() { super("Gmail did not return that message"); } }
 
 /** What a message is called, for telling its forward apart from other mail to the same person. */
-export async function mailSubject(run: MailRun, id: string): Promise<string> {
-  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "metadata" }));
-  if (!raw) throw new Error("Gmail did not return that message");
-  return subject(raw);
+export async function forwardSource(run: MailRun, id: string) {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }));
+  if (!raw || messageId(raw) !== id) throw new Error("Gmail did not return that message");
+  return { subject: subject(raw), text: typeof raw.messageText === "string" ? raw.messageText : undefined };
 }
 
 /** One message with its whole body. */
@@ -487,8 +497,11 @@ export function draftChoices(drafts: Raw[], recipient: string): UnsentDraft[] {
 export type HisDrafts = (drafts: UnsentDraft[]) => UnsentDraft[] | Promise<UnsentDraft[]>;
 /** Whether he took everything out of a draft, going by all Gmail gives of it. */
 const emptied = (raw: Raw) => {
-  const { text: plain, html = "" } = message(raw, true) ?? {};
-  return [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !plain?.trim() && !htmlText(html).trim() && !carries(raw);
+  const body = message(raw, false);
+  if (!body || body.more || body.clipped) return false;
+  const { text: plain, html = "" } = body;
+  return (raw.attachmentList === undefined || (Array.isArray(raw.attachmentList) && !raw.attachmentList.length)) &&
+    [raw.messageText, raw.preview?.body].every((said) => typeof said === "string" && !said.trim()) && !plain?.trim() && !htmlText(html).trim() && !carries(raw);
 };
 /** Why a reply can't go: `why` alone, or as a sentence in `text`. `seen` is every message there is now and `newer` the ones he wasn't shown, oldest first. `drafts` is every unsent one, when it waits for his. */
 export interface Held { why: string; text: string; seen: string[]; newer: Raw[]; drafts?: UnsentDraft[] }

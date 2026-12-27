@@ -5738,7 +5738,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               }
             }
             const started = Date.now();
-            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft) : undefined;
+            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft, item.title) : undefined;
             work = source.reply(run, item, reply.text);
             let proof: Proof | undefined;
             try {

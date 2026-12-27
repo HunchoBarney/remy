@@ -1392,17 +1392,17 @@ test("a message on its way can be sent again although the draft it was saved in 
 });
 
 test("sending an older copy leaves the newer words another window saved in the same draft", async (t) => {
-  const { say, compose, mine, settle, mailed, said, out } = await both(t);
+  const { say, compose, mine, settle, mailed, said, out, replies } = await both(t);
   const first = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
   const newer = await say({ type: "mail.draft.save", compose: compose(NEW, { key: "compose-2", draft: first.draft }), base: first.version });
   await say({ type: "mail.send", compose: compose(OLD, { draft: first.draft, base: first.version }), hold: 0 });
-  await mailed();
+  await until(() => said("mail.outbox").some((one) => one.items?.some((item: any) => item.state === "failed")));
   await settle();
-  assert.deepEqual([out(), draftsOf(mine), said("mail.replied")], [[OLD], [NEW], []]);
+  assert.deepEqual([replies(), out(), draftsOf(mine), said("mail.replied")], [[], [], [NEW], []]);
   await say({ type: "mail.send", compose: compose("And one more thing", { key: "compose-3", draft: first.draft, base: newer.version }), hold: 0 });
   await mailed("compose-3");
   await settle();
-  assert.deepEqual(draftsOf(mine), []);
+  assert.deepEqual([out(), draftsOf(mine)], [["And one more thing"], []]);
 });
 
 test("a reply he turned down doesn't go from a Home that hasn't heard", async (t) => {
@@ -1625,13 +1625,16 @@ test("of several drafts in a conversation Mail hears which one Home shows, and s
 });
 
 test("sending an old copy leaves the words he has since put in its draft in Gmail", async (t) => {
-  const { say, compose, mine, settle, mailed, out } = await both(t);
+  const { say, compose, mine, settle, mailed, out, said, replies } = await both(t);
   const { draft, version } = await say({ type: "mail.draft.save", compose: compose(OLD), base: 0 });
   mine.run("GMAIL_UPDATE_DRAFT", { draft_id: draft, thread_id: "a", recipient_email: "dana@acme.example", body: NEW });
   await say({ type: "mail.send", compose: compose(OLD, { draft, base: version }), hold: 0 });
-  await mailed();
+  await until(() => said("mail.outbox").some((one) => one.items?.some((item: any) => item.state === "failed")));
   await settle();
-  assert.deepEqual([out(), draftsOf(mine)], [[OLD], [NEW]]);
+  assert.deepEqual([replies(), out(), draftsOf(mine)], [[], [], [NEW]]);
+  await say({ type: "mail.send", compose: compose(NEW, { key: "compose-2", draft, opened: mine.drafts.get(draft) }), hold: 0 });
+  await mailed("compose-2");
+  assert.deepEqual([out(), draftsOf(mine)], [[NEW], [NEW]]);
 });
 
 test("an old copy that would go with the draft's files isn't sent over newer words in it", async (t) => {

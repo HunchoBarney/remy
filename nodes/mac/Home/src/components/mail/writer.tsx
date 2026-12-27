@@ -146,11 +146,12 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {composer.other && (
         <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
           <div className="min-w-0 flex-1 basis-48">
-            <p className="text-muted-foreground">You have another reply here</p>
-            {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 line-clamp-3 whitespace-pre-line">{composer.other.text}</p>}
+            <p className="text-muted-foreground">{composer.other.review === null ? "Open the saved draft in Drafts to compare your changes" : composer.other.review ? "Saved in Gmail" : "You have another reply here"}</p>
+            {composer.other.review && !desk.writing.canKeep(composer) && <p>The recipients, subject or files differ. Copy your changes before switching.</p>}
+            {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 max-h-32 overflow-y-auto whitespace-pre-line break-words">{composer.other.text}</p>}
           </div>
-          <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.writing.settle(key, true)}>Keep this one</Button>
-          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.settle(key, false)}>Use the other one</Button>
+          {desk.writing.canKeep(composer) && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.writing.settle(key, true)}>Keep this one</Button>}
+          {composer.other.review !== null && <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.settle(key, false)}>{composer.other.review ? "Use Gmail draft" : "Use the other one"}</Button>}
         </div>
       )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />

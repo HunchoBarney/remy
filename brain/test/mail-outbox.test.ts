@@ -246,6 +246,25 @@ for (const kind of ["plain", "reply", "long", "chat", "quoted"]) test(`recovery 
   if (saved && kind !== "quoted") assert.equal(mine.drafts.get(saved.draft), saved.revision);
 });
 
+for (const absent of ["words", "recipient", "subject", "plain"]) test(`a partial summary is not a receipt: ${absent}`, async (t) => {
+  const { composio, mine, send, rest } = setup();
+  const run = mine.run.bind(mine);
+  t.mock.method(mine, "run", (tool: string, args: any) => {
+    const result = run(tool, args) as any;
+    if (tool === "GMAIL_FETCH_EMAILS") {
+      const [sent] = result.messages;
+      if (absent === "words") delete sent.messageText;
+      if (absent === "recipient") delete sent.to;
+      if (absent === "subject") delete sent.subject;
+      if (absent === "plain") sent.attachmentList = [{ filename: "other.pdf" }];
+    }
+    return result;
+  });
+  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? "lost" : undefined;
+  await send();
+  assert.deepEqual([(await rest())[0].state, composio.of("GMAIL_SEND_EMAIL").length], ["unsure", 1]);
+});
+
 for (const second of ["Do not approve", "Approve"]) test(`a different reply cannot settle an earlier dispatch on Send Again: ${second}`, async () => {
   const { composio, mine, send, ask, rest, restart } = setup();
   mine.add({ from: "priya@acme.example", thread: "a" });

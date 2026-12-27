@@ -347,6 +347,29 @@ for (const reply of [false, true]) for (const keep of [true, false]) it(`waits f
   expect(next.of("mail.draft.discard")).toEqual([])
 })
 
+it("does not keep a recovery comparison or take a changed envelope as approval", async () => {
+  const first = open()
+  first.desk.composer("k1", { ...saved, opened: "m1", touched: true, text: "Pending" })
+  first.desk.dispose()
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", inGmail({ text: "Phone", bcc: [{ email: "other@example.com" }] }))
+  expect(next.composers().k1.other?.text).toBe("Phone")
+  next.desk.writing.settle("k1", true)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(next.of("mail.draft.save")).toEqual([])
+  expect(next.composers().k1.text).toBe("Pending")
+  next.desk.dispose()
+  const later = open()
+  expect(later.composers().k1.text).toBe("Pending")
+  expect(JSON.stringify(later.composers())).not.toMatch(/Phone|other@example.com|m2/)
+  await vi.advanceTimersByTimeAsync(5_000)
+  await later.say("mail.thread", inGmail({ text: "Updated", bcc: [{ email: "else@example.com" }] }))
+  later.desk.writing.settle("k1", false)
+  expect(later.composers().k1).toMatchObject({ text: "Updated", bcc: ["else@example.com"], opened: "m2" })
+  expect(later.of("mail.draft.save")).toEqual([])
+})
+
 it("finds a new message Gmail had saved among the drafts", async () => {
   const page = { type: "mail.page", left: 0, page: { account: "work", rows: [{ id: "t1", account: "work", subject: "Dinner", people: [], snippet: "", at: NOW, unread: false, starred: false, labels: ["DRAFT"], messages: ["m2"], draft: true }] } }
   open().desk.composer("k1", { ...saved, kind: "new", thread: undefined, subject: "Dinner" })

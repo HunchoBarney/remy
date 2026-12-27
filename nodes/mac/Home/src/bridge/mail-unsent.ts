@@ -47,7 +47,7 @@ export interface Composer {
   /** The version of the conversation's reply these words build on, 0 when there was none. */
   base?: number
   /** He has since saved this reply somewhere else, and picks between the two. No `text` when only Gmail can show it; no `version` when it was typed on this Mac. */
-  other?: { version?: number; text?: string; draft?: string }
+  other?: { version?: number; text?: string; draft?: string; review?: Partial<Composer> | null }
   /** Changed since it was last saved to Gmail. */
   touched?: boolean
   cleared?: boolean
@@ -65,7 +65,7 @@ function unsentOf({ drafting: _, trouble: __, shut: ___, opened: ____, cleared: 
   if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
   const saved = composer.saved === "saved" && !composer.touched
   return {
-    ...composer, ...(!saved && { saved: undefined, touched: true }), ...(pressed && { pressed: "same" }),
+    ...composer, ...(composer.other?.review !== undefined && { other: undefined }), ...(!saved && { saved: undefined, touched: true }), ...(pressed && { pressed: "same" }),
     ...(composer.files && { files: composer.files.map(({ id, name, mime, size, key }) => ({ id, name, mime, size, ...(key ? { key } : { error: "Remy closed before it was attached" }) })) }),
   }
 }
@@ -117,8 +117,9 @@ export class UnsentMail {
         this.parked.set(key, composer)
         continue
       }
-      back[key] = composer
-      if (draft !== undefined && thread && !card && !pressed) this.changed.push(composer)
+      const compare = draft !== undefined && !pressed && !composer.other && composer.files?.length !== 0
+      back[key] = compare ? { ...composer, other: { review: null } } : composer
+      if (compare) this.changed.push(composer)
     }
     return back
   }
@@ -177,19 +178,34 @@ export class UnsentMail {
     for (const composer of [...this.changed]) {
       const read = await this.inGmail(composer).catch(() => undefined)
       if (session !== this.desk.session()) return
-      if (read) this.found(composer, read.now !== undefined)
+      if (read) this.found(composer, read.now)
       else this.unread.add(composer.key)
     }
     this.reading = undefined
     if (this.unread.size || Object.keys(this.desk.composers()).length) this.desk.show(this.desk.composers())
   }
 
-  private found(composer: Composer, there: boolean) {
+  private found(composer: Composer, now?: Partial<Composer>) {
     this.changed = this.changed.filter((one) => one !== composer)
     const { key, draft, subject } = composer, composers = this.desk.composers()
-    if (there || this.desk.saving(key) || composers[key]?.draft !== draft) return
-    this.desk.show({ ...composers, [key]: { ...composers[key], draft: undefined, saved: undefined } })
+    const current = composers[key]
+    if (this.desk.saving(key) || !current || current.account !== composer.account || current.draft !== draft || current.other?.review !== null) return
+    if (now) {
+      this.desk.show({ ...composers, [key]: { ...current, other: { text: now.text, review: now } } })
+      return
+    }
+    if (!composer.thread || current.kept) return
+    this.desk.show({ ...composers, [key]: { ...current, draft: undefined, other: undefined, saved: undefined } })
     toast("Gmail no longer has this draft", { id: "mail-draft-" + key, description: `“${subject}” may have been sent from somewhere else`, duration: 12_000 })
+  }
+
+  resume(composer: Composer, message: MailMessage, thread: MailThread) {
+    if (composer.shut) this.desk.show({ ...this.desk.composers(), [composer.key]: { ...composer, shut: undefined } })
+    if (composer.other?.review !== null || !reviewed(message)) return
+    const session = this.desk.session()
+    void this.asSaved(composer, message, thread.subject).then((now) => {
+      if (session === this.desk.session()) this.found(composer, { ...now, base: savedDraft(thread) === composer.draft ? thread.saved : undefined })
+    }, () => {})
   }
 
   /** What Gmail's draft of it says now, or nothing when it has none. Throws when that can't be told. */
