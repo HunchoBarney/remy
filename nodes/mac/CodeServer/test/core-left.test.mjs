@@ -989,14 +989,13 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
       const brain = await coreBrain(brainPath, "mac", true);
       const socket = new WebSocket(brain.url);
       const folder = plainRepo(mac.root), base = git(folder, "rev-parse", "HEAD");
-      const down = [], up = [];
+      const down = [];
       let receiver, key, withheld, message;
       const connect = async (helper) => {
         receiver = helper;
         const { result: { projectId } } = await helper.ask("project.open", { path: folder });
         helper.core.link.context.send = (data) => {
           const frame = JSON.parse(data);
-          up.push(frame);
           if (key && frame.command === key && order === "lost receipt" && !withheld) {
             withheld = data;
             return;
@@ -1080,6 +1079,9 @@ for (const via of ["ordinary", "Group"]) for (const order of ["accepted", "lost 
         await reconnect();
         mac.adapter.connected();
         await until(() => brain.get("runner", runner).codex === "managed");
+        mac.core.receive(JSON.stringify(message), false);
+        await until(() => brain.heard.filter((one) => one.command === key).length >= 3);
+        assert.equal(mac.saved(run).said.length, Number(!missed));
         assert.equal(actual.length, 1);
         mac.core.shut();
         const later = await again();

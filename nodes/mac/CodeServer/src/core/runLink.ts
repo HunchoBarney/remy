@@ -46,6 +46,7 @@ export class RunLink {
   private greeted = 0;
   /** Runs that took words since the Brain last said which of its orders nobody has answered. */
   readonly unsure = new Set<string>();
+  private readonly missed = new Set<string>();
   private parts = "";
 
   constructor(context: Context) {
@@ -71,6 +72,7 @@ export class RunLink {
 
   disconnect() {
     this.linked = false;
+    this.missed.clear();
     this.welcomed = false;
     clearTimeout(this.timer);
   }
@@ -100,13 +102,13 @@ export class RunLink {
     }
     const frame = message as RunnerOutbound;
     const receipts = frame.type === "runner.ready" ? frame.receipts ?? [] : [];
-    if (this.codex !== "managed") {
-      if (frame.type === "runner.command" && frame.command.op === "message") {
+    if (this.missed.size) {
+      if (frame.type === "runner.command" && frame.command.op === "message" && this.missed.has(frame.command.command)) {
         this.receipt(frame.command.run, frame.command.command);
         return true;
       }
       if (frame.type === "runner.ready") frame.commands = frame.commands.filter((order) => {
-        if (order.op !== "message") return true;
+        if (order.op !== "message" || !this.missed.has(order.command)) return true;
         receipts.push({ run: order.run, command: order.command });
         return false;
       });
@@ -228,6 +230,7 @@ export class RunLink {
   private receipt(run: string, command: string) {
     const taken = this.context.runs.get(run)?.journal.saved.said.some(({ key }) => key === command);
     if (taken) this.unsure.add(run);
+    else this.missed.add(command);
     this.send({ type: "runner.accept", command, ...(!taken && { missed: true, error: "This didn't reach the task. Reconnect ChatGPT in Create and send it again." }) });
   }
 
