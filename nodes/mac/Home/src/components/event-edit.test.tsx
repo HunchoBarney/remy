@@ -106,6 +106,37 @@ it("says which dates a change is for, and sends the one he picked", async () => 
   expect(last("event.save")).toMatchObject({ scope: "all", change: { title: "Budget" } })
 })
 
+it("won’t save a skipped or repeated local time, then sends just the corrected occurrence", async () => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const { type, press, last, count, field, button, text } = await open(weekly)
+    await type("Start date", "2027-03-14")
+    await type("Start time", "02:30")
+    expect(text()).toContain("clock skips that start time")
+    expect(button("Save").disabled).toBe(true)
+    await press("Save")
+    await type("Start date", "2027-11-07")
+    await type("Start time", "01:30")
+    expect(text()).toContain("start time happens twice")
+    expect(button("Save").disabled).toBe(true)
+    await press("Save")
+    await type("Start time", "00:30")
+    expect(text()).toContain("end time happens twice")
+    expect(button("Save").disabled).toBe(true)
+    expect(count("event.save")).toBe(0)
+
+    await type("Start time", "02:30")
+    expect(field("End time").value).toBe("03:30")
+    await press("Save")
+    expect(count("event.save")).toBe(1)
+    expect(last("event.save")).toMatchObject({
+      scope: "one", change: { start: Date.parse("2027-11-07T10:30Z"), end: Date.parse("2027-11-07T11:30Z"), all_day: false },
+    })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it("reads the event again after a save it couldn't confirm, keeps what Google lacks, and tries again as the same change", async () => {
   const { type, press, last, push, opened, text, count, button, client } = await open()
   await type("Title", "Budget")
