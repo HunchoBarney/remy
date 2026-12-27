@@ -1213,6 +1213,61 @@ for (const mail of [false, true]) for (const seconds of [false, true]) for (cons
   }
 }
 
+for (const enabled of [false, true]) for (const delayed of [false, true]) {
+  test("Mail checks Home's approval across activation and restart: " + JSON.stringify({ enabled, delayed }), async (t) => {
+    const { item, say, mine, composio, restart, replies, out, open, compose, desk } = await both(t, enabled);
+    await open();
+    const thread = mine.thread.bind(mine);
+    const hidden = t.mock.method(mine, "thread", (id: string) => thread(id).filter((one) => !one.labels.includes("SENT")));
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" : undefined;
+    const home = () => say(fromHome(item, NEW));
+    assert.equal((await home()).failed[0].maybe_sent, true);
+    restart(true);
+    composio.fault = undefined;
+    if (!delayed) hidden.mock.restore();
+    const mail = compose(NEW, { shown: ["a1"] });
+    const box = desk().outbox;
+    box.recheckMs = 0;
+    await say({ type: "mail.send", compose: mail, hold: 0 });
+    await box.run();
+    assert.deepEqual([(await say({ type: "mail.outbox" })).items[0].state, replies(), out()], [delayed ? "unsure" : "sent", [NEW], [NEW]]);
+    if (delayed) {
+      restart(true);
+      const check = () => say({ type: "mail.outbox", check: mail.key });
+      assert.deepEqual([(await check()).items[0].state, replies()], ["unsure", [NEW]]);
+      hidden.mock.restore();
+      assert.equal((await check()).items[0].state, "sent");
+    }
+    restart(true);
+    const replay = await home();
+    assert.deepEqual([replay.sent, replay.failed?.[0]?.maybe_sent, replies(), out(), composio.of("GMAIL_DELETE_DRAFT").length], [[item], undefined, [NEW], [NEW], 0]);
+  });
+}
+
+for (const samePerson of [false, true]) for (const sameWords of [false, true]) {
+  test("multipart Sent evidence cannot prove a Home reply: " + JSON.stringify({ samePerson, sameWords }), async (t) => {
+    const { item, say, mine, composio, restart, replies, open } = await both(t);
+    await open();
+    composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 503 } : undefined;
+    assert.equal((await say(fromHome(item, NEW))).failed[0].maybe_sent, true);
+    const text = sameWords ? NEW : "Other";
+    const copy = mine.add({ from: mine.address, thread: "a", to: samePerson ? "dana@acme.example" : "sam@acme.example", text, html: `<p>${text}</p>`, at: Date.now(), labels: ["SENT"] });
+    const run = mine.run.bind(mine);
+    t.mock.method(mine, "run", (tool: string, args: Parameters<typeof run>[1]) => {
+      const data = run(tool, args) as any;
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") for (const row of data.messages) if (row.messageId === copy.id) delete row.messageText;
+      return data;
+    });
+    restart();
+    composio.fault = undefined;
+    const replay = await say(fromHome(item, NEW));
+    assert.deepEqual([replay.sent, replay.failed[0].maybe_sent, replies()], [[], true, [NEW]]);
+    const fresh = await say(fromHome(item, "Later", { key: "compose-later" }));
+    const held = samePerson && sameWords;
+    assert.deepEqual([fresh.sent, fresh.failed?.[0]?.maybe_sent, replies()], held ? [[], true, [NEW]] : [[item], undefined, [NEW, "Later"]]);
+  });
+}
+
 for (const enabled of [false, true]) for (const question of [false, true]) test("Home Mail change: " + JSON.stringify({ enabled, question }), async (t) => {
   const { item, say, composio, restart, replies, out, open, asksAgain } = await both(t, !enabled);
   await open();
