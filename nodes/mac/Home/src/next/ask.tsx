@@ -88,12 +88,12 @@ export function useBoxBack(place: string) {
 
 /** The boxes on screen, by place. */
 const boxes = new Map<string, HTMLTextAreaElement>()
-let wanted: string | undefined
+let wanted: { place: string; defer: () => boolean } | undefined
 const atEnd = (box: HTMLTextAreaElement) => { box.focus(); box.setSelectionRange(box.value.length, box.value.length) }
-/** Puts the cursor in the box at `place`, now or as soon as it is on screen. */
-export function focusAsk(place: string) {
+/** Puts the cursor in the box at `place`, now or when it mounts if `defer` allows. */
+export function focusAsk(place: string, defer: () => boolean = () => true) {
   const box = boxes.get(place)
-  wanted = box ? undefined : place
+  wanted = !box && defer() ? { place, defer } : undefined
   if (box) atEnd(box)
 }
 
@@ -106,7 +106,8 @@ export function useBox(place: string, area: RefObject<HTMLTextAreaElement | null
     const box = area.current
     if (!box) return
     boxes.set(place, box)
-    if (wanted === place) { wanted = undefined; atEnd(box) }
+    if (wanted && !wanted.defer()) wanted = undefined
+    if (wanted?.place === place) { wanted = undefined; atEnd(box) }
     return () => { if (boxes.get(place) === box) boxes.delete(place) }
   }, [place, area])
 }

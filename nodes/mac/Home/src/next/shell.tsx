@@ -140,8 +140,11 @@ function onceEach(make: (area: Area) => ReactNode) {
 function makeNew(route: Route, work: Work, client: RemyClient, mail: boolean) {
   const { area } = route.read(), { features, connection } = client.state
   if (area === "code") {
+    const before = route.visit()
     route.go({ area })
-    return land(work, route.read())
+    const visit = route.visit(), box = ownBox(work, route.read())
+    if (box) focusAsk(box, () => before !== visit && route.visit() === visit)
+    return
   }
   if (area === "bots") return route.go(newBot(work, route))
   if (area === "mail" && mail) return openCompose()
