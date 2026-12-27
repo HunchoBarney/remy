@@ -152,6 +152,7 @@ export class CoreSource implements WorkSource {
       this.outbox?.close()
       this.outbox = undefined
       this.cache.cancel()
+      this.carrier.forget()
       this.drop(() => true, OFFLINE)
       this.ready = this.synced = false
       this.starting++
@@ -433,7 +434,8 @@ export class CoreSource implements WorkSource {
     const current = () => this.copy === copy && this.outbox === outbox && this.cache.currentKey() === this.cacheKey
     return new CorePress({
       copy, client, carrier, saving, bodies, ended, reminds, subscribe, read, photo, get, current, features, durable: Boolean(outbox),
-      changed: () => this.changed(), take: (reply) => this.take(reply),
+      queued: (id) => Boolean(outbox?.saving(id)),
+      changed: () => this.changed(), take: (reply) => { if (current()) this.take(reply) },
       removeRunner: (runner) => this.ask({ type: "runners.remove", runner }),
       change: (op, key, limit) => {
         if (!current()) throw new Refused("That was for another home.")
@@ -477,7 +479,7 @@ export class CoreSource implements WorkSource {
       this.was = undefined
       this.early = []
       this.ended.clear()
-      this.bodies.clear()
+      this.bodies = new Map()
       this.shown.clear()
       this.left.clear()
       this.told = undefined

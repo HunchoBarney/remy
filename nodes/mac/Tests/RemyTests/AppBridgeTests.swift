@@ -155,6 +155,9 @@ final class AppBridgeTests: XCTestCase {
         home.localSignIn = { "second" }
         home.window.onMessage?(messages.last!)
         home.window.onMessage?(messages[0])
+        for op in ["list", "read", "events"] {
+            home.window.onMessage?(["type": "core.get", "id": op, "workHome": key, "query": ["op": op]])
+        }
         XCTAssertTrue(relayed.isEmpty)
         var fresh = edit
         fresh["workHome"] = home.savedHomeKey()

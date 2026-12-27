@@ -591,7 +591,7 @@ final class HomeLink {
         var message = message
         if type == "core.get" || type == "core.change" {
             guard let key = message.removeValue(forKey: "workHome") as? String,
-                  acceptsWork(key, query: type == "core.get" ? message["query"] as? [String: Any] : nil) else {
+                  acceptsWork(key) else {
                 return window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
         }
