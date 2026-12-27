@@ -575,6 +575,95 @@ struct TaskFileCopiesTests {
         #expect(after?["localCopies"] == nil)
     }
 
+    @Test(arguments: ["missing", "sameRun", "sameID", "unwritable", "blocked", "cleared"])
+    func retryBelongsToOriginalDownloads(_ action: String) async throws {
+        defer { try? fm.removeItem(at: root) }
+        let link = try home("two", account: "same")
+        let owner = try #require(link.codeAccount())
+        let old = try fixture(link)
+        let host = link.window.codeHost
+        let harness = old.helper.appending(path: "harness")
+        let files = harness.appending(path: "files")
+        let marker = files.appending(path: ".cleanup-pending")
+        let journal = harness.appending(path: "runs/\(run)/run.json")
+        let marked = action == "blocked" || action == "cleared"
+        if action == "unwritable" {
+            try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: files.path)
+        } else if !marked {
+            try fm.removeItem(at: files)
+            try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: old.image.path)
+        }
+        let lock = Process()
+        let input = Pipe()
+        lock.executableURL = URL(filePath: "/usr/bin/sqlite3")
+        lock.currentDirectoryURL = harness
+        lock.arguments = ["-batch", "-cmd", "BEGIN EXCLUSIVE;", "-cmd", ".once ready", "-cmd", "SELECT 1;", "helper-owner.sqlite"]
+        lock.standardInput = input
+        defer { if lock.isRunning { lock.terminate() } }
+        func hold() async throws {
+            try lock.run()
+            let ready = harness.appending(path: "ready")
+            for _ in 0..<200 {
+                if (try? String(contentsOf: ready, encoding: .utf8)) == "1\n" { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("Helper did not start")
+        }
+        if marked { try await hold() }
+        var notices = 0
+        host.taskCleanupIncomplete = { notices += 1 }
+        link.held = { true }
+        _ = await Account.signOut(home: link, install: { "twosame" }, request: { _ in (200, ["signed_out": true]) })
+        #expect(notices == 1)
+        try #require(fm.fileExists(atPath: marker.path) == marked)
+        if marked { try fm.removeItem(at: files) }
+        if action == "unwritable" { try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.path) }
+        var later: [URL: Data] = [:]
+        if action != "blocked" {
+            let second = try home("two", account: "same")
+            let signedIn = second.window.codeHost
+            signedIn.signedInOwner = { owner }
+            signedIn.helperExecutable = { nil }
+            try signedIn.attach(to: WKWebView(), account: owner)
+            let other = TaskFileCopiesTests()
+            let fresh = try other.fixture(second)
+            let record = harness.appending(path: "runs/\(other.run)/run.json")
+            for url in [fresh.picture, fresh.image, record] { later[url] = try Data(contentsOf: url) }
+            if !marked { try await hold() }
+            host.resumeTaskCleanup()
+            #expect(!fm.fileExists(atPath: marker.path))
+            #expect(await signedIn.shutdown())
+        }
+        try input.fileHandleForWriting.close()
+        lock.waitUntilExit()
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: old.image.path)
+        let key = action == "sameID" ? "fil_\(id)" : "fil_\(UUID().uuidString.lowercased())"
+        let added = files.appending(path: "\(run)/\(key)/new.png")
+        let append = action == "sameRun" || action == "sameID"
+        if append {
+            try fm.createDirectory(at: added.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: added)
+            var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any])
+            var proofs = try #require(saved["localCopies"] as? [String: [String: String]])
+            proofs[key] = try fingerprint(added)
+            saved["localCopies"] = proofs
+            let file: [String: Any] = ["id": key, "name": "new.png", "size": 1]
+            saved["said"] = [["files": [file]]]
+            try JSONSerialization.data(withJSONObject: saved).write(to: journal)
+        }
+        host.resumeTaskCleanup()
+        #expect(!fm.fileExists(atPath: marker.path))
+        #expect(fm.fileExists(atPath: old.image.path) == (action == "sameID"))
+        let after = try JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any]
+        if append {
+            let proof = try #require(after?["localCopies"] as? [String: [String: String]])
+            #expect(try proof == [key: fingerprint(added)])
+        } else {
+            #expect(after?["localCopies"] == nil)
+        }
+        for (url, bytes) in later { #expect(try Data(contentsOf: url) == bytes) }
+    }
+
     @Test func aLookalikeFlagCannotAuthorizeRemoval() throws {
         defer { try? fm.removeItem(at: root) }
         let link = try home("two", account: "same")
